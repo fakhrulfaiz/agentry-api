@@ -8,6 +8,7 @@
  */
 
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { AppToolRecord } from '../app-tools.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -335,6 +336,8 @@ export interface Store {
   skills: SkillCollection
   secrets: SecretCollection
   librarySources: OwnedCollection<LibrarySource>
+  /** The owner's stored app wrapper tools (`app-tools.ts`). */
+  appTools: OwnedCollection<AppToolRecord>
   sessions: {
     /**
      * @param row - new index row; its owner must exist.
@@ -543,6 +546,7 @@ export function guardStore(store: Store): Store {
     templates: guardCollection(store.templates),
     environments: guardCollection(store.environments),
     librarySources: guardCollection(store.librarySources),
+    appTools: guardCollection(store.appTools),
     projects: guardProjects(store.projects),
     sessions: {
       insert: guard(sessions.insert.bind(sessions)),

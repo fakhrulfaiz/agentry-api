@@ -65,7 +65,7 @@ import { newestFirst, snapshotJson, snapshotMessage } from './sandbox/snapshots.
 import { DeliverablesCache } from './history/deliverables-cache.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
 import { mountSkillTools } from './skills/tools.ts'
-import { effectiveGrants, validateAppGrants } from './composio-grants.ts'
+import { effectiveGrants, isWriteSlug, validateAppGrants } from './composio-grants.ts'
 import { DEFAULT_APPROVAL_VERBS, mountComposio } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, validateSkillSelection, type BuiltinSkill } from './skills/resolve.ts'
@@ -85,6 +85,10 @@ import { LibrarySourcesApi } from './agent-import/library.ts'
 import { BuiltinLibraryApi } from './agent-import/builtin-library.ts'
 import { builtinAgent, builtinAgents } from './builtin-agents.ts'
 import { mountAgentryTools } from './mount-agentry-tools.ts'
+import type { AppToolRecord } from './app-tools.ts'
+import { mountAgentryAppTools } from './mount-agentry-apps.ts'
+import { ConnectWatcher } from './app-connect-watcher.ts'
+import { listInventory } from './connectors/composio-status.ts'
 import { BRIDGE_HOST_CWD, browserPorts, BROWSER_PROBE_COMMAND, browserMcpTool, browserMode, normalizeBrowserDefault, type BrowserMode, mountBrowserGuidance, validateBrowserField, type BrowserSandbox } from './mount-browser.ts'
 import { PendingFunctionCalls } from './pending-function-calls.ts'
 import { ScheduleApi } from './schedules.ts'
@@ -345,6 +349,8 @@ export class AgentsGateway {
   private readonly composioRelay: ComposioRelay | undefined
   private readonly composio: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string }
   private readonly ownerSecrets: OwnerSecrets
+  /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
+  private readonly connectWatcher = new ConnectWatcher()
   private readonly browserDefault: BrowserMode
   private readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
   /** Auto-mode probe results by sandbox id; forgotten when the sandbox is reset or deleted. */
@@ -1555,6 +1561,7 @@ export class AgentsGateway {
       await setup.settled
     }
     this.setupFailures.delete(sessionId)
+    this.connectWatcher.stop(sessionId)
     browserPorts.releaseSession(sessionId)
     this.browserRecorder.forget(sessionId)
     this.sandboxChanges.forget(sessionId)
@@ -2103,7 +2110,8 @@ export class AgentsGateway {
           ).map(schema => ({ name: schema.name, description: schema.description })),
           resolved.built_in === true ? null : resolved.host_tools,
         ),
-        callerGrants: effectiveGrants(resolved),
+        // The built-in assistant has no apps of its own and sets agents up for the user, so it may grant any app.
+        callerGrants: resolved.built_in === true ? null : effectiveGrants(resolved),
         builtinSkills: () => new Set(this.builtinSkills().map(b => b.name)),
         checkModel: async (model) => {
           try {
@@ -2120,7 +2128,7 @@ export class AgentsGateway {
         store: this.store,
         sessionId,
         defaultModel: resolved.model,
-        callerGrants: effectiveGrants(resolved),
+        callerGrants: resolved.built_in === true ? null : effectiveGrants(resolved),
         builtinAgentIds: new Set(builtinAgents('').map(agent => agent.id)),
         library: {
           builtin: () => this.builtinLibraryApi.items(),
@@ -2134,6 +2142,19 @@ export class AgentsGateway {
           return row !== undefined && await this.changeSettings(row, owner, { project_id: projectId }) !== undefined
         },
       })
+      // Connected apps for the built-in assistant only: it looks up and connects apps and saves wrapper tools.
+      if (resolved.built_in === true) {
+        mountAgentryAppTools(scopeCtx, {
+          owner,
+          store: this.store,
+          sessionId,
+          key: () => this.ownerComposioKey(owner),
+          url: this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL,
+          watch: app => this.watchConnection(owner, sessionId, app),
+          reserved: () => this.hostToolCatalog(),
+          isWrite: slug => this.isComposioWrite(slug),
+        })
+      }
       // The user's isolated sandboxes, when Agentry Sandbox is configured.
       const sandboxProvider = this.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
       if (sandboxProvider?.api !== undefined) {
@@ -2182,8 +2203,63 @@ export class AgentsGateway {
         sendPolicy: resolved.send_policy ?? 'ask',
         serverLabel: this.composio.serverLabel,
       })
-      mountComposioAppTools(agentCtx, { serverLabel: this.composio.serverLabel, grants: effectiveGrants(resolved) })
+      // The owner's stored wrapper tools ride on the same Composio connection; the built-in assistant gets none.
+      const hasComposio = mcpTools.some(tool => tool.server_label === this.composio.serverLabel)
+      mountComposioAppTools(agentCtx, {
+        serverLabel: this.composio.serverLabel,
+        grants: effectiveGrants(resolved),
+        ...(hasComposio && resolved.built_in !== true ? { stored: await this.storedAppTools(owner) } : {}),
+        isWrite: slug => this.isComposioWrite(slug),
+        sendPolicy: resolved.send_policy ?? 'ask',
+      })
     }
+  }
+
+  /** Whether running a Composio tool asks for approval by the configured rules. */
+  private isComposioWrite(slug: string): boolean {
+    return isWriteSlug(slug, new Set(this.composio.approvalVerbs), new Set(this.composio.approvalSlugs))
+  }
+
+  /** The owner's stored app wrapper tools; a store failure means none (logged). */
+  private async storedAppTools(owner: OwnerId): Promise<AppToolRecord[]> {
+    try {
+      return (await this.store.appTools.list(owner, { limit: 100, order: 'asc' })).data
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`agents-api: the app tools of owner ${owner} could not be read: ${errorMessage(error)}`)
+      return []
+    }
+  }
+
+  /**
+   * Tell the chat when an app turns connected: polls the owner's connection every few seconds and posts one short
+   * message as the next input, starting a turn when the chat is idle.
+   */
+  private watchConnection(owner: OwnerId, sessionId: string, app: string): void {
+    this.connectWatcher.watch({
+      sessionId,
+      app,
+      read: async () => {
+        const key = await this.ownerComposioKey(owner)
+        if (key === undefined) return undefined
+        const result = await listInventory(key, [app], this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL)
+        const entry = result.ok ? result.inventory[app] : undefined
+        if (entry === undefined) return undefined
+        const label = entry.accounts.find(a => a.status === 'active')?.alias ?? undefined
+        return { active: entry.connected, ...(label ? { label } : {}) }
+      },
+      deliver: async (text) => {
+        const row = await this.store.sessions.get(sessionId, owner)
+        if (row === undefined) return false
+        try {
+          await this.ensureLive(row)
+          await this.triggerTurn(SessionId(sessionId), text)
+          return true
+        } catch (error: unknown) {
+          this.ctx.logger.warn(`agents-api: could not tell chat ${sessionId} that ${app} is connected: ${errorMessage(error)}`)
+          return false
+        }
+      },
+    })
   }
 
   /**

@@ -14,6 +14,8 @@ export const AGENTRY_AGENT_ID = 'agentry'
 export const AGENTRY_AGENT_TOOLS: readonly string[] = [
   // Projects, chats, the Library and environments (`mount-agentry-tools.ts`).
   'project_list', 'project_create', 'project_update', 'chat_move_to_project', 'library_search', 'library_add', 'environment_list',
+  // Connected apps (`mount-agentry-apps.ts`): look up, connect, and save slim wrapper tools.
+  'apps_list', 'apps_tools_search', 'apps_connect', 'app_tool_create', 'app_tool_list', 'app_tool_delete',
   // Saved agents (`mount-agent-tools.ts`).
   'agent_tools', 'agent_list', 'agent_get', 'agent_create', 'agent_update',
   // Sandboxes (`mount-sandbox-tools.ts`): list, templates, create and start; no commands inside them, no delete.
@@ -38,7 +40,8 @@ export const AGENTRY_AGENT_INSTRUCTIONS = `You are Agentry, the setup assistant 
    - Schedule: none
    Say what you will create and with which names. Do not call a create or update tool before the user agrees. If they change something, show the changed plan.
 4. Act. Call the tools in order: environment (sandbox_create from a template only when no existing one fits), agent (library_add or agent_create), project (project_create with agent_id and environment), schedule (schedule_create). Each create or change shows the user an approval card; if they decline one, stop and ask what to change instead of retrying.
-   - A new agent from agent_create: write short instructions for its job and leave tools_allow out, so it keeps the normal tools (files, shell, web). Restrict tools only when the user asks.
+   - A new agent from agent_create: write short instructions for its job and leave tools_allow out, so it keeps the normal tools (files, shell, web). Restrict tools only when the user asks. Always pass apps: the apps it needs (such as ["gmail"]), or an empty list when it needs none.
+   - An agent that uses a connected app (Gmail, Slack, GitHub, ...): apps_list to see what is connected. If the app is missing, call apps_connect and tell the user to press the Connect button; do not ask them to type done, a message arrives in this chat by itself once it is connected, then carry on. Then apps_tools_search to find the actions the agent needs, create the agent with apps, and, when it will use 2 to 5 actions often, save slim tools for them with app_tool_create (few inputs, safe defaults, fixed values for what should not change). Gmail and Google Calendar already have ready tools; do not make wrappers for those.
 5. Finish with a short summary and links (Markdown, relative paths) and the one next step:
    - Project, start a chat in it: [Recipe site](/?project=<project id>)
    - Environment: [Test sandbox](/sandboxes/<environment id>)
@@ -65,7 +68,7 @@ export function builtinAgents(model: string): OAIAgent[] {
     tools: [],
     metadata: { description: 'Sets up projects, environments, agents and schedules for you.', icon: 'sparkles', color: 'blue' },
     host_tools: { allow: [...AGENTRY_AGENT_TOOLS] },
-    // No connected apps (so no Composio connection at start) and no web browser.
+    // No connected apps of its own (so no Composio connection at start; its apps_* tools call Composio from the API) and no web browser.
     apps: {},
     browser: false,
     built_in: true,

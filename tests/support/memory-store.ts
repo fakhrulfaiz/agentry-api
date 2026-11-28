@@ -3,6 +3,7 @@
  * pagination. `tests/store.spec.ts` runs the same cases against both.
  */
 
+import type { AppToolRecord } from '../../src/app-tools.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../../src/environment-types.ts'
 import type { ListQuery } from '../../src/http.ts'
@@ -63,6 +64,7 @@ export class MemoryStore implements Store {
   readonly templates: OwnedCollection<EnvironmentTemplate> = this.#collection<EnvironmentTemplate>()
   readonly environments: OwnedCollection<EnvironmentRecord> = this.#collection<EnvironmentRecord>()
   readonly librarySources: OwnedCollection<LibrarySource> = this.#collection<LibrarySource>()
+  readonly appTools: OwnedCollection<AppToolRecord> = this.#collection<AppToolRecord>()
 
   readonly #projects = new Map<string, Entry<OAIProject>>()
 

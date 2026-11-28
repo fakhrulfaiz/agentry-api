@@ -242,7 +242,9 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
     const args = (exec.arguments ?? {}) as Args
     const label = exec.name === 'agent_create' ? 'Create agent' : 'Update agent'
     const excerpt = (str(args.instructions) ?? '').replace(/\s+/g, ' ').slice(0, 200)
-    const text = `${label} "${str(args.name) ?? str(args.id) ?? ''}"${excerpt ? `: ${excerpt}` : ''}`
+    const apps = Array.isArray(args.apps) ? args.apps.map(String).filter(Boolean) : undefined
+    const appsNote = apps === undefined ? '' : apps.length > 0 ? ` (apps: ${apps.join(', ')})` : ' (no apps)'
+    const text = `${label} "${str(args.name) ?? str(args.id) ?? ''}"${appsNote}${excerpt ? `: ${excerpt}` : ''}`
     return { kind: 'ask' as const, reason: text, displayReason: { en: text } }
   }
   agentCtx.on('tools/pre-execute', approve as never)
