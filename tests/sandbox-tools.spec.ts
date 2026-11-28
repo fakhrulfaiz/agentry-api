@@ -46,6 +46,7 @@ async function setup(env: Record<string, string> = {}, current?: string) {
       return { ...toSdkEnvironment(record), sandbox: await provider.describe(record), ...(raw['name'] ? { name: String(raw['name']) } : {}) }
     },
     destroy: (record) => provider.destroy(record),
+    limits: () => provider.api(OWNER).limits(),
     describe: async (record) => ({ ...toSdkEnvironment(record), ...(record.provider_metadata['name'] ? { name: record.provider_metadata['name'] } : {}), sandbox: await provider.describe(record) }),
     ...(current ? { currentEnvironmentId: current } : {}),
   })
@@ -101,6 +102,10 @@ describe('sandbox tools', () => {
       envd.closeAllConnections()
       await new Promise<void>((r) => envd.close(() => r()))
     }
+  })
+
+  it('lists the owner\'s limits with the sandboxes', async () => {
+    expect(await call('sandbox_list')).toMatchObject({ limits: { sandboxes: expect.stringMatching(/^0 of \d+$/) }, sandboxes: [] })
   })
 
   it('creates, lists, stops, starts and deletes a sandbox for the owner', async () => {

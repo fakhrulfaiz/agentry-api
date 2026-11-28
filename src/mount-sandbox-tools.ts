@@ -7,6 +7,8 @@
  * service's limits (count, running at once, creates per hour, CPU and memory)
  * still apply and their refusals come back as the tool's error.
  */
+import type { WireLimits } from '@agentry/sandbox/client'
+import { softLimits } from './sandbox-limits.ts'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -34,6 +36,8 @@ export interface SandboxToolsDeps {
   describe(record: EnvironmentRecord): Promise<SdkEnvironment>
   /** The environment this chat runs in, which the tools never delete. */
   currentEnvironmentId?: string
+  /** The owner's sandbox limits and usage (soft: may fail or be absent). */
+  limits?: () => Promise<WireLimits | undefined>
   /** This chat's own working directory; `sandbox_pull` and `sandbox_push` copy files to and from it. */
   cwd?: string
 }
@@ -166,8 +170,10 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
   }
 
   const tools: ToolDefinition[] = [
-    tool('sandbox_list', 'List the user\'s isolated sandboxes (Linux containers) with their state. `this_chat` marks the one this chat runs in, if any.', object({}), async () =>
-      ({ sandboxes: await Promise.all((await all()).map(async (r) => summary(await deps.describe(r), deps.currentEnvironmentId))) })),
+    tool('sandbox_list', 'List the user\'s isolated sandboxes (Linux containers) with their state, plus `limits` (sandboxes, running, creates this hour) and a `note` when one is reached. `this_chat` marks the one this chat runs in, if any.', object({}), async () => {
+      const view = await softLimits(deps.limits)
+      return { ...(view ?? {}), sandboxes: await Promise.all((await all()).map(async (r) => summary(await deps.describe(r), deps.currentEnvironmentId))) }
+    }),
 
     tool('sandbox_templates', 'List the user\'s saved sandbox templates (setups to create a sandbox from).', object({}), async () => {
       const page = await store.templates.list(owner, { limit: 100 })
@@ -185,7 +191,7 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
 
     tool(
       'sandbox_create',
-      'Create a new isolated sandbox (a Linux container where you are `agent` with sudo, internet access but no private networks). The user is asked to approve it. Use it to try something risky or that needs its own software, separate from this chat\'s workspace; then run commands in it with sandbox_exec. Name a template from sandbox_templates, or give the setup inline. Each user can have only a few sandboxes (and a couple running at once): check sandbox_list first and use an existing one when it has what the work needs. Delete one you made for a one-off job with sandbox_delete when done.',
+      'Create a new isolated sandbox (a Linux container where you are `agent` with sudo, internet access but no private networks). The user is asked to approve it. Use it to try something risky or that needs its own software, separate from this chat\'s workspace; then run commands in it with sandbox_exec. Name a template from sandbox_templates, or give the setup inline. Most software (apt, pip, npm) can be installed into an existing sandbox with sandbox_exec, so needing a package is not a reason for a new sandbox: create one only for what cannot be added afterwards (a GPU, the web-browser image, no internet, or keeping files apart). Each user can have only a few sandboxes (and a couple running at once): check sandbox_list and its `limits` first and use an existing one when it can do the work. Delete one you made for a one-off job with sandbox_delete when done.',
       object({
         name: { type: 'string', minLength: 1, maxLength: 80, description: 'Short name the user will see, such as "Scraper test".' },
         template_id: { type: 'string', description: 'A template id from sandbox_templates. Omit to describe the setup below.' },

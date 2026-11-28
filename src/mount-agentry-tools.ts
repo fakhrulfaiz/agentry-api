@@ -12,6 +12,8 @@
  * (`projects.ts`, `agent-service.ts`, the Library). Creating or changing anything asks the user first
  * (`tools/pre-execute` answers `ask`, which the approval bridge turns into an approval card); reads never ask.
  */
+import type { WireLimits } from '@agentry/sandbox/client'
+import { softLimits } from './sandbox-limits.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { AgentInputError, createSavedAgent } from './agent-service.ts'
@@ -52,6 +54,8 @@ export interface AgentryToolsDeps {
   }
   /** The wire form of an environment, with its live state. */
   describe(record: EnvironmentRecord): Promise<SdkEnvironment>
+  /** The owner's sandbox limits and usage; absent when no sandbox service is configured. */
+  sandboxLimits?: () => Promise<WireLimits | undefined>
   /**
    * Move one of the owner's chats into a project (`null`: out of any), like `POST /agents/sessions/{id}`.
    * @returns false when the owner has no such chat.
@@ -292,11 +296,13 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         return { id: created.id, name: created.name, link: `/agents/${created.id}` }
       }),
 
-    tool('environment_list', 'List the user\'s environments (where chats run: isolated sandboxes and folders on this server) with their state. Use an id here for project_create. `chat_only` ones belong to a single chat and are deleted with it; do not use them for projects.',
+    tool('environment_list', 'List the user\'s environments (where chats run: isolated sandboxes and folders on this server) with their state, plus `limits` (sandboxes, running, creates this hour) and a `note` when one is reached: check them before proposing a new sandbox. Use an id here for project_create. `chat_only` ones belong to a single chat and are deleted with it; do not use them for projects.',
       object({}),
       async () => {
         const records = await allEnvironments()
+        const view = await softLimits(deps.sandboxLimits)
         return {
+          ...(view ?? {}),
           environments: await Promise.all(records.map(async (record) => {
             const env = await deps.describe(record)
             return {

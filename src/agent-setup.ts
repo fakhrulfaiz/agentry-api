@@ -162,6 +162,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       builtinSkills: () => new Set(host.builtinSkills().map(skill => skill.name)),
       checkModel: host.checkModel,
     })
+    const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
     // Projects, the Library and environments (before the mask, like the agent tools).
     mountAgentryTools(scopeCtx, {
       owner,
@@ -176,6 +177,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
         draft: host.libraryDraft,
       },
       describe: (record) => host.environmentJson(owner, record),
+      ...(sandboxProvider?.api === undefined ? {} : { sandboxLimits: () => sandboxProvider.api(owner).limits() }),
       askSchedules: agent.built_in === true,
       moveChat: sessionId === undefined ? async () => false : (id, projectId) => host.moveChat(id, projectId),
       omitChatTool: sessionId === undefined,
@@ -198,7 +200,6 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       })
     }
     // The user's isolated sandboxes, when Agentry Sandbox is configured.
-    const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
     if (sandboxProvider?.api !== undefined) {
       mountSandboxTools(scopeCtx, {
         owner,
@@ -208,6 +209,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
         provision: (raw, inline) => host.provisionEnvironment(owner, raw, inline),
         destroy: (record) => host.destroyEnvironment(record),
         describe: (record) => host.environmentJson(owner, record),
+        limits: () => sandboxProvider.api(owner).limits(),
         ...(sandbox?.environmentId === undefined ? {} : { currentEnvironmentId: sandbox.environmentId }),
       })
     }

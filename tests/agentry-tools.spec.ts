@@ -76,6 +76,25 @@ describe('agentry tools: environments', () => {
   })
 })
 
+describe('agentry tools: sandbox limits', () => {
+  const usage = { sandboxes: { used: 3, max: 3 }, running: { used: 1, max: 2 }, creates_last_hour: { used: 0, max: 10 }, max_cpus: 4, max_memory_mb: 8192 }
+
+  it('adds the limits and a note when one is reached', async () => {
+    const store = new MemoryStore()
+    await store.ensureOwner(alice)
+    const res = await harness(store, alice, { sandboxLimits: async () => usage }).call('environment_list', {})
+    expect(res).toMatchObject({ limits: { sandboxes: '3 of 3', running: '1 of 2', creates_this_hour: '0 of 10' }, note: expect.stringContaining('Sandbox limit reached') })
+  })
+
+  it('leaves the limits out when the service cannot answer', async () => {
+    const store = new MemoryStore()
+    await store.ensureOwner(alice)
+    const res = await harness(store, alice, { sandboxLimits: async () => { throw new Error('404') } }).call('environment_list', {})
+    expect(res).not.toHaveProperty('limits')
+    expect(res).toHaveProperty('environments')
+  })
+})
+
 describe('agentry tools: Library', () => {
   it('searches built-ins plus only the owner\'s sources, and names a colliding agent "Name (Source)"', async () => {
     const { store, a, b } = await setup()
