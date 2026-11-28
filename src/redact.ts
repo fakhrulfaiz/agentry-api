@@ -4,6 +4,7 @@
  * them; every wire response and SSE event passes through these helpers.
  */
 
+import { descriptionOf } from './agent-description.ts'
 import type { OAIAgent, OAIAgentSession, OAIToolConfig } from './types.ts'
 
 /** Replacement for every MCP header and env value on output. */
@@ -31,8 +32,12 @@ function redactTool(tool: OAIToolConfig): OAIToolConfig {
  * @returns a copy safe to send to clients.
  */
 export function redactAgentSecrets(agent: OAIAgent): OAIAgent {
-  if (!agent.tools.some(tool => tool.type === 'mcp')) return agent
-  return { ...agent, tools: agent.tools.map(redactTool) }
+  // Agents saved before descriptions existed answer with the same fallback the delegation catalog uses.
+  const described = agent.description === undefined && agent.metadata !== undefined
+    ? { ...agent, description: descriptionOf(agent) }
+    : agent
+  if (!described.tools.some(tool => tool.type === 'mcp')) return described
+  return { ...described, tools: described.tools.map(redactTool) }
 }
 
 /**

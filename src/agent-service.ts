@@ -160,7 +160,8 @@ function check(params: CreateAgentParams | UpdateAgentParams): void {
 export async function createSavedAgent(store: Store, owner: OwnerId, params: CreateAgentParams): Promise<OAIAgent> {
   check(params)
   await validateAgentParams(params, owner, store)
-  if (params.description === undefined || params.description.trim() === '') throw new AgentInputError('description must not be empty')
+  // Like update: an omitted description falls back to metadata.description or the first instruction line.
+  if (descriptionOf({ description: params.description, metadata: params.metadata ?? {}, instructions: params.instructions ?? null }) === '') throw new AgentInputError('description must not be empty')
   const page = await store.agents.list(owner, { limit: AGENT_LIMIT })
   if (page.data.length >= AGENT_LIMIT || page.has_more) throw new AgentInputError(`agent limit reached (${AGENT_LIMIT}); delete one on the Agents page first`)
   return store.agents.create(owner, materializeAgent(params))

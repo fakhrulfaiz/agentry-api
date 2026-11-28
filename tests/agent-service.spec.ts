@@ -22,8 +22,10 @@ describe('descriptionOf', () => {
     expect(descriptionOf({ metadata: {}, instructions: '\nFirst.\nSecond.' })).toBe('First.')
     expect(descriptionOf({ metadata: {}, instructions: null })).toBe('')
     // Old rows can hold a longer hint; every fallback is capped for the model-facing catalog.
-    expect(descriptionOf({ description: 'x'.repeat(200), metadata: {}, instructions: null })).toBe('x'.repeat(160))
-    expect(descriptionOf({ metadata: { description: 'y'.repeat(200) }, instructions: null })).toBe('y'.repeat(160))
+    expect(descriptionOf({ description: 'x'.repeat(200), metadata: {}, instructions: null })).toBe(`${'x'.repeat(159)}…`)
+    expect(descriptionOf({ metadata: { description: 'y'.repeat(200) }, instructions: null })).toBe(`${'y'.repeat(159)}…`)
+    // A long first instruction line is cut at a word, never mid-word.
+    expect(descriptionOf({ metadata: {}, instructions: `${'word '.repeat(40)}end` })).toBe(`${'word '.repeat(31).trim()}…`)
   })
 })
 
