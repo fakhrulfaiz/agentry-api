@@ -99,6 +99,25 @@ describe('Agentry app tools', () => {
   })
 })
 
+describe('shared app tools', () => {
+  it('other agents get only apps_list and apps_connect, limited to their own apps', async () => {
+    const registered = new Map<string, { execute(a: unknown): Promise<string> }>()
+    const ctx = { tools: { register: (d: never) => { registered.set((d as { name: string }).name, d); return () => {} } } }
+    const watched: string[] = []
+    mountAgentryAppTools(ctx as never, {
+      owner: ownerId('alice'), store: new MemoryStore(), sessionId: 's', key: async () => 'k', url: 'http://x',
+      watch: app => watched.push(app), reserved: async () => new Set(), isWrite: () => false,
+      scope: 'shared', grants: { gmail: 'all', slack: [] },
+    })
+    expect([...registered.keys()].sort()).toEqual(['apps_connect', 'apps_list'])
+    // slack has an empty grant (no tools), github is not granted: both refused before Composio is called.
+    for (const app of ['slack', 'github']) {
+      expect(JSON.parse(await registered.get('apps_connect')!.execute({ app }))).toMatchObject({ error: expect.stringContaining('may not use') })
+    }
+    expect(watched).toEqual([])
+  })
+})
+
 describe('connect watcher', () => {
   it('posts one message when the app turns active, and nothing on timeout', async () => {
     vi.useFakeTimers()

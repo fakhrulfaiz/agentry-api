@@ -174,9 +174,13 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       moveChat: sessionId === undefined ? async () => false : (id, projectId) => host.moveChat(id, projectId),
       omitChatTool: sessionId === undefined,
     })
-    // Connected apps for the built-in assistant in its own chat only (a delegated child has no chat to tell).
-    if (agent.built_in === true && sessionId !== undefined) {
+    // Connected apps, in a chat of its own (a delegated child has no chat to tell when an app is connected):
+    // the built-in assistant gets every app tool; other agents get apps_list and apps_connect for their own apps.
+    // Other agents get them only when the owner has a Composio key (without one no app can be connected).
+    if (sessionId !== undefined && (agent.built_in === true || (!grantsAllowNoApps(effectiveGrants(agent)) && await host.ownerComposioKey(owner) !== undefined))) {
       mountAgentryAppTools(scopeCtx, {
+        scope: agent.built_in === true ? 'assistant' : 'shared',
+        grants: effectiveGrants(agent),
         owner,
         store: host.store,
         sessionId,

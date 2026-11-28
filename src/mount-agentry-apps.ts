@@ -1,5 +1,6 @@
 /**
- * Agentry's tools for connected apps (Composio), on the built-in assistant only:
+ * Tools for connected apps (Composio). The built-in assistant gets all of them; every other agent with apps gets
+ * `apps_list` and `apps_connect` for its own apps only (`scope: 'shared'`):
  *
  * - `apps_list`: the user's connected apps and accounts. `apps_tools_search`: an app's actions with their inputs.
  *   `apps_connect`: the Connect link for an app that is not connected yet, and a watcher that tells the chat
@@ -23,6 +24,7 @@ import { callComposio, type ComposioBody } from './connectors/composio-call.ts'
 import { connectRequestFrom } from './connect-request.ts'
 import { APP_TOOLS } from './mount-composio-app-tools.ts'
 import type { Store } from './store/store.ts'
+import type { AgentAppGrants } from './types.ts'
 
 export const AGENTRY_APP_TOOL_NAMES = ['apps_list', 'apps_tools_search', 'apps_connect', 'app_tool_create', 'app_tool_list', 'app_tool_delete'] as const
 const ASK_TOOLS = new Set<string>(['app_tool_create', 'app_tool_delete'])
@@ -45,6 +47,23 @@ export interface AgentryAppsDeps {
   reserved(): Promise<ReadonlySet<string>>
   /** Whether running a Composio tool writes on the user's behalf. */
   isWrite(slug: string): boolean
+  /**
+   * `assistant` (default): every tool, for the built-in assistant. `shared`: only `apps_list` and `apps_connect`,
+   * limited to the apps `grants` allows, for every other agent.
+   */
+  scope?: 'assistant' | 'shared'
+  /** The agent's app grants (`null`: any app); used in `shared` scope. */
+  grants?: AgentAppGrants | null
+}
+
+/** Tools every agent gets (limited to its apps); the rest stay with the built-in assistant. */
+export const SHARED_APP_TOOL_NAMES = ['apps_list', 'apps_connect'] as const
+
+/** @returns whether grants let the agent use `app` at all. */
+export function grantsAllowApp(grants: AgentAppGrants | null | undefined, app: string): boolean {
+  if (grants === null || grants === undefined) return true
+  const grant = grants[app]
+  return grant !== undefined && !(Array.isArray(grant) && grant.length === 0)
 }
 
 type Args = Record<string, unknown>
@@ -92,6 +111,7 @@ const gist = (text: unknown): string => {
  */
 export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): void {
   const { owner, store } = deps
+  const shared = deps.scope === 'shared'
   // The approval rule's verb list misses some writes (UPDATES, SCHEDULE); a slug counts as a write unless it reads by name.
   const writes = (slug: string): boolean => deps.isWrite(slug) || !slug.split('_').some(word => READ_WORDS.has(word))
 
@@ -148,7 +168,8 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
       object({ apps: { type: 'array', items: { type: 'string' }, description: 'App slugs to check, such as ["gmail","slack"]. Omit to check every app Composio offers.' } }),
       async (args) => {
         const asked = Array.isArray(args.apps) ? args.apps.map(a => String(a).toLowerCase()).filter(Boolean).slice(0, 50) : []
-        const slugs = asked.length > 0 ? asked : await catalogSlugs(deps.fetch)
+        const all = asked.length > 0 ? asked : shared && deps.grants ? Object.keys(deps.grants) : await catalogSlugs(deps.fetch)
+        const slugs = shared ? all.filter(app => grantsAllowApp(deps.grants, app)) : all
         const results = await accountsOf(slugs)
         const connected = results.filter(r => r.accounts.length > 0).map(({ app, accounts }) => ({ app, accounts }))
         return { connected, ...(asked.length > 0 ? { not_connected: results.filter(r => r.accounts.length === 0).map(r => r.app) } : {}) }
@@ -188,6 +209,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
       object({ app: { type: 'string', description: 'App slug, such as gmail or slack.' } }, ['app']),
       async (args) => {
         const app = validateApp(args.app)
+        if (shared && !grantsAllowApp(deps.grants, app)) throw new Refusal(`this agent may not use ${app}; the user can allow it on the agent's Apps tab`)
         const [existing] = await accountsOf([app])
         if (existing && existing.accounts.length > 0) return { app, already_connected: true, accounts: existing.accounts }
         const body = await composio('COMPOSIO_MANAGE_CONNECTIONS', { toolkits: [{ name: app }] })
@@ -267,9 +289,12 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
         return { deleted: found.name }
       }),
   ]
-  for (const definition of tools) agentCtx.tools.register(definition)
+  for (const definition of tools) {
+    if (shared && !(SHARED_APP_TOOL_NAMES as readonly string[]).includes(definition.name)) continue
+    agentCtx.tools.register(definition)
+  }
 
-  if (typeof (agentCtx as { on?: unknown }).on !== 'function') return
+  if (shared || typeof (agentCtx as { on?: unknown }).on !== 'function') return
   const approve = async (exec: { name: string; arguments: unknown }, next: () => Promise<unknown>): Promise<unknown> => {
     if (!ASK_TOOLS.has(exec.name)) return next()
     const text = approvalText(exec.name, (exec.arguments ?? {}) as Args)
