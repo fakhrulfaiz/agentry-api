@@ -186,7 +186,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
   const projectFields = {
     agent_id: { type: ['string', 'null'], description: 'Agent new chats in the project use: an id from agent_list, library_add or agent_create. null clears it (the default agent).' },
     environment_id: { type: ['string', 'null'], description: 'Environment new chats in the project run in: an id from environment_list or sandbox_create. null clears it (this server).' },
-    directory: { type: ['string', 'null'], description: 'Starting folder inside the environment\'s workspace, a relative path such as "recipe-site". Created when the first chat starts. Needs environment_id.' },
+    directory: { type: ['string', 'null'], description: 'The project\'s own folder inside the sandbox\'s workspace, a relative path such as "recipe-site"; one sandbox holds many projects, each in its folder. Created when the first chat starts. Needs a sandbox environment_id.' },
     pinned: { type: 'boolean', description: 'Pin the project at the top of the sidebar.' },
   }
 

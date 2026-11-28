@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-11-29: Agentry chooses where a project runs in a fixed order: no sandbox for app-only agents; otherwise an existing sandbox with a new folder for the project (one sandbox holds many projects); a new sandbox only when asked, when none exists, or when the work needs other software, no internet or separation, with the reason in the plan, and an existing sandbox plus folder offered when a limit refuses the create. New sandboxes are named for their purpose so later projects can share them. `sandbox_create`'s description and the sandbox guidance say sandboxes are few per user and to check `sandbox_list` first; the guidance (about working inside sandboxes) is left out for agents without `sandbox_exec`.
 - 2026-11-29: The connect watcher's message reads `App connected: <app> (<account>). Continue where you left off.` (was "<app> is now connected… Continue the setup", which only fit the assistant); the web app shows it as a small note.
 - 2026-11-29: The app tools match an app name to Composio's slug ignoring case, spaces, dashes and underscores (`google_calendar`, `Google Calendar` → `googlecalendar`), so the connection check and the connect watcher use the real slug.
 - 2026-11-29: After `apps_connect`, agents (Agentry and every agent with apps) end their turn and wait for the "<app> is now connected" message instead of carrying on, so Agentry no longer proposes a plan or asks to create the agent while the app is still unconnected.
