@@ -288,10 +288,10 @@ describe('Agentry skill catalog', () => {
 
   it('rejects an unknown built-in in an agent selection and round-trips a valid one', async () => {
     const { agentsUrl } = await start(() => Promise.resolve([]), 60_000, { builtinSkills: () => builtins })
-    const bad = await fetch(agentsUrl, { method: 'POST', body: JSON.stringify({ model: 'm', skills: { builtin: ['nope'], library: [] } }) })
+    const bad = await fetch(agentsUrl, { method: 'POST', body: JSON.stringify({ model: 'm', description: 'Reads skills', skills: { builtin: ['nope'], library: [] } }) })
     expect(bad.status).toBe(400)
     expect(JSON.stringify(await bad.json())).toContain('nope')
-    const ok = await fetch(agentsUrl, { method: 'POST', body: JSON.stringify({ model: 'm', skills: { builtin: ['create-agent'], library: [LIB_ID] } }) })
+    const ok = await fetch(agentsUrl, { method: 'POST', body: JSON.stringify({ model: 'm', description: 'Reads skills', skills: { builtin: ['create-agent'], library: [LIB_ID] } }) })
     expect(ok.status).toBe(200)
     const created = (await ok.json()) as { id: string; skills: unknown }
     expect(created.skills).toEqual({ builtin: ['create-agent'], library: [LIB_ID] })

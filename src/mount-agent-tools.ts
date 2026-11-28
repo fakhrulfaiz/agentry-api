@@ -19,15 +19,18 @@ import {
   validateAgentInput,
   type AgentInput,
 } from './agent-service.ts'
+import { descriptionOf } from './agent-description.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import type { Store } from './store/store.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { clampGrants, effectiveGrants } from './composio-grants.ts'
-import type { AgentAppGrants, OAIAgent } from './types.ts'
+import type { AgentAppGrants, AgentDelegation, OAIAgent } from './types.ts'
 
 export interface AgentToolsDeps {
   owner: OwnerId
   store: Store
+  /** Refresh a saved agent's delegation preset after a change (HTTP routes do the same). */
+  onChange?: (agentId: string) => Promise<void>
   /** The session's model, used when a created agent names none. */
   defaultModel: string
   /** Returns an error message when `model` cannot be used. Absent: any model is accepted. */
@@ -56,6 +59,17 @@ const object = (properties: Record<string, unknown>, required: string[] = []): R
 })
 
 const editable = {
+  description: { type: 'string', minLength: 1, maxLength: 160, description: 'One line saying what this agent does. Shown on cards and to agents choosing a delegate.' },
+  delegation: {
+    type: 'object',
+    description: 'Which saved agents this one may delegate to. "any" (default) allows all, "choose" uses agent_ids, "off" disables delegation. Built-in Agentry is always available.',
+    properties: {
+      mode: { type: 'string', enum: ['any', 'choose', 'off'] },
+      agent_ids: { type: 'array', items: { type: 'string' }, description: 'Saved agent ids for choose mode.' },
+    },
+    required: ['mode', 'agent_ids'],
+    additionalProperties: false,
+  },
   instructions: { type: 'string', maxLength: INSTRUCTIONS_MAX, description: 'The agent\'s brief: role, how to work, boundaries, output.' },
   model: { type: 'string', description: 'Model name. Omit to use this chat\'s model.' },
   tools_allow: { type: 'array', items: { type: 'string' }, description: 'Host tool names the agent may use; from agent_tools. Omit to leave tools unchanged.' },
@@ -76,7 +90,8 @@ const summary = (a: OAIAgent) => ({
   id: a.id,
   name: a.name,
   model: a.model,
-  summary: (a.instructions ?? '').split('\n').find((l) => l.trim())?.trim().slice(0, 120) ?? '',
+  description: descriptionOf(a),
+  summary: descriptionOf(a),
 })
 
 interface Args {
@@ -88,11 +103,17 @@ const strs = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every(
 function inputFrom(args: Args): Partial<AgentInput> {
   const input: Partial<AgentInput> = {}
   const name = str(args.name)
+  const description = str(args.description)
+  const delegation = args.delegation as { mode?: unknown; agent_ids?: unknown } | undefined
   const instructions = str(args.instructions)
   const model = str(args.model)
   const toolsAllow = strs(args.tools_allow)
   const apps = strs(args.apps)
   if (name !== undefined) input.name = name
+  if (description !== undefined) input.description = description
+  if (delegation !== undefined && typeof delegation.mode === 'string' && Array.isArray(delegation.agent_ids)) {
+    input.delegation = { mode: delegation.mode, agent_ids: delegation.agent_ids.filter((id): id is string => typeof id === 'string') } as AgentDelegation
+  }
   if (instructions !== undefined) input.instructions = instructions
   if (model !== undefined) input.model = model
   if (toolsAllow !== undefined) input.toolsAllow = toolsAllow
@@ -195,6 +216,8 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
       return {
         id: agent.id,
         name: agent.name,
+        description: descriptionOf(agent),
+        delegation: agent.delegation ?? null,
         model: agent.model,
         instructions: agent.instructions,
         host_tools: agent.host_tools ?? null,
@@ -206,14 +229,15 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
     tool(
       'agent_create',
       'Save a new agent. The user is asked to approve it. Show the draft and get the user\'s yes before calling this.',
-      object({ name: { type: 'string', minLength: 1, maxLength: NAME_MAX }, ...editable }, ['name']),
+      object({ name: { type: 'string', minLength: 1, maxLength: NAME_MAX }, ...editable }, ['name', 'description']),
       async (args, scope) => {
         const input = await resolveInput(args, scope)
         if ('error' in input) return input
         const params = toAgentParams(input)
         params.apps = clampGrants(params.apps ?? null, deps.callerGrants ?? null)
         const created = await createSavedAgent(store, owner, params)
-        return { id: created.id, name: created.name }
+        await deps.onChange?.(created.id)
+        return { id: created.id, name: created.name, description: descriptionOf(created) }
       },
     ),
     tool(
@@ -228,7 +252,8 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
         const params = toAgentParams(input, existing)
         if (params.apps !== undefined) params.apps = clampGrants(params.apps, deps.callerGrants ?? null)
         const updated = await updateSavedAgent(store, owner, existing.id, params)
-        return updated ? { id: updated.id, name: updated.name } : notFound(args.id)
+        if (updated !== undefined) await deps.onChange?.(updated.id)
+        return updated ? { id: updated.id, name: updated.name, description: descriptionOf(updated) } : notFound(args.id)
       },
     ),
   ]

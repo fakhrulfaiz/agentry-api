@@ -4,6 +4,7 @@
  * both paths accept and reject the same input.
  */
 
+import { descriptionOf, DESCRIPTION_MAX } from './agent-description.ts'
 import { materializeAgent, updatedAgent } from './agent-records.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
@@ -11,7 +12,7 @@ import { validateAppGrants } from './composio-grants.ts'
 import { validateHostTools } from './host-tools.ts'
 import { validateMountableTools } from './mount-function-tools.ts'
 import type { Store } from './store/store.ts'
-import type { AgentSkillSelection, CreateAgentParams, OAIAgent, UpdateAgentParams } from './types.ts'
+import type { AgentDelegation, AgentSkillSelection, CreateAgentParams, OAIAgent, UpdateAgentParams } from './types.ts'
 
 /** Most saved agents one owner may have. */
 export const AGENT_LIMIT = 100
@@ -25,6 +26,10 @@ const APP_SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/
 /** What the model may set on an agent. Wire tools, credentials and URLs are deliberately absent. */
 export interface AgentInput {
   name: string
+  /** One-line summary shown on cards and offered to a delegating agent. */
+  description?: string
+  /** Saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   instructions?: string
   model?: string
   /** Host tool names to allow; must be tools the calling session can see. */
@@ -49,16 +54,40 @@ export class AgentInputError extends Error {
   }
 }
 
+/** @returns an error when a description is present but not one short line. */
+function validateDescription(description: string | undefined): string | undefined {
+  if (description === undefined) return undefined
+  if (description.trim() === '') return 'description must not be empty'
+  if (/\r|\n/u.test(description)) return 'description must be one line'
+  if (description.length > DESCRIPTION_MAX) return `description must be at most ${String(DESCRIPTION_MAX)} characters`
+  return undefined
+}
+
+/** @returns an error when the delegation setting is not one of the three modes with valid ids. */
+function validateDelegationShape(delegation: AgentDelegation): string | undefined {
+  if (!['any', 'choose', 'off'].includes(delegation.mode)) return 'delegation.mode must be any, choose or off'
+  if (!Array.isArray(delegation.agent_ids) || delegation.agent_ids.some(id => typeof id !== 'string' || id === '')) {
+    return 'delegation.agent_ids must be a list of saved agent ids'
+  }
+  return undefined
+}
+
 /**
  * @param input - fields from a tool call; absent fields are not checked.
  * @param visibleTools - Host tool names the calling session can see.
  * @returns an error message, or `undefined` when the input is valid.
  */
 export function validateAgentInput(input: Partial<AgentInput>, visibleTools: ReadonlySet<string>): string | undefined {
-  const { name, instructions, toolsAllow, apps, subagents, icon, color } = input
+  const { name, description, delegation, instructions, toolsAllow, apps, subagents, icon, color } = input
   if (icon !== undefined && !AGENT_ICON_NAMES.includes(icon)) return `icon must be one of: ${AGENT_ICON_NAMES.join(', ')}`
   if (color !== undefined && !AGENT_COLOR_NAMES.includes(color)) return `color must be one of: ${AGENT_COLOR_NAMES.join(', ')}`
   if (name !== undefined && (name.trim() === '' || name.length > NAME_MAX)) return `name must be 1 to ${NAME_MAX} characters`
+  const descriptionError = validateDescription(description)
+  if (descriptionError !== undefined) return descriptionError
+  if (delegation !== undefined) {
+    const error = validateDelegationShape(delegation)
+    if (error !== undefined) return error
+  }
   if (instructions !== undefined && instructions.length > INSTRUCTIONS_MAX) return `instructions must be at most ${INSTRUCTIONS_MAX} characters`
   for (const tool of toolsAllow ?? []) {
     if (tool.startsWith('agent_')) return `${tool} cannot be given to an agent`
@@ -89,12 +118,32 @@ export function toAgentParams(input: AgentInput & { model: string }, existing?: 
   return {
     model: input.model,
     name: input.name,
+    ...(input.description !== undefined ? { description: input.description } : {}),
+    ...(input.delegation !== undefined ? { delegation: input.delegation } : {}),
     instructions: input.instructions ?? existing?.instructions ?? null,
     metadata,
     host_tools: { ...(allow && allow.length > 0 ? { allow } : {}), deny },
     ...(input.apps !== undefined ? { apps: Object.fromEntries(input.apps.map(slug => [slug, 'all' as const])) } : {}),
     ...(input.skills !== undefined ? { skills: input.skills } : {}),
     ...(multi ? { multi_agent: multi } : {}),
+  }
+}
+
+/**
+ * Validate a create or update payload, including ids in a Choose delegation list.
+ * @param params - wire fields.
+ * @param owner - the owner whose agents may be named.
+ * @param store - the agent store.
+ * @throws AgentInputError for invalid fields or an id the owner cannot see.
+ */
+export async function validateAgentParams(params: CreateAgentParams | UpdateAgentParams, owner: OwnerId, store: Store): Promise<void> {
+  const descriptionError = validateDescription(params.description)
+  if (descriptionError !== undefined) throw new AgentInputError(descriptionError)
+  if (params.delegation === undefined) return
+  const shapeError = validateDelegationShape(params.delegation)
+  if (shapeError !== undefined) throw new AgentInputError(shapeError)
+  for (const id of params.delegation.agent_ids) {
+    if (await store.agents.get(owner, id) === undefined) throw new AgentInputError(`delegation.agent_ids: agent "${id}" is not one of your saved agents`)
   }
 }
 
@@ -110,6 +159,8 @@ function check(params: CreateAgentParams | UpdateAgentParams): void {
 /** @throws AgentInputError when the owner is at the limit or a field is invalid. */
 export async function createSavedAgent(store: Store, owner: OwnerId, params: CreateAgentParams): Promise<OAIAgent> {
   check(params)
+  await validateAgentParams(params, owner, store)
+  if (params.description === undefined || params.description.trim() === '') throw new AgentInputError('description must not be empty')
   const page = await store.agents.list(owner, { limit: AGENT_LIMIT })
   if (page.data.length >= AGENT_LIMIT || page.has_more) throw new AgentInputError(`agent limit reached (${AGENT_LIMIT}); delete one on the Agents page first`)
   return store.agents.create(owner, materializeAgent(params))
@@ -118,6 +169,10 @@ export async function createSavedAgent(store: Store, owner: OwnerId, params: Cre
 /** @returns the updated agent, or `undefined` when the owner has no such agent. */
 export async function updateSavedAgent(store: Store, owner: OwnerId, id: string, params: UpdateAgentParams): Promise<OAIAgent | undefined> {
   check(params)
+  await validateAgentParams(params, owner, store)
   const existing = await store.agents.get(owner, id)
-  return existing === undefined ? undefined : store.agents.update(owner, id, updatedAgent(existing, params))
+  if (existing === undefined) return undefined
+  const replacement = updatedAgent(existing, params)
+  if (descriptionOf(replacement) === '') throw new AgentInputError('description must not be empty')
+  return store.agents.update(owner, id, replacement)
 }

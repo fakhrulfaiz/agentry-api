@@ -149,7 +149,7 @@ describe('real Loader composition', () => {
     const response = await whenStoreReady(() => fetch(`${origin}/v1/agents`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ model: 'deepseek-chat', name: 'loader' }),
+      body: JSON.stringify({ model: 'deepseek-chat', name: 'loader', description: 'Loads things' }),
     }))
     expect(response.status).toBe(200)
     const body = await response.json() as { object: string; name: string }

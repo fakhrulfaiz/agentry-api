@@ -20,6 +20,9 @@
     "./sandbox-runtime": {
       "default": "./lib/sandbox-runtime.js"
     },
+    "./delegate-runtime": {
+      "default": "./lib/delegate-runtime.js"
+    },
     "./working-directory": {
       "default": "./lib/working-directory.js"
     },

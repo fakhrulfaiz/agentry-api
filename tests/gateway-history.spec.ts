@@ -705,7 +705,7 @@ describe('owner Composio key at mount time', () => {
     const query = new FakeSessionQuery()
     const first = await startProcess(store, query, undefined, false, SECRETS)
     expect((await saveKey(first.origin, K1)).status).toBe(200)
-    const agent = await (await fetch(`${first.origin}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', name: 'Mailer' }) })).json() as { id: string }
+    const agent = await (await fetch(`${first.origin}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', name: 'Mailer', description: 'Reads mail' }) })).json() as { id: string }
     const session = await first.api.createIdleSession(OWNER, { agent_id: agent.id })
     const mounted = composioMounts(first.plugins)
     expect(mounted).toHaveLength(1)
@@ -743,10 +743,10 @@ describe('owner Composio key at mount time', () => {
     const store = new MemoryStore()
     const process = await startProcess(store, new FakeSessionQuery(), undefined, false, SECRETS)
     await saveKey(process.origin, K1)
-    const lean = await (await fetch(`${process.origin}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', name: 'Lean', apps: {} }) })).json() as { id: string }
+    const lean = await (await fetch(`${process.origin}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', name: 'Lean', description: 'Needs no apps', apps: {} }) })).json() as { id: string }
     await process.api.createIdleSession(OWNER, { agent_id: lean.id })
     expect(composioMounts(process.plugins)).toEqual([])
-    const mail = await (await fetch(`${process.origin}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', name: 'Mail', apps: { gmail: 'all' } }) })).json() as { id: string }
+    const mail = await (await fetch(`${process.origin}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', name: 'Mail', description: 'Reads mail', apps: { gmail: 'all' } }) })).json() as { id: string }
     await process.api.createIdleSession(OWNER, { agent_id: mail.id })
     expect(composioMounts(process.plugins)).toHaveLength(1)
   })

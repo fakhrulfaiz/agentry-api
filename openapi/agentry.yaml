@@ -4841,6 +4841,21 @@ components:
             - type: "null"
       required:
         - enabled
+    AgentDelegation:
+      type: object
+      description: "Agentry extension: saved agents this agent may hand a task to. `any` offers all of the owner's saved agents plus built-in Agentry; `choose` offers only the listed saved agent ids (built-in Agentry is still offered); `off` disables delegation. `multi_agent.enabled` must also be true. Delegated agents cannot delegate further."
+      properties:
+        mode:
+          type: string
+          enum: [any, choose, off]
+        agent_ids:
+          type: array
+          description: "Saved agent ids; only used when mode is `choose`."
+          items:
+            type: string
+      required:
+        - mode
+        - agent_ids
     ReasoningConfig:
       type: object
       properties:
@@ -5001,6 +5016,10 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        description:
+          description: "One-line summary shown on cards and offered to delegating agents. Saved agents must have one."
+          type: string
+          maxLength: 160
         instructions:
           oneOf:
             - type: string
@@ -5053,6 +5072,10 @@ components:
           oneOf:
             - $ref: "#/components/schemas/MultiAgentConfig"
             - type: "null"
+        delegation:
+          oneOf:
+            - $ref: "#/components/schemas/AgentDelegation"
+            - type: "null"
         reasoning:
           oneOf:
             - $ref: "#/components/schemas/ReasoningConfig"
@@ -5082,6 +5105,10 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        description:
+          description: "One-line summary shown on cards and offered to delegating agents. New agents must supply one; updates may leave an existing summary unchanged."
+          type: string
+          maxLength: 160
         instructions:
           oneOf:
             - type: string
@@ -5132,6 +5159,10 @@ components:
         multi_agent:
           oneOf:
             - $ref: "#/components/schemas/MultiAgentConfig"
+            - type: "null"
+        delegation:
+          oneOf:
+            - $ref: "#/components/schemas/AgentDelegation"
             - type: "null"
         reasoning:
           oneOf:

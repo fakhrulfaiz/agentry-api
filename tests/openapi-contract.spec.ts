@@ -97,6 +97,7 @@ describe('OpenAPI responses', () => {
     const agent = await call('POST', '/v1/agents', {}, {
       model: 'deepseek-chat',
       name: 'Helper',
+      description: 'Helps with tasks',
       instructions: 'Be brief',
       metadata: { team: 'a' },
       tools: [{ type: 'function', name: 'lookup', description: 'Look up', parameters: { type: 'object' } }],

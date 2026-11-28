@@ -151,6 +151,12 @@ export interface OAIMultiAgentConfig {
   max_concurrent_subagents?: number | null
 }
 
+/** Which saved agents this agent may hand work to. Ids survive renames. */
+export interface AgentDelegation {
+  mode: 'any' | 'choose' | 'off'
+  agent_ids: string[]
+}
+
 /** Reasoning controls. */
 export interface OAIReasoningConfig {
   effort?: ReasoningEffort | null
@@ -229,6 +235,8 @@ export interface OAIAgent {
   created_at: number
   updated_at: number
   name: string | null
+  /** One-line summary used by the Agents page and the delegation catalog. */
+  description?: string
   instructions: string | null
   model: string
   metadata: Record<string, string>
@@ -244,6 +252,8 @@ export interface OAIAgent {
   browser?: boolean | null
   host_tools?: OAIHostToolsConfig | null
   multi_agent?: OAIMultiAgentConfig | null
+  /** Agentry extension: saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null
@@ -255,6 +265,7 @@ export interface OAIAgent {
 export interface CreateAgentParams {
   model: string
   name?: string | null
+  description?: string
   instructions?: string | null
   metadata?: Record<string, string> | null
   tools?: OAIToolConfig[] | null
@@ -268,6 +279,8 @@ export interface CreateAgentParams {
   browser?: boolean | null
   host_tools?: OAIHostToolsConfig | null
   multi_agent?: OAIMultiAgentConfig | null
+  /** Agentry extension: saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null
@@ -277,6 +290,7 @@ export interface CreateAgentParams {
 export interface UpdateAgentParams {
   model?: string
   name?: string | null
+  description?: string
   instructions?: string | null
   metadata?: Record<string, string> | null
   tools?: OAIToolConfig[] | null
@@ -290,6 +304,8 @@ export interface UpdateAgentParams {
   browser?: boolean | null
   host_tools?: OAIHostToolsConfig | null
   multi_agent?: OAIMultiAgentConfig | null
+  /** Agentry extension: saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null

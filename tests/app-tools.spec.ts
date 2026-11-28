@@ -90,7 +90,7 @@ describe('Agentry app tools', () => {
     await store.ensureOwner(owner)
     // callerGrants null (what the gateway passes the built-in assistant): `apps` is kept, not clamped to none.
     mountAgentTools(ctx as never, { owner, store, defaultModel: 'm', callerGrants: null, listTools: async () => [] })
-    const created = JSON.parse(await registered.get('agent_create')!.execute({ name: 'Mailer', apps: ['gmail'] })) as { id: string }
+    const created = JSON.parse(await registered.get('agent_create')!.execute({ name: 'Mailer', description: 'Reads my mail', apps: ['gmail'] })) as { id: string }
     expect((await store.agents.get(owner, created.id))?.apps).toEqual({ gmail: 'all' })
     mountAgentryAppTools(ctx as never, { owner, store, sessionId: 's', key: async () => undefined, url: 'http://x', watch: () => {}, reserved: async () => new Set(), isWrite: () => false })
     expect([...registered.keys()].filter(n => (AGENTRY_APP_TOOL_NAMES as readonly string[]).includes(n))).toEqual([...AGENTRY_APP_TOOL_NAMES])

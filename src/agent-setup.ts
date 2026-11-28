@@ -1,0 +1,268 @@
+/**
+ * The session agent composition shared by ordinary chats and delegated
+ * children. `AgentsGateway` supplies the host services; a delegated child gets
+ * the target agent's full setup with a new pending-call bag, no parent session
+ * id and no second sandbox lease or browser relay. Keeping this out of
+ * `gateway.ts` also keeps the planned gateway split small.
+ */
+import type { Context } from '@deepseek-ai/cordis'
+import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
+import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
+import { mountAgentInstructions } from './mount-instructions.ts'
+import { mountAgentTools } from './mount-agent-tools.ts'
+import { mountAgentryTools } from './mount-agentry-tools.ts'
+import { mountAgentryAppTools } from './mount-agentry-apps.ts'
+import type { AppToolRecord } from './app-tools.ts'
+import { mountComposioAppTools } from './mount-composio-app-tools.ts'
+import { mountComposio } from './mount-composio.ts'
+import { effectiveGrants } from './composio-grants.ts'
+import { DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
+import type { ComposioRelay } from './composio-relay.ts'
+import { mcpToolsFrom, mountMcpTools } from './mount-mcp-tools.ts'
+import { mountFunctionTools } from './mount-function-tools.ts'
+import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
+import { mountSkillTools } from './skills/tools.ts'
+import type { InstallDeps } from './skills/install.ts'
+import type { GithubDeps } from './skills/github.ts'
+import { mountSandboxTools } from './mount-sandbox-tools.ts'
+import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
+import type { SandboxRegistry } from './sandbox/registry.ts'
+import type { BuiltinLibraryItem } from './agent-import/builtin-library.ts'
+import type { AgentDraft } from './agent-import/parse.ts'
+import type { ImportCandidate } from './agent-import/fetch.ts'
+import type { LibrarySource, Store } from './store/store.ts'
+import type { PendingFunctionCalls } from './pending-function-calls.ts'
+import type { OwnerId } from './auth/authenticator.ts'
+import type { EnvironmentRecord, EnvironmentTemplateConfig } from './environment-types.ts'
+import type { SdkEnvironment } from './environment/environment-compat.ts'
+import type { BrowserSandbox } from './mount-browser.ts'
+import type {
+  OAIAgent,
+  OAIEnvironmentConfig,
+  OAIFunctionTool,
+  OAIHostToolsConfig,
+} from './types.ts'
+
+/** Sandbox identity inherited by a delegated child, without a second lease. */
+export interface InheritedSandbox {
+  owner: string
+  sandboxId: string
+  workspace: string
+  /** The environment record id, used to mark the chat's own sandbox in agent-facing tools. */
+  environmentId?: string | undefined
+}
+
+/**
+ * Host services the composition needs. Every method is a thin closure over
+ * `AgentsGateway`, so no private gateway state leaks into a preset plugin.
+ */
+export interface AgentSetupHost {
+  ctx: Context
+  store: Store
+  sandboxes: SandboxRegistry
+  composioRelay?: ComposioRelay | undefined
+  composio: {
+    mcpUrl?: string
+    serverLabel: string
+    approvalVerbs: readonly string[]
+    approvalSlugs: readonly string[]
+  }
+  skillsGithub?: GithubDeps | undefined
+  schedule?: (() => ScheduleService | undefined) | undefined
+  builtinSkills: () => readonly { name: string }[]
+  builtinAgentIds: () => readonly string[]
+  mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId) => void
+  onAgentChange: (agentId: string) => Promise<void>
+  hostToolSchemas: () => Promise<Array<{ name: string; description: string }>>
+  schemasForAgent: (agent: unknown) => Array<{ name: string; description: string }>
+  checkModel: (model: string) => Promise<string | undefined>
+  builtinLibraryItems: () => Promise<BuiltinLibraryItem[]>
+  librarySourceAgents: (owner: OwnerId) => Promise<Array<{ source: LibrarySource; candidates: ImportCandidate[]; error?: string }>>
+  libraryDraft: (url: string) => Promise<AgentDraft>
+  environmentJson: (owner: OwnerId, record: EnvironmentRecord) => Promise<SdkEnvironment>
+  moveChat: (id: string, projectId: string | null) => Promise<boolean>
+  installDeps: () => InstallDeps
+  provisionEnvironment: (owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig) => Promise<SdkEnvironment>
+  destroyEnvironment: (record: EnvironmentRecord) => Promise<void>
+  ownerComposioKey: (owner: OwnerId) => Promise<string | undefined>
+  mountSessionPreset: (agentCtx: Context, owner: OwnerId, environment?: OAIEnvironmentConfig) => Promise<Omit<BrowserSandbox, 'sessionId'> | undefined>
+  mountBrowser: (agentCtx: Context, agent: OAIAgent, sandbox: BrowserSandbox | undefined) => Promise<void>
+  /** The owner's stored app wrapper tools (`app_tool_create`). */
+  storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
+  /** Whether running a Composio tool asks for approval by the configured rules. */
+  isComposioWrite: (slug: string) => boolean
+  /** Every Host tool name, so a wrapper cannot take one. */
+  hostToolCatalog: () => Promise<ReadonlySet<string>>
+  /** Tell the chat when an app the user was asked to connect turns connected. */
+  watchConnection: (owner: OwnerId, sessionId: string, app: string) => void
+}
+
+export interface AgentSetupOptions {
+  /** Omitted for a delegated child: no chat-move tool and no session-bound browser relay. */
+  sessionId?: string | undefined
+  agent: OAIAgent
+  owner: OwnerId
+  cwd: string
+  environment?: OAIEnvironmentConfig | undefined
+  pending: PendingFunctionCalls
+  functionTools?: readonly OAIFunctionTool[] | undefined
+  /** A delegated child uses its parent's sandbox; no preset lease is taken here. */
+  inheritedSandbox?: InheritedSandbox | undefined
+  /** Extra tools registered on the filtered scope, before `host_tools` restrictions. */
+  extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context) => void | Promise<void>) | undefined
+}
+
+/**
+ * Build the `agents.create` / `agents.resume` setup for one agent.
+ * @param host - gateway-backed services.
+ * @param options - agent, owner, workspace and delegation options.
+ */
+export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions): (agentCtx: Context) => Promise<void> {
+  const { agent, owner, pending, sessionId, inheritedSandbox, extraTools } = options
+  const functionTools = options.functionTools ?? []
+  const cwd = inheritedSandbox?.workspace ?? options.cwd
+  const environment = inheritedSandbox === undefined
+    ? options.environment
+    : ({ type: 'sandbox', environment_id: inheritedSandbox.environmentId ?? inheritedSandbox.sandboxId } as OAIEnvironmentConfig)
+  return async (agentCtx) => {
+    const sandbox = inheritedSandbox === undefined
+      ? await host.mountSessionPreset(agentCtx, owner, environment)
+      : { ...inheritedSandbox }
+    host.mountAgentrySkills(agentCtx, agent.id, owner)
+    mountAgentInstructions(agentCtx, agent.instructions, agent.name)
+    // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them
+    // here, and a built-in agent's `allow` keeps only the ones it lists (saved agents keep them all).
+    const scopeNames = new Set<string>()
+    const denied = new Set(agent.host_tools?.deny ?? [])
+    const allowed = agent.built_in === true && agent.host_tools?.allow != null ? new Set(agent.host_tools.allow) : undefined
+    const scopeCtx = withToolFilter(agentCtx, name => !denied.has(name) && (allowed === undefined || allowed.has(name)), scopeNames)
+    mountAgentTools(scopeCtx, {
+      owner,
+      store: host.store,
+      defaultModel: agent.model,
+      // What the agent can really call: its own scope (preset tools plus this session's MCP and wire tools).
+      // Without the agent, the default preset's catalog (the model-facing tools are not in the global registry).
+      // A built-in agent (the setup assistant) creates agents for other work: offer them the whole Host catalog, not its own few tools.
+      listTools: async (caller) => maskHostCatalog(
+        (caller !== undefined && agent.built_in !== true
+          ? host.schemasForAgent(caller)
+          : await host.hostToolSchemas()
+        ).map(schema => ({ name: schema.name, description: schema.description })),
+        agent.built_in === true ? null : agent.host_tools,
+      ),
+      // The built-in assistant has no apps of its own and sets agents up for the user, so it may grant any app.
+      callerGrants: agent.built_in === true ? null : effectiveGrants(agent),
+      onChange: host.onAgentChange,
+      builtinSkills: () => new Set(host.builtinSkills().map(skill => skill.name)),
+      checkModel: host.checkModel,
+    })
+    // Projects, the Library and environments (before the mask, like the agent tools).
+    mountAgentryTools(scopeCtx, {
+      owner,
+      store: host.store,
+      sessionId: sessionId ?? '',
+      defaultModel: agent.model,
+      callerGrants: agent.built_in === true ? null : effectiveGrants(agent),
+      builtinAgentIds: new Set(host.builtinAgentIds()),
+      library: {
+        builtin: host.builtinLibraryItems,
+        sources: host.librarySourceAgents,
+        draft: host.libraryDraft,
+      },
+      describe: (record) => host.environmentJson(owner, record),
+      askSchedules: agent.built_in === true,
+      moveChat: sessionId === undefined ? async () => false : (id, projectId) => host.moveChat(id, projectId),
+      omitChatTool: sessionId === undefined,
+    })
+    // Connected apps for the built-in assistant in its own chat only (a delegated child has no chat to tell).
+    if (agent.built_in === true && sessionId !== undefined) {
+      mountAgentryAppTools(scopeCtx, {
+        owner,
+        store: host.store,
+        sessionId,
+        key: () => host.ownerComposioKey(owner),
+        url: host.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL,
+        watch: app => host.watchConnection(owner, sessionId, app),
+        reserved: () => host.hostToolCatalog(),
+        isWrite: slug => host.isComposioWrite(slug),
+      })
+    }
+    // The user's isolated sandboxes, when Agentry Sandbox is configured.
+    const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
+    if (sandboxProvider?.api !== undefined) {
+      mountSandboxTools(scopeCtx, {
+        owner,
+        store: host.store,
+        provider: sandboxProvider,
+        cwd,
+        provision: (raw, inline) => host.provisionEnvironment(owner, raw, inline),
+        destroy: (record) => host.destroyEnvironment(record),
+        describe: (record) => host.environmentJson(owner, record),
+        ...(sandbox?.environmentId === undefined ? {} : { currentEnvironmentId: sandbox.environmentId }),
+      })
+    }
+    mountSkillTools(scopeCtx, {
+      owner,
+      deps: host.installDeps(),
+      agentId: async () => (await host.store.agents.get(owner, agent.id))?.id,
+      ...(host.skillsGithub === undefined ? {} : { github: host.skillsGithub }),
+    })
+    if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx)
+    applyHostToolsRestrict(agentCtx, agent.host_tools, scopeNames)
+    // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
+    // Loaded only with a Host schedule service: the schedule packages are optional peers.
+    if (host.schedule?.() !== undefined) {
+      const { mountScheduleTools } = await import('./mount-schedule-tools.ts')
+      mountScheduleTools(agentCtx, {
+        schedule: host.schedule!,
+        ownersOf: ids => host.store.sessions.ownersOf(ids),
+        owner,
+        hostTools: agent.host_tools,
+      })
+    }
+    mountScheduleGuidance(agentCtx)
+    mountFunctionTools(agentCtx, functionTools, pending)
+    const mcpTools = mcpToolsFrom(agent.tools)
+    // The owner's stored Composio key: built here on every create and resume, never saved with the session.
+    // Agents that allow no app skip it, so they start without contacting Composio.
+    const ownerTool = grantsAllowNoApps(effectiveGrants(agent)) ? undefined : ownerComposioTool(mcpTools, await host.ownerComposioKey(owner), host.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL, host.composio.serverLabel)
+    if (ownerTool !== undefined) mcpTools.push(ownerTool)
+    await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools), cwd)
+    // A sandbox child has no browser relay of its own: that state belongs to the parent session.
+    // A local child still gets the ordinary "no browser here" guidance.
+    if (sessionId === undefined) {
+      if (sandbox === undefined) await host.mountBrowser(agentCtx, agent, undefined)
+    } else await host.mountBrowser(agentCtx, agent, sandbox === undefined ? undefined : { ...sandbox, sessionId })
+    mountComposio(agentCtx, {
+      grants: effectiveGrants(agent),
+      approvalVerbs: new Set(host.composio.approvalVerbs),
+      approvalSlugs: new Set(host.composio.approvalSlugs),
+      sendPolicy: agent.send_policy ?? 'ask',
+      serverLabel: host.composio.serverLabel,
+    })
+    // The owner's stored wrapper tools ride on the same Composio connection; the built-in assistant gets none.
+    const hasComposio = mcpTools.some(tool => tool.server_label === host.composio.serverLabel)
+    mountComposioAppTools(agentCtx, {
+      serverLabel: host.composio.serverLabel,
+      grants: effectiveGrants(agent),
+      ...(hasComposio && agent.built_in !== true ? { stored: await host.storedAppTools(owner) } : {}),
+      isWrite: slug => host.isComposioWrite(slug),
+      sendPolicy: agent.send_policy ?? 'ask',
+    })
+  }
+}
+
+/** Keep the Host catalog the model sees in step with the agent's tool mask. */
+function maskHostCatalog<T extends { name: string }>(rows: T[], hostTools: OAIHostToolsConfig | null | undefined): T[] {
+  if (!hostTools) return rows
+  let out = rows
+  if (hostTools.allow !== undefined && hostTools.allow !== null && hostTools.allow.length > 0) {
+    const allow = new Set(hostTools.allow)
+    out = out.filter(row => allow.has(row.name))
+  }
+  if (hostTools.deny !== undefined && hostTools.deny !== null && hostTools.deny.length > 0) {
+    const deny = new Set(hostTools.deny)
+    out = out.filter(row => !deny.has(row.name))
+  }
+  return out
+}

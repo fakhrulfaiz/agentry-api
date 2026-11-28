@@ -25,6 +25,7 @@ import type { SdkEnvironment } from './environment/environment-compat.ts'
 import type { EnvironmentRecord } from './environment-types.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import { createProject, parseProjectInput, updateProject } from './projects.ts'
+import { descriptionOf } from './agent-description.ts'
 import type { LibrarySource, Store } from './store/store.ts'
 import type { AgentAppGrants, CreateAgentParams, OAIProject } from './types.ts'
 
@@ -33,6 +34,8 @@ export interface AgentryToolsDeps {
   store: Store
   /** This chat; `chat_move_to_project` moves it when no `session_id` is given. */
   sessionId: string
+  /** Delegated children have no parent session to move; the tool is left out. */
+  omitChatTool?: boolean
   /** The model an added agent gets (this chat's model). */
   defaultModel: string
   /** The calling agent's app grants; added agents never get more. Absent or `null`: unrestricted. */
@@ -273,6 +276,11 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         const params: CreateAgentParams = {
           model: draft.model ?? deps.defaultModel,
           name,
+          description: descriptionOf({
+            ...(draft.description === undefined ? {} : { description: draft.description }),
+            metadata: draft.metadata ?? {},
+            instructions: draft.instructions ?? null,
+          }),
           instructions: draft.instructions ?? null,
           metadata: { ...(draft.metadata ?? {}), library_source: label, library_ref: ref },
           ...(draft.host_tools ? { host_tools: draft.host_tools } : {}),
@@ -305,7 +313,10 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         }
       }),
   ]
-  for (const definition of tools) agentCtx.tools.register(definition)
+  for (const definition of tools) {
+    if (deps.omitChatTool === true && definition.name === 'chat_move_to_project') continue
+    agentCtx.tools.register(definition)
+  }
 
   // Creating and changing need the user's approval; the approval bridge turns this into a required action.
   if (typeof (agentCtx as { on?: unknown }).on !== 'function') return

@@ -18,6 +18,8 @@ export const AGENTRY_AGENT_TOOLS: readonly string[] = [
   'apps_list', 'apps_tools_search', 'apps_connect', 'app_tool_create', 'app_tool_list', 'app_tool_delete',
   // Saved agents (`mount-agent-tools.ts`).
   'agent_tools', 'agent_list', 'agent_get', 'agent_create', 'agent_update',
+  // Delegation (`mount-delegate-tools.ts`); a delegated child never sees these.
+  'delegate_to_agent', 'find_agent',
   // Sandboxes (`mount-sandbox-tools.ts`): list, templates, create and start; no commands inside them, no delete.
   'sandbox_list', 'sandbox_templates', 'sandbox_create', 'sandbox_start',
   // Owner-scoped schedules.
@@ -63,11 +65,14 @@ export function builtinAgents(model: string): OAIAgent[] {
     id: AGENTRY_AGENT_ID,
     object: 'agent',
     name: 'Agentry',
+    description: 'Sets up projects, environments, agents and schedules for you.',
     model,
     instructions: AGENTRY_AGENT_INSTRUCTIONS,
     tools: [],
     metadata: { description: 'Sets up projects, environments, agents and schedules for you.', icon: 'sparkles', color: 'blue' },
     host_tools: { allow: [...AGENTRY_AGENT_TOOLS] },
+    multi_agent: { enabled: true, max_concurrent_subagents: 3 },
+    delegation: { mode: 'any', agent_ids: [] },
     // No connected apps of its own (so no Composio connection at start; its apps_* tools call Composio from the API) and no web browser.
     apps: {},
     browser: false,

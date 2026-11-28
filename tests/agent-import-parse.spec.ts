@@ -12,7 +12,7 @@ describe('agent import parser', () => {
     expect(format).toBe('ecc')
     expect(draft.name).toBe('Code reviewer')
     expect(draft.instructions?.startsWith('## Prompt Defense Baseline')).toBe(true)
-    expect(draft.metadata?.['description']).toMatch(/^Expert code review specialist/)
+    expect(draft.description).toMatch(/^Expert code review specialist/)
     expect(draft.host_tools).toEqual({ allow: ['read', 'grep', 'glob', 'bash'] })
     expect(draft.model).toBeUndefined()
     expect(notes.join(' ')).toMatch(/model "sonnet"/)
@@ -28,7 +28,7 @@ describe('agent import parser', () => {
 
   it('reads Agentry library hints: title, subagents, browser and apps', () => {
     const { draft } = parseAgentDefinition(md('name: e2e-runner\ntitle: E2E runner\ndescription: d\ntools: read, bash\nsubagents: true\nbrowser: true\napps: gmail, googlecalendar'), CATALOG)
-    expect(draft).toMatchObject({ name: 'E2E runner', host_tools: { allow: ['read', 'bash'] }, multi_agent: { enabled: true }, browser: true, apps: { gmail: 'all', googlecalendar: 'all' } })
+    expect(draft).toMatchObject({ name: 'E2E runner', description: 'd', host_tools: { allow: ['read', 'bash'] }, multi_agent: { enabled: true }, browser: true, apps: { gmail: 'all', googlecalendar: 'all' } })
   })
 
   it('sets no tool mask without a tools line', () => {
@@ -37,12 +37,12 @@ describe('agent import parser', () => {
 
   it('reads Agentry JSON, dropping ids, timestamps and masked MCP tools', () => {
     const { draft, format, notes } = parseAgentDefinition(JSON.stringify({
-      id: 'agent_x', object: 'agent', created_at: 1, updated_at: 2, name: 'Mailer', instructions: 'Hi', model: 'deepseek-flash',
+      id: 'agent_x', object: 'agent', created_at: 1, updated_at: 2, name: 'Mailer', description: 'Sends mail', instructions: 'Hi', model: 'deepseek-flash',
       apps: { gmail: 'all' }, send_policy: 'ask', host_tools: { allow: ['read', 'nope'] },
       tools: [{ type: 'mcp', server_label: 'x', transport: { type: 'http', server_url: 'https://e.com', headers: { k: '***' } } }],
     }), CATALOG)
     expect(format).toBe('agentry')
-    expect(draft).toEqual({ name: 'Mailer', instructions: 'Hi', model: 'deepseek-flash', apps: { gmail: 'all' }, send_policy: 'ask', host_tools: { allow: ['read'] } })
+    expect(draft).toEqual({ name: 'Mailer', description: 'Sends mail', instructions: 'Hi', model: 'deepseek-flash', apps: { gmail: 'all' }, send_policy: 'ask', host_tools: { allow: ['read'] } })
     expect(notes.join(' ')).toMatch(/nope/)
     expect(notes.join(' ')).toMatch(/Left out 1 MCP server/)
   })

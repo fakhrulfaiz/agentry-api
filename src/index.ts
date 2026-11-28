@@ -49,6 +49,8 @@ import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { agentryPresetRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
+import { setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
 import { createSandboxApi } from '@agentry/sandbox/client'
 import { SandboxRegistry } from './sandbox/registry.ts'
@@ -472,14 +474,19 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   })
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
+  const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
+  const presetRows = agentryPresetRows(patch)
+  const delegatePresets: DelegatePresets = createDelegatePresets({
+    presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
+    rows: () => presetRows,
+  })
+  ctx.effect(() => () => { void delegatePresets.dispose(); setDelegateRuntimeHost(undefined) })
   let sandboxPresets: SandboxPresets | undefined
   if (runtime.sandbox !== undefined) {
     const sandboxConfig = runtime.sandbox
     sandboxes.register(createAgentrySandboxProvider({ ...sandboxConfig, workspacesRoot: runtime.workspacesRoot }))
     setSandboxCredentials(sandboxConfig)
     ctx.effect(() => () => { setSandboxCredentials(undefined) })
-    const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
-    const rows = agentryPresetRows(patch)
     // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
     setSandboxPrepare(async (owner, sandboxId) => {
       const api = createSandboxApi({ ...sandboxConfig, owner })
@@ -489,7 +496,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ctx.effect(() => () => { setSandboxPrepare(undefined) })
     sandboxPresets = createSandboxPresets({
       presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
-      rows: () => rows,
+      rows: () => presetRows,
     })
     ctx.effect(() => () => { void sandboxPresets?.dispose() })
   }
@@ -504,6 +511,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
+    delegatePresets,
     workspacesRoot: runtime.workspacesRoot,
     runtimeInfoPath: `${process.env['AGENTRY_OFFICE_RUNTIME'] ?? `${process.env['HOME'] ?? ''}/.dsh/office-runtime/primary-runtime`}/runtime.json`,
     history: createSessionHistory(ctx.sessionQuery),

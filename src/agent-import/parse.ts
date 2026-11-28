@@ -7,6 +7,7 @@
  * - Agentry agent JSON (the `GET /agents/{id}` shape; `id`, timestamps and masked MCP tools are dropped).
  */
 import { parse as parseYaml } from 'yaml'
+import { DESCRIPTION_MAX } from '../agent-description.ts'
 import type { CreateAgentParams, OAIToolConfig } from '../types.ts'
 
 /** Largest accepted instructions, the preset's `agent-instructions` limit. */
@@ -92,11 +93,14 @@ function fromMarkdown(text: string, catalog: ReadonlySet<string>): ParsedAgent |
   checkInstructions(instructions)
   const notes: string[] = []
   const title = typeof data['title'] === 'string' && data['title'].trim() !== '' ? data['title'].trim() : undefined
+  const description = data['description'].trim().split(/\r?\n/u).find(line => line.trim())?.trim()
   const draft: AgentDraft = {
     name: title ?? titleFromSlug(data['name']),
+    ...(description ? { description: description.slice(0, DESCRIPTION_MAX) } : {}),
     instructions,
     metadata: {
-      description: data['description'].trim().slice(0, 512),
+      // Older exports kept the summary here; new ones use `description`.
+      description: description?.slice(0, 512) ?? '',
       // Agentry library files name an avatar.
       ...(typeof data['icon'] === 'string' && data['icon'] !== '' ? { icon: data['icon'] } : {}),
       ...(typeof data['color'] === 'string' && data['color'] !== '' ? { color: data['color'] } : {}),
@@ -161,6 +165,9 @@ function fromJson(text: string, catalog: ReadonlySet<string>): ParsedAgent | und
   if (metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)) {
     draft.metadata = Object.fromEntries(Object.entries(metadata as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>
   }
+  const exported = typeof agent['description'] === 'string' ? agent['description'] : draft.metadata?.['description']
+  const description = exported?.trim().split(/\r?\n/u).find(line => line.trim())?.trim()
+  if (description) draft.description = description.slice(0, DESCRIPTION_MAX)
   const hostTools = agent['host_tools'] as { allow?: unknown; deny?: unknown } | null | undefined
   if (hostTools && typeof hostTools === 'object') {
     const pick = (list: unknown) => Array.isArray(list) ? list.map(String).filter(name => catalog.has(name)) : undefined

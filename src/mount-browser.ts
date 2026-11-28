@@ -75,7 +75,7 @@ export interface BrowserSandbox {
   /** The environment's provider name (to reach the sandbox for the auto-mode check). */
   provider?: string
   /** The environment record's id (the live view and recordings are keyed by it). */
-  environmentId?: string
+  environmentId?: string | undefined
 }
 
 /**

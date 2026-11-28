@@ -23,7 +23,8 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { createUserMessage, ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
-import { materializeAgent, updatedAgent } from './agent-records.ts'
+import { materializeAgent } from './agent-records.ts'
+import { AgentInputError, createSavedAgent, updateSavedAgent, validateAgentParams } from './agent-service.ts'
 import { mintEventId } from './bridge.ts'
 import type { ApprovalBridge } from './approvals/approval-bridge.ts'
 import { AgentsApiRequestError, SessionCreateError } from './errors.ts'
@@ -42,8 +43,7 @@ import {
   writeRequestError,
 } from './http.ts'
 import { fileIdsFromInput, overlayAgent, parseApprovalResponse, userTextFromInput } from './input.ts'
-import { applyHostToolsRestrict, validateHostTools, withToolFilter } from './host-tools.ts'
-import { mountAgentInstructions } from './mount-instructions.ts'
+import { validateHostTools } from './host-tools.ts'
 import { AGENTRY_PRESET_ID } from './preset.ts'
 import { normalizeWorkspaceSubdir, shellQuote } from './sandbox/workspace-subdir.ts'
 import { copyIntoSandboxUploads, MAX_ARTIFACT_BYTES, providerRows, type AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
@@ -64,19 +64,14 @@ import { forgetWorkspaceAlias, workspaceOf } from './sandbox/workspace-alias.ts'
 import { newestFirst, snapshotJson, snapshotMessage } from './sandbox/snapshots.ts'
 import { DeliverablesCache } from './history/deliverables-cache.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
-import { mountSkillTools } from './skills/tools.ts'
-import { effectiveGrants, isWriteSlug, validateAppGrants } from './composio-grants.ts'
-import { DEFAULT_APPROVAL_VERBS, mountComposio } from './mount-composio.ts'
+import { isWriteSlug, validateAppGrants } from './composio-grants.ts'
+import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, validateSkillSelection, type BuiltinSkill } from './skills/resolve.ts'
-import { mountAgentTools } from './mount-agent-tools.ts'
-import { mountSandboxTools } from './mount-sandbox-tools.ts'
-import { mountComposioAppTools } from './mount-composio-app-tools.ts'
-import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
-import { mountFunctionTools, validateMountableTools } from './mount-function-tools.ts'
+import { validateMountableTools } from './mount-function-tools.ts'
 import type { ComposioRelay } from './composio-relay.ts'
-import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools } from './mount-mcp-tools.ts'
-import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
+import { AgentsApiMcpConfigError, mountMcpTools } from './mount-mcp-tools.ts'
+import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
@@ -84,13 +79,16 @@ import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
 import { LibrarySourcesApi } from './agent-import/library.ts'
 import { BuiltinLibraryApi } from './agent-import/builtin-library.ts'
 import { builtinAgent, builtinAgents } from './builtin-agents.ts'
-import { mountAgentryTools } from './mount-agentry-tools.ts'
 import type { AppToolRecord } from './app-tools.ts'
-import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import { ConnectWatcher } from './app-connect-watcher.ts'
 import { listInventory } from './connectors/composio-status.ts'
 import { BRIDGE_HOST_CWD, browserPorts, BROWSER_PROBE_COMMAND, browserMcpTool, browserMode, normalizeBrowserDefault, type BrowserMode, mountBrowserGuidance, validateBrowserField, type BrowserSandbox } from './mount-browser.ts'
 import { PendingFunctionCalls } from './pending-function-calls.ts'
+import { buildAgentSetup, type AgentSetupHost } from './agent-setup.ts'
+import { resolveDelegateTargets } from './delegate-catalog.ts'
+import { delegateActivation, liveDelegationDepth, mountDelegateTools } from './mount-delegate-tools.ts'
+import type { DelegatePresets } from './delegate/presets.ts'
+import { setDelegateRuntimeHost } from './delegate/host.ts'
 import { ScheduleApi } from './schedules.ts'
 import { slashCommandItem } from './items.ts'
 import { COMMAND_NAME, CommandsApi, commandNotFound, type CommandService, type CommandTarget } from './commands.ts'
@@ -178,6 +176,8 @@ export interface GatewayOptions {
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */
   sandboxPresets?: SandboxPresets
+  /** Per-target presets for delegated children; absent means delegation cannot start a child. */
+  delegatePresets?: DelegatePresets
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** The bundled runtime payload's `runtime.json`, for `GET /agents/environments/runtimes`; absent means none. */
@@ -322,6 +322,7 @@ export class AgentsGateway {
   private readonly setupFailures = new Map<string, string>()
   private readonly sandboxes: SandboxRegistry
   private readonly sandboxPresets: SandboxPresets | undefined
+  private readonly delegatePresets: DelegatePresets | undefined
   private readonly runtimeInfoPath: string | undefined
   private readonly workspacesRoot: string
   private readonly history: SessionHistory
@@ -395,6 +396,8 @@ export class AgentsGateway {
     if (store !== undefined) this.attachStore(store)
     this.sandboxes = options.sandboxes
     this.sandboxPresets = options.sandboxPresets
+    this.delegatePresets = options.delegatePresets
+    setDelegateRuntimeHost({ applySetup: (agentCtx, config) => this.applyDelegateSetup(agentCtx, config) })
     this.runtimeInfoPath = options.runtimeInfoPath
     this.workspacesRoot = options.workspacesRoot
     this.history = options.history
@@ -744,7 +747,13 @@ export class AgentsGateway {
       badRequest(res, skillsError)
       return
     }
-    json(res, 200, redactAgentSecrets(await this.store.agents.create(owner, materializeAgent(body))))
+    try {
+      await validateAgentParams(body, owner, this.store)
+      json(res, 200, redactAgentSecrets(await createSavedAgent(this.store, owner, body)))
+    } catch (error) {
+      if (!(error instanceof AgentInputError)) throw error
+      badRequest(res, error.message)
+    }
   }
 
   private async listAgents(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -1004,13 +1013,21 @@ export class AgentsGateway {
       badRequest(res, skillsError)
       return
     }
-    const existing = await this.store.agents.get(owner, agentId)
-    const updated = existing === undefined ? undefined : await this.store.agents.update(owner, agentId, updatedAgent(existing, body))
-    if (updated !== undefined) this.skillInvalidations.invalidate(owner)
-    if (!updated) {
+    let updated
+    try {
+      await validateAgentParams(body, owner, this.store)
+      updated = await updateSavedAgent(this.store, owner, agentId, body)
+    } catch (error) {
+      if (!(error instanceof AgentInputError)) throw error
+      badRequest(res, error.message)
+      return
+    }
+    if (updated === undefined) {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
+    this.skillInvalidations.invalidate(owner)
+    await this.delegatePresets?.evictAgent(agentId)
     json(res, 200, redactAgentSecrets(updated))
   }
 
@@ -1021,6 +1038,7 @@ export class AgentsGateway {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
+    await this.delegatePresets?.evictAgent(agentId)
     json(res, 200, { id: agentId, object: 'agent.deleted', deleted: true })
   }
 
@@ -2083,135 +2101,120 @@ export class AgentsGateway {
    * @returns the `agents.create` / `agents.resume` setup callback.
    */
   private buildAgentSetup(sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig): AgentSetup {
-    const functionTools = resolved.tools.filter(
-      (tool): tool is OAIFunctionTool => tool.type === 'function',
-    )
-    return async (agentCtx) => {
-      const sandbox = await this.mountSessionPreset(agentCtx, owner, environment)
-      this.mountAgentrySkills(agentCtx, resolved.id, owner)
-      mountAgentInstructions(agentCtx, resolved.instructions, resolved.name)
-      // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them
-      // here, and a built-in agent's `allow` keeps only the ones it lists (saved agents keep them all).
-      const scopeNames = new Set<string>()
-      const denied = new Set(resolved.host_tools?.deny ?? [])
-      const allowed = resolved.built_in === true && resolved.host_tools?.allow != null ? new Set(resolved.host_tools.allow) : undefined
-      const scopeCtx = withToolFilter(agentCtx, name => !denied.has(name) && (allowed === undefined || allowed.has(name)), scopeNames)
-      mountAgentTools(scopeCtx, {
-        owner,
-        store: this.store,
-        defaultModel: resolved.model,
-        // What the agent can really call: its own scope (preset tools plus this session's MCP and wire tools).
-        // Without the agent, the default preset's catalog (the model-facing tools are not in the global registry).
-        // A built-in agent (the setup assistant) creates agents for other work: offer them the whole Host catalog, not its own few tools.
-        listTools: async (agent) => maskHostCatalog(
-          (agent !== undefined && resolved.built_in !== true
-            ? this.ctx.tools.schemas(agent as Parameters<Context['tools']['schemas']>[0])
-            : await this.hostToolSchemas()
-          ).map(schema => ({ name: schema.name, description: schema.description })),
-          resolved.built_in === true ? null : resolved.host_tools,
-        ),
-        // The built-in assistant has no apps of its own and sets agents up for the user, so it may grant any app.
-        callerGrants: resolved.built_in === true ? null : effectiveGrants(resolved),
-        builtinSkills: () => new Set(this.builtinSkills().map(b => b.name)),
-        checkModel: async (model) => {
-          try {
-            await this.ctx.llm.resolveCallConfig({ ...(await this.agentOptionsFor({ ...resolved, model })) })
-            return undefined
-          } catch {
-            return `model "${model}" is not available`
-          }
-        },
-      })
-      // Projects, the Library and environments (before the mask, like the agent tools).
-      mountAgentryTools(scopeCtx, {
-        owner,
-        store: this.store,
-        sessionId,
-        defaultModel: resolved.model,
-        callerGrants: resolved.built_in === true ? null : effectiveGrants(resolved),
-        builtinAgentIds: new Set(builtinAgents('').map(agent => agent.id)),
-        library: {
-          builtin: () => this.builtinLibraryApi.items(),
-          sources: (who) => this.libraryApi.sourceAgents(who),
-          draft: async (url) => this.libraryApi.draft(url, await this.hostToolCatalog()),
-        },
-        describe: (record) => this.environmentJson(owner, record),
-        askSchedules: resolved.built_in === true,
-        moveChat: async (id, projectId) => {
-          const row = await this.store.sessions.get(id, owner)
-          return row !== undefined && await this.changeSettings(row, owner, { project_id: projectId }) !== undefined
-        },
-      })
-      // Connected apps for the built-in assistant only: it looks up and connects apps and saves wrapper tools.
-      if (resolved.built_in === true) {
-        mountAgentryAppTools(scopeCtx, {
+    return buildAgentSetup(this.setupHost(resolved, owner), {
+      sessionId,
+      agent: resolved,
+      owner,
+      cwd,
+      environment,
+      pending,
+      functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
+      extraTools: async (scopeCtx, sandbox, agentCtx) => {
+        if (this.delegatePresets === undefined || resolved.multi_agent?.enabled !== true) return
+        const targets = await resolveDelegateTargets({
           owner,
+          selfId: resolved.id,
           store: this.store,
-          sessionId,
-          key: () => this.ownerComposioKey(owner),
-          url: this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL,
-          watch: app => this.watchConnection(owner, sessionId, app),
-          reserved: () => this.hostToolCatalog(),
-          isWrite: slug => this.isComposioWrite(slug),
+          defaultModel: this.defaultModelName(),
+          delegation: resolved.delegation,
+          multiAgentEnabled: resolved.multi_agent?.enabled === true,
         })
-      }
-      // The user's isolated sandboxes, when Agentry Sandbox is configured.
-      const sandboxProvider = this.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
-      if (sandboxProvider?.api !== undefined) {
-        mountSandboxTools(scopeCtx, {
-          owner,
-          store: this.store,
-          provider: sandboxProvider,
-          cwd,
-          provision: (raw, inline) => this.provisionEnvironment(owner, raw, inline),
-          destroy: (record) => this.destroyEnvironment(record),
-          describe: (record) => this.environmentJson(owner, record),
-          ...(environment?.type === 'sandbox' && typeof environment['environment_id'] === 'string' ? { currentEnvironmentId: environment['environment_id'] } : {}),
+        if (targets.length === 0) return
+        mountDelegateTools(scopeCtx, {
+          targets,
+          depthOf: liveDelegationDepth,
+          start: async (target, task, exec) => {
+            const lease = await this.delegatePresets!.acquire(
+              owner,
+              target.id,
+              sandbox === undefined ? undefined : {
+                owner: sandbox.owner,
+                sandboxId: sandbox.sandboxId,
+                workspace: sandbox.workspace,
+                ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
+              },
+            )
+            try {
+              const started = await delegateActivation(agentCtx, target, task, exec, lease.presetId)
+              if (started.result !== undefined) {
+                void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
+              } else await lease[Symbol.asyncDispose]()
+              return started
+            } catch (error) {
+              await lease[Symbol.asyncDispose]()
+              throw error
+            }
+          },
         })
-      }
-      mountSkillTools(scopeCtx, {
-        owner,
-        deps: this.installDeps(),
-        agentId: async () => (await this.store.agents.get(owner, resolved.id))?.id,
-        ...(this.skillsGithub ? { github: this.skillsGithub } : {}),
-      })
-      applyHostToolsRestrict(agentCtx, resolved.host_tools, scopeNames)
-      // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
-      // Loaded only with a Host schedule service: the schedule packages are optional peers.
-      if (this.schedule() !== undefined) {
-        const { mountScheduleTools } = await import('./mount-schedule-tools.ts')
-        mountScheduleTools(agentCtx, {
-          schedule: this.schedule,
-          ownersOf: ids => this.store.sessions.ownersOf(ids),
-          owner,
-          hostTools: resolved.host_tools,
-        })
-      }
-      mountScheduleGuidance(agentCtx)
-      mountFunctionTools(agentCtx, functionTools, pending)
-      const mcpTools = mcpToolsFrom(resolved.tools)
-      // The owner's stored Composio key: built here on every create and resume, never saved with the session.
-      // Agents that allow no app skip it, so they start without contacting Composio.
-      const ownerTool = grantsAllowNoApps(effectiveGrants(resolved)) ? undefined : ownerComposioTool(mcpTools, await this.ownerComposioKey(owner), this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL, this.composio.serverLabel)
-      if (ownerTool !== undefined) mcpTools.push(ownerTool)
-      await mountMcpTools(agentCtx, this.composioRelay === undefined ? mcpTools : this.composioRelay.rewriteAll(mcpTools), cwd)
-      await this.mountBrowser(agentCtx, resolved, sandbox === undefined ? undefined : { ...sandbox, sessionId })
-      mountComposio(agentCtx, {
-        grants: effectiveGrants(resolved),
-        approvalVerbs: new Set(this.composio.approvalVerbs),
-        approvalSlugs: new Set(this.composio.approvalSlugs),
-        sendPolicy: resolved.send_policy ?? 'ask',
-        serverLabel: this.composio.serverLabel,
-      })
-      // The owner's stored wrapper tools ride on the same Composio connection; the built-in assistant gets none.
-      const hasComposio = mcpTools.some(tool => tool.server_label === this.composio.serverLabel)
-      mountComposioAppTools(agentCtx, {
-        serverLabel: this.composio.serverLabel,
-        grants: effectiveGrants(resolved),
-        ...(hasComposio && resolved.built_in !== true ? { stored: await this.storedAppTools(owner) } : {}),
-        isWrite: slug => this.isComposioWrite(slug),
-        sendPolicy: resolved.send_policy ?? 'ask',
-      })
+      },
+    })
+  }
+
+  /**
+   * Mount a saved agent's composition into a delegated child. Called by the
+   * `@agentry/api/delegate-runtime` plugin row when DSH binds the child preset.
+   * @param agentCtx - child agent's scoped context.
+   * @param config - target id, owner and inherited sandbox.
+   */
+  private async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> {
+    const owner = config.owner as OwnerId
+    const agent = builtinAgent(config.agentId, this.defaultModelName()) ?? await this.store.agents.get(owner, config.agentId)
+    if (agent === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
+    const setup = buildAgentSetup(this.setupHost(agent, owner), {
+      agent,
+      owner,
+      cwd: config.sandbox?.workspace ?? process.cwd(),
+      pending: new PendingFunctionCalls(),
+      ...(config.sandbox === undefined ? {} : { inheritedSandbox: config.sandbox }),
+    })
+    await setup(agentCtx)
+  }
+
+  /**
+   * The host services the shared agent composition needs.
+   * @returns closures over this gateway, safe to hand to a preset plugin.
+   */
+  private setupHost(agent: OAIAgent, owner: OwnerId): AgentSetupHost {
+    return {
+      ctx: this.ctx,
+      store: this.store,
+      sandboxes: this.sandboxes,
+      ...(this.composioRelay === undefined ? {} : { composioRelay: this.composioRelay }),
+      composio: this.composio,
+      ...(this.skillsGithub === undefined ? {} : { skillsGithub: this.skillsGithub }),
+      schedule: this.schedule,
+      builtinSkills: this.builtinSkills,
+      builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
+      mountAgentrySkills: (agentCtx, agentId, owner) => this.mountAgentrySkills(agentCtx, agentId, owner),
+      onAgentChange: async (agentId) => { await this.delegatePresets?.evictAgent(agentId) },
+      hostToolSchemas: () => this.hostToolSchemas(),
+      schemasForAgent: (agent) => this.ctx.tools.schemas(agent as Parameters<Context['tools']['schemas']>[0]),
+      checkModel: async (model) => {
+        try {
+          await this.ctx.llm.resolveCallConfig({ ...(await this.agentOptionsFor({ ...agent, model })) })
+          return undefined
+        } catch {
+          return `model "${model}" is not available`
+        }
+      },
+      builtinLibraryItems: () => this.builtinLibraryApi.items(),
+      librarySourceAgents: (owner) => this.libraryApi.sourceAgents(owner),
+      libraryDraft: async (url) => this.libraryApi.draft(url, await this.hostToolCatalog()),
+      environmentJson: (owner, record) => this.environmentJson(owner, record),
+      moveChat: async (id, projectId) => {
+        const row = await this.store.sessions.get(id, owner)
+        return row !== undefined && await this.changeSettings(row, owner, { project_id: projectId }) !== undefined
+      },
+      installDeps: () => this.installDeps(),
+      provisionEnvironment: (owner, raw, inline) => this.provisionEnvironment(owner, raw, inline),
+      destroyEnvironment: (record) => this.destroyEnvironment(record),
+      ownerComposioKey: (owner) => this.ownerComposioKey(owner),
+      mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
+      mountBrowser: (agentCtx, agent, sandbox) => this.mountBrowser(agentCtx, agent, sandbox),
+      storedAppTools: (owner) => this.storedAppTools(owner),
+      isComposioWrite: (slug) => this.isComposioWrite(slug),
+      hostToolCatalog: () => this.hostToolCatalog(),
+      watchConnection: (owner, sessionId, app) => this.watchConnection(owner, sessionId, app),
     }
   }
 

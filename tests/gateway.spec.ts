@@ -17,6 +17,8 @@ import { createStaticKeyAuthenticator } from '../src/auth/static-key.ts'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { openAuthenticator } from './open-auth.ts'
 import { AgentsGateway } from '../src/gateway.ts'
+import { delegatePresetId, type DelegatePresets } from '../src/delegate/presets.ts'
+import { delegateRuntimeHost } from '../src/delegate/host.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { badRequest, json, notFound, readBody } from '../src/http.ts'
@@ -85,6 +87,7 @@ function fakeContext(options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
+  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
 } {
   mountedAgentTools.length = 0
   mountedPresets.length = 0
@@ -94,6 +97,7 @@ function fakeContext(options?: {
   const restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }> = []
   const promptSections: Array<{ name: string; order: number; text: string }> = []
   const pluginCalls: Array<Record<string, unknown>> = []
+  const activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }> = []
   const ctx = {
     agents: {
       create: async ({
@@ -105,6 +109,9 @@ function fakeContext(options?: {
           get: (name: string) => unknown
           systemPrompt?: { section: (section: { name: string; order: number; text: string }) => void; getSectionOrder: (name: string) => number }
           plugin: (plugin: unknown, config: Record<string, unknown>) => Promise<void>
+          subagents?: {
+            startActivation: (spec: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => Promise<{ childId: string; result: Promise<unknown> }>
+          }
           tools: {
             register: (definition: { name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }) => () => void
             restrict: (filter: { allow?: readonly string[]; deny?: readonly string[] }) => () => void
@@ -140,6 +147,12 @@ function fakeContext(options?: {
             ...(systemPrompt === undefined ? {} : { systemPrompt }),
             plugin: async (_plugin, config) => {
               pluginCalls.push(config)
+            },
+            subagents: {
+              startActivation: async ({ label, request }: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => {
+                activationCalls.push({ label, request })
+                return { childId: 'session_child', result: Promise.resolve({ status: 'completed' }) }
+              },
             },
             tools: {
               register: (definition) => {
@@ -183,7 +196,7 @@ function fakeContext(options?: {
       currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
     },
   } as unknown as Context
-  return { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls }
+  return { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls, activationCalls }
 }
 
 async function listen(handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>): Promise<string> {
@@ -203,6 +216,7 @@ function gateway(apiKey = '', options?: {
   failFollowup?: boolean
   failDispose?: boolean
   omitSystemPrompt?: boolean
+  delegatePresets?: DelegatePresets
 }): {
   base: Promise<string>
   api: AgentsGateway
@@ -216,12 +230,16 @@ function gateway(apiKey = '', options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
+  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
 } {
-  const { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls } = fakeContext(options)
+  const { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls, activationCalls } = fakeContext(options)
   const store = new MemoryStore()
   const registry = new SessionRegistry()
   const query = new FakeSessionQuery()
-  const api = new AgentsGateway(ctx, apiKey ? createStaticKeyAuthenticator({ key: apiKey, owner: 'test', admin: true }) : openAuthenticator, '/v1', store, registry, testGatewayOptions(environments, query))
+  const api = new AgentsGateway(ctx, apiKey ? createStaticKeyAuthenticator({ key: apiKey, owner: 'test', admin: true }) : openAuthenticator, '/v1', store, registry, {
+    ...testGatewayOptions(environments, query),
+    ...(options?.delegatePresets === undefined ? {} : { delegatePresets: options.delegatePresets }),
+  })
   return {
     base: listen((req, res) => api.handle(req, res)),
     api,
@@ -237,6 +255,7 @@ function gateway(apiKey = '', options?: {
     restrictCalls,
     promptSections,
     pluginCalls,
+    activationCalls,
   }
 }
 
@@ -300,7 +319,7 @@ describe('AgentsGateway', () => {
     const created = await (await fetch(`${root}/v1/agents`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'deepseek-chat', name: 'coder', reasoning: { effort: 'low' } }),
+      body: JSON.stringify({ model: 'deepseek-chat', name: 'coder', description: 'Reviews code', reasoning: { effort: 'low' } }),
     })).json() as { id: string; name: string }
     expect(created.name).toBe('coder')
     expect((await fetch(`${root}/v1/agents/${created.id}`)).status).toBe(200)
@@ -323,7 +342,7 @@ describe('AgentsGateway', () => {
     const bad = await fetch(`${root}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', browser: 'yes' }) })
     expect(bad.status).toBe(400)
     expect(await bad.json()).toMatchObject({ error: { message: 'browser must be a boolean or null' } })
-    const created = await (await fetch(`${root}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', browser: true }) })).json() as { id: string; browser?: boolean | null }
+    const created = await (await fetch(`${root}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', description: 'Browses the web', browser: true }) })).json() as { id: string; browser?: boolean | null }
     expect(created.browser).toBe(true)
     expect((await fetch(`${root}/v1/agents/${created.id}`, { method: 'POST', body: JSON.stringify({ browser: 1 }) })).status).toBe(400)
     const off = await (await fetch(`${root}/v1/agents/${created.id}`, { method: 'POST', body: JSON.stringify({ browser: false }) })).json() as { browser?: boolean | null }
@@ -914,6 +933,7 @@ describe('AgentsGateway', () => {
       body: JSON.stringify({
         model: 'deepseek-chat',
         name: 'masked',
+        description: 'Reads the web',
         host_tools: { deny: ['web_search'] },
       }),
     })).json() as { id: string; host_tools: { deny: string[] } }
@@ -1036,7 +1056,7 @@ describe('AgentsGateway', () => {
       const root = await base
       const created = await (await fetch(`${root}/v1/agents`, {
         method: 'POST',
-        body: JSON.stringify({ model: 'deepseek-chat', tools }),
+        body: JSON.stringify({ model: 'deepseek-chat', description: 'Uses MCP tools', tools }),
       })).json() as { id: string }
       const responses = [
         JSON.stringify(created),
@@ -1179,7 +1199,7 @@ describe('AgentsGateway store and owner scoping', () => {
     const root = await listen((req, res) => api.handle(req, res))
     const as = (owner: string, init: RequestInit = {}) => ({ ...init, headers: { 'x-owner': owner, ...(init.headers ?? {}) } })
 
-    const agent = await (await fetch(`${root}/v1/agents`, as('alice', { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat' }) }))).json() as { id: string }
+    const agent = await (await fetch(`${root}/v1/agents`, as('alice', { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', description: 'Alice helper' }) }))).json() as { id: string }
     expect((await fetch(`${root}/v1/agents/${agent.id}`, as('bob'))).status).toBe(404)
     expect((await fetch(`${root}/v1/agents/${agent.id}`, as('bob', { method: 'POST', body: '{"name":"x"}' }))).status).toBe(404)
     expect((await fetch(`${root}/v1/agents/${agent.id}`, as('bob', { method: 'DELETE' }))).status).toBe(404)
@@ -2201,5 +2221,120 @@ describe('environment snapshots through the gateway', () => {
     expect([...svc.snaps.values()][0]!.sandbox_id).toBe(other.provider_metadata ? (other.provider_metadata as Record<string, string>)['sandbox_id'] : undefined)
     expect((await call(`/agents/environments/${other.id}`, { method: 'DELETE' })).status).toBe(200)
     expect(svc.snaps.size).toBe(1)
+  })
+})
+
+describe('saved-agent delegation', () => {
+  /** Minimal preset registry: the real registry is covered in delegate-presets.spec.ts. */
+  function fakePresets() {
+    const acquire = vi.fn(async (owner: string, agentId: string, sandbox?: { owner: string; sandboxId: string; workspace: string }) => ({
+      presetId: delegatePresetId(owner, agentId, sandbox?.sandboxId),
+      [Symbol.asyncDispose]: vi.fn(async () => undefined),
+    }))
+    const evictAgent = vi.fn(async (_agentId: string) => undefined)
+    const presets = {
+      acquire,
+      evictAgent,
+      registered: () => [],
+      dispose: vi.fn(async () => undefined),
+    } as unknown as DelegatePresets
+    return { presets, acquire, evictAgent }
+  }
+
+  async function coordinator(store: MemoryStore, overrides: Record<string, unknown> = {}): Promise<OAIAgent> {
+    return seedAgent(store, {
+      model: 'deepseek-flash',
+      name: 'Coordinator',
+      description: 'Coordinates work',
+      multi_agent: { enabled: true },
+      delegation: { mode: 'any', agent_ids: [] },
+      ...overrides,
+    })
+  }
+
+  it('mounts delegation tools only when enabled and starts the chosen saved agent', async () => {
+    const { presets, acquire } = fakePresets()
+    const { base, store, registeredTools, activationCalls } = gateway(undefined, { delegatePresets: presets })
+    const root = await base
+    const writer = await seedAgent(store, { model: 'm2', name: 'Writer', description: 'Writes docs' })
+    const parent = await coordinator(store)
+    expect((await fetch(`${root}/v1/agents/sessions`, {
+      method: 'POST',
+      body: JSON.stringify({ agent_id: parent.id }),
+    })).status).toBe(200)
+    const names = registeredTools.map(tool => tool.name)
+    expect(names).toContain('delegate_to_agent')
+    expect(names).not.toContain('find_agent')
+
+    const exec = { callId: 'c1', signal: new AbortController().signal, agent: {} }
+    const call = registeredTools.find(tool => tool.name === 'delegate_to_agent')!.execute
+    expect(JSON.parse(await call({ agent: 'Writer (Yours)', task: 'Draft the notes' }, exec) as string)).toEqual({ started: true, subagent_id: 'session_child' })
+    expect(acquire).toHaveBeenCalledWith(TEST_OWNER, writer.id, undefined)
+    expect(activationCalls).toMatchObject([{
+      label: 'Writer',
+      request: {
+        agentPreset: delegatePresetId(TEST_OWNER, writer.id),
+        prompt: [{ text: 'Draft the notes' }],
+        agentOptions: { model: 'm2' },
+      },
+    }])
+    expect(JSON.parse(await call({ agent: 'Nobody (Yours)', task: 'x' }, exec) as string)).toMatchObject({ error: /Unknown agent/ })
+
+    for (const overrides of [{ multi_agent: { enabled: false } }, { delegation: { mode: 'off', agent_ids: [] } }]) {
+      const h = gateway(undefined, { delegatePresets: presets })
+      const r = await h.base
+      const p = await coordinator(h.store, overrides)
+      await fetch(`${r}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent_id: p.id }) })
+      expect(h.registeredTools.map(tool => tool.name)).not.toContain('delegate_to_agent')
+    }
+  })
+
+  it('evicts a saved agent\'s presets when it is updated or deleted', async () => {
+    const { presets, evictAgent } = fakePresets()
+    const { base, store } = gateway(undefined, { delegatePresets: presets })
+    const root = await base
+    const writer = await seedAgent(store, { model: 'm2', name: 'Writer', description: 'Writes docs' })
+    expect((await fetch(`${root}/v1/agents/${writer.id}`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Senior writer' }),
+    })).status).toBe(200)
+    expect((await fetch(`${root}/v1/agents/${writer.id}`, { method: 'DELETE' })).status).toBe(200)
+    expect(evictAgent).toHaveBeenCalledTimes(2)
+    expect(evictAgent).toHaveBeenNthCalledWith(1, writer.id)
+    expect(evictAgent).toHaveBeenNthCalledWith(2, writer.id)
+  })
+
+  it('mounts a child target without delegation tools and reuses the parent sandbox', async () => {
+    const { presets } = fakePresets()
+    const { api, store, registeredTools } = gateway(undefined, { delegatePresets: presets })
+    const target = await seedAgent(store, {
+      model: 'm2',
+      name: 'Writer',
+      description: 'Writes docs',
+      multi_agent: { enabled: true },
+      delegation: { mode: 'any', agent_ids: [] },
+    })
+    const host = delegateRuntimeHost()
+    expect(host).toBeDefined()
+    const mountSessionPreset = vi.spyOn(api as never as { mountSessionPreset: () => unknown }, 'mountSessionPreset')
+    const childCtx = {
+      get: (name: string) => name === 'systemPrompt' ? { section: () => undefined, getSectionOrder: () => 0 } : undefined,
+      systemPrompt: { section: () => undefined, getSectionOrder: () => 0 },
+      tools: {
+        register: (definition: { name: string }) => { registeredTools.push(definition as never); return () => undefined },
+        restrict: () => () => undefined,
+        guard: () => () => undefined,
+      },
+      plugin: async () => undefined,
+    }
+    await host!.applySetup(childCtx as never, {
+      owner: TEST_OWNER,
+      agentId: target.id,
+      sandbox: { owner: TEST_OWNER, sandboxId: 'sbx_9', workspace: '/workspace', environmentId: 'env_9' },
+    })
+    expect(mountSessionPreset).not.toHaveBeenCalled()
+    const names = registeredTools.map(tool => tool.name)
+    expect(names).not.toContain('delegate_to_agent')
+    expect(names).not.toContain('chat_move_to_project')
   })
 })

@@ -36,7 +36,7 @@ describe('POST /agents/import', () => {
       return new Response('---\nname: code-reviewer\ndescription: Reviews\ntools: Read, Bash\n---\nReview it.')
     })
     const text = await (await post({ text: '---\nname: helper\ndescription: d\n---\nHelp.' })).json()
-    expect(text).toEqual({ object: 'agent.import.draft', draft: { name: 'Helper', instructions: 'Help.', metadata: { description: 'd' } }, source: { format: 'ecc' }, notes: [] })
+    expect(text).toEqual({ object: 'agent.import.draft', draft: { name: 'Helper', description: 'd', instructions: 'Help.', metadata: { description: 'd' } }, source: { format: 'ecc' }, notes: [] })
     const link = await (await post({ url: 'https://github.com/o/r/blob/main/agents/a.md' })).json()
     expect(link).toMatchObject({
       object: 'agent.import.draft',

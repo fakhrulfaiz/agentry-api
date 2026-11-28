@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { descriptionOf } from '../src/agent-description.ts'
 import {
   AGENT_LIMIT,
   AgentInputError,
@@ -6,12 +7,25 @@ import {
   toAgentParams,
   updateSavedAgent,
   validateAgentInput,
+  validateAgentParams,
 } from '../src/agent-service.ts'
 import type { OwnerId } from '../src/auth/authenticator.ts'
 import type { OAIAgent } from '../src/types.ts'
 
 const owner = (id: string) => id as OwnerId
 const visible = new Set(['read_file', 'grep', 'shell'])
+
+describe('descriptionOf', () => {
+  it('prefers the saved description, then the legacy metadata hint, then the first instruction line', () => {
+    expect(descriptionOf({ description: 'New', metadata: { description: 'Old' }, instructions: 'First.\nSecond.' })).toBe('New')
+    expect(descriptionOf({ metadata: { description: 'Old' }, instructions: 'First.\nSecond.' })).toBe('Old')
+    expect(descriptionOf({ metadata: {}, instructions: '\nFirst.\nSecond.' })).toBe('First.')
+    expect(descriptionOf({ metadata: {}, instructions: null })).toBe('')
+    // Old rows can hold a longer hint; every fallback is capped for the model-facing catalog.
+    expect(descriptionOf({ description: 'x'.repeat(200), metadata: {}, instructions: null })).toBe('x'.repeat(160))
+    expect(descriptionOf({ metadata: { description: 'y'.repeat(200) }, instructions: null })).toBe('y'.repeat(160))
+  })
+})
 
 /** Minimal in-memory `store.agents` keyed by owner. */
 function fakeStore() {
@@ -44,10 +58,12 @@ function fakeStore() {
 
 describe('validateAgentInput', () => {
   it('accepts a valid input', () => {
-    expect(validateAgentInput({ name: 'Reviewer', toolsAllow: ['read_file'], apps: ['gmail', 'github'], subagents: 2 }, visible)).toBeUndefined()
+    expect(validateAgentInput({ name: 'Reviewer', description: 'Reviews code', toolsAllow: ['read_file'], apps: ['gmail', 'github'], subagents: 2 }, visible)).toBeUndefined()
   })
   it.each([
     [{ name: 'x'.repeat(81) }, /name/],
+    [{ name: 'a', description: '   ' }, /description/],
+    [{ name: 'a', description: 'First line\nSecond line' }, /one line/],
     [{ name: 'a', instructions: 'x'.repeat(20_001) }, /instructions/],
     [{ name: 'a', toolsAllow: ['nope'] }, /nope/],
     [{ name: 'a', toolsAllow: ['agent_create'] }, /agent_create/],
@@ -58,11 +74,26 @@ describe('validateAgentInput', () => {
   })
 })
 
+describe('validateAgentParams', () => {
+  it('accepts choose ids that exist for this owner', async () => {
+    const { store, rows } = fakeStore()
+    rows.set('a', [{ id: 'agent_1' } as OAIAgent])
+    await expect(validateAgentParams({ model: 'm', description: 'Reviews code', delegation: { mode: 'choose', agent_ids: ['agent_1'] } }, owner('a'), store)).resolves.toBeUndefined()
+  })
+  it('rejects a delegation target the owner cannot see', async () => {
+    const { store, rows } = fakeStore()
+    rows.set('b', [{ id: 'agent_1' } as OAIAgent])
+    await expect(validateAgentParams({ model: 'm', description: 'Reviews code', delegation: { mode: 'choose', agent_ids: ['agent_1'] } }, owner('a'), store)).rejects.toThrow(/agent_1/)
+  })
+})
+
 describe('toAgentParams', () => {
   it('maps a new agent and denies the write tools', () => {
-    const params = toAgentParams({ name: 'R', model: 'm', toolsAllow: ['read_file'], apps: ['gmail', 'github'], subagents: 3 })
+    const params = toAgentParams({ name: 'R', description: 'Reviews code', delegation: { mode: 'choose', agent_ids: ['agent_x'] }, model: 'm', toolsAllow: ['read_file'], apps: ['gmail', 'github'], subagents: 3 })
     expect(params.host_tools).toEqual({ allow: ['read_file'], deny: ['agent_create', 'agent_update'] })
     expect(params.metadata).toEqual({})
+    expect(params.description).toBe('Reviews code')
+    expect(params.delegation).toEqual({ mode: 'choose', agent_ids: ['agent_x'] })
     expect(params.apps).toEqual({ gmail: 'all', github: 'all' })
     expect(params.multi_agent).toEqual({ enabled: true, max_concurrent_subagents: 3 })
   })
@@ -78,7 +109,7 @@ describe('toAgentParams', () => {
 describe('createSavedAgent / updateSavedAgent', () => {
   it('creates, scopes by owner and updates', async () => {
     const { store } = fakeStore()
-    const created = await createSavedAgent(store, owner('a'), toAgentParams({ name: 'R', model: 'm' }))
+    const created = await createSavedAgent(store, owner('a'), toAgentParams({ name: 'R', description: 'Reviews code', model: 'm' }))
     expect(created.id).toMatch(/^agent_/)
     expect(await updateSavedAgent(store, owner('b'), created.id, { name: 'X' })).toBeUndefined()
     expect((await updateSavedAgent(store, owner('a'), created.id, { name: 'X' }))?.name).toBe('X')
@@ -86,7 +117,7 @@ describe('createSavedAgent / updateSavedAgent', () => {
   it('refuses the agent over the limit, per owner', async () => {
     const { store, rows } = fakeStore()
     rows.set('a', Array.from({ length: AGENT_LIMIT }, (_, i) => ({ id: `agent_${i}` }) as OAIAgent))
-    await expect(createSavedAgent(store, owner('a'), toAgentParams({ name: 'R', model: 'm' }))).rejects.toThrow(AgentInputError)
-    await expect(createSavedAgent(store, owner('b'), toAgentParams({ name: 'R', model: 'm' }))).resolves.toBeDefined()
+    await expect(createSavedAgent(store, owner('a'), toAgentParams({ name: 'R', description: 'Reviews code', model: 'm' }))).rejects.toThrow(AgentInputError)
+    await expect(createSavedAgent(store, owner('b'), toAgentParams({ name: 'R', description: 'Reviews code', model: 'm' }))).resolves.toBeDefined()
   })
 })
