@@ -1,0 +1,330 @@
+/**
+ * Listing, reading, updating and deleting sessions, and their status bookkeeping.
+ *
+ * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-tools'
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
+import type {} from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { AgentsApiRequestError } from '../errors.ts'
+import { errorMessage, json, listQuery, metadataFilter, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
+import { browserPorts } from '../mount-browser.ts'
+import { applySessionUpdate, configOf, sessionFromRow } from '../session-resource.ts'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { encodeSessionCursor, type SessionIndexRow } from '../store/store.ts'
+import type { OAIAgent, OAIAgentSession, OAIRequiredAction, SessionStatus, UpdateSessionParams } from '../types.ts'
+import type { OwnerId } from '../auth/authenticator.ts'
+import type { GatewayHost } from './host.ts'
+import { sessionProjectId, lookUpModel } from './util.ts'
+
+/** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
+export class SessionRoutes {
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store'>) {}
+
+  /** Newest first, from index rows only. `after` names the last session of the previous page. */
+  async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
+    const query = listQuery(url)
+    const after = query.after === undefined ? undefined : await this.host.store.sessions.get(query.after, owner)
+    const metadata = metadataFilter(url)
+    const projectParam = url.searchParams.get('project_id')
+    const projectId = projectParam === null ? undefined : (projectParam === '' ? null : projectParam)
+    const page = await this.host.store.sessions.list({
+      owner,
+      limit: query.limit,
+      ...(metadata === undefined ? {} : { metadata }),
+      ...(projectId === undefined ? {} : { projectId }),
+      ...(after === undefined ? {} : { cursor: encodeSessionCursor(after.createdAt, after.id) }),
+    })
+    json(res, 200, {
+      object: 'list',
+      data: page.data.map(row => this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row)),
+      first_id: page.data[0]?.id ?? null,
+      last_id: page.data.at(-1)?.id ?? null,
+      has_more: page.nextCursor !== null,
+    })
+  }
+
+  /**
+   * Find the session index row the owner holds, or answer 404.
+   * @param res - response that receives the 404.
+   * @param owner - calling principal.
+   * @param sessionId - session id from the route.
+   * @returns the row, or `undefined` after a 404 was written.
+   */
+  async requireSession(res: ServerResponse, owner: OwnerId, sessionId: string): Promise<SessionIndexRow | undefined> {
+    const row = await this.host.store.sessions.get(sessionId, owner)
+    if (!row) notFound(res, `Session "${sessionId}" not found`)
+    return row
+  }
+
+  async getSession(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const row = await this.requireSession(res, owner, routeParam(params, 'session_id'))
+    if (!row) return
+    json(res, 200, this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row))
+  }
+
+  async updateSession(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const row = await this.requireSession(res, owner, sessionId)
+    if (!row) return
+    const body = await readBody(req) as unknown as UpdateSessionParams
+    try {
+      const session = await this.changeSettings(row, owner, body)
+      if (session === undefined) {
+        notFound(res, `Session "${sessionId}" not found`)
+        return
+      }
+      json(res, 200, session)
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+    }
+  }
+
+  /**
+   * Apply a settings update: validate (including a Project move), retarget the
+   * live agent when the model or reasoning effort changed, then write the index,
+   * then the live projection.
+   * @param row - the session's index row.
+   * @param owner - calling principal.
+   * @param body - update body.
+   * @returns the updated resource, or `undefined` when the row disappeared.
+   * @throws AgentsApiRequestError 400 when `agent.model` would be empty, 404 for a foreign or missing Project, 409 `project_archived` for an archived one, or 409 `session_setting_not_live` when the live agent cannot take the change; nothing is stored then.
+   */
+  async changeSettings(row: SessionIndexRow, owner: OwnerId, body: UpdateSessionParams): Promise<OAIAgentSession | undefined> {
+    const projectId = sessionProjectId(body.project_id)
+    if (projectId !== undefined && projectId !== null) await this.host.activeProject(owner, projectId)
+    const current = configOf(row)
+    const next = applySessionUpdate(current, { ...body, ...(projectId === undefined ? {} : { project_id: projectId }) })
+    if (next === undefined) {
+      throw new AgentsApiRequestError('Field "agent.model" cannot be null or empty', 400, 'bad_request')
+    }
+    const merge = body.metadata_merge
+    if (merge !== undefined && (merge === null || typeof merge !== 'object' || Object.values(merge).some(value => value !== null && typeof value !== 'string'))) {
+      throw new AgentsApiRequestError('Field "metadata_merge" must map keys to strings or null', 400, 'bad_request')
+    }
+    // A merge-only update skips the whole-row write below, which would overwrite a concurrent merge with this request's stale copy.
+    if (body.agent === undefined && body.metadata === undefined && merge !== undefined) {
+      if (projectId === undefined) return this.mergeSessionMetadata(row, owner, merge)
+      const moved = await this.host.store.sessions.update(row.id, owner, { projectId })
+      if (!moved) return undefined
+      return this.mergeSessionMetadata(row, owner, merge)
+    }
+    if (next.agent.model !== current.agent.model || next.agent.reasoning?.effort !== current.agent.reasoning?.effort) {
+      await this.applyLiveModel(row, next.agent, current.agent.model)
+    }
+    const updated = await this.host.store.sessions.update(row.id, owner, {
+      model: next.agent.model,
+      reasoningEffort: next.agent.reasoning?.effort ?? null,
+      ...(projectId === undefined ? {} : { projectId }),
+      body: next,
+    })
+    if (!updated) return undefined
+    const settled = this.host.sessionRegistry.applyConfig(row.id, next) ?? sessionFromRow(updated)
+    return merge === undefined ? settled : this.mergeSessionMetadata(row, owner, merge)
+  }
+
+  /**
+   * Merge metadata keys into a session (`null` deletes a key) and refresh the live projection.
+   * @param row - the session's index row.
+   * @param owner - calling principal.
+   * @param merge - keys to set or delete.
+   * @returns the updated resource, or `undefined` when the row disappeared or has no stored setup.
+   */
+  async mergeSessionMetadata(row: SessionIndexRow, owner: OwnerId, merge: Record<string, string | null>): Promise<OAIAgentSession | undefined> {
+    const updated = await this.host.store.sessions.mergeMetadata(row.id, owner, merge)
+    if (updated?.body == null) return undefined
+    return this.host.sessionRegistry.applyConfig(row.id, configOf(updated)) ?? sessionFromRow(updated)
+  }
+
+  /**
+   * Point the session's live agent at a model and reasoning effort. The agent
+   * applies the complete selection from its next model step; a step already
+   * running is unchanged.
+   * @param row - the session's index row, used to resume the agent when it is not live.
+   * @param agent - the agent configuration after the update.
+   * @param modelBefore - the model before the update; a model that is not offered is refused only when it differs from this.
+   * @throws AgentsApiRequestError 409 `session_setting_not_live` when no live agent exists, the model is not offered, the route or effort is unsupported, or the selection cannot be recorded.
+   */
+  async applyLiveModel(row: SessionIndexRow, agent: OAIAgent, modelBefore: string): Promise<void> {
+    const notLive = (message: string): AgentsApiRequestError => new AgentsApiRequestError(message, 409, 'session_setting_not_live')
+    try {
+      await this.host.ensureLive(row)
+    } catch (error: unknown) {
+      throw notLive(`Session "${row.id}" is not running and could not be resumed: ${errorMessage(error)}`)
+    }
+    const live = this.host.ctx.agents.get(SessionId(row.id))
+    if (live === undefined) throw notLive(`Session "${row.id}" has no running agent`)
+    const found = await lookUpModel(
+      this.host.ctx,
+      agent.model,
+      live.model.current()?.provider ?? this.host.ctx.agentDefaultModel.currentSelection().provider,
+    )
+    if (found.known === false && agent.model !== modelBefore) throw notLive(`Model "${agent.model}" is not offered by any configured provider`)
+    const provider = found.provider
+    const effort = agent.reasoning?.effort
+    const route = { provider, model: agent.model, ...(effort == null ? {} : { reasoningEffort: ReasoningEffortId(effort) }) }
+    try {
+      await this.host.ctx.llm.resolveCallConfig(route)
+      live.model.select(route)
+    } catch (error: unknown) {
+      throw notLive(errorMessage(error))
+    }
+  }
+
+  async deleteSession(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.requireSession(res, owner, sessionId)) return
+    // Order matters: the live agent is stopped first so a turn in flight cannot
+    // call `schedule_create this_session` after the sweep; then the tasks go; the
+    // index row goes last. When the sweep fails the session stays indexed and
+    // resumes on its next use.
+    await this.stopLiveAgent(sessionId)
+    try {
+      await this.deleteSchedulesForSession(sessionId)
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: schedule cleanup for ${sessionId} failed: ${errorMessage(error)}`)
+      json(res, 500, { error: { type: 'server_error', message: 'Scheduled tasks for this session could not be removed', code: 'schedule_cleanup_failed' } })
+      return
+    }
+    await this.discardSession(owner, sessionId)
+    this.host.deliverablesCache.delete(sessionId)
+    json(res, 200, { id: sessionId, object: 'agent.session.deleted', deleted: true })
+  }
+
+  /**
+   * Remove a session's environments, index row, pending approvals and function
+   * calls, registry entry, and live agent without an HTTP request. Scheduled
+   * tasks that deliver to it are not touched; `DELETE /agents/sessions/{id}`
+   * removes them first.
+   * @param owner - owner of the session.
+   * @param sessionId - session to remove.
+   * @throws StoreUnavailableError when the store is unavailable.
+   */
+  async discardSession(owner: OwnerId, sessionId: string): Promise<void> {
+    await this.host.deleteEnvironmentsForSession(owner, sessionId)
+    await this.host.store.files.deleteForSession(owner, sessionId)
+    await this.host.store.sessions.delete(sessionId, owner)
+    this.host.sessionRegistry.delete(sessionId)
+    this.host.statusWrites.delete(sessionId)
+    await this.stopLiveAgent(sessionId)
+  }
+
+  /**
+   * Cancel the session's turn, reject its pending approvals and function calls,
+   * and dispose the live agent. Safe to call twice and for a session with no
+   * live agent.
+   * @param sessionId - session whose agent stops.
+   */
+  async stopLiveAgent(sessionId: string): Promise<void> {
+    const setup = this.host.setups.get(sessionId)
+    if (setup !== undefined) {
+      setup.dropQueued = true
+      await setup.settled
+    }
+    this.host.setupFailures.delete(sessionId)
+    this.host.connectWatcher.stop(sessionId)
+    browserPorts.releaseSession(sessionId)
+    this.host.browserRecorder.forget(sessionId)
+    this.host.sandboxChanges.forget(sessionId)
+    this.host.approvals.cancelAll(sessionId)
+    this.host.pendingBySession.get(sessionId)?.rejectAll(new Error(`Session "${sessionId}" was deleted`))
+    this.host.pendingBySession.delete(sessionId)
+    this.host.ctx.agents.get(SessionId(sessionId))?.cancel({ kind: 'user' }, { keepInbox: true })
+    const handle = this.host.handles.get(sessionId)
+    this.host.handles.delete(sessionId)
+    if (handle) {
+      try {
+        await handle.dispose()
+      } catch {
+        // Host teardown already ran; the Agents API session is unregistered.
+      }
+    }
+  }
+
+  /**
+   * Delete every scheduled task that delivers to or involves `sessionId`
+   * (chat-created `new` tasks list the chat only in `involvedSessionIds`, and a
+   * delivered `new_once` task is retargeted). Runs before the index row is
+   * removed, so `agentFor` never hands a deleted session's deliveries to the
+   * Host's default resolver. A task already deleted elsewhere is skipped.
+   * @param sessionId - session being deleted.
+   * @throws when the schedule service rejects `catalog` or a delete; the session is then left in place.
+   */
+  async deleteSchedulesForSession(sessionId: string): Promise<void> {
+    const schedule = this.host.schedule()
+    if (schedule === undefined) return
+    for (const entry of await schedule.catalog()) {
+      const targeted = 'sessionId' in entry.target && entry.target.sessionId === sessionId
+      if (!targeted && !entry.involvedSessionIds.includes(SessionId(sessionId))) continue
+      await schedule.edit({ id: entry.id, action: 'delete' })
+    }
+  }
+
+  /**
+   * Record a status change in the session index. Writes for one session run in
+   * the order the statuses were produced; a failed write is logged and never
+   * thrown into the Session event listener that produced it.
+   * @param sessionId - session id.
+   * @param status - new status.
+   * @param error - error text for `failed`, else `null`.
+   */
+  recordStatus(sessionId: string, status: SessionStatus, error: string | null): void {
+    const store = this.host.attachedStore
+    if (store === undefined) return
+    const previous = this.host.statusWrites.get(sessionId) ?? Promise.resolve()
+    const next = previous
+      .then(() => store.sessions.update(sessionId, 'any', { status, lastError: error }))
+      .then(() => undefined, (failure: unknown) => {
+        this.host.ctx.logger.warn(`agents-api: status write for ${sessionId} failed: ${errorMessage(failure)}`)
+      })
+    this.host.statusWrites.set(sessionId, next)
+  }
+
+  /**
+   * Show the session's pending approvals and questions, and write the status
+   * that follows from them.
+   * @param sessionId - session id.
+   * @param actions - all pending `approval` actions.
+   */
+  setInteractionActions(sessionId: string, actions: readonly OAIRequiredAction[]): void {
+    const change = this.host.sessionRegistry.setInteractionActions(sessionId, actions)
+    if (change !== undefined) this.recordStatus(sessionId, change.status, change.error)
+  }
+
+  /**
+   * Resolves when every status write requested so far has finished.
+   * @returns a promise that never rejects.
+   */
+  async statusWritesSettled(): Promise<void> {
+    await Promise.all([...this.host.statusWrites.values()])
+  }
+
+  /**
+   * Project one Session event of a live session: fan its frames out and write
+   * the status it produced.
+   * @param sessionId - session id.
+   * @param event - committed Session event.
+   */
+  applySessionEvent(sessionId: string, event: SessionEvent): void {
+    if ((event.type as string) === 'agent-preset/selected') this.host.commandsApi.invalidate()
+    if (event.type === 'turn/start') this.host.sandboxChanges.start(sessionId, `turn_${String(event.seq)}`)
+    else if (event.type === 'turn/end') {
+      // A recording still running stops with the turn; the end snapshot waits for its file.
+      const recording = this.host.browserRecorder.turnEnded(sessionId)
+      if (recording !== undefined) this.host.sandboxChanges.hold(sessionId, recording)
+      this.host.sandboxChanges.end(sessionId)
+    }
+    const step = this.host.sessionRegistry.apply(sessionId, event)
+    if (step?.status) this.recordStatus(sessionId, step.status.status, step.status.error)
+    // The turn's end cleared the shown actions; a subagent's requests outlive it.
+    if (step !== undefined && event.type === 'turn/end') {
+      const pending = this.host.approvals.pending(sessionId)
+      if (pending.length > 0) this.setInteractionActions(sessionId, pending)
+    }
+  }
+}
