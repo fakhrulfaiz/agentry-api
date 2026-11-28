@@ -112,6 +112,15 @@ const gist = (text: unknown): string => {
 export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): void {
   const { owner, store } = deps
   const shared = deps.scope === 'shared'
+  // Models write "google_calendar" or "Google Calendar" for Composio's "googlecalendar": match the catalog
+  // ignoring case, spaces, dashes and underscores, so the connection check and the watcher use the real slug.
+  const canonicalApp = async (raw: unknown): Promise<string> => {
+    const squash = (v: string) => v.toLowerCase().replace(/[^a-z0-9]/gu, '')
+    const wanted = typeof raw === 'string' ? squash(raw) : ''
+    const slugs = await catalogSlugs(deps.fetch)
+    const found = slugs.find(slug => slug === (typeof raw === 'string' ? raw.toLowerCase() : '')) ?? slugs.find(slug => squash(slug) === wanted)
+    return validateApp(found ?? raw)
+  }
   // The approval rule's verb list misses some writes (UPDATES, SCHEDULE); a slug counts as a write unless it reads by name.
   const writes = (slug: string): boolean => deps.isWrite(slug) || !slug.split('_').some(word => READ_WORDS.has(word))
 
@@ -167,7 +176,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
     tool('apps_list', 'List the apps the user has connected (Gmail, Slack, GitHub, ...) with their accounts. Pass apps to check specific app slugs only. Use it before setting up an agent that needs an app.',
       object({ apps: { type: 'array', items: { type: 'string' }, description: 'App slugs to check, such as ["gmail","slack"]. Omit to check every app Composio offers.' } }),
       async (args) => {
-        const asked = Array.isArray(args.apps) ? args.apps.map(a => String(a).toLowerCase()).filter(Boolean).slice(0, 50) : []
+        const asked = Array.isArray(args.apps) ? await Promise.all(args.apps.map(a => String(a)).filter(Boolean).slice(0, 50).map(canonicalApp)) : []
         const all = asked.length > 0 ? asked : shared && deps.grants ? Object.keys(deps.grants) : await catalogSlugs(deps.fetch)
         const slugs = shared ? all.filter(app => grantsAllowApp(deps.grants, app)) : all
         const results = await accountsOf(slugs)
@@ -181,7 +190,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
         query: { type: 'string', description: 'What to do, such as "post a message to a channel".' },
       }, ['app', 'query']),
       async (args) => {
-        const app = validateApp(args.app)
+        const app = await canonicalApp(args.app)
         const query = str(args.query)
         if (!query) throw new Refusal('query is required: say what the agent should do with the app')
         const body = await composio('COMPOSIO_SEARCH_TOOLS', { queries: [{ use_case: `${query} (${app})` }], session: { generate_id: true } })
@@ -208,7 +217,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
     tool('apps_connect', 'Ask the user to connect an app. If it is already connected this says so. Otherwise it returns a Connect link the user sees as a Connect button; after they finish, a message "<app> is now connected" arrives in this chat by itself, so do not ask them to type done. Never write the link in your reply.',
       object({ app: { type: 'string', description: 'App slug, such as gmail or slack.' } }, ['app']),
       async (args) => {
-        const app = validateApp(args.app)
+        const app = await canonicalApp(args.app)
         if (shared && !grantsAllowApp(deps.grants, app)) throw new Refusal(`this agent may not use ${app}; the user can allow it on the agent's Apps tab`)
         const [existing] = await accountsOf([app])
         if (existing && existing.accounts.length > 0) return { app, already_connected: true, accounts: existing.accounts }
@@ -235,7 +244,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
         write: { type: 'boolean', description: 'The action changes something for the user (sends, creates, deletes). Every run then asks first. Omit to decide from the slug.' },
       }, ['name', 'app', 'slug', 'description']),
       async (args) => {
-        const app = validateApp(args.app)
+        const app = await canonicalApp(args.app)
         const slug = str(args.slug)
         if (!slug || toolkitOf(slug, [app]) === undefined) throw new Refusal(`slug must be a ${app} action such as ${app.toUpperCase()}_LIST_...; call apps_tools_search first`)
         const existing = (await store.appTools.list(owner, { limit: 100 })).data
