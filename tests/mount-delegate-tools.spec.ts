@@ -40,9 +40,12 @@ describe('delegate tools', () => {
     expect(await call('delegate_to_agent', { agent: 'Reviewer (Yours)', task: 'Check the patch' })).toEqual({ started: true, subagent_id: 'session_child' })
   })
 
-  it('refuses bare, unknown and ambiguous names and lists the allowed labels', async () => {
+  it('accepts a plain name or id that matches one agent, refuses unknown names and lists the allowed labels', async () => {
+    const plain = harness([reviewer, mailer])
+    expect(await plain.call('delegate_to_agent', { agent: 'reviewer', task: 'Check the patch' })).toMatchObject({ started: true })
+    expect(await plain.call('delegate_to_agent', { agent: mailer.id, task: 'Check the patch' })).toMatchObject({ started: true })
     const { call, start } = harness([reviewer, mailer])
-    for (const agent of ['Reviewer', 'Unknown (Yours)', '']) {
+    for (const agent of ['Unknown (Yours)', '']) {
       const result = await call('delegate_to_agent', { agent, task: 'Check the patch' })
       expect(result.error).toMatch(/qualified name/)
       expect(String(result.error)).toContain('Reviewer (Yours)')

@@ -74,3 +74,11 @@ describe('delegate presets', () => {
     expect(unregistered).toEqual([lease.presetId])
   })
 })
+
+describe('delegate preset rows', () => {
+  it('leave out DSH schedule tools, also inside groups', async () => {
+    const { withoutRow } = await import('../src/delegate/presets.ts')
+    const rows = [{ id: 'a', name: 'x' }, { id: 'g', name: 'cordis:group', config: [{ id: 'tool-schedule', name: 's' }, { id: 'b', name: 'y' }] }]
+    expect(withoutRow(rows, 'tool-schedule')).toEqual([{ id: 'a', name: 'x' }, { id: 'g', name: 'cordis:group', config: [{ id: 'b', name: 'y' }] }])
+  })
+})

@@ -7,6 +7,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { delegateRuntimeHost, type DelegateRuntimeConfig } from './host.ts'
 
 export const name = 'agentry-delegate-runtime'
+/** Services the agent setup reads from the child scope; without them Cordis refuses the property reads. */
+export const inject = ['tools', 'systemPrompt']
 export type Config = DelegateRuntimeConfig
 
 /**
@@ -19,4 +21,4 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   await host.applySetup(ctx, config)
 }
 
-export default { name, apply }
+export default { name, inject, apply }

@@ -83,6 +83,15 @@ export function mountDelegateTools(agentCtx: Context, deps: DelegateToolsDeps): 
   const { targets, start } = deps
   if (targets.length === 0) return
   const byLabel = new Map(targets.map(target => [target.label, target]))
+  // Models often pass the plain name or id; accept either when exactly one target matches.
+  const resolveTarget = (raw: string): DelegateTarget | undefined => {
+    const wanted = raw.trim()
+    const exact = byLabel.get(wanted)
+    if (exact !== undefined) return exact
+    const lower = wanted.toLowerCase()
+    const matches = targets.filter(target => target.id === wanted || target.name.toLowerCase() === lower)
+    return matches.length === 1 ? matches[0] : undefined
+  }
   const tools: ToolDefinition[] = [
     tool(
       'delegate_to_agent',
@@ -92,7 +101,7 @@ export function mountDelegateTools(agentCtx: Context, deps: DelegateToolsDeps): 
         task: { type: 'string', minLength: 1, description: 'A complete, self-contained task for the saved agent.' },
       }, ['agent', 'task']),
       async (args, exec) => {
-        const target = byLabel.get(typeof args.agent === 'string' ? args.agent : '')
+        const target = resolveTarget(typeof args.agent === 'string' ? args.agent : '')
         if (target === undefined) return { error: unknownDelegateError(targets) }
         const task = typeof args.task === 'string' ? args.task.trim() : ''
         if (task === '') return { error: 'task must not be empty' }
@@ -145,7 +154,12 @@ interface SubagentsActivation {
 export async function delegateActivation(agentCtx: Context, target: DelegateTarget, task: string, exec: DelegateExec, presetId: string): Promise<DelegateStart> {
   const parent = exec.agent
   if (parent === undefined) throw new Error('delegation needs a live parent agent')
-  const subagents = (agentCtx as { subagents?: SubagentsActivation }).subagents
+  // A Cordis context throws on a plain property read of a service it does not inject; look it up with get().
+  const lookup = (agentCtx as { get?: (name: string) => unknown }).get
+  let subagents = (typeof lookup === 'function' ? lookup.call(agentCtx, 'subagents') : undefined) as SubagentsActivation | undefined
+  if (subagents === undefined) {
+    try { subagents = (agentCtx as { subagents?: SubagentsActivation }).subagents } catch { subagents = undefined }
+  }
   if (subagents === undefined) throw new Error('this deployment cannot start subagents')
   const activation = await subagents.startActivation({
     provider: 'spawn',

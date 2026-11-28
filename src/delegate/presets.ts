@@ -12,6 +12,18 @@ export type { PresetRow }
 /** The runtime plugin loaded by a delegated child's preset. */
 export const DELEGATE_RUNTIME_ROW = '@agentry/api/delegate-runtime'
 
+/** The preset row of DSH's schedule tools (`cordis.patch.yml`). */
+const SCHEDULE_TOOLS_ROW = 'tool-schedule'
+
+/** @returns `rows` without the row `id`, also inside `cordis:group` rows. */
+export function withoutRow(rows: readonly PresetRow[], id: string): PresetRow[] {
+  return rows.flatMap((row) => {
+    if (row['id'] === id) return []
+    if (row['name'] === 'cordis:group' && Array.isArray(row['config'])) return [{ ...row, config: withoutRow(row['config'] as PresetRow[], id) }]
+    return [row]
+  })
+}
+
 /** @returns the preset id for one target in one execution world. */
 export function delegatePresetId(owner: string, agentId: string, sandboxId?: string): string {
   const world = sandboxId === undefined ? 'local' : encodeURIComponent(sandboxId)
@@ -81,9 +93,12 @@ export function createDelegatePresets(opts: DelegatePresetsOptions) {
             ...(sandbox === undefined ? {} : { sandbox }),
           },
         }
+        // DSH's own schedule tools see every user's tasks and would clash with the owner-scoped copies the
+        // runtime registers in this same scope, so the child preset leaves that row out.
+        const base = withoutRow(opts.rows(), SCHEDULE_TOOLS_ROW)
         const plugins = sandbox === undefined
-          ? [...opts.rows(), runtime]
-          : sandboxPresetRows(opts.rows(), sandbox).map((row) =>
+          ? [...base, runtime]
+          : sandboxPresetRows(base, sandbox).map((row) =>
             row['name'] === 'cordis:group' && Array.isArray(row['config'])
               ? { ...row, config: [...row['config'] as PresetRow[], runtime] }
               : row,
