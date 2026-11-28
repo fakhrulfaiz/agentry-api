@@ -4,6 +4,9 @@
  * Memory only: an API restart drops the watchers, and the user can then just say they are done.
  */
 
+/** Start of the message the watcher posts; the web app shows such a message as a small note, not a user bubble. */
+export const CONNECTED_PREFIX = 'App connected: '
+
 export interface ConnectWatcherOptions {
   /** How often the status is read. */
   intervalMs?: number
@@ -65,7 +68,7 @@ export class ConnectWatcher {
       if (state?.active === true) {
         this.#watching.delete(id)
         const label = state.label ? ` (${state.label})` : ''
-        await request.deliver(`${request.app} is now connected${label}. Continue the setup.`).catch(() => false)
+        await request.deliver(`${CONNECTED_PREFIX}${request.app}${label}. Continue where you left off.`).catch(() => false)
         return
       }
       if (Date.now() - startedAt >= this.#timeout) {

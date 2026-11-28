@@ -214,7 +214,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
         }
       }),
 
-    tool('apps_connect', 'Ask the user to connect an app. If it is already connected this says so. Otherwise it returns a Connect link the user sees as a Connect button; after they finish, a message "<app> is now connected" arrives in this chat by itself, so do not ask them to type done. Never write the link in your reply.',
+    tool('apps_connect', 'Ask the user to connect an app. If it is already connected this says so. Otherwise it returns a Connect link the user sees as a Connect button; after they finish, a message "App connected: <app>" arrives in this chat by itself, so do not ask them to type done. Never write the link in your reply.',
       object({ app: { type: 'string', description: 'App slug, such as gmail or slack.' } }, ['app']),
       async (args) => {
         const app = await canonicalApp(args.app)

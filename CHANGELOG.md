@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-11-29: The connect watcher's message reads `App connected: <app> (<account>). Continue where you left off.` (was "<app> is now connected… Continue the setup", which only fit the assistant); the web app shows it as a small note.
 - 2026-11-29: The app tools match an app name to Composio's slug ignoring case, spaces, dashes and underscores (`google_calendar`, `Google Calendar` → `googlecalendar`), so the connection check and the connect watcher use the real slug.
 - 2026-11-29: After `apps_connect`, agents (Agentry and every agent with apps) end their turn and wait for the "<app> is now connected" message instead of carrying on, so Agentry no longer proposes a plan or asks to create the agent while the app is still unconnected.
 - 2026-11-29: Fix: every chat with the built-in Agentry assistant failed to start (`tools.restrict() names unknown global tool "find_agent"`). Its tool list names API tools that are registered only when they apply (`find_agent` above 20 delegation targets, the sandbox tools with a sandbox provider); those names now never reach DSH's mask.

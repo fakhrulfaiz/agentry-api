@@ -129,7 +129,7 @@ describe('connect watcher', () => {
       expect(watcher.watch({ sessionId: 's1', app: 'gmail', read: async () => undefined, deliver })).toBe(false)
       await vi.advanceTimersByTimeAsync(20_000)
       expect(deliver).toHaveBeenCalledTimes(1)
-      expect(deliver).toHaveBeenCalledWith('gmail is now connected (work). Continue the setup.')
+      expect(deliver).toHaveBeenCalledWith('App connected: gmail (work). Continue where you left off.')
       expect(watcher.size).toBe(0)
 
       const never = vi.fn(async () => true)
