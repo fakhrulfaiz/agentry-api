@@ -9,8 +9,11 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
-import { mountAgentTools } from './mount-agent-tools.ts'
-import { mountAgentryTools } from './mount-agentry-tools.ts'
+import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
+import { DELEGATE_TOOL_NAMES } from './mount-delegate-tools.ts'
+import { SANDBOX_TOOL_NAMES } from './mount-sandbox-tools.ts'
+import { AGENTRY_APP_TOOL_NAMES } from './mount-agentry-apps.ts'
+import { AGENTRY_TOOL_NAMES, mountAgentryTools } from './mount-agentry-tools.ts'
 import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import type { AppToolRecord } from './app-tools.ts'
 import { mountComposioAppTools } from './mount-composio-app-tools.ts'
@@ -42,6 +45,9 @@ import type {
   OAIFunctionTool,
   OAIHostToolsConfig,
 } from './types.ts'
+
+/** Every tool name the API may register on a session's own scope (never DSH globals). */
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, ...DELEGATE_TOOL_NAMES, ...SANDBOX_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -212,6 +218,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       ...(host.skillsGithub === undefined ? {} : { github: host.skillsGithub }),
     })
     if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx)
+    // Our scope tools are registered only when they apply (find_agent above 20 targets, sandbox tools with a sandbox
+    // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
+    // which refuses names it does not know and fails the whole session.
+    for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
     applyHostToolsRestrict(agentCtx, agent.host_tools, scopeNames)
     // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
     // Loaded only with a Host schedule service: the schedule packages are optional peers.
