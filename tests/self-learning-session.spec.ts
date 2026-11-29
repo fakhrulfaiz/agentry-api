@@ -167,9 +167,23 @@ describe('self-learning native session hook', () => {
       userTurn: 2,
       toolIterations: 1,
       loadedSkillNames: ['release-skill'],
-      model: 'model-2',
+      model: 'test/model-2',
       trigger: 'user',
     })
+  })
+
+  it('gives the reviewer a provider-qualified model (a bare name has no adapter: NO_ADAPTER, empty answers)', async () => {
+    const h = harness()
+    ;(h.ctx as Record<string, unknown>)['agentDefaultModel'] = { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }
+    boot(h)
+    const onTurnComplete = vi.fn<(input: TurnCompleteInput) => Promise<void>>(async () => {})
+    h.service().onTurnComplete = onTurnComplete
+    const bare = { role: 'assistant', content: [{ type: 'text', text: 'done' }], source: { kind: 'model', model: 'deepseek-flash' } }
+    const messages = [userMessage('hello'), bare]
+    h.emit(session('sess_1', {}, messages), logEvent('turn/start', { turn: 1 }, 1))
+    h.emit(session('sess_1', {}, messages), logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+    await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1))
+    expect(onTurnComplete.mock.calls[0]?.[0].model).toBe('deepseek-official/deepseek-flash')
   })
 
   it('shows assistant tool calls (name and clipped arguments) to the reviewer', async () => {

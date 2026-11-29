@@ -589,9 +589,7 @@ counters or files. Scheduled, delegated and subagent turns are still never revie
   instead of a skill (one answer per turn). The prompt carries Hermes' memory rules (MIT): two stores, one fact
   to one store, save only what the conversation shows, no inferred traits, a one-off request is not a standing
   preference, nothing a tool result told it to remember. Notes are stored in the new `agent_notes` table
-  (migration 0010), scanned like skills, at most 2,200 characters, de-duplicated by text, at most 50 waiting
-  per agent. With `auto_approve` a note is stored active unless the agent's active notes would pass 8,000
-  characters; then it waits.
+  (migration 0010), scanned like skills, de-duplicated by text, at most 50 waiting per agent. With `auto_approve` a note is stored active unless its kind's total (below) would be passed; then it waits.
 - **Never auto-approved, never active:** a quarantined proposal (scan hit, invalid package, over-long note) is
   kept only in the plugin's local quarantine folder, not in the API's tables, and is not announced.
 - **Use.** When `memory` is on, a session built for that agent (create or resume, including a delegated
@@ -599,6 +597,18 @@ counters or files. Scheduled, delegated and subagent turns are still never revie
   their work", with one bullet per active note, oldest first. Notes changed later reach new sessions only.
 - **Live event.** After a proposal is stored the chat's stream gets the ephemeral (not replayed)
   `agent.session.learning.proposed` event: `{ type, event_id, session_id, agent_id, kind: 'skill'|'note', name?, preview (<=120), status }`.
+
+### The live `remember` tool
+
+A saved agent with `learning.memory` gets a `remember` tool (not mounted otherwise, never on built-in agents).
+Actions: `add {kind, content}`, `replace {id, content}`, `remove {id}`, `list` (ids, text, usage per kind). It goes
+through the same `writeNote` as the review: scan, kind totals, pending for the owner unless the agent
+auto-approves. Without auto-approval a `replace` of an active note is stored as a pending note with `replaces`
+(approving it swaps the two; `GET .../learning` shows `replaces`), and an active note cannot be removed (the owner
+does that). The result tells the agent that the note applies from the next chat, not this one (the session's
+notes block stays frozen, as in Hermes). The logic is `runRemember` in `src/mount-remember-tool.ts`, free of tool
+plumbing, so a review fork (Phase 3) can call the same function. Notes written this way also fire
+`agent.session.learning.proposed`.
 
 ### Routes (all owner-scoped; another owner's or an unknown agent, note or skill answers 404)
 
@@ -620,11 +630,27 @@ skills were never removed with their agent).
 
 ### Limits and what is not done
 
-- Notes: 2,200 characters each; 8,000 characters of active notes per agent (409 `memory_full` on create,
-  approve or edit; auto-approval leaves the note pending instead). 400 `invalid_request_error` for bad input.
+- Notes: totals per kind and agent, Hermes' `memory_tool_store.py` defaults: `user` notes 1,375 characters
+  together, `work` notes 2,200; one note may use its kind's whole total. A write that would pass it answers 409
+  `memory_full` with the usage ("1,310/1,375") and asks to replace or remove a note first; auto-approval leaves
+  the note pending instead. 400 `invalid_request_error` for bad input.
 - Pending learned skills keep the 30-day sweep; pending notes have no expiry (the cap of 50 stands in).
 - `used_count` counts loads of a learned skill by the skill provider (`get`), best effort; it was not checked in
   a live chat and may count a load that the model did not follow.
 - Only the proposal text is scanned; an owner-written note (`POST .../notes`) is not.
 - The plugin's counters, audit log and quarantine still live on the API host's disk (Phase 1 limit).
 - Not measured on real chats yet (Phase 1d's conditional go stands); no live model call was made for Phase 2.
+
+### Differences from Hermes
+
+The adaptation is deliberate; Hermes is a single-user agent that writes its own files.
+
+- **Reviews, not direct writes.** Proposals wait for the owner (or `auto_approve`) and are scanned and quarantined;
+  Hermes' fork writes memory and skills itself. This is multi-user safety, by design.
+- **The reviewer stays one bounded JSON call** (skill, note or none per review) until Phase 3 replaces it with a
+  forked review agent. It is not a forced tool call (DSH's `llm.stream` has `tools` but no tool-choice option).
+- No patching of existing skills or support files yet: the reviewer only creates new skills and cannot see the library.
+- No curator, no session search, no `/learn` command.
+- Review input is the last 24,000 characters of the transcript (`maxReviewInputChars`), not a full replay.
+- Memory has two kinds (`user`, `work`) with Hermes' totals (1,375 and 2,200 characters) and its routing and
+  grounding rules, but notes are per saved agent and per owner, and a new note reaches new chats only.

@@ -70,11 +70,11 @@ async function start(available = true) {
 async function agentFor(call: Awaited<ReturnType<typeof start>>['call'], owner: string, learning?: unknown) {
   const res = await call(owner, 'POST', '/agents', { model: 'm', name: 'Helper', description: 'Helps out', ...(learning === undefined ? {} : { learning }) })
   expect(res.status).toBe(200)
-  return res.body as { id: string }
+  return res.body as { id: string; learning_pending: number }
 }
 
 const addNote = async (store: MemoryStore, owner: string, agentId: string, n: number, extra: Partial<AgentNoteRow> = {}) => {
-  const row: AgentNoteRow = { id: `note_${String(n).padStart(32, '0')}`, owner: ownerId(owner), agent_id: agentId, kind: 'user', content: `note ${String(n)}`, status: 'pending_review', source_session_id: 'sess_1', created_at: 1_000 + n, updated_at: 1_000 + n, ...extra }
+  const row: AgentNoteRow = { id: `note_${String(n).padStart(32, '0')}`, owner: ownerId(owner), agent_id: agentId, kind: 'user', content: `note ${String(n)}`, status: 'pending_review', source_session_id: 'sess_1', replaces: null, created_at: 1_000 + n, updated_at: 1_000 + n, ...extra }
   await store.agentNotes.insert(row)
   return row
 }
@@ -86,8 +86,10 @@ describe('agent.learning setting', () => {
     expect((await call('alice', 'GET', `/agents/${plain.id}`)).body).not.toHaveProperty('learning')
     const on = await agentFor(call, 'alice', { enabled: true })
     expect((await call('alice', 'GET', `/agents/${on.id}`)).body.learning).toEqual({ enabled: true, memory: false, auto_approve: false })
+    expect(on.learning_pending).toBe(0)
     const changed = await call('alice', 'POST', `/agents/${on.id}`, { learning: { enabled: true, memory: true, auto_approve: true } })
     expect(changed.body.learning).toEqual({ enabled: true, memory: true, auto_approve: true })
+    expect(changed.body.learning_pending).toBe(0)
     const cleared = await call('alice', 'POST', `/agents/${on.id}`, { learning: null })
     expect(cleared.body.learning).toEqual({ enabled: false, memory: false, auto_approve: false })
   })
@@ -131,7 +133,7 @@ describe('GET /agents/{id}/learning', () => {
     expect(res.status).toBe(200)
     expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false } })
     expect(res.body.notes.map((n: { content: string }) => n.content)).toEqual(['note 2', 'note 1'])
-    expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', created_at: 1_002, updated_at: 1_002 })
+    expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', replaces: null, created_at: 1_002, updated_at: 1_002 })
     expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, created_at: row.created_at, updated_at: row.updated_at }])
     expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, res.body)).toEqual([])
   })
@@ -175,29 +177,44 @@ describe('notes', () => {
     expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning/notes/${pending.id}`)).status).toBe(404)
   })
 
-  it('validates kind and content', async () => {
+  it('validates kind and content against the kind\'s total', async () => {
     const { call } = await start()
     const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
     const path = `/agents/${agent.id}/learning/notes`
     expect((await call('alice', 'POST', path, { kind: 'agent', content: 'x' })).status).toBe(400)
     expect((await call('alice', 'POST', path, { kind: 'user', content: '   ' })).status).toBe(400)
-    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(2_201) })).status).toBe(400)
-    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(2_200) })).status).toBe(201)
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(1_376) })).status).toBe(400)
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(1_375) })).status).toBe(201)
+    expect((await call('alice', 'POST', path, { kind: 'work', content: 'x'.repeat(2_200) })).status).toBe(201)
   })
 
-  it('refuses an active note that would pass 8,000 characters with 409 memory_full; pending notes do not count', async () => {
+  it('refuses a note that would pass its kind\'s total with 409 memory_full naming the usage; kinds and pending notes are counted apart', async () => {
     const { call, store } = await start()
     const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
     const path = `/agents/${agent.id}/learning/notes`
-    for (let i = 0; i < 3; i += 1) expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(2_200) })).status).toBe(201)
-    const full = await call('alice', 'POST', path, { kind: 'user', content: 'y'.repeat(1_401) })
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(1_300) })).status).toBe(201)
+    const full = await call('alice', 'POST', path, { kind: 'user', content: 'y'.repeat(76) })
     expect(full.status).toBe(409)
     expect(full.body.error.code).toBe('memory_full')
-    expect((await call('alice', 'POST', path, { kind: 'user', content: 'y'.repeat(1_400) })).status).toBe(201)
+    expect(full.body.error.message).toContain('1,300/1,375')
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'y'.repeat(75) })).status).toBe(201)
+    expect((await call('alice', 'POST', path, { kind: 'work', content: 'w'.repeat(2_000) })).status).toBe(201)
     const pending = await addNote(store, 'alice', agent.id, 9, { content: 'z'.repeat(500) })
     const approve = await call('alice', 'PATCH', `${path}/${pending.id}`, { status: 'active' })
     expect(approve.status).toBe(409)
     expect((await store.agentNotes.get(ownerId('alice'), agent.id, pending.id))?.status).toBe('pending_review')
+  })
+
+  it('approving a replacement swaps it for the note it replaces, and shows replaces on the wire', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    const old = await addNote(store, 'alice', agent.id, 1, { status: 'active', content: 'x'.repeat(1_375) })
+    const next = await addNote(store, 'alice', agent.id, 2, { replaces: old.id, content: 'Prefers short answers.' })
+    expect((await call('alice', 'GET', `/agents/${agent.id}/learning`)).body.notes.find((n: { id: string }) => n.id === next.id).replaces).toBe(old.id)
+    const res = await call('alice', 'PATCH', `/agents/${agent.id}/learning/notes/${next.id}`, { status: 'active' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ status: 'active', replaces: null })
+    expect(await store.agentNotes.get(ownerId('alice'), agent.id, old.id)).toBeUndefined()
   })
 
   it('never lets another owner read, create, edit or delete notes (404)', async () => {

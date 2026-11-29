@@ -2245,7 +2245,7 @@ paths:
           type: string
     post:
       summary: Add a note
-      description: "Extension. A note written by the owner is stored active. Content is at most 2,200 characters; the agent's active notes together are limited to 8,000 characters (409 `memory_full`)."
+      description: "Extension. A note written by the owner is stored active. A note may use at most its kind's whole total: `user` notes together 1,375 characters, `work` notes together 2,200 (Hermes' memory defaults). An active note that would pass it answers 409 `memory_full` naming the usage (1,310/1,375); replace or remove a note first."
       tags:
         - Learning
       requestBody:
@@ -2298,7 +2298,7 @@ paths:
           type: string
     patch:
       summary: Edit or approve a note
-      description: "Extension. `content` replaces the text; `status: active` approves a pending note. Approving or editing an active note that would pass the 8,000-character limit answers 409 `memory_full`."
+      description: "Extension. `content` replaces the text; `status: active` approves a pending note. Approving a note that replaces another swaps them. Approving or editing so that the kind's total (user 1,375, work 2,200 characters) is passed answers 409 `memory_full`."
       tags:
         - Learning
       requestBody:
@@ -7803,11 +7803,14 @@ components:
           enum: [pending_review, active]
         source_session_id:
           type: [string, "null"]
+        replaces:
+          type: [string, "null"]
+          description: The active note that approving this one replaces (the agent proposed a correction); null for an ordinary note.
         created_at:
           type: integer
         updated_at:
           type: integer
-      required: [id, kind, content, status, source_session_id, created_at, updated_at]
+      required: [id, kind, content, status, source_session_id, replaces, created_at, updated_at]
     LearnedSkill:
       type: object
       description: A skill an agent proposed from a chat.

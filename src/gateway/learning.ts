@@ -13,7 +13,8 @@ import { dirname, join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { json, notFound, readBody, routeParam } from '../http.ts'
-import { learningOf, MEMORY_MAX_CHARS, NOTE_MAX_CHARS, type AgentLearning } from '../learning-settings.ts'
+import { learningOf, NOTE_LIMITS, usageText, type AgentLearning, type NoteKind } from '../learning-settings.ts'
+import { usedChars } from '../learning-notes.ts'
 import { skillDir } from '../skills/disk.ts'
 import { activateSkill, deleteSkill, editSkill, toWireInstalled, type InstallDeps } from '../skills/install.ts'
 import { skillBody, SkillInvalidError } from '../skills/package.ts'
@@ -28,6 +29,8 @@ export interface WireNote {
   content: string
   status: AgentNoteRow['status']
   source_session_id: string | null
+  /** The active note approving this one replaces, or null. */
+  replaces: string | null
   created_at: number
   updated_at: number
 }
@@ -59,7 +62,7 @@ const now = (): number => Math.floor(Date.now() / 1000)
 
 /** @returns the note on the wire (no owner or agent id). */
 export function wireNote(row: AgentNoteRow): WireNote {
-  return { id: row.id, kind: row.kind, content: row.content, status: row.status, source_session_id: row.source_session_id, created_at: row.created_at, updated_at: row.updated_at }
+  return { id: row.id, kind: row.kind, content: row.content, status: row.status, source_session_id: row.source_session_id, replaces: row.replaces ?? null, created_at: row.created_at, updated_at: row.updated_at }
 }
 
 function invalid(res: ServerResponse, message: string): void {
@@ -133,22 +136,21 @@ export class LearningApi {
     json(res, 200, { object: 'agent.learning', agent_id: agent.id, settings: agent.learning, notes: notes.map(wireNote), skills: await Promise.all(skills.map(row => this.wireSkill(row))) })
   }
 
-  /** @returns an error message for note text that is not a non-empty string within the limit. */
-  private contentError(content: unknown): string | undefined {
+  /** @returns an error message for note text that is not a non-empty string within its kind's total. */
+  private contentError(content: unknown, kind: NoteKind): string | undefined {
     if (typeof content !== 'string' || content.trim() === '') return 'content must be a non-empty string'
-    if (content.trim().length > NOTE_MAX_CHARS) return `content must be at most ${String(NOTE_MAX_CHARS)} characters`
+    if (content.trim().length > NOTE_LIMITS[kind]) return `a ${kind} note may be at most ${NOTE_LIMITS[kind].toLocaleString('en-US')} characters`
     return undefined
   }
 
-  /** Whether `extra` more characters fit in the agent's active notes, leaving out the note being replaced. */
-  private async fits(owner: OwnerId, agentId: string, extra: number, replacing?: string): Promise<boolean> {
-    const active = await this.deps.store().agentNotes.list(owner, agentId, { status: 'active' })
-    const used = active.filter(note => note.id !== replacing).reduce((sum, note) => sum + note.content.length, 0)
-    return used + extra <= MEMORY_MAX_CHARS
+  /** Whether `extra` more characters fit in the agent's active notes of `kind`, leaving out the notes in `except`. */
+  private async fits(owner: OwnerId, agentId: string, kind: NoteKind, extra: number, except: readonly string[] = []): Promise<{ ok: boolean; used: number }> {
+    const used = usedChars(await this.deps.store().agentNotes.list(owner, agentId, { status: 'active' }), kind, except)
+    return { ok: used + extra <= NOTE_LIMITS[kind], used }
   }
 
-  private memoryFull(res: ServerResponse): void {
-    json(res, 409, { error: { type: 'invalid_request_error', message: `The agent's active notes are limited to ${String(MEMORY_MAX_CHARS)} characters; forget a note first`, code: 'memory_full' } })
+  private memoryFull(res: ServerResponse, kind: NoteKind, used: number): void {
+    json(res, 409, { error: { type: 'invalid_request_error', message: `The agent's ${kind} notes are full (${usageText(used, kind)} characters); replace or remove a note first`, code: 'memory_full' } })
   }
 
   private async createNote(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -156,12 +158,14 @@ export class LearningApi {
     if (agent === undefined) return
     const body = await readBody(req)
     if (typeof body['kind'] !== 'string' || !NOTE_KINDS.includes(body['kind'])) return invalid(res, 'kind must be "user" or "work"')
-    const error = this.contentError(body['content'])
+    const kind = body['kind'] as NoteKind
+    const error = this.contentError(body['content'], kind)
     if (error !== undefined) return invalid(res, error)
     const content = (body['content'] as string).trim()
-    if (!await this.fits(owner, agent.id, content.length)) return this.memoryFull(res)
+    const room = await this.fits(owner, agent.id, kind, content.length)
+    if (!room.ok) return this.memoryFull(res, kind, room.used)
     const at = now()
-    const row: AgentNoteRow = { id: `note_${randomUUID().replaceAll('-', '')}`, owner, agent_id: agent.id, kind: body['kind'] as AgentNoteKind, content, status: 'active', source_session_id: null, created_at: at, updated_at: at }
+    const row: AgentNoteRow = { id: `note_${randomUUID().replaceAll('-', '')}`, owner, agent_id: agent.id, kind, content, status: 'active', source_session_id: null, replaces: null, created_at: at, updated_at: at }
     await this.deps.store().agentNotes.insert(row)
     json(res, 201, wireNote(row))
   }
@@ -176,14 +180,20 @@ export class LearningApi {
     const body = await readBody(req)
     if (body['status'] !== undefined && body['status'] !== 'active') return invalid(res, 'status can only be set to "active"')
     if (body['content'] !== undefined) {
-      const error = this.contentError(body['content'])
+      const error = this.contentError(body['content'], row.kind)
       if (error !== undefined) return invalid(res, error)
     }
     const content = typeof body['content'] === 'string' ? body['content'].trim() : row.content
     const status = body['status'] === 'active' ? 'active' : row.status
-    if (status === 'active' && !await this.fits(owner, agent.id, content.length, row.id)) return this.memoryFull(res)
-    const updated = await store.agentNotes.update(owner, agent.id, row.id, { content, status, updated_at: now() })
+    // Approving a replacement swaps it for the note it replaces, so that one's room is free.
+    const replaced = row.replaces != null && (await store.agentNotes.get(owner, agent.id, row.replaces)) !== undefined ? row.replaces : undefined
+    if (status === 'active') {
+      const room = await this.fits(owner, agent.id, row.kind, content.length, [row.id, ...(replaced === undefined ? [] : [replaced])])
+      if (!room.ok) return this.memoryFull(res, row.kind, room.used)
+    }
+    const updated = await store.agentNotes.update(owner, agent.id, row.id, { content, status, updated_at: now(), ...(status === 'active' && row.replaces != null ? { replaces: null } : {}) })
     if (updated === undefined) return notFound(res, `Note "${noteId}" not found`)
+    if (status === 'active' && replaced !== undefined) await store.agentNotes.delete(owner, agent.id, replaced)
     json(res, 200, wireNote(updated))
   }
 

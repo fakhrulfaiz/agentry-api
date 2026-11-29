@@ -10,6 +10,9 @@ import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
+import { mountRememberTool } from './mount-remember-tool.ts'
+import { learningOf } from './learning-settings.ts'
+import type { OAILearningProposedEvent } from './types.ts'
 import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
 import { DELEGATE_TOOL_NAMES } from './mount-delegate-tools.ts'
 import { SANDBOX_TOOL_NAMES } from './mount-sandbox-tools.ts'
@@ -82,6 +85,8 @@ export interface AgentSetupHost {
   builtinAgentIds: () => readonly string[]
   mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId) => void
   onAgentChange: (agentId: string) => Promise<void>
+  /** Announce a stored note or skill on a chat's live stream (ephemeral). */
+  emitLearning: (sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>) => void
   hostToolSchemas: () => Promise<Array<{ name: string; description: string }>>
   schemasForAgent: (agent: unknown) => Array<{ name: string; description: string }>
   checkModel: (model: string) => Promise<string | undefined>
@@ -166,6 +171,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       builtinSkills: () => new Set(host.builtinSkills().map(skill => skill.name)),
       checkModel: host.checkModel,
     })
+    // A saved agent that keeps notes can save them while it talks (the review shares the same writes).
+    if (agent.built_in !== true && learningOf(agent).memory) {
+      mountRememberTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, emit: sessionId === undefined ? undefined : event => { host.emitLearning(sessionId, event) } })
+    }
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
     // Projects, the Library and environments (before the mask, like the agent tools).
     mountAgentryTools(scopeCtx, {

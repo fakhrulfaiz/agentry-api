@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { materializeAgent } from '../src/agent-records.ts'
 import type { OwnerId } from '../src/auth/authenticator.ts'
-import { MEMORY_MAX_CHARS, type AgentLearning } from '../src/learning-settings.ts'
+import { type AgentLearning } from '../src/learning-settings.ts'
 import plugin from '../src/self-learning.ts'
 import { installSelfLearningAdapter, learningTargetFor, provideSelfLearningApiHost } from '../src/self-learning-adapter.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
@@ -120,7 +120,7 @@ describe('who is reviewed', () => {
     expect(h.llm.stream).toHaveBeenCalledTimes(1)
     expect(await h.store.skills.list(alice)).toEqual([expect.objectContaining({ scope: 'agent', agent_id: 'agent_chat', status: 'pending_review', source: 'chat', source_session_id: 'chat', name: 'release-checklist' })])
     expect(h.invalidate).not.toHaveBeenCalled()
-    expect(h.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'skill', name: 'release-checklist', preview: 'Prepare a release checklist from the notes', status: 'pending_review' }])
+    await vi.waitFor(() => { expect(h.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'skill', name: 'release-checklist', preview: 'Prepare a release checklist from the notes', status: 'pending_review' }]) })
   })
 
   it('stores the skill active and refreshes the owner\'s sessions when the agent auto-approves', async () => {
@@ -129,7 +129,7 @@ describe('who is reviewed', () => {
     await h.turn('chat')
     expect(await h.store.skills.list(alice, { status: 'active' })).toEqual([expect.objectContaining({ scope: 'agent', agent_id: 'agent_chat', name: 'release-checklist' })])
     expect(h.invalidate).toHaveBeenCalledWith(alice)
-    expect(h.events[0]).toMatchObject({ kind: 'skill', status: 'active' })
+    await vi.waitFor(() => { expect(h.events[0]).toMatchObject({ kind: 'skill', status: 'active' }) })
   })
 
   it('never activates, or stores, a quarantined proposal even with auto-approve', async () => {
@@ -175,20 +175,20 @@ describe('notes', () => {
     await pending.session('chat', on({ memory: true }))
     await pending.turn('chat')
     expect(await pending.store.agentNotes.list(alice, 'agent_chat')).toEqual([expect.objectContaining({ kind: 'user', content: 'The user prefers short answers.', status: 'pending_review', source_session_id: 'chat' })])
-    expect(pending.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'note', preview: 'The user prefers short answers.', status: 'pending_review' }])
+    await vi.waitFor(() => { expect(pending.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'note', preview: 'The user prefers short answers.', status: 'pending_review' }]) })
 
     const auto = setup(NOTE)
     await auto.session('chat', on({ memory: true, auto_approve: true }))
     await auto.turn('chat')
     expect((await auto.store.agentNotes.list(alice, 'agent_chat', { status: 'active' }))).toHaveLength(1)
-    expect(auto.events[0]).toMatchObject({ kind: 'note', status: 'active' })
+    await vi.waitFor(() => { expect(auto.events[0]).toMatchObject({ kind: 'note', status: 'active' }) })
   })
 
-  it('keeps an auto-approved note pending when active notes are full, and ignores a repeat', async () => {
+  it('keeps an auto-approved note pending when its kind is full, and ignores a repeat', async () => {
     const h = setup(NOTE)
     await h.session('chat', on({ memory: true, auto_approve: true }))
     const base = { owner: alice, agent_id: 'agent_chat', kind: 'user' as const, status: 'active' as const, source_session_id: null, created_at: 1, updated_at: 1 }
-    for (let i = 0; i < 4; i += 1) await h.store.agentNotes.insert({ ...base, id: `note_${String(i).padStart(32, '0')}`, content: 'x'.repeat(i === 3 ? MEMORY_MAX_CHARS - 3 * 2_000 - 10 : 2_000) })
+    await h.store.agentNotes.insert({ ...base, id: `note_${'1'.padStart(32, '0')}`, content: 'x'.repeat(1_360) })
     await h.turn('chat')
     expect((await h.store.agentNotes.list(alice, 'agent_chat', { status: 'pending_review' })).map(n => n.content)).toEqual(['The user prefers short answers.'])
     await h.turn('chat')
