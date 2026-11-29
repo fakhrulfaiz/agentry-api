@@ -22,6 +22,9 @@ export type SelfLearningConfig = RawConfig
 
 const HOUR_MS = 60 * 60 * 1000
 
+/** A reviewer pass either produced a decision (including "none") or failed to produce one. */
+type ReviewOutcome = 'decision' | 'failed'
+
 /** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
 export interface SelfLearningRuntime {
   resolveLlm?: () => unknown
@@ -84,7 +87,7 @@ class SelfLearning implements SelfLearningService {
   }
 
   /** One bounded reviewer pass; a failed or refused answer never yields a staged proposal. */
-  private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<void> {
+  private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<ReviewOutcome> {
     const warnings: string[] = []
     const logger: ReviewLogger = {
       warn: (...args: unknown[]) => {
@@ -98,14 +101,14 @@ class SelfLearning implements SelfLearningService {
       result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, logger)
     } catch (error) {
       await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
-      return
+      return 'failed'
     }
     if (result === undefined) {
       await this.audit(store, input, 'review-error', {
         message: warnings.at(-1) ?? 'reviewer returned no result',
         sessionId: input.sessionId,
       })
-      return
+      return 'failed'
     }
     if (result.kind === 'none') {
       if (result.quarantined !== undefined) {
@@ -114,11 +117,11 @@ class SelfLearning implements SelfLearningService {
           sessionId: input.sessionId,
         })
       }
-      return
+      return 'decision'
     }
     if (result.kind === 'memory') {
       // Phase 1 stages no memory; proposeMemory stays a no-op.
-      return
+      return 'decision'
     }
     try {
       // Task 7 fills this seam with the filesystem/API skill sink. Never stage a quarantine.
@@ -130,6 +133,7 @@ class SelfLearning implements SelfLearningService {
     } catch (error) {
       await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
     }
+    return 'decision'
   }
 
   /**
@@ -157,7 +161,8 @@ class SelfLearning implements SelfLearningService {
       const toolIterations = before.toolIterations + iterations
       const due = userTurns >= this.config.cadence.turns || toolIterations >= this.config.cadence.toolIterations
 
-      let reviewed = false
+      let attempted = false
+      let decision = false
       if (due && callsThisHour >= this.config.limits.maxReviewCallsPerHour) {
         await this.audit(store, input, 'review-cap', {
           sessionId: input.sessionId,
@@ -165,16 +170,19 @@ class SelfLearning implements SelfLearningService {
           toolIterations,
         })
       } else if (due) {
-        reviewed = true
-        await this.reviewTurn(store, input)
+        attempted = true
+        decision = (await this.reviewTurn(store, input)) === 'decision'
       }
 
-      // One write from the single snapshot: a consumed review starts a fresh interval.
+      // One write from the single snapshot. A decision consumes the interval;
+      // a failed attempt keeps the turn counters so the next eligible turn retries,
+      // but still spends a slot in the hourly review budget.
       const update: CounterUpdate = {
-        userTurns: reviewed ? 1 - userTurns : 1,
-        toolIterations: reviewed ? -toolIterations : iterations,
-        ...(reviewed ? { lastReviewAt: at, reviewCalls: callsThisHour + 1 - before.reviewCalls } : {}),
-        ...(reviewed && !windowed ? { reviewWindowStart: at } : {}),
+        userTurns: decision ? -before.userTurns : 1,
+        toolIterations: decision ? -before.toolIterations : iterations,
+        ...(decision ? { lastReviewAt: at } : {}),
+        ...(attempted ? { reviewCalls: callsThisHour + 1 - before.reviewCalls } : {}),
+        ...(attempted && !windowed ? { reviewWindowStart: at } : {}),
       }
       await store.bumpCounters(input.principal, update)
     } catch (error) {

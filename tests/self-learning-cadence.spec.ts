@@ -84,6 +84,26 @@ describe('self-learning cadence and off-path turn review', () => {
     expect(await counters()).toMatchObject({ reviewCalls: 1, lastReviewAt: expect.any(String) })
   })
 
+  it('resets both counters to zero after a reviewed turn that added tool iterations', async () => {
+    const h = boot({ cadence: { turns: 10, toolIterations: 1000 } })
+    const llm = vi.fn(() => none())
+    h.setLlm(llm)
+
+    for (let index = 1; index <= 9; index += 1) {
+      await h.service().onTurnComplete(turn({ userTurn: index, toolIterations: 1 }))
+    }
+    expect(await counters()).toMatchObject({ userTurns: 9, toolIterations: 9 })
+
+    await h.service().onTurnComplete(turn({ userTurn: 10, toolIterations: 2 }))
+    expect(llm).toHaveBeenCalledTimes(1)
+    expect(await counters()).toMatchObject({
+      userTurns: 0,
+      toolIterations: 0,
+      reviewCalls: 1,
+      lastReviewAt: expect.any(String),
+    })
+  })
+
   it('accumulates tool iterations across turns and reviews at the 10th', async () => {
     const h = boot({ cadence: { turns: 1000, toolIterations: 10 } })
     const llm = vi.fn(() => none())
@@ -101,6 +121,7 @@ describe('self-learning cadence and off-path turn review', () => {
     overshoot.setLlm(otherLlm)
     await overshoot.service().onTurnComplete(turn({ toolIterations: 12 }))
     expect(otherLlm).toHaveBeenCalledTimes(1)
+    expect(await counters()).toMatchObject({ userTurns: 0, toolIterations: 0 })
   })
 
   it('records last_review_at and needs a fresh interval before the next review', async () => {
@@ -169,7 +190,46 @@ describe('self-learning cadence and off-path turn review', () => {
     const errors = auditRows().filter(row => row.action === 'review-error')
     expect(errors).toHaveLength(1)
     expect(JSON.stringify(errors[0]?.detail)).toContain('reviewer boom')
-    expect((await counters()).reviewCalls).toBe(1)
+    expect(await counters()).toMatchObject({ reviewCalls: 1, lastReviewAt: null, userTurns: 1 })
+  })
+
+  it('retries after a failed reviewer while spending slots from the hourly budget', async () => {
+    const h = boot({ cadence: { turns: 1, toolIterations: 1000 }, limits: { maxReviewCallsPerHour: 2 } })
+    const llm = vi.fn(() => { throw new Error('reviewer boom') })
+    h.setLlm(llm)
+
+    await h.service().onTurnComplete(turn({ toolIterations: 2 }))
+    expect(await counters()).toMatchObject({
+      userTurns: 1, toolIterations: 2, reviewCalls: 1, lastReviewAt: null,
+    })
+
+    await h.service().onTurnComplete(turn({ toolIterations: 1 }))
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect(await counters()).toMatchObject({
+      userTurns: 2, toolIterations: 3, reviewCalls: 2, lastReviewAt: null,
+    })
+
+    await h.service().onTurnComplete(turn())
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect(auditRows().some(row => row.action === 'review-cap')).toBe(true)
+  })
+
+  it('consumes the interval and records last_review_at on a successful none decision', async () => {
+    const h = boot({ cadence: { turns: 2, toolIterations: 1000 } })
+    const llm = vi.fn(() => none())
+    h.setLlm(llm)
+
+    await h.service().onTurnComplete(turn({ toolIterations: 1 }))
+    expect(llm).not.toHaveBeenCalled()
+    await h.service().onTurnComplete(turn({ toolIterations: 2 }))
+    expect(llm).toHaveBeenCalledTimes(1)
+    expect(await counters()).toMatchObject({
+      userTurns: 0, toolIterations: 0, reviewCalls: 1, lastReviewAt: expect.any(String),
+    })
+
+    await h.service().onTurnComplete(turn({ toolIterations: 1 }))
+    expect(llm).toHaveBeenCalledTimes(1)
+    expect(await counters()).toMatchObject({ userTurns: 1, toolIterations: 1 })
   })
 
   it('stops reviewing at the hourly cap and resumes in a fresh window', async () => {
