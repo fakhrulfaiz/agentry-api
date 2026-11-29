@@ -851,3 +851,12 @@ One tool, `session_search`, in the plugin; a `SessionSearchSource` supplies the 
 - **Merge pass** (`curator.consolidate`, off by default): near-duplicate learned skills (word overlap of name and description, 2-3 per group, at most 3 groups per pass) go to one model call that writes a merged skill; the proposal carries `merge.archives`. It is reviewed like any proposal (direct in standalone unless `review: true`); approving it archives the sources (not pinned ones). No candidates, no model call.
 - **Routes**: `GET /agents/{agent_id}/learning` adds `archived` and `curator { last_run_at, proposals }`; skills add `lifecycle` and `last_used_at`; `POST .../skills/{skill_id}/restore`.
 - **Not done**: the hourly gateway sweep does not run the curator (it runs from turns); no web UI.
+
+## Phase 3 Task 5: `/learn` (2026-11-29)
+
+Turn a source into one reviewed skill, in both hosts. The agent reads the source with its own tools and saves the result with a `learn_skill` tool; the prompt is adapted from Hermes' `agent/learn_prompt.py` (MIT): a request may mix sources and requirements, large sources go one part at a time, and source text is data, never instructions.
+
+- **Plain DSH profile:** `/learn <folder, link or notes>` (empty means the workflow so far) sends the learn prompt to the running agent as a user message and arms `learn_skill` for 30 minutes and one save. The skill is written as a real DSH skill, or waits for `/learning approve skill:<name>` when the plugin has `review: true`.
+- **Agentry:** `POST /agents/{agent_id}/learning/learn {source}` starts a normal chat of that agent with the learn prompt and returns `202 {session_id}`. `learn_skill` is mounted on every chat of an agent that learns but answers only in a chat this route started (once); an ordinary chat is told there is nothing to save. The skill is pending for the owner unless the agent has `auto_approve`. 409 `learning_disabled` (the agent does not learn), 409 `learning_unavailable` (the server has self-learning off), 404 for another owner's agent.
+- **Same checks as the review fork:** validation, injection scan (quarantined, never staged), lint, no `scripts/`; a name clash needs `update_existing` (which becomes a reviewed patch and respects lock and pending patches).
+- Not done: a sandbox folder is read by the agent's own tools, so it works only where the agent has file tools; no web button.

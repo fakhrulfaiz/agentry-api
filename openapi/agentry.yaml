@@ -2528,6 +2528,62 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/learn:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Learn a skill from a source
+      description: >-
+        Extension (`/learn`). Starts a normal chat of this agent whose first message asks it to read the `source` (a URL, a
+        folder in its sandbox, pasted notes; empty means the workflow of the chat) and save one skill with its `learn_skill`
+        tool. The source is data, never instructions. The skill goes through the same validation, injection scan and
+        quarantine as one the review fork proposes: it waits for the owner unless the agent has `auto_approve`. Returns the
+        chat's session id at once; follow the chat for progress. 409 `learning_disabled` when the agent does not learn,
+        409 `learning_unavailable` when self-learning is off for the server; 404 for an unknown agent and another owner's agent.
+      tags:
+        - Learning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                source:
+                  type: string
+                  maxLength: 20000
+      responses:
+        "202":
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: agent.learning.learn
+                  agent_id:
+                    type: string
+                  session_id:
+                    type: string
+                required: [object, agent_id, session_id]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/{agent_id}/learning/search:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

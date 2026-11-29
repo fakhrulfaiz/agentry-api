@@ -44,12 +44,12 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-async function start(available = true) {
+async function start(available = true, learningStart?: (owner: OwnerId, agentId: string, prompt: string) => Promise<string>) {
   const root = mkdtempSync(join(tmpdir(), 'agentry-learning-skills-'))
   roots.push(root)
   const ctx = { llm: fakeLlm(), agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }, logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } } as unknown as Context
   const store = new MemoryStore()
-  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), skillsRoot: root, learningAvailable: () => available })
+  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), skillsRoot: root, learningAvailable: () => available, ...(learningStart === undefined ? {} : { learningStart }) })
   const server = createServer((req, res) => { void api.handle(req, res) })
   servers.push(server)
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
@@ -494,5 +494,30 @@ describe('recall search and the curator routes', () => {
     expect((await store.skills.get(a.id, ownerId('alice')))?.lifecycle).toBe('archived')
     expect((await store.skills.get(b.id, ownerId('alice')))?.lifecycle).not.toBe('archived')
     expect((await store.skills.get(merged.id, ownerId('alice')))?.merge_sources).toBeNull()
+  })
+})
+
+describe('POST /agents/{id}/learning/learn', () => {
+  it('starts a chat of the agent and answers with its id; refuses an agent that does not learn', async () => {
+    const prompts: string[] = []
+    const { call } = await start(true, async (_owner, _agent, prompt) => { prompts.push(prompt); return 'sess_learn' })
+    const off = await agentFor(call, 'alice')
+    const refused = await call('alice', 'POST', `/agents/${off.id}/learning/learn`, { source: 'notes' })
+    expect(refused.status).toBe(409)
+    expect(refused.body.error.code).toBe('learning_disabled')
+    const on = await agentFor(call, 'alice', { enabled: true })
+    const started = await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'https://example.test/notes' })
+    expect(started.status).toBe(202)
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/learn', 202, started.body)).toEqual([])
+    expect(started.body.session_id).toBe('sess_learn')
+    expect(prompts[0]).toContain('https://example.test/notes')
+    expect((await call('bob', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x' })).status).toBe(404)
+    expect((await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x'.repeat(20_001) })).status).toBe(400)
+  })
+
+  it('says so when self-learning is off for the server', async () => {
+    const { call } = await start(false)
+    const on = await agentFor(call, 'alice', { enabled: true })
+    expect((await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x' })).body.error.code).toBe('learning_unavailable')
   })
 })

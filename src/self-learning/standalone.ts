@@ -12,7 +12,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.ts'
 import { HERMES_NOTE_LIMITS, memoryBlockText } from './backend.ts'
-import { SELF_LEARNING_API_HOST, type LearningBackend, type LearningPrincipal, type MemoryProposal } from './contract.ts'
+import { SELF_LEARNING_API_HOST, type LearnSkillInput, type LearnSkillResult, type LearningBackend, type LearningPrincipal, type MemoryProposal } from './contract.ts'
+import { createUserMessage } from '@deepseek-ai/dsh-llm'
+import { buildLearnPrompt, LEARN_ARMED_MS, LEARN_TOOL, LEARN_TOOL_DESCRIPTION, LEARN_TOOL_PARAMETERS } from './learn.ts'
 import { createDshSessionSource } from './recall-dsh.ts'
 import { sessionSearchTool } from './recall.ts'
 import { principalRoot } from './store.ts'
@@ -20,6 +22,7 @@ import { principalRoot } from './store.ts'
 export const STANDALONE_MEMORY_TOOL = 'memory'
 export const STANDALONE_MEMORY_SECTION = 'self-learning:memory'
 export const STANDALONE_LEARNING_COMMAND = 'learning'
+export const STANDALONE_LEARN_COMMAND = 'learn'
 
 /** After DSH's workspace guidance, matching the API's own learned-notes section. */
 const MEMORY_SECTION_ORDER = 12
@@ -96,8 +99,13 @@ export function registerStandalone(
   principal: LearningPrincipal,
   /** False once an API host appears (plugin fibers can start in either order). */
   active: () => boolean = () => true,
+  /** `/learn`: the plugin service's `learnSkill`; without it there is no `/learn` command. */
+  learn?: (input: LearnSkillInput) => Promise<LearnSkillResult>,
+  now: () => number = Date.now,
 ): () => void {
   const disposers: Array<() => void> = []
+  /** A `/learn` request lets `learn_skill` save once; one person, one request at a time. */
+  let armedUntil = 0
   const installed = new WeakSet<object>()
   let disposed = false
 
@@ -119,6 +127,52 @@ export function registerStandalone(
       })
       if (typeof offCommand === 'function') disposers.push(offCommand)
     }
+  }
+
+  if (learn !== undefined && active()) {
+    // A profile without the commands service throws on access; `/learn` is then simply absent.
+    let commands: { register(definition: {
+      name: string
+      description: string
+      input: { hint: string }
+      recordInput: boolean
+      handler(invocation: { rawInput: string; agent?: { followup?: (message: unknown) => void } }): Promise<{ kind: 'success' | 'error'; text: string }>
+    }): Disposer } | undefined
+    try {
+      commands = (ctx as { commands?: typeof commands }).commands
+    } catch {
+      commands = undefined
+    }
+    if (commands !== undefined) {
+      const offLearn = commands.register({
+        name: STANDALONE_LEARN_COMMAND,
+        description: 'Learn a reusable skill from a folder, a link, pasted notes or what you just did',
+        input: { hint: '<folder, link or notes; empty = what we just did>' },
+        recordInput: true,
+        handler: async ({ rawInput, agent }) => {
+          if (typeof agent?.followup !== 'function') return { kind: 'error', text: '/learn needs a running chat.' }
+          armedUntil = now() + LEARN_ARMED_MS
+          agent.followup(createUserMessage({ content: [{ type: 'text', text: buildLearnPrompt(rawInput) }], source: { kind: 'user' } }))
+          return { kind: 'success', text: config.review
+            ? 'Learning started. The skill waits for /learning approve when it is saved.'
+            : 'Learning started. The skill is saved to your skills when the agent finishes.' }
+        },
+      })
+      if (typeof offLearn === 'function') disposers.push(offLearn)
+    }
+  }
+
+  async function runLearn(args: Args): Promise<Record<string, unknown>> {
+    if (learn === undefined || !active()) return { ok: false, message: 'learning is not available here' }
+    if (now() > armedUntil) return { ok: false, message: 'learn_skill is only for a /learn request; ask the user to run /learn <source>' }
+    const result = await learn({
+      principal,
+      agent: { agentId: principal.id, memory: true, autoApprove: config.review !== true },
+      sessionId: '',
+      args,
+    })
+    if (result.ok) armedUntil = 0
+    return { ok: result.ok, message: result.message }
   }
 
   async function run(args: Args): Promise<Record<string, unknown>> {
@@ -192,6 +246,22 @@ export function registerStandalone(
     if (typeof offTool === 'function') disposers.push(offTool)
 
     // Recall over the profile's own past sessions (DSH's full-text session query), when that service is loaded.
+    if (learn !== undefined) {
+      const offLearnTool = tools.register({
+        name: LEARN_TOOL,
+        description: LEARN_TOOL_DESCRIPTION,
+        parameters: LEARN_TOOL_PARAMETERS,
+        output: {
+          schema: { type: 'string' },
+          render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }],
+        },
+        async execute(args: unknown) {
+          return JSON.stringify(await runLearn((args ?? {}) as Args))
+        },
+      } as unknown as ToolDefinition)
+      if (typeof offLearnTool === 'function') disposers.push(offLearnTool)
+    }
+
     const hasQuery = (() => { try { return (ctx as { sessionQuery?: unknown }).sessionQuery !== undefined } catch { return false } })()
     if (hasQuery) {
       const offSearch = tools.register(sessionSearchTool(createDshSessionSource(ctx), () => ({ principal, agent: undefined })) as unknown as ToolDefinition)

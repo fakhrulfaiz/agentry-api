@@ -8,9 +8,12 @@ import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
 import { createFileLearningBackend } from './self-learning/backend.ts'
 import { createConsolidator, runCurator } from './self-learning/curator.ts'
 import { registerStandalone } from './self-learning/standalone.ts'
+import { checkLearnArgs, learnProvenance } from './self-learning/learn.ts'
 import type {
   AgentLearningTarget,
   CurationReport,
+  LearnSkillInput,
+  LearnSkillResult,
   LearningBackend,
   LearningPrincipal,
   LearningReviewRead,
@@ -494,6 +497,47 @@ class SelfLearning implements SelfLearningService {
     return { id: row.id, location: row.location ?? location }
   }
 
+  /**
+   * `/learn`: check and stage one skill the agent wrote from a source the user named. The same
+   * validation, injection scan, lint and quarantine as the review fork's `propose_skill`; the
+   * host's backend decides whether it waits for the owner.
+   */
+  async learnSkill(input: LearnSkillInput): Promise<LearnSkillResult> {
+    const store = this.store
+    if (store === undefined || !this.isEnabled(input.principal)) return { ok: false, message: 'self-learning is switched off' }
+    const check = checkLearnArgs(input.args, learnProvenance({ model: this.config.model ?? input.model ?? '', sessionId: input.sessionId }), this.config.limits)
+    const turn = { principal: input.principal, sessionId: input.sessionId } as TurnCompleteInput
+    if (!check.ok) {
+      if (check.quarantine !== undefined && check.proposal !== undefined) {
+        await this.audit(store, turn, 'learn-quarantine', { reasons: check.quarantine, sessionId: input.sessionId })
+        try {
+          await this.stageSkill(input.principal, { proposal: check.proposal, reasons: check.quarantine }, input.agent)
+        } catch (error) {
+          await this.audit(store, turn, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+        }
+      }
+      return { ok: false, message: check.error }
+    }
+    let proposal = check.proposal
+    const existing = await this.backend?.viewSkill(input.principal, input.agent, proposal.name)
+    if (proposal.patch !== undefined) {
+      if (existing === undefined) return { ok: false, message: `no learned skill named "${proposal.name}" to update; call again without update_existing` }
+      if (existing.locked) return { ok: false, message: `learned skill "${proposal.name}" is locked; the owner must unlock it first` }
+      if (existing.pendingPatch !== undefined) return { ok: false, message: `learned skill "${proposal.name}" already has a pending correction; the owner must review it first` }
+      proposal = { ...proposal, description: existing.description }
+    } else if (existing !== undefined) {
+      return { ok: false, message: `a learned skill named "${proposal.name}" already exists; call again with update_existing true and the complete corrected body, or pick another name` }
+    }
+    try {
+      await this.stageSkill(input.principal, proposal, input.agent)
+    } catch (error) {
+      await this.audit(store, turn, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+      return { ok: false, message: describe(error) }
+    }
+    await this.audit(store, turn, 'learn', { name: proposal.name, patch: proposal.patch !== undefined, sessionId: input.sessionId })
+    return { ok: true, message: input.agent?.autoApprove === false ? 'Saved for the owner to review; it is used once approved.' : 'Saved.' }
+  }
+
   /** Phase 3 no-op: no curator pass runs yet; the caller still gets an empty, principal-scoped report. */
   async curate(principal: LearningPrincipal): Promise<CurationReport> {
     return { principalId: principal.id, stale: 0, archived: 0, quarantined: 0 }
@@ -557,7 +601,7 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
   const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
   const disposeStandalone = fileBackend === undefined
     ? () => {}
-    : registerStandalone(ctx, resolved, fileBackend, { kind: 'profile', id: resolved.profileId }, () => !apiMode() && hostedBackend(ctx) === undefined)
+    : registerStandalone(ctx, resolved, fileBackend, { kind: 'profile', id: resolved.profileId }, () => !apiMode() && hostedBackend(ctx) === undefined, input => service.learnSkill(input))
   return () => {
     disposeStandalone()
     disposeHook()

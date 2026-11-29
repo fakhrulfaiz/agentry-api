@@ -18,6 +18,7 @@ import { usedChars } from '../learning-notes.ts'
 import { archiveMergeSources } from '../self-learning-adapter.ts'
 import { createAgentryRecallSource } from '../self-learning-recall.ts'
 import { runSessionSearch } from '../self-learning/recall.ts'
+import { buildLearnPrompt } from '../self-learning/learn.ts'
 import { skillDir } from '../skills/disk.ts'
 import { activateSkill, deleteSkill, editSkill, toWireInstalled, type InstallDeps } from '../skills/install.ts'
 import { applyLearnedSkillBody, recordSkillVersion } from '../skills/learned.ts'
@@ -78,6 +79,8 @@ export interface LearningDeps {
   installDeps: () => InstallDeps
   /** Whether the self-learning plugin is loaded and switched on for this server. */
   available: () => boolean
+  /** Start a chat of this agent that carries out a `/learn` request; resolves to its session id. */
+  startLearn?: (owner: OwnerId, agentId: string, prompt: string) => Promise<string>
 }
 
 const NOTE_KINDS: readonly string[] = ['user', 'work']
@@ -107,6 +110,7 @@ export class LearningApi {
     return [
       { method: 'GET', pattern: '/agents/learning', handler: (_req, res) => Promise.resolve(void json(res, 200, { available: this.deps.available() })) },
       { method: 'GET', pattern: '/agents/:agent_id/learning', handler: (_req, res, _url, params, p) => this.get(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/:agent_id/learning/learn', handler: (req, res, _url, params, p) => this.learn(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id/learning/search', handler: (_req, res, url, params, p) => this.search(res, url, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/restore', handler: (_req, res, _url, params, p) => this.restoreSkill(res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/learning', handler: (_req, res, _url, params, p) => this.forgetAll(res, params, p.owner) },
@@ -438,6 +442,19 @@ export class LearningApi {
   }
 
   /** `GET .../learning/search?q=`: the agent's own `session_search`, for clients (owner + agent only). */
+  /** `/learn`: start a chat of this agent that reads the source and saves one skill for review. */
+  private async learn(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const body = await readBody(req) as { source?: unknown }
+    const source = typeof body.source === 'string' ? body.source.trim() : ''
+    if (source.length > 20_000) return invalid(res, '`source` must be at most 20,000 characters')
+    if (!agent.learning.enabled) return conflict(res, 'learning_disabled', 'This agent does not learn; switch learning on first')
+    if (!this.deps.available() || this.deps.startLearn === undefined) return conflict(res, 'learning_unavailable', 'Self-learning is not switched on for this server')
+    const sessionId = await this.deps.startLearn(owner, agent.id, buildLearnPrompt(source))
+    json(res, 202, { object: 'agent.learning.learn', agent_id: agent.id, session_id: sessionId })
+  }
+
   private async search(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agent = await this.agentOf(res, params, owner)
     if (agent === undefined) return

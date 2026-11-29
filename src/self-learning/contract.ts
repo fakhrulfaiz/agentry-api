@@ -261,6 +261,21 @@ export interface ProposalInput {
   loadedSkillNames: readonly string[]
 }
 
+/** One `learn_skill` call: the arguments the model gave, checked and staged by the service. */
+export interface LearnSkillInput {
+  principal: LearningPrincipal
+  agent?: AgentLearningTarget | undefined
+  sessionId: string
+  model?: string | undefined
+  args: Record<string, unknown>
+}
+
+export interface LearnSkillResult {
+  ok: boolean
+  /** What the model reads: what was saved, or what to fix. */
+  message: string
+}
+
 export interface SelfLearningService {
   readonly version: 1
   isEnabled(principal: LearningPrincipal): boolean
@@ -270,6 +285,8 @@ export interface SelfLearningService {
   proposeMemory(input: ProposalInput): Promise<MemoryProposal | undefined>
   applyMemoryProposal(id: string, principal: LearningPrincipal): Promise<void>
   curate(principal: LearningPrincipal): Promise<CurationReport>
+  /** `/learn`: validate, scan and stage one skill the agent wrote from a source; never active without the host's own rule. */
+  learnSkill(input: LearnSkillInput): Promise<LearnSkillResult>
   /** Record a proposal a host sink refused (for example, a duplicate skill name). */
   recordRejected(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult>
 }

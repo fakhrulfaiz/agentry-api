@@ -76,6 +76,7 @@ import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authe
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { LearningApi } from './gateway/learning.ts'
+import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { SessionCreate } from './gateway/session-create.ts'
@@ -252,7 +253,14 @@ export class AgentsGateway {
     this.browserRecorder = new BrowserRecorder(this.browserLive, { log: (message) => { this.ctx.logger.info(message) } })
     this.startBrowserRelay = options.startBrowserRelay ?? startRelay
     this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub)
-    const learningApi = new LearningApi({ store: () => this.store, installDeps: () => this.installDeps(), available: options.learningAvailable ?? (() => false) })
+    const learningApi = new LearningApi({ store: () => this.store, installDeps: () => this.installDeps(), available: options.learningAvailable ?? (() => false),
+      startLearn: options.learningStart ?? (async (owner, agentId, prompt) => {
+        const session = await this.createIdleSession(owner, { agent_id: agentId, metadata: { learn: 'true' } })
+        armLearnSession(session.id)
+        void this.triggerTurn(session.id, prompt).catch((error: unknown) => { this.ctx.logger.warn(`agents-api: /learn chat ${session.id} did not start: ${errorMessage(error)}`) })
+        return session.id
+      }),
+    })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
     const claudeCode = options.claudeCode
     const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
