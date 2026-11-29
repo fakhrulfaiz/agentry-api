@@ -250,6 +250,14 @@ export interface SkillOrigin {
   commit: string
 }
 
+/** A reviewed correction waiting beside a learned skill's applied body. */
+export interface SkillPatch {
+  body: string
+  reason: string
+  /** Epoch seconds. */
+  created_at: number
+}
+
 /** One installed skill; its files live on disk under the plugin's `skills.dir`. */
 export interface SkillRow {
   /** `skill_` plus 32 hex characters. */
@@ -269,6 +277,12 @@ export interface SkillRow {
   source_session_id?: string | null
   /** How many sessions loaded the skill. Postgres always returns it; tests may omit it. */
   used_count?: number
+  /** Phase 3: a reviewed correction waits here next to the applied body. Tests may omit it. */
+  pending_patch?: SkillPatch
+  /** Phase 3: a locked skill gets no patch proposals and accepts no patch or rollback. Tests may omit it. */
+  locked?: boolean
+  /** Phase 3: the curator never archives a pinned skill. Tests may omit it. */
+  pinned?: boolean
   /** Epoch seconds. */
   created_at: number
   /** Epoch seconds. */
@@ -291,7 +305,7 @@ export interface SkillCollection {
   /** @returns the owner's rows matching every given filter, oldest first. */
   list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
-  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id'>>): Promise<SkillRow | undefined>
+  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id' | 'locked' | 'pinned'>> & { pending_patch?: SkillPatch | null }): Promise<SkillRow | undefined>
   /** Add one to the skill's `used_count`. @returns false when the skill is missing or foreign. */
   countUse(id: string, owner: OwnerId): Promise<boolean>
   /** @returns the removed row, or `undefined` when missing or foreign. */
@@ -301,6 +315,32 @@ export interface SkillCollection {
    * Rows with `source = 'chat'` (self-learning proposals) wait for `chatCutoff` instead.
    */
   deleteStagedBefore(cutoff: number, chatCutoff?: number): Promise<SkillRow[]>
+}
+
+/** How a learned skill version reached the agent. */
+export type SkillVersionSource = 'learned' | 'edited' | 'rollback'
+
+/** One applied version of a learned skill; history is append-only. */
+export interface SkillVersionRow {
+  id: string
+  owner: OwnerId
+  skill_id: string
+  version: number
+  body: string
+  description: string
+  source: SkillVersionSource
+  /** Epoch seconds. */
+  created_at: number
+}
+
+/** Applied versions of learned skills, owner-scoped; deleting a skill deletes its history. */
+export interface SkillVersionCollection {
+  insert(row: SkillVersionRow): Promise<void>
+  get(owner: OwnerId, skillId: string, version: number): Promise<SkillVersionRow | undefined>
+  /** @returns the versions of the owner's skill, oldest first. */
+  list(owner: OwnerId, skillId: string): Promise<SkillVersionRow[]>
+  /** @returns how many versions were removed. */
+  deleteForSkill(owner: OwnerId, skillId: string): Promise<number>
 }
 
 /** What a learning agent keeps: a fact about the user (`user`) or about their work (`work`). */
@@ -390,6 +430,8 @@ export interface Store {
   projects: ProjectCollection
   files: FileCollection
   skills: SkillCollection
+  /** Append-only applied versions of learned skills. */
+  skillVersions: SkillVersionCollection
   agentNotes: AgentNoteCollection
   secrets: SecretCollection
   librarySources: OwnedCollection<LibrarySource>
@@ -590,6 +632,16 @@ function guardSkills(skills: SkillCollection): SkillCollection {
   }
 }
 
+/** Guard the skill-version collection the same way as skills. */
+function guardSkillVersions(versions: SkillVersionCollection): SkillVersionCollection {
+  return {
+    insert: guard(versions.insert.bind(versions)),
+    get: guard(versions.get.bind(versions)),
+    list: guard(versions.list.bind(versions)),
+    deleteForSkill: guard(versions.deleteForSkill.bind(versions)),
+  }
+}
+
 /**
  * View of `store` whose rejections are `StoreUnavailableError` (or
  * `InvalidCursorError`), so a route handler can answer 503 without knowing
@@ -623,6 +675,7 @@ export function guardStore(store: Store): Store {
     },
     files: guardFiles(store.files),
     skills: guardSkills(store.skills),
+    skillVersions: guardSkillVersions(store.skillVersions),
     agentNotes: {
       insert: guard(store.agentNotes.insert.bind(store.agentNotes)),
       get: guard(store.agentNotes.get.bind(store.agentNotes)),

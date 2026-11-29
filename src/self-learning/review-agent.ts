@@ -15,6 +15,7 @@
  */
 
 import type { ResolvedConfig } from './config.ts'
+import { lintSkillProposal } from './lint.ts'
 import type {
   AgentLearningTarget,
   LearningPrincipal,
@@ -368,6 +369,16 @@ async function runTool(
     let description = asString(args['description']) ?? ''
     if (name === 'propose_skill_patch') {
       const existing = await read.viewSkill(principal, agent, skillName)
+      if (existing?.locked === true) {
+        const error = `learned skill "${skillName}" is locked; the owner must unlock it before a patch is proposed`
+        stats.toolErrors.push(error)
+        return { ok: false, error }
+      }
+      if (existing?.pendingPatch !== undefined) {
+        const error = `learned skill "${skillName}" already has a pending patch; the owner must approve or reject it first`
+        stats.toolErrors.push(error)
+        return { ok: false, error }
+      }
       description = existing?.description ?? 'Correction to a learned skill'
     }
     const proposal: SkillProposal = {
@@ -387,6 +398,12 @@ async function runTool(
     if (!scan.safe) {
       proposals.push(quarantine(proposal, scan.reasons))
       return { ok: false, error: `the proposal was quarantined: ${scan.reasons.join('; ')}` }
+    }
+    const lint = lintSkillProposal(proposal)
+    if (lint.length > 0) {
+      const error = `skill lint failed: ${lint.join('; ')}`
+      stats.toolErrors.push(error)
+      return { ok: false, error }
     }
     proposals.push({ kind: 'skill', skill: proposal })
     return { ok: true, message: patchName === undefined ? 'Skill proposed for review.' : 'Patch proposed for review.' }

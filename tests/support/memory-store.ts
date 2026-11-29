@@ -14,6 +14,8 @@ import {
   type AgentNoteCollection,
   type AgentNoteRow,
   type SkillCollection,
+  type SkillVersionCollection,
+  type SkillVersionRow,
   type SecretCollection,
   type ExternalRunCollection,
   type SecretRow,
@@ -158,6 +160,29 @@ export class MemoryStore implements Store {
     delete: (owner, name) => this.#async(() => this.#secrets.delete(`${owner}\0${name}`)),
   }
 
+  readonly #skillVersions = new Map<string, SkillVersionRow>()
+
+  readonly skillVersions: SkillVersionCollection = {
+    insert: row => this.#async(() => {
+      const key = `${row.owner}\0${row.skill_id}\0${String(row.version).padStart(10, '0')}`
+      if (this.#skillVersions.has(key)) throw new Error(`duplicate skill version ${row.skill_id}#${String(row.version)}`)
+      this.#skillVersions.set(key, structuredClone(row))
+    }),
+    get: (owner, skillId, version) => this.#async(() => {
+      const row = this.#skillVersions.get(`${owner}\0${skillId}\0${String(version).padStart(10, '0')}`)
+      return row === undefined || row.owner !== owner || row.skill_id !== skillId ? undefined : structuredClone(row)
+    }),
+    list: (owner, skillId) => this.#async(() => [...this.#skillVersions.values()]
+      .filter(row => row.owner === owner && row.skill_id === skillId)
+      .sort((a, b) => a.version - b.version)
+      .map(row => structuredClone(row))),
+    deleteForSkill: (owner, skillId) => this.#async(() => {
+      const keys = [...this.#skillVersions.keys()].filter(key => key.startsWith(`${owner}\0${skillId}\0`))
+      for (const key of keys) this.#skillVersions.delete(key)
+      return keys.length
+    }),
+  }
+
   readonly #skills = new Map<string, SkillRow>()
 
   readonly skills: SkillCollection = {
@@ -178,7 +203,10 @@ export class MemoryStore implements Store {
     update: (id, owner, patch) => {
       const row = this.#skills.get(id)
       if (row === undefined || row.owner !== owner) return Promise.resolve(undefined)
-      const next = { ...row, ...structuredClone(patch) }
+      const { pending_patch, ...rest } = structuredClone(patch)
+      const next: SkillRow = { ...row, ...rest }
+      if (pending_patch === null) delete next.pending_patch
+      else if (pending_patch !== undefined) next.pending_patch = pending_patch
       this.#skills.set(id, next)
       return Promise.resolve(structuredClone(next))
     },
@@ -186,6 +214,7 @@ export class MemoryStore implements Store {
       const row = this.#skills.get(id)
       if (row === undefined || row.owner !== owner) return Promise.resolve(undefined)
       this.#skills.delete(id)
+      for (const [key, version] of this.#skillVersions) if (version.owner === owner && version.skill_id === id) this.#skillVersions.delete(key)
       return Promise.resolve(row)
     },
     countUse: (id, owner) => {

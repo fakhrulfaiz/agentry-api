@@ -2396,6 +2396,171 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/patch/approve:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Approve a proposed correction to a learned skill
+      description: Extension. Applies the pending patch's body, or an edited `body`, as a new `edited` version and clears the patch. Answers 409 `no_patch_pending` when none waits and 409 `skill_locked` for a locked skill.
+      tags:
+        - Learning
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+                  description: Optional edited replacement for the proposed body.
+              additionalProperties: false
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearnedSkill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/patch:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      summary: Reject a proposed correction to a learned skill
+      description: Extension. Clears the pending patch without changing the applied body. Answers 409 `no_patch_pending` when none waits.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearningPatchRejected"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Applied versions of a learned skill
+      description: Extension. Every applied body is kept, oldest first, from the first approval through edits and rollbacks.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SkillVersionList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/rollback:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Roll a learned skill back to an earlier version
+      description: Extension. Restores that version's body as a new `rollback` version; history is never rewritten. Answers 409 `skill_locked` for a locked skill.
+      tags:
+        - Learning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                version:
+                  type: integer
+                  minimum: 1
+              required:
+                - version
+              additionalProperties: false
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearnedSkill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/{agent_id}/learning/skills/{skill_id}/move-to-library:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -2442,6 +2607,41 @@ paths:
         required: true
         schema:
           type: string
+    patch:
+      summary: Lock or pin a learned skill
+      description: Extension. `locked` stops patch proposals, patch approvals and rollbacks; `pinned` keeps the curator from archiving the skill. The owner may always change either flag.
+      tags:
+        - Learning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                locked:
+                  type: boolean
+                pinned:
+                  type: boolean
+              minProperties: 1
+              additionalProperties: false
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearnedSkill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
     delete:
       summary: Reject or delete a learned skill
       tags:
@@ -4942,7 +5142,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     Conflict:
-      description: "`session_setting_not_live` (model or effort change not applicable), `session_not_resumable`, `session_setup_failed` (the agent setup of a new session failed), `file_attached` (delete of an attached file), `file_already_attached`, or `uploads_unsafe` (the workspace `uploads` entry is a symlink or not a directory)."
+      description: "`session_setting_not_live` (model or effort change not applicable), `session_not_resumable`, `session_setup_failed` (the agent setup of a new session failed), `file_attached` (delete of an attached file), `file_already_attached`, `uploads_unsafe` (the workspace `uploads` entry is a symlink or not a directory), `memory_full` (an agent's notes are full), `no_patch_pending` (no learned-skill correction waits for review), or `skill_locked` (a learned skill is locked)."
       content:
         application/json:
           schema:
@@ -7811,6 +8011,18 @@ components:
         updated_at:
           type: integer
       required: [id, kind, content, status, source_session_id, replaces, created_at, updated_at]
+    LearnedSkillPatch:
+      type: object
+      description: A reviewed correction waiting beside the skill's applied body.
+      properties:
+        body:
+          type: string
+        reason:
+          type: string
+          description: One line on what the user corrected.
+        created_at:
+          type: integer
+      required: [body, reason, created_at]
     LearnedSkill:
       type: object
       description: A skill an agent proposed from a chat.
@@ -7832,11 +8044,56 @@ components:
         used_count:
           type: integer
           description: How many chats loaded the skill.
+        pending_patch:
+          $ref: "#/components/schemas/LearnedSkillPatch"
+        locked:
+          type: boolean
+          description: No patch proposals are made or accepted while locked.
+        pinned:
+          type: boolean
+          description: The curator never archives a pinned skill.
         created_at:
           type: integer
         updated_at:
           type: integer
-      required: [id, name, description, body, status, source_session_id, used_count, created_at, updated_at]
+      required: [id, name, description, body, status, source_session_id, used_count, locked, pinned, created_at, updated_at]
+    SkillVersion:
+      type: object
+      description: One body that was actually applied to a learned skill.
+      properties:
+        id:
+          type: string
+        version:
+          type: integer
+          minimum: 1
+        body:
+          type: string
+        description:
+          type: string
+        source:
+          type: string
+          enum: [learned, edited, rollback]
+        created_at:
+          type: integer
+      required: [id, version, body, description, source, created_at]
+    SkillVersionList:
+      type: object
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/SkillVersion"
+      required: [object, data]
+    LearningPatchRejected:
+      type: object
+      properties:
+        id:
+          type: string
+        patch_rejected:
+          const: true
+      required: [id, patch_rejected]
     LearningDeleted:
       type: object
       properties:

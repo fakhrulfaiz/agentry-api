@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
 import { skillDir } from './skills/disk.ts'
+import { applyLearnedSkillBody } from './skills/learned.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor, skillBody } from './skills/package.ts'
 import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningReviewRead, type LearningSkillSink, type MemoryProposal, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
@@ -73,6 +74,8 @@ export async function learningTargetFor(store: Store | undefined, sessionId: str
 }
 
 const RESERVED_IDS = new Set(['null', 'undefined', 'global'])
+
+const now = (): number => Math.floor(Date.now() / 1000)
 
 /** Accept only a real server-side owner id; never invent a profile or global principal. */
 function asOwner(id: unknown, what: string): OwnerId {
@@ -173,6 +176,25 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
       // Learned skills belong to one saved agent; a library skill is only made by the owner moving one.
       if (target === undefined) throw new Error('self-learning: the API sink needs the agent a skill was learned for')
       const install = deps.installDeps()
+      const patch = proposal.patch
+      if (patch !== undefined) {
+        // A correction keeps the skill's id, name and agent: only the body waits for review.
+        const row = (await install.store.skills.list(owner, { scope: 'agent', agentId: target.agentId }))
+          .find(skill => skill.name === patch.name)
+        if (row === undefined) throw new Error(`self-learning: learned skill "${patch.name}" not found for agent "${target.agentId}"`)
+        if (row.locked === true) throw new Error(`self-learning: learned skill "${patch.name}" is locked; the owner must unlock it before a patch is proposed`)
+        if (row.pending_patch !== undefined) throw new Error(`self-learning: learned skill "${patch.name}" already has a pending patch`)
+        if (target.autoApprove) {
+          const updated = await applyLearnedSkillBody(install, owner, row, { body: proposal.body, description: row.description, source: 'edited' })
+          if (updated === undefined) throw new Error(`self-learning: learned skill "${patch.name}" disappeared while applying its patch`)
+          deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'skill', name: updated.name, preview: preview(updated.description), status: 'active' })
+          return { id: updated.id, location: skillDir(install.root, updated) }
+        }
+        const updated = await install.store.skills.update(row.id, owner, { pending_patch: { body: proposal.body, reason: patch.reason, created_at: now() }, updated_at: now() })
+        if (updated === undefined) throw new Error(`self-learning: learned skill "${patch.name}" disappeared while staging its patch`)
+        deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'skill', name: updated.name, preview: preview(patch.reason), status: 'pending_review' })
+        return { id: updated.id, location: skillDir(install.root, updated) }
+      }
       const pkg = packageFromEditor({ name: proposal.name, description: proposal.description, body: proposal.body }, install.reserved())
       // A clean proposal is active only when the owner switched on auto-approval for this agent.
       const status = target.autoApprove ? 'active' : 'pending_review'
@@ -248,7 +270,13 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
         .find(skill => skill.name === name)
       if (row === undefined) return undefined
       const text = await readFile(join(skillDir(depsForRead.root, row), 'SKILL.md'), 'utf8')
-      return { name: row.name, description: row.description, body: skillBody(text) }
+      return {
+        name: row.name,
+        description: row.description,
+        body: skillBody(text),
+        locked: row.locked ?? false,
+        ...(row.pending_patch === undefined ? {} : { pendingPatch: row.pending_patch }),
+      }
     },
   }
 

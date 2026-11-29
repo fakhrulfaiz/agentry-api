@@ -94,7 +94,17 @@ function setup(answer: unknown) {
       listener(session, logEvent('turn/start', { turn: 1 }, 1))
       listener(session, logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
     }
-    await new Promise<void>(resolve => setTimeout(resolve, 60))
+    // The hook is fire-and-forget: wait for its audit record instead of guessing a delay.
+    const record = await store.sessions.get(sessionId, 'any')
+    const agent = record === undefined || record.agentId === null ? undefined : await store.agents.get(record.ownerId, record.agentId)
+    if (record !== undefined && agent?.learning?.enabled === true) {
+      const audit = join(principalRoot(root, { kind: 'owner', id: record.ownerId }), 'audit.jsonl')
+      await vi.waitFor(() => {
+        const text = readFileSync(audit, 'utf8')
+        expect(text).toContain('"action":"review-decision"')
+      }, { timeout: 2_000 })
+      return
+    }
     for (let i = 0; i < 4; i += 1) await new Promise<void>(resolve => setImmediate(resolve))
   }
   /** A session `sess` of `owner`, on a saved agent with `learning` (or on no agent when null). */

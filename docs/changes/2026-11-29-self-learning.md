@@ -650,7 +650,7 @@ The adaptation is deliberate; Hermes is a single-user agent that writes its own 
 - **The reviewer is now a bounded tool-using fork** (Phase 3 Task 1, below); a plain JSON answer is still accepted
   for callers that use the old reviewer contract. It is not a forced tool call (DSH's `llm.stream` has `tools` but
   no tool-choice option).
-- No patching of existing skills or support files yet: the reviewer only creates new skills and cannot see the library.
+- Patching of existing learned skills is available (Task 2, below); support files are still not patched, and the reviewer cannot see the owner's library.
 - No curator, no session search, no `/learn` command.
 - Review input is the last 24,000 characters of the transcript (`maxReviewInputChars`), not a full replay.
 - Memory has two kinds (`user`, `work`) with Hermes' totals (1,375 and 2,200 characters) and its routing and
@@ -689,4 +689,40 @@ asks for tool-shaped JSON. Nothing the tools propose is executed in the chat.
   correction retry when its answer is unusable. A patch proposal carries `SkillProposal.patch`, and a note
   proposal carries `action` / `id`; the sinks ignore them where the host has no matching row.
 
-Verification: 166 self-learning tests plus `pnpm typecheck` green (no live model call). Tasks 2–7 remain unbuilt.
+Verification: 166 self-learning tests plus `pnpm typecheck` green (no live model call). Tasks 2–7 remain unbuilt at that point.
+
+## Phase 3 Task 2: skill updates, history, lock and pin (2026-11-29)
+
+A correction no longer replaces a learned skill in place. `propose_skill_patch {name, body, reason}` is staged in
+`pending_patch` next to the applied body, so the agent keeps using the reviewed version until the owner accepts the
+correction. `GET /v1/agents/{agent_id}/learning` now returns `pending_patch?: { body, reason, created_at }`,
+`locked` and `pinned` for every learned skill. Migration `0012-skill-learning-updates.sql` adds the three patch
+columns, the two flags and the `skill_versions` table (`skill_id` cascades on delete).
+
+- **Review:** the tool loop refuses a patch unless `learning_view_skill {name}` ran earlier in that review, refuses a
+  locked skill, and refuses a second patch while one is pending. A staged body is linted before it is stored: one-line
+  description ≤ 160 characters, a title and at least one step in the body, and no duplicated rule lines. The linter's
+  message comes back as a tool error (`skill lint failed: ...`), so the fork can repair its proposal; it never
+  quarantines the skill.
+- **Approve / reject:** `POST .../skills/{skill_id}/patch/approve` takes no body or an optional edited `body`, applies
+  that text with `skillBody` packaging, appends an `edited` version, and clears the patch. `DELETE .../patch` clears
+  the patch without touching the applied body (`{ id, patch_rejected: true }`). No patch answers 409
+  `no_patch_pending`; a locked skill answers 409 `skill_locked`. A patch on an agent with `auto_approve` is applied
+  immediately and records the same `edited` version.
+- **History:** every applied body is appended to `skill_versions` with `source: 'learned' | 'edited' | 'rollback'`.
+  The first approval records `learned` (and re-approving that skill adds no second `learned` row);
+  `GET .../versions` returns `{ object: 'list', data: [...] }` oldest first; `POST .../rollback {version}`
+  restores that body as a new `rollback` version. History is never rewritten: every patch approval or rollback
+  appends its own row. Rollback is refused on a locked skill.
+- **Flags:** `PATCH .../skills/{skill_id}` accepts `locked` and/or `pinned` booleans. `locked` stops patch proposals,
+  patch approvals and rollbacks, but the owner can still unlock the skill or reject a stale patch. `pinned` is a
+  flag only in this task: the curator (Task 4) will read it when it archives stale skills.
+
+Decisions fixed here: a patch lives beside the active body rather than replacing it before review; only one patch may
+wait at a time; lint is a repairable tool error, not quarantine; versions are append-only and a rollback is a new
+version; and `locked` deliberately still permits patch rejection so a stale patch can be cleared. The OpenAPI contract
+covers all new paths, bodies and errors (`Conflict` now also documents `no_patch_pending` and `skill_locked`).
+
+Verification: 27 focused and related suites / 361 tests passed twice, including store-contract coverage of the new
+migration, table and version collection, and `pnpm typecheck` green. No live model call and no dev API restart.
+Tasks 1 and 2 are ready for controller review; Tasks 3–7 are unbuilt.

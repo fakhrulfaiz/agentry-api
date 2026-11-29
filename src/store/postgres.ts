@@ -11,6 +11,7 @@
 import { secretCollection } from './postgres-secrets.ts'
 import { agentNoteCollection } from './postgres-agent-notes.ts'
 import { skillCollection } from './postgres-skills.ts'
+import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
 import { externalRunCollection } from './postgres-external-runs.ts'
@@ -399,6 +400,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),
+    skillVersions: skillVersionCollection(pool),
     agentNotes: agentNoteCollection(pool),
     secrets: secretCollection(pool),
     externalRuns: externalRunCollection(pool),

@@ -46,7 +46,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate admin_audit, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate admin_audit, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -531,19 +531,19 @@ describe.each(harnesses)('Projects store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql'])
     } finally {
       await client.end()
     }
@@ -557,7 +557,7 @@ describe('Postgres migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
       expect(tables.rows.map(row => row.table_name)).toEqual([
-        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skills',
+        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skill_versions', 'skills',
       ])
       const indexes = await client.query<{ indexdef: string }>(
         "select indexdef from pg_indexes where schemaname = 'public' and indexname like '%\\_idx' order by indexname",
@@ -577,6 +577,7 @@ describe('Postgres migrations', () => {
         '(owner_id, created_at DESC)',
         '(owner_id, project_id, created_at DESC)',
         '(status)',
+        '(owner_id, skill_id, version)',
         '(owner_id, scope, agent_id)',
         '(status, updated_at)',
       ])
@@ -607,7 +608,7 @@ function skillRow(owner: OwnerId, name: string, extra: Partial<SkillRow> = {}): 
   return {
     id: `skill_${name.replaceAll('-', '').padEnd(32, '0').slice(0, 32)}`,
     owner, scope: 'library', agent_id: null, name, description: `${name} skill`, source: 'upload', origin: null,
-    content_hash: 'h', has_scripts: false, status: 'active', source_session_id: null, used_count: 0, created_at: 1_000, updated_at: 1_000, ...extra,
+    content_hash: 'h', has_scripts: false, status: 'active', source_session_id: null, used_count: 0, locked: false, pinned: false, created_at: 1_000, updated_at: 1_000, ...extra,
   }
 }
 
@@ -709,6 +710,24 @@ describe.each(harnesses)('Skill store (%s)', (_name, harness) => {
     const removed = await store.skills.deleteStagedBefore(1_000, 500)
     expect(removed.map(r => r.name).sort()).toEqual(['learned-ancient', 'old-upload'])
     expect((await store.skills.list(A)).map(r => r.name)).toEqual(['learned-recent'])
+  })
+
+  it('keeps append-only skill versions, scoped to the owner and removed with the skill', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const skill = skillRow(A, 'versioned', { source: 'chat', status: 'active' })
+    await store.skills.insert(skill)
+    const first = { id: 'ver_1', owner: A, skill_id: skill.id, version: 1, body: '# First\n\n- Step one', description: 'first', source: 'learned' as const, created_at: 1_100 }
+    const second = { id: 'ver_2', owner: A, skill_id: skill.id, version: 2, body: '# Second\n\n- Step one', description: 'second', source: 'edited' as const, created_at: 1_200 }
+    await store.skillVersions.insert(first)
+    await store.skillVersions.insert(second)
+    expect(await store.skillVersions.get(A, skill.id, 1)).toEqual(first)
+    expect(await store.skillVersions.get(B, skill.id, 1)).toBeUndefined()
+    expect(await store.skillVersions.list(A, skill.id)).toEqual([first, second])
+    expect(await store.skillVersions.list(B, skill.id)).toEqual([])
+    expect(await store.skills.delete(skill.id, A)).toEqual(skill)
+    expect(await store.skillVersions.list(A, skill.id)).toEqual([])
   })
 })
 

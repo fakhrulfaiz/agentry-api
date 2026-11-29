@@ -106,6 +106,10 @@ export interface LearningReviewRead {
     name: string
     description: string
     body: string
+    /** Phase 3: the review fork must not patch a locked skill. */
+    locked?: boolean
+    /** Phase 3: a second patch waits until the owner reviews the first one. */
+    pendingPatch?: { body: string; reason: string; created_at: number }
   } | undefined>
 }
 

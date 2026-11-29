@@ -17,9 +17,10 @@ import { learningOf, NOTE_LIMITS, usageText, type AgentLearning, type NoteKind }
 import { usedChars } from '../learning-notes.ts'
 import { skillDir } from '../skills/disk.ts'
 import { activateSkill, deleteSkill, editSkill, toWireInstalled, type InstallDeps } from '../skills/install.ts'
+import { applyLearnedSkillBody, recordSkillVersion } from '../skills/learned.ts'
 import { skillBody, SkillInvalidError } from '../skills/package.ts'
 import { answerInstallError } from '../skills/routes.ts'
-import type { AgentNoteKind, AgentNoteRow, SkillRow, Store } from '../store/store.ts'
+import type { AgentNoteKind, AgentNoteRow, SkillPatch, SkillRow, SkillVersionRow, SkillVersionSource, Store } from '../store/store.ts'
 import type { Route } from './types.ts'
 
 /** A note as the API shows it. */
@@ -44,8 +45,24 @@ export interface WireLearnedSkill {
   status: SkillRow['status']
   source_session_id: string | null
   used_count: number
+  /** A reviewed correction waiting beside the applied body. */
+  pending_patch?: SkillPatch
+  /** A locked skill accepts no patch proposal, patch approval or rollback. */
+  locked: boolean
+  /** A pinned skill is never archived by the curator. */
+  pinned: boolean
   created_at: number
   updated_at: number
+}
+
+/** One applied version of a learned skill; history is append-only. */
+export interface WireSkillVersion {
+  id: string
+  version: number
+  body: string
+  description: string
+  source: SkillVersionSource
+  created_at: number
 }
 
 /** What the routes need from the gateway. */
@@ -57,6 +74,7 @@ export interface LearningDeps {
 }
 
 const NOTE_KINDS: readonly string[] = ['user', 'work']
+const SKILL_FLAG_KEYS: readonly string[] = ['locked', 'pinned']
 
 const now = (): number => Math.floor(Date.now() / 1000)
 
@@ -67,6 +85,10 @@ export function wireNote(row: AgentNoteRow): WireNote {
 
 function invalid(res: ServerResponse, message: string): void {
   json(res, 400, { error: { type: 'invalid_request_error', message, code: 'bad_request' } })
+}
+
+function conflict(res: ServerResponse, code: string, message: string): void {
+  json(res, 409, { error: { type: 'invalid_request_error', message, code } })
 }
 
 /** The learning routes. */
@@ -83,6 +105,11 @@ export class LearningApi {
       { method: 'PATCH', pattern: '/agents/:agent_id/learning/notes/:note_id', handler: (req, res, _url, params, p) => this.updateNote(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/learning/notes/:note_id', handler: (_req, res, _url, params, p) => this.deleteNote(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/approve', handler: (req, res, _url, params, p) => this.approveSkill(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/patch/approve', handler: (req, res, _url, params, p) => this.approvePatch(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/:agent_id/learning/skills/:skill_id/patch', handler: (_req, res, _url, params, p) => this.rejectPatch(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/:agent_id/learning/skills/:skill_id/versions', handler: (_req, res, _url, params, p) => this.listVersions(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/rollback', handler: (req, res, _url, params, p) => this.rollbackSkill(req, res, params, p.owner) },
+      { method: 'PATCH', pattern: '/agents/:agent_id/learning/skills/:skill_id', handler: (req, res, _url, params, p) => this.updateSkillFlags(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/move-to-library', handler: (_req, res, _url, params, p) => this.moveSkill(res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/learning/skills/:skill_id', handler: (_req, res, _url, params, p) => this.deleteLearnedSkill(res, params, p.owner) },
     ]
@@ -119,9 +146,34 @@ export class LearningApi {
       status: row.status,
       source_session_id: row.source_session_id ?? null,
       used_count: row.used_count ?? 0,
+      ...(row.pending_patch === undefined ? {} : { pending_patch: row.pending_patch }),
+      locked: row.locked ?? false,
+      pinned: row.pinned ?? false,
       created_at: row.created_at,
       updated_at: row.updated_at,
     }
+  }
+
+  /** @returns an applied version on the wire; ids are stable history records. */
+  private wireVersion(row: SkillVersionRow): WireSkillVersion {
+    return { id: row.id, version: row.version, body: row.body, description: row.description, source: row.source, created_at: row.created_at }
+  }
+
+  /**
+   * Write the new body and append its history in one step; a reviewed patch is
+   * cleared only after the new version exists.
+   */
+  private async applyVersion(
+    owner: OwnerId,
+    row: SkillRow,
+    input: { body: string; description: string; source: SkillVersionSource },
+    clearPatch: boolean,
+  ): Promise<SkillRow | undefined> {
+    const deps = this.deps.installDeps()
+    const updated = await applyLearnedSkillBody(deps, owner, row, input)
+    if (updated === undefined) return undefined
+    if (!clearPatch) return updated
+    return await deps.store.skills.update(row.id, owner, { pending_patch: null, updated_at: now() }) ?? updated
   }
 
   private async learnedSkills(owner: OwnerId, agentId: string): Promise<SkillRow[]> {
@@ -227,11 +279,98 @@ export class LearningApi {
       }
       const approved = await activateSkill(deps, owner, row.id)
       if (approved === undefined) return notFound(res, `Skill "${row.id}" not found`)
-      json(res, 200, await this.wireSkill(approved))
+      const wire = await this.wireSkill(approved)
+      // The first approval is the version the agent learned, even when the owner edited it here.
+      if ((await this.deps.store().skillVersions.list(owner, row.id)).length === 0) {
+        await recordSkillVersion(this.deps.store(), owner, approved, { body: wire.body, description: approved.description, source: 'learned' })
+      }
+      json(res, 200, wire)
     } catch (error) {
       if (error instanceof SkillInvalidError && answerInstallError(res, error)) return
       throw error
     }
+  }
+
+  private async approvePatch(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const row = await this.skillOf(res, agent.id, routeParam(params, 'skill_id'), owner)
+    if (row === undefined) return
+    if (row.locked === true) return conflict(res, 'skill_locked', 'This learned skill is locked; unlock it before approving a patch')
+    if (row.pending_patch === undefined) return conflict(res, 'no_patch_pending', 'This learned skill has no patch waiting for review')
+    const body = await readBody(req)
+    if (Object.keys(body).some(key => key !== 'body')) return invalid(res, 'only body may be edited when approving a patch')
+    if (body['body'] !== undefined && typeof body['body'] !== 'string') return invalid(res, 'body must be a string')
+    if (typeof body['body'] === 'string' && body['body'].trim() === '') return invalid(res, 'body must not be empty')
+    const chosen = typeof body['body'] === 'string' ? body['body'] : row.pending_patch.body
+    try {
+      const updated = await this.applyVersion(owner, row, { body: chosen, description: row.description, source: 'edited' }, true)
+      if (updated === undefined) return notFound(res, `Skill "${row.id}" not found`)
+      json(res, 200, await this.wireSkill(updated))
+    } catch (error) {
+      if (error instanceof SkillInvalidError && answerInstallError(res, error)) return
+      throw error
+    }
+  }
+
+  private async rejectPatch(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const row = await this.skillOf(res, agent.id, routeParam(params, 'skill_id'), owner)
+    if (row === undefined) return
+    if (row.pending_patch === undefined) return conflict(res, 'no_patch_pending', 'This learned skill has no patch waiting for review')
+    const updated = await this.deps.store().skills.update(row.id, owner, { pending_patch: null, updated_at: now() })
+    if (updated === undefined) return notFound(res, `Skill "${row.id}" not found`)
+    json(res, 200, { id: row.id, patch_rejected: true })
+  }
+
+  private async listVersions(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const row = await this.skillOf(res, agent.id, routeParam(params, 'skill_id'), owner)
+    if (row === undefined) return
+    const versions = await this.deps.store().skillVersions.list(owner, row.id)
+    json(res, 200, { object: 'list', data: versions.map(version => this.wireVersion(version)) })
+  }
+
+  private async rollbackSkill(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const row = await this.skillOf(res, agent.id, routeParam(params, 'skill_id'), owner)
+    if (row === undefined) return
+    if (row.locked === true) return conflict(res, 'skill_locked', 'This learned skill is locked; unlock it before rolling it back')
+    const body = await readBody(req)
+    if (Object.keys(body).some(key => key !== 'version')) return invalid(res, 'only version is accepted')
+    const version = body['version']
+    if (typeof version !== 'number' || !Number.isInteger(version) || version <= 0) return invalid(res, 'version must be a positive integer')
+    const target = await this.deps.store().skillVersions.get(owner, row.id, version)
+    if (target === undefined) return notFound(res, `Version ${String(version)} of skill "${row.id}" not found`)
+    try {
+      const updated = await this.applyVersion(owner, row, { body: target.body, description: target.description, source: 'rollback' }, true)
+      if (updated === undefined) return notFound(res, `Skill "${row.id}" not found`)
+      json(res, 200, await this.wireSkill(updated))
+    } catch (error) {
+      if (error instanceof SkillInvalidError && answerInstallError(res, error)) return
+      throw error
+    }
+  }
+
+  private async updateSkillFlags(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const row = await this.skillOf(res, agent.id, routeParam(params, 'skill_id'), owner)
+    if (row === undefined) return
+    const body = await readBody(req)
+    const keys = Object.keys(body)
+    if (keys.length === 0 || keys.some(key => !SKILL_FLAG_KEYS.includes(key)) || keys.some(key => typeof body[key] !== 'boolean')) {
+      return invalid(res, 'send at least one of locked or pinned as a boolean')
+    }
+    const flags: { locked?: boolean; pinned?: boolean } = {}
+    if (typeof body['locked'] === 'boolean') flags.locked = body['locked']
+    if (typeof body['pinned'] === 'boolean') flags.pinned = body['pinned']
+    const updated = await this.deps.store().skills.update(row.id, owner, { ...flags, updated_at: now() })
+    if (updated === undefined) return notFound(res, `Skill "${row.id}" not found`)
+    json(res, 200, await this.wireSkill(updated))
   }
 
   private async deleteLearnedSkill(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

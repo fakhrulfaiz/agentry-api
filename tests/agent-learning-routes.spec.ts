@@ -18,7 +18,7 @@ import { SessionRegistry } from '../src/session-registry.ts'
 import { skillDir } from '../src/skills/disk.ts'
 import { stageSkill } from '../src/skills/install.ts'
 import { packageFromEditor } from '../src/skills/package.ts'
-import type { AgentNoteRow } from '../src/store/store.ts'
+import type { AgentNoteRow, SkillRow } from '../src/store/store.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -134,7 +134,7 @@ describe('GET /agents/{id}/learning', () => {
     expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false } })
     expect(res.body.notes.map((n: { content: string }) => n.content)).toEqual(['note 2', 'note 1'])
     expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', replaces: null, created_at: 1_002, updated_at: 1_002 })
-    expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, created_at: row.created_at, updated_at: row.updated_at }])
+    expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, locked: false, pinned: false, created_at: row.created_at, updated_at: row.updated_at }])
     expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, res.body)).toEqual([])
   })
 
@@ -296,6 +296,121 @@ describe('learned skills', () => {
     ]
     for (const [owner, method, path, body] of attempts) expect((await call(owner, method, path, body)).status).toBe(404)
     expect(await store.skills.get(row.id, ownerId('alice'))).toMatchObject({ status: 'pending_review', scope: 'agent', agent_id: agent.id })
+  })
+})
+
+describe('learned skill patches, versions, lock and pin', () => {
+  const patchOf = (body: string, reason = 'the user corrected a step') => ({ body, reason, created_at: 1_700_000_000 })
+
+  async function activeWithVersion(call: Awaited<ReturnType<typeof start>>['call'], stage: Awaited<ReturnType<typeof start>>['stage'], agentId: string, root: string) {
+    const staged = await stage('alice', agentId, 'release-notes', 'pending_review', '# Release\n\n1. Gather.')
+    const approved = await call('alice', 'POST', `/agents/${agentId}/learning/skills/${staged.id}/approve`, {})
+    expect(approved.status).toBe(200)
+    expect(await readFile(join(skillDir(root, staged), 'SKILL.md'), 'utf8')).toContain('# Release')
+    return staged
+  }
+
+  it('shows a pending patch, its reason and time, next to the current body', async () => {
+    const { call, stage, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes', 'active', '# Release\n\n1. Gather.')
+    const pending = patchOf('# Release\n\n1. Collect.')
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: pending, locked: true, pinned: true })
+    const res = await call('alice', 'GET', `/agents/${agent.id}/learning`)
+    expect(res.body.skills[0]).toMatchObject({
+      id: row.id,
+      body: '# Release\n\n1. Gather.',
+      locked: true,
+      pinned: true,
+      pending_patch: pending,
+    })
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, res.body)).toEqual([])
+  })
+
+  it('approves a patch with an optional edited body, keeps the old version and clears the patch', async () => {
+    const { call, stage, store, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await activeWithVersion(call, stage, agent.id, root)
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.\n2. Verify.') })
+    const res = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, { body: '# Release\n\n1. Collect.\n2. Double-check.' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ id: row.id, status: 'active', body: '# Release\n\n1. Collect.\n2. Double-check.' })
+    expect(res.body.pending_patch).toBeUndefined()
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/skills/{skill_id}/patch/approve', 200, res.body)).toEqual([])
+    const versions = await call('alice', 'GET', `/agents/${agent.id}/learning/skills/${row.id}/versions`)
+    expect(versions.body.data.map((v: { source: string; version: number }) => [v.version, v.source])).toEqual([[1, 'learned'], [2, 'edited']])
+    expect(versions.body.data[1].body).toBe('# Release\n\n1. Collect.\n2. Double-check.')
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning/skills/{skill_id}/versions', 200, versions.body)).toEqual([])
+  })
+
+  it('rejects a pending patch without changing the skill, and answers 409 when none is pending', async () => {
+    const { call, stage, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes', 'active', '# Release\n\n1. Gather.')
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.') })
+    const rejected = await call('alice', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}/patch`)
+    expect(rejected.status).toBe(200)
+    expect(rejected.body).toEqual({ id: row.id, patch_rejected: true })
+    expect(spec.response('delete', '/v1/agents/{agent_id}/learning/skills/{skill_id}/patch', 200, rejected.body)).toEqual([])
+    expect((await store.skills.get(row.id, ownerId('alice')))?.pending_patch).toBeUndefined()
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}/patch`)).body.error.code).toBe('no_patch_pending')
+  })
+
+  it('rolls back to an earlier version as a new history entry', async () => {
+    const { call, stage, store, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await activeWithVersion(call, stage, agent.id, root)
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.') })
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, {})).status).toBe(200)
+    const rolled = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 1 })
+    expect(rolled.status).toBe(200)
+    expect(rolled.body).toMatchObject({ id: row.id, body: '# Release\n\n1. Gather.' })
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/skills/{skill_id}/rollback', 200, rolled.body)).toEqual([])
+    const versions = (await call('alice', 'GET', `/agents/${agent.id}/learning/skills/${row.id}/versions`)).body.data as Array<{ version: number; source: string; body: string }>
+    expect(versions.map(v => [v.version, v.source])).toEqual([[1, 'learned'], [2, 'edited'], [3, 'rollback']])
+    expect(versions[2]?.body).toBe('# Release\n\n1. Gather.')
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 99 })).status).toBe(404)
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 'one' })).status).toBe(400)
+  })
+
+  it('locks and pins a learned skill; a locked skill refuses approval and rollback with 409', async () => {
+    const { call, stage, store, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await activeWithVersion(call, stage, agent.id, root)
+    expect((await call('alice', 'PATCH', `/agents/${agent.id}/learning/skills/${row.id}`, { nope: true })).status).toBe(400)
+    expect((await call('alice', 'PATCH', `/agents/${agent.id}/learning/skills/${row.id}`, {})).status).toBe(400)
+    const changed = await call('alice', 'PATCH', `/agents/${agent.id}/learning/skills/${row.id}`, { locked: true, pinned: true })
+    expect(changed.status).toBe(200)
+    expect(changed.body).toMatchObject({ locked: true, pinned: true })
+    expect(spec.response('patch', '/v1/agents/{agent_id}/learning/skills/{skill_id}', 200, changed.body)).toEqual([])
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.') })
+    const approve = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, {})
+    expect(approve.status).toBe(409)
+    expect(approve.body.error.code).toBe('skill_locked')
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 1 })).body.error.code).toBe('skill_locked')
+    expect((await store.skills.get(row.id, ownerId('alice')) as SkillRow).pending_patch?.body).toBe('# Release\n\n1. Collect.')
+  })
+
+  it('never lets another owner or agent use patch, versions, rollback or lock routes (404)', async () => {
+    const { call, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const other = await agentFor(call, 'alice', { enabled: true })
+    const bobsAgent = await agentFor(call, 'bob', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes', 'active', '# Release\n\n1. Gather.')
+    const paths = [
+      `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`,
+      `/agents/${agent.id}/learning/skills/${row.id}/versions`,
+      `/agents/${agent.id}/learning/skills/${row.id}/rollback`,
+      `/agents/${agent.id}/learning/skills/${row.id}`,
+    ]
+    for (const path of paths) {
+      const method = path.includes('/versions') ? 'GET' : path.endsWith(`/${row.id}`) ? 'PATCH' : 'POST'
+      const input = path.includes('/rollback') ? { version: 1 } : { pinned: true }
+      expect((await call('bob', method, path, method === 'GET' ? undefined : input)).status).toBe(404)
+      expect((await call('alice', method, path.replace(agent.id, other.id), method === 'GET' ? undefined : input)).status).toBe(404)
+    }
+    expect((await call('bob', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}/patch`)).status).toBe(404)
+    expect((await call('alice', 'GET', `/agents/${bobsAgent.id}/learning/skills/${row.id}/versions`)).status).toBe(404)
   })
 })
 
