@@ -171,7 +171,7 @@ export async function sweepStaged(deps: InstallDeps, at: number): Promise<number
  * @returns the wire object.
  */
 export function toWireInstalled(row: SkillRow, usedBy: string[]): WireInstalledSkill {
-  const { owner: _owner, ...rest } = row
+  const { owner: _owner, source_session_id: _session, used_count: _used, ...rest } = row
   return { object: 'agent.skill', ...rest, used_by: usedBy }
 }
 

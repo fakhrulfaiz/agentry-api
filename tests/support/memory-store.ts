@@ -11,6 +11,8 @@ import type { ListQuery } from '../../src/http.ts'
 import {
   RESUMABLE_STATUSES,
   SkillNameTakenError,
+  type AgentNoteCollection,
+  type AgentNoteRow,
   type SkillCollection,
   type SecretCollection,
   type ExternalRunCollection,
@@ -62,7 +64,16 @@ export class MemoryStore implements Store {
   #seq = 0
   #closed = false
 
-  readonly agents: OwnedCollection<OAIAgent> = this.#collection<OAIAgent>()
+  readonly #agentRecords: OwnedCollection<OAIAgent> = this.#collection<OAIAgent>()
+  /** Like Postgres, deleting an agent deletes its notes. */
+  readonly agents: OwnedCollection<OAIAgent> = {
+    ...this.#agentRecords,
+    delete: async (owner, id) => {
+      const removed = await this.#agentRecords.delete(owner, id)
+      if (removed) for (const [noteId, note] of this.#notes) if (note.owner === owner && note.agent_id === id) this.#notes.delete(noteId)
+      return removed
+    },
+  }
   readonly templates: OwnedCollection<EnvironmentTemplate> = this.#collection<EnvironmentTemplate>()
   readonly environments: OwnedCollection<EnvironmentRecord> = this.#collection<EnvironmentRecord>()
   readonly librarySources: OwnedCollection<LibrarySource> = this.#collection<LibrarySource>()
@@ -177,11 +188,56 @@ export class MemoryStore implements Store {
       this.#skills.delete(id)
       return Promise.resolve(row)
     },
+    countUse: (id, owner) => {
+      const row = this.#skills.get(id)
+      if (row === undefined || row.owner !== owner) return Promise.resolve(false)
+      this.#skills.set(id, { ...row, used_count: (row.used_count ?? 0) + 1 })
+      return Promise.resolve(true)
+    },
     deleteStagedBefore: (cutoff, chatCutoff = cutoff) => {
       const removed = [...this.#skills.values()].filter(r => r.status === 'pending_review' && r.updated_at < (r.source === 'chat' ? chatCutoff : cutoff))
       for (const r of removed) this.#skills.delete(r.id)
       return Promise.resolve(removed)
     },
+  }
+
+  readonly #notes = new Map<string, AgentNoteRow>()
+
+  readonly agentNotes: AgentNoteCollection = {
+    insert: row => this.#async(() => {
+      if (this.#notes.has(row.id)) throw new Error(`duplicate note ${row.id}`)
+      this.#notes.set(row.id, structuredClone(row))
+    }),
+    get: (owner, agentId, id) => this.#async(() => {
+      const row = this.#notes.get(id)
+      return row !== undefined && row.owner === owner && row.agent_id === agentId ? structuredClone(row) : undefined
+    }),
+    list: (owner, agentId, filter = {}) => this.#async(() => [...this.#notes.values()]
+      .filter(r => r.owner === owner && r.agent_id === agentId && (filter.status === undefined || r.status === filter.status))
+      .sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))
+      .map(r => structuredClone(r))),
+    update: (owner, agentId, id, patch) => this.#async(() => {
+      const row = this.#notes.get(id)
+      if (row === undefined || row.owner !== owner || row.agent_id !== agentId) return undefined
+      const next = { ...row, ...structuredClone(patch) }
+      this.#notes.set(id, next)
+      return structuredClone(next)
+    }),
+    delete: (owner, agentId, id) => this.#async(() => {
+      const row = this.#notes.get(id)
+      if (row === undefined || row.owner !== owner || row.agent_id !== agentId) return false
+      return this.#notes.delete(id)
+    }),
+    deleteAll: (owner, agentId) => this.#async(() => {
+      let removed = 0
+      for (const [id, row] of this.#notes) if (row.owner === owner && row.agent_id === agentId) { this.#notes.delete(id); removed += 1 }
+      return removed
+    }),
+    pendingByAgent: owner => this.#async(() => {
+      const counts: Record<string, number> = {}
+      for (const row of this.#notes.values()) if (row.owner === owner && row.status === 'pending_review') counts[row.agent_id] = (counts[row.agent_id] ?? 0) + 1
+      return counts
+    }),
   }
 
   readonly #files = new Map<string, FileRow>()

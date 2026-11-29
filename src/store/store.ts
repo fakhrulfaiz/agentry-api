@@ -265,6 +265,10 @@ export interface SkillRow {
   content_hash: string
   has_scripts: boolean
   status: 'pending_review' | 'active'
+  /** The chat a learned skill (`source: 'chat'`) was proposed from. Postgres always returns it; tests may omit it. */
+  source_session_id?: string | null
+  /** How many sessions loaded the skill. Postgres always returns it; tests may omit it. */
+  used_count?: number
   /** Epoch seconds. */
   created_at: number
   /** Epoch seconds. */
@@ -287,7 +291,9 @@ export interface SkillCollection {
   /** @returns the owner's rows matching every given filter, oldest first. */
   list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
-  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at'>>): Promise<SkillRow | undefined>
+  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id'>>): Promise<SkillRow | undefined>
+  /** Add one to the skill's `used_count`. @returns false when the skill is missing or foreign. */
+  countUse(id: string, owner: OwnerId): Promise<boolean>
   /** @returns the removed row, or `undefined` when missing or foreign. */
   delete(id: string, owner: OwnerId): Promise<SkillRow | undefined>
   /**
@@ -295,6 +301,42 @@ export interface SkillCollection {
    * Rows with `source = 'chat'` (self-learning proposals) wait for `chatCutoff` instead.
    */
   deleteStagedBefore(cutoff: number, chatCutoff?: number): Promise<SkillRow[]>
+}
+
+/** What a learning agent keeps: a fact about the user (`user`) or about their work (`work`). */
+export type AgentNoteKind = 'user' | 'work'
+
+/** One note of a saved agent (`agent_notes`). */
+export interface AgentNoteRow {
+  /** `note_` plus 32 hex characters. */
+  id: string
+  owner: OwnerId
+  agent_id: string
+  kind: AgentNoteKind
+  content: string
+  status: 'pending_review' | 'active'
+  /** The chat the note was learned in; null for a note the owner wrote. */
+  source_session_id: string | null
+  /** Epoch seconds. */
+  created_at: number
+  /** Epoch seconds. */
+  updated_at: number
+}
+
+/** Notes of saved agents, owner-scoped. Deleting an agent deletes its notes. */
+export interface AgentNoteCollection {
+  insert(row: AgentNoteRow): Promise<void>
+  get(owner: OwnerId, agentId: string, id: string): Promise<AgentNoteRow | undefined>
+  /** @returns the agent's notes, newest first. */
+  list(owner: OwnerId, agentId: string, filter?: { status?: AgentNoteRow['status'] }): Promise<AgentNoteRow[]>
+  /** @returns the updated row, or `undefined` when missing or foreign. */
+  update(owner: OwnerId, agentId: string, id: string, patch: Partial<Pick<AgentNoteRow, 'content' | 'status' | 'updated_at'>>): Promise<AgentNoteRow | undefined>
+  /** @returns whether a note was removed. */
+  delete(owner: OwnerId, agentId: string, id: string): Promise<boolean>
+  /** @returns how many notes were removed. */
+  deleteAll(owner: OwnerId, agentId: string): Promise<number>
+  /** @returns pending note counts by agent id (agents with none are absent). */
+  pendingByAgent(owner: OwnerId): Promise<Record<string, number>>
 }
 
 /** One sealed owner secret; `sealed` is opened only by `OwnerSecrets`. */
@@ -346,6 +388,7 @@ export interface Store {
   projects: ProjectCollection
   files: FileCollection
   skills: SkillCollection
+  agentNotes: AgentNoteCollection
   secrets: SecretCollection
   librarySources: OwnedCollection<LibrarySource>
   /** The owner's stored app wrapper tools (`app-tools.ts`). */
@@ -541,6 +584,7 @@ function guardSkills(skills: SkillCollection): SkillCollection {
     update: guard(skills.update.bind(skills)),
     delete: guard(skills.delete.bind(skills)),
     deleteStagedBefore: guard(skills.deleteStagedBefore.bind(skills)),
+    countUse: guard(skills.countUse.bind(skills)),
   }
 }
 
@@ -577,6 +621,15 @@ export function guardStore(store: Store): Store {
     },
     files: guardFiles(store.files),
     skills: guardSkills(store.skills),
+    agentNotes: {
+      insert: guard(store.agentNotes.insert.bind(store.agentNotes)),
+      get: guard(store.agentNotes.get.bind(store.agentNotes)),
+      list: guard(store.agentNotes.list.bind(store.agentNotes)),
+      update: guard(store.agentNotes.update.bind(store.agentNotes)),
+      delete: guard(store.agentNotes.delete.bind(store.agentNotes)),
+      deleteAll: guard(store.agentNotes.deleteAll.bind(store.agentNotes)),
+      pendingByAgent: guard(store.agentNotes.pendingByAgent.bind(store.agentNotes)),
+    },
     secrets: {
       get: guard(store.secrets.get.bind(store.secrets)),
       put: guard(store.secrets.put.bind(store.secrets)),

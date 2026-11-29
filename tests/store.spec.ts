@@ -12,7 +12,7 @@ import type { OAIProject, SessionConfig } from '../src/types.ts'
 import { materializeAgent } from '../src/agent-records.ts'
 import { migrate } from '../src/store/migrate.ts'
 import { openPostgresStore } from '../src/store/postgres.ts'
-import { guardStore, InvalidCursorError, SkillNameTakenError, StoreUnavailableError, type FileRow, type SessionIndexRow, type SkillRow, type Store } from '../src/store/store.ts'
+import { guardStore, InvalidCursorError, SkillNameTakenError, StoreUnavailableError, type AgentNoteRow, type FileRow, type SessionIndexRow, type SkillRow, type Store } from '../src/store/store.ts'
 import { MemoryStore } from './support/memory-store.ts'
 import { startPostgres, type TestPostgres } from './support/postgres.ts'
 
@@ -46,7 +46,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate admin_audit, app_tools, external_runs, library_sources, owner_secrets, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate admin_audit, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -531,19 +531,19 @@ describe.each(harnesses)('Projects store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql'])
     } finally {
       await client.end()
     }
@@ -557,12 +557,13 @@ describe('Postgres migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
       expect(tables.rows.map(row => row.table_name)).toEqual([
-        'admin_audit', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skills',
+        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skills',
       ])
       const indexes = await client.query<{ indexdef: string }>(
         "select indexdef from pg_indexes where schemaname = 'public' and indexname like '%\\_idx' order by indexname",
       )
       expect(indexes.rows.map(row => row.indexdef.replace(/^.* USING btree /u, ''))).toEqual([
+        '(owner_id, agent_id, created_at DESC)',
         '(owner_id, created_at DESC)',
         '(owner_id, created_at DESC)',
         '(owner_id, created_at DESC)',
@@ -606,7 +607,7 @@ function skillRow(owner: OwnerId, name: string, extra: Partial<SkillRow> = {}): 
   return {
     id: `skill_${name.replaceAll('-', '').padEnd(32, '0').slice(0, 32)}`,
     owner, scope: 'library', agent_id: null, name, description: `${name} skill`, source: 'upload', origin: null,
-    content_hash: 'h', has_scripts: false, status: 'active', created_at: 1_000, updated_at: 1_000, ...extra,
+    content_hash: 'h', has_scripts: false, status: 'active', source_session_id: null, used_count: 0, created_at: 1_000, updated_at: 1_000, ...extra,
   }
 }
 
@@ -708,5 +709,83 @@ describe.each(harnesses)('Skill store (%s)', (_name, harness) => {
     const removed = await store.skills.deleteStagedBefore(1_000, 500)
     expect(removed.map(r => r.name).sort()).toEqual(['learned-ancient', 'old-upload'])
     expect((await store.skills.list(A)).map(r => r.name)).toEqual(['learned-recent'])
+  })
+})
+
+/** A note row for owner `owner` on `agentId`. */
+function noteRow(owner: OwnerId, agentId: string, n: number, extra: Partial<AgentNoteRow> = {}): AgentNoteRow {
+  return {
+    id: `note_${String(n).padStart(32, '0')}`, owner, agent_id: agentId, kind: 'user', content: `note ${String(n)}`, status: 'pending_review',
+    source_session_id: null, created_at: 1_000 + n, updated_at: 1_000 + n, ...extra,
+  }
+}
+
+describe.each(harnesses)('Agent note store (%s)', (_name, harness) => {
+  async function withAgent(store: Store, owner: OwnerId, id = 'agent_1'): Promise<void> {
+    await store.ensureOwner(owner)
+    await store.agents.create(owner, { ...materializeAgent({ model: 'm' }), id })
+  }
+
+  it('round-trips a note and lists newest first with a status filter', async () => {
+    const store = await harness.fresh()
+    await withAgent(store, A)
+    await store.agentNotes.insert(noteRow(A, 'agent_1', 1, { source_session_id: 'sess_1' }))
+    await store.agentNotes.insert(noteRow(A, 'agent_1', 2, { status: 'active', kind: 'work' }))
+    expect(await store.agentNotes.get(A, 'agent_1', noteRow(A, 'agent_1', 1).id)).toEqual(noteRow(A, 'agent_1', 1, { source_session_id: 'sess_1' }))
+    expect((await store.agentNotes.list(A, 'agent_1')).map(n => n.content)).toEqual(['note 2', 'note 1'])
+    expect((await store.agentNotes.list(A, 'agent_1', { status: 'active' })).map(n => n.content)).toEqual(['note 2'])
+  })
+
+  it('updates, deletes and counts pending per agent', async () => {
+    const store = await harness.fresh()
+    await withAgent(store, A)
+    await withAgent(store, A, 'agent_2')
+    await store.agentNotes.insert(noteRow(A, 'agent_1', 1))
+    await store.agentNotes.insert(noteRow(A, 'agent_1', 2))
+    await store.agentNotes.insert(noteRow(A, 'agent_2', 3))
+    expect(await store.agentNotes.pendingByAgent(A)).toEqual({ agent_1: 2, agent_2: 1 })
+    const updated = await store.agentNotes.update(A, 'agent_1', noteRow(A, 'agent_1', 1).id, { status: 'active', content: 'edited', updated_at: 5_000 })
+    expect(updated).toMatchObject({ status: 'active', content: 'edited', updated_at: 5_000 })
+    expect(await store.agentNotes.pendingByAgent(A)).toEqual({ agent_1: 1, agent_2: 1 })
+    expect(await store.agentNotes.delete(A, 'agent_1', noteRow(A, 'agent_1', 1).id)).toBe(true)
+    expect(await store.agentNotes.delete(A, 'agent_1', noteRow(A, 'agent_1', 1).id)).toBe(false)
+    expect(await store.agentNotes.deleteAll(A, 'agent_1')).toBe(1)
+    expect((await store.agentNotes.list(A, 'agent_2')).length).toBe(1)
+  })
+
+  it('never shows or changes another owner\'s notes', async () => {
+    const store = await harness.fresh()
+    await withAgent(store, A)
+    await store.ensureOwner(B)
+    const row = noteRow(A, 'agent_1', 1)
+    await store.agentNotes.insert(row)
+    expect(await store.agentNotes.get(B, 'agent_1', row.id)).toBeUndefined()
+    expect(await store.agentNotes.list(B, 'agent_1')).toEqual([])
+    expect(await store.agentNotes.update(B, 'agent_1', row.id, { content: 'x' })).toBeUndefined()
+    expect(await store.agentNotes.delete(B, 'agent_1', row.id)).toBe(false)
+    expect(await store.agentNotes.deleteAll(B, 'agent_1')).toBe(0)
+    expect(await store.agentNotes.pendingByAgent(B)).toEqual({})
+    expect(await store.agentNotes.get(A, 'agent_1', row.id)).toEqual(row)
+  })
+
+  it('deleting the agent deletes its notes', async () => {
+    const store = await harness.fresh()
+    await withAgent(store, A)
+    await store.agentNotes.insert(noteRow(A, 'agent_1', 1))
+    await store.agents.delete(A, 'agent_1')
+    expect(await store.agentNotes.list(A, 'agent_1')).toEqual([])
+  })
+
+  it('moves a skill to the library and counts its use', async () => {
+    const store = await harness.fresh()
+    await withAgent(store, A)
+    const row = skillRow(A, 'learned', { scope: 'agent', agent_id: 'agent_1', source: 'chat', source_session_id: 'sess_9', status: 'pending_review' })
+    await store.skills.insert(row)
+    expect(await store.skills.get(row.id, A)).toEqual(row)
+    const moved = await store.skills.update(row.id, A, { scope: 'library', agent_id: null, status: 'active' })
+    expect(moved).toMatchObject({ scope: 'library', agent_id: null, source_session_id: 'sess_9' })
+    expect(await store.skills.countUse(row.id, A)).toBe(true)
+    expect((await store.skills.get(row.id, A))?.used_count).toBe(1)
+    expect(await store.skills.countUse(row.id, B)).toBe(false)
   })
 })
