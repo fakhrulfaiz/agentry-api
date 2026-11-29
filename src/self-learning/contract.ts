@@ -51,6 +51,9 @@ export interface LearningSkillSink {
 export interface NoteSinkResult {
   id: string
   status: 'pending_review' | 'active'
+  /** A refused note has `ok: false` and the reason the model should read. */
+  ok?: boolean
+  message?: string
 }
 
 /** Where a host keeps the notes an agent proposes. Never called for a quarantined note. */
@@ -111,6 +114,79 @@ export interface LearningReviewRead {
     /** Phase 3: a second patch waits until the owner reviews the first one. */
     pendingPatch?: { body: string; reason: string; created_at: number }
   } | undefined>
+}
+
+/** Refused content is kept for a human only; it is never staged or activated. */
+export interface QuarantineRecord {
+  proposal: SkillProposal | MemoryProposal
+  reasons: readonly string[]
+}
+
+/** What may reach a backend: a clean proposal or a refusal that stays quarantined. */
+export type StageProposal =
+  | SkillProposal
+  | QuarantineRecord
+  | { quarantined: QuarantineRecord }
+  | { kind: 'none'; reason: string; quarantined: QuarantineRecord }
+
+/** A note in either host, including pending replacements and removals. */
+export interface LearningNoteRecord {
+  id: string
+  kind: 'user' | 'work'
+  content: string
+  status: 'active' | 'pending' | 'pending_review' | 'pending_removal' | 'rejected'
+  replaces?: string | undefined
+  createdAt: string
+  updatedAt: string
+}
+
+/** One learned skill as the review fork sees it. */
+export interface LearningSkillSummary {
+  name: string
+  description: string
+  status: 'active' | 'pending' | 'pending_review'
+  usedCount: number
+  locked: boolean
+  pinned: boolean
+  pendingPatch?: { body: string; reason: string; created_at: number }
+  location?: string
+}
+
+export interface LearningSkillView extends LearningSkillSummary {
+  body: string
+}
+
+export interface SkillVersionView {
+  id: string
+  version: number
+  body: string
+  description: string
+  source: 'learned' | 'edited' | 'rollback'
+  createdAt: string
+}
+
+/**
+ * The one storage surface the plugin uses. The file backend is Hermes-shaped;
+ * the Agentry backend is owner+agent scoped. Neither leaks into the other.
+ */
+export interface LearningBackend {
+  readonly mode: 'file' | 'agentry'
+  list(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<{
+    skills: Array<Pick<LearningSkillSummary, 'name' | 'description' | 'status' | 'usedCount'>>
+    notes: Array<{ id?: string; kind: string; content: string; status: string }>
+  }>
+  viewSkill(principal: LearningPrincipal, agent: AgentLearningTarget | undefined, name: string): Promise<LearningSkillView | undefined>
+  stage(principal: LearningPrincipal, proposal: StageProposal, target?: AgentLearningTarget): Promise<SkillSinkResult>
+  stageNote(principal: LearningPrincipal, note: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined>
+  reject(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult>
+  approvePatch(principal: LearningPrincipal, agent: AgentLearningTarget, name: string, body?: string): Promise<LearningSkillView | undefined>
+  rejectPatch(principal: LearningPrincipal, agent: AgentLearningTarget, name: string): Promise<boolean>
+  listVersions(principal: LearningPrincipal, agent: AgentLearningTarget, name: string): Promise<SkillVersionView[]>
+  rollback(principal: LearningPrincipal, agent: AgentLearningTarget, name: string, version: number): Promise<LearningSkillView | undefined>
+  setFlags(principal: LearningPrincipal, agent: AgentLearningTarget, name: string, flags: { locked?: boolean; pinned?: boolean }): Promise<LearningSkillView | undefined>
+  listNotes(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<LearningNoteRecord[]>
+  recordUsage(principal: LearningPrincipal, entry: { name: string; at: string; proposalId?: string; success?: boolean }): Promise<void>
+  memorySnapshot(principal: LearningPrincipal): Promise<MemorySnapshot>
 }
 
 export type Proposal =

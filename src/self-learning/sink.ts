@@ -13,16 +13,10 @@ import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { stringify } from 'yaml'
 import type { Context } from '@deepseek-ai/cordis'
-import type { AgentLearningTarget, LearningNoteSink, LearningPrincipal, LearningSkillSink, MemoryProposal, NoteSinkResult, SkillProposal, SkillSinkResult } from './contract.ts'
-import type { QuarantineRecord } from './reviewer.ts'
+import type { AgentLearningTarget, LearningNoteSink, LearningPrincipal, LearningSkillSink, MemoryProposal, NoteSinkResult, QuarantineRecord, SkillProposal, SkillSinkResult, StageProposal } from './contract.ts'
 import { principalRoot, type LearningStore } from './store.ts'
 
-/** A clean skill, or a refusal that may only be stored for human review. */
-export type StageProposal =
-  | SkillProposal
-  | QuarantineRecord
-  | { quarantined: QuarantineRecord }
-  | { kind: 'none'; reason: string; quarantined: QuarantineRecord }
+export type { StageProposal } from './contract.ts'
 
 const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/u
 

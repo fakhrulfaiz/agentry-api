@@ -3,15 +3,19 @@ import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learn
 import { filesystemReviewRead, reviewAgent, type ReviewAgentStats } from './self-learning/review-agent.ts'
 import { review, type ReviewLogger, type ReviewedProposal } from './self-learning/reviewer.ts'
 import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
-import { registerTurnHook } from './self-learning/session.ts'
+import { isApiHost, registerTurnHook } from './self-learning/session.ts'
 import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
+import { createFileLearningBackend } from './self-learning/backend.ts'
+import { registerStandalone } from './self-learning/standalone.ts'
 import type {
   AgentLearningTarget,
   CurationReport,
+  LearningBackend,
   LearningPrincipal,
   LearningReviewRead,
   MemoryProposal,
   MemorySnapshot,
+  NoteSinkResult,
   ProposalInput,
   SelfLearningService,
   SkillProposal,
@@ -113,8 +117,17 @@ class SelfLearning implements SelfLearningService {
     store?: LearningStore,
     private readonly runtime: SelfLearningRuntime = {},
     private readonly sink?: ReturnType<typeof createSkillSink>,
+    private readonly backendFor: () => LearningBackend | undefined = () => undefined,
   ) {
     this.store = store
+  }
+
+  /**
+   * Resolve at use time: Cordis starts plugin fibers in parallel, so an API
+   * host's backend may be published after `apply` has already run.
+   */
+  private get backend(): LearningBackend | undefined {
+    return this.backendFor()
   }
 
   isEnabled(_principal: LearningPrincipal): boolean {
@@ -127,6 +140,18 @@ class SelfLearning implements SelfLearningService {
     if (input.finalText.trim() === '') return true
     const raw = input as TurnCompleteInput & { interrupted?: unknown; reason?: { kind?: unknown } }
     return raw.interrupted === true || raw.reason?.kind === 'interrupted'
+  }
+
+  /** Every write goes through the host's backend; the older sink services remain a fallback. */
+  private async stageSkill(principal: LearningPrincipal, proposal: StageProposal, target?: AgentLearningTarget): Promise<SkillSinkResult> {
+    if (this.backend !== undefined) return this.backend.stage(principal, proposal, target)
+    if (this.sink === undefined) throw new Error('self-learning: no skill sink is available')
+    return this.sink.stage(principal, proposal, target)
+  }
+
+  private async stageNote(principal: LearningPrincipal, note: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined> {
+    if (this.backend !== undefined) return this.backend.stageNote(principal, note, target)
+    return this.sink?.stageNote(principal, note, target)
   }
 
   /** Audit is off the critical path: a broken file cannot break a turn or hide a reviewer error. */
@@ -187,20 +212,18 @@ class SelfLearning implements SelfLearningService {
           sessionId: input.sessionId,
         })
         // A refusal is stored for review, never handed to a staging service as a clean skill.
-        if (this.sink !== undefined) {
-          try {
-            await this.sink.stage(input.principal, result.quarantined)
-          } catch (error) {
-            await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
-          }
+        try {
+          await this.stageSkill(input.principal, result.quarantined)
+        } catch (error) {
+          await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
         }
       }
       return
     }
     if (result.kind === 'memory') {
-      if (input.agent?.memory === true && this.sink !== undefined) {
+      if (input.agent?.memory === true) {
         try {
-          await this.sink.stageNote(input.principal, result.memory, input.agent)
+          await this.stageNote(input.principal, result.memory, input.agent)
         } catch (error) {
           await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
         }
@@ -345,8 +368,7 @@ class SelfLearning implements SelfLearningService {
   /** The public seam's standalone path: review, validate, stage, never activate. */
   private async reviewAndPropose(input: ProposalInput): Promise<SkillProposal | undefined> {
     const store = this.store
-    const sink = this.sink
-    if (store === undefined || sink === undefined || !this.isEnabled(input.principal)) return undefined
+    if (store === undefined || !this.isEnabled(input.principal)) return undefined
     const turn = this.directTurnInput(input)
     const warnings: string[] = []
     let result: ReviewedProposal | undefined
@@ -364,7 +386,7 @@ class SelfLearning implements SelfLearningService {
       if (result.quarantined !== undefined) {
         await this.audit(store, turn, 'review-quarantine', { reasons: result.quarantined.reasons })
         try {
-          await sink.stage(input.principal, result.quarantined)
+          await this.stageSkill(input.principal, result.quarantined)
         } catch (error) {
           await this.audit(store, turn, 'propose-error', { message: describe(error) })
         }
@@ -373,7 +395,7 @@ class SelfLearning implements SelfLearningService {
     }
     if (result.kind === 'memory') return undefined
     try {
-      await sink.stage(input.principal, result.skill)
+      await this.stageSkill(input.principal, result.skill)
       return result.skill
     } catch (error) {
       await this.audit(store, turn, 'propose-error', { message: describe(error) })
@@ -390,8 +412,8 @@ class SelfLearning implements SelfLearningService {
     const staged = this.reviewed.get(input)
     if (staged === undefined) return this.reviewAndPropose(input)
     this.reviewed.delete(input)
-    if (this.sink === undefined) return 'name' in staged ? staged : undefined
-    await this.sink.stage(input.principal, staged, this.targets.get(input))
+    if (this.sink === undefined && this.backend === undefined) return 'name' in staged ? staged : undefined
+    await this.stageSkill(input.principal, staged, this.targets.get(input))
     return 'name' in staged ? staged : undefined
   }
 
@@ -409,6 +431,9 @@ class SelfLearning implements SelfLearningService {
    * @throws when the plugin is disabled and has no store.
    */
   async recordRejected(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult> {
+    // A standalone profile records through its file backend; an API host keeps
+    // the Task 1 filesystem proposal history, so its behaviour is unchanged.
+    if (this.backend?.mode === 'file') return this.backend.reject(principal, proposal, reason)
     const store = this.store
     if (store === undefined) throw new Error('self-learning: cannot record a rejected proposal while disabled')
     const location = `rejected:${proposal.name}`
@@ -422,10 +447,25 @@ class SelfLearning implements SelfLearningService {
     return { principalId: principal.id, stale: 0, archived: 0, quarantined: 0 }
   }
 
-  /** Phase 2 no-op: no memory files are read yet; the snapshot is empty for every principal. */
-  async memorySnapshot(_principal: LearningPrincipal): Promise<MemorySnapshot> {
+  /** The backend reads the host's own memory; hosts without one keep the empty Task 1 snapshot. */
+  async memorySnapshot(principal: LearningPrincipal): Promise<MemorySnapshot> {
+    if (this.backend !== undefined) return this.backend.memorySnapshot(principal)
     return { version: 0, user: '', agent: '' }
   }
+}
+
+/** An API host provides its owner-scoped backend; a plain DSH profile never does. */
+function hostedBackend(ctx: Context): LearningBackend | undefined {
+  try {
+    const get = ctx.get as ((name: string, strict?: boolean) => unknown) | undefined
+    const value = get?.call(ctx, 'learningBackend', false)
+    if (value !== null && typeof value === 'object' && (value as { mode?: unknown }).mode === 'agentry') {
+      return value as LearningBackend
+    }
+  } catch {
+    // An unregistered service must not break a standalone boot.
+  }
+  return undefined
 }
 
 /** Resolve and validate configuration before providing the service: invalid config fails plugin apply. */
@@ -454,10 +494,19 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
     },
   }
   const sink = store === undefined ? undefined : createSkillSink(ctx, store)
-  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink)
+  const fileBackend = store === undefined
+    ? undefined
+    : createFileLearningBackend({ store, skillsDir: resolved.skillsDir, review: resolved.review })
+  const backendFor = (): LearningBackend | undefined =>
+    hostedBackend(ctx) ?? (isApiHost(ctx) ? undefined : fileBackend)
+  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink, backendFor)
   const disposeService = ctx.provide('selfLearning', service)
   const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
+  const disposeStandalone = fileBackend === undefined || isApiHost(ctx)
+    ? () => {}
+    : registerStandalone(ctx, resolved, fileBackend, { kind: 'profile', id: resolved.profileId }, () => !isApiHost(ctx) && hostedBackend(ctx) === undefined)
   return () => {
+    disposeStandalone()
     disposeHook()
     disposeService()
   }

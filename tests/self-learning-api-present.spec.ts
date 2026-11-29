@@ -138,6 +138,7 @@ describe('self-learning with the API present', () => {
       const host = apiContext()
       const llm = reviewLlm()
       host.services.set('llm', llm)
+      const disposeHost = provideSelfLearningApiHost(host.ctx)
 
       const disposePlugin = plugin.apply(host.ctx, {
         enabled: true,
@@ -151,7 +152,7 @@ describe('self-learning with the API present', () => {
         learningFor: id => learningTargetFor(store, id),
         installDeps: () => deps,
       })
-      expect([...host.services.keys()].sort()).toEqual(['learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'llm', 'selfLearning'])
+      expect([...host.services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'llm', 'selfLearning'])
 
       const session = turnSession('sess_a')
       host.emits(session, logEvent('turn/start', { turn: 1 }, 1))
@@ -202,6 +203,7 @@ describe('self-learning with the API present', () => {
 
       disposeAdapter()
       disposePlugin()
+      disposeHost()
     } finally {
       rmSync(root, { recursive: true, force: true })
     }
@@ -282,6 +284,7 @@ describe('self-learning with the API present', () => {
       host.ctx.on('session/event', apiListener)
       const llm = reviewLlm()
       host.services.set('llm', llm)
+      const disposeHost = provideSelfLearningApiHost(host.ctx)
 
       const disposePlugin = plugin.apply(host.ctx, {
         enabled: true,
@@ -303,10 +306,12 @@ describe('self-learning with the API present', () => {
       const before = await store.skills.list(ownerA)
       disposeAdapter()
       disposePlugin()
+      disposeHost()
       expect(host.services.has('selfLearning')).toBe(false)
       expect(host.services.has('learningIdentity')).toBe(false)
       expect(host.services.has('learningSkillSink')).toBe(false)
       expect(host.services.has('learningAgents')).toBe(false)
+      expect(host.services.has('learningBackend')).toBe(false)
       expect(host.hooks.filter(name => name === 'session/event')).toHaveLength(2)
       host.emits(turnSession('sess_a'), logEvent('turn/end', { turn: 2, reason: { kind: 'completed' } }, 3))
       await settle()

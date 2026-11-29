@@ -8,6 +8,7 @@
 import type { ResolvedConfig } from './config.ts'
 import type {
   MemoryProposal,
+  QuarantineRecord,
   SkillProposal,
   TurnCompleteInput,
 } from './contract.ts'
@@ -41,10 +42,7 @@ export interface ReviewCallOptions {
 
 export type ReviewLogger = { warn: (...args: unknown[]) => void }
 
-export interface QuarantineRecord {
-  proposal: SkillProposal | MemoryProposal
-  reasons: readonly string[]
-}
+export type { QuarantineRecord } from './contract.ts'
 
 /** A "none" proposal may carry the refused content for quarantine storage; never for staging. */
 export type ReviewedProposal =

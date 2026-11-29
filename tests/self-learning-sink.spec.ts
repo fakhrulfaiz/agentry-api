@@ -232,6 +232,7 @@ describe('self-learning skill sink', () => {
       enabled: true,
       memoryDir: root,
       profileId: 'local',
+      skillsDir: join(root, 'dsh-skills'),
       cadence: { turns: 1, toolIterations: 1000 },
     })
     services.set('llm', () => JSON.stringify({
@@ -253,10 +254,10 @@ describe('self-learning skill sink', () => {
 
     await service.onTurnComplete(input)
 
-    const rows = await openLearningStore(root).listProposals(alice, 'pending')
+    const rows = await openLearningStore(root).listProposals(alice, 'applied')
     expect(rows).toHaveLength(1)
     expect(rows[0]?.proposal).toMatchObject({ name: 'native-skill' })
-    expect(existsSync(join(principalRoot(root, alice), 'skills', 'native-skill', 'SKILL.md'))).toBe(true)
+    expect(existsSync(join(root, 'dsh-skills', 'native-skill', 'SKILL.md'))).toBe(true)
     expect(ctx.provide).toHaveBeenCalledTimes(1)
   })
 
@@ -270,7 +271,7 @@ describe('self-learning skill sink', () => {
       }),
       on: vi.fn(() => () => {}),
     }
-    plugin.apply(ctx as never, { enabled: true, memoryDir: root, profileId: 'local' })
+    plugin.apply(ctx as never, { enabled: true, memoryDir: root, profileId: 'local', skillsDir: join(root, 'dsh-skills') })
     const llm = vi.fn(() => JSON.stringify({
       kind: 'skill',
       skill: { name: 'direct-skill', description: 'A direct workflow', body: 'Do the direct thing.' },
@@ -287,10 +288,10 @@ describe('self-learning skill sink', () => {
 
     expect(result).toMatchObject({ name: 'direct-skill', description: 'A direct workflow' })
     expect(llm).toHaveBeenCalledTimes(1)
-    const rows = await openLearningStore(root).listProposals(alice, 'pending')
+    const rows = await openLearningStore(root).listProposals(alice, 'applied')
     expect(rows).toHaveLength(1)
     expect(rows[0]?.proposal).toMatchObject({ name: 'direct-skill' })
-    expect(existsSync(join(principalRoot(root, alice), 'skills', 'direct-skill', 'SKILL.md'))).toBe(true)
+    expect(existsSync(join(root, 'dsh-skills', 'direct-skill', 'SKILL.md'))).toBe(true)
   })
 
   it('stages a refused reviewer skill from the plugin only into quarantine', async () => {

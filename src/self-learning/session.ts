@@ -141,7 +141,7 @@ function serviceValue(ctx: Context, name: string): unknown {
 }
 
 /** True only for the marker the API publishes; a plain DSH profile has none. */
-function apiHostDetected(ctx: Context): boolean {
+export function isApiHost(ctx: Context): boolean {
   if (isServiceProvided(ctx, SELF_LEARNING_API_HOST) !== true) return false
   const value = serviceValue(ctx, SELF_LEARNING_API_HOST)
   if (value === null || typeof value !== 'object') return false
@@ -189,7 +189,7 @@ export function registerTurnHook(
    * any store, sink or audit write can create a shared profile directory.
    */
   function missingAdapter(ctx: Context): boolean {
-    if (!apiHostDetected(ctx)) return false
+    if (!isApiHost(ctx)) return false
     const identity = isServiceProvided(ctx, 'learningIdentity')
     const sink = isServiceProvided(ctx, 'learningSkillSink')
     const agents = isServiceProvided(ctx, 'learningAgents')
@@ -201,7 +201,7 @@ export function registerTurnHook(
 
   /** Prefer the logger over the profile audit once an API host is detected. */
   async function auditFallback(action: string, detail: unknown): Promise<void> {
-    if (apiHostDetected(ctx)) {
+    if (isApiHost(ctx)) {
       const rendered = typeof detail === 'object' && detail !== null ? JSON.stringify(detail) : String(detail)
       warn(ctx, `self-learning: ${action}: ${rendered}`)
       return
@@ -215,7 +215,10 @@ export function registerTurnHook(
    * call, no counters. A plain DSH profile has no such lookup and reviews every turn as before.
    */
   async function resolveTarget(session: Session): Promise<{ skip: boolean; target?: AgentLearningTarget }> {
-    if (isServiceProvided(ctx, 'learningAgents') !== true) return { skip: false }
+    if (isServiceProvided(ctx, 'learningAgents') !== true) {
+      // Standalone DSH: one profile, learning enabled by plugin config, writes direct unless review is on.
+      return { skip: false, target: { agentId: config.profileId, memory: true, autoApprove: config.review !== true } }
+    }
     const provided = await (ctx.get as (name: string, strict?: boolean) => unknown)('learningAgents', false)
     const agents = (await provided) as LearningAgents | undefined
     const target = await agents?.targetFor(session)

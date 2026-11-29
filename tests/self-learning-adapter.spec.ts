@@ -371,7 +371,7 @@ describe('self-learning API adapter', () => {
 
     const present = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     apply(present.ctx, config)
-    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink'])
+    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink'])
     expect(present.hooks).toEqual(absent.hooks)
     expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(2)
     expect(present.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
@@ -390,7 +390,7 @@ describe('self-learning API adapter', () => {
 
     provideSelfLearningApiHost(ctx)
     const disposePlugin = ctx.provide('selfLearning', { version: 1 })
-    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
     expect(hooks.filter(name => name === 'session/event')).toEqual([])
 
     disposePlugin()
@@ -398,6 +398,7 @@ describe('self-learning API adapter', () => {
     expect(services.has('learningSkillSink')).toBe(false)
     expect(services.has('learningAgents')).toBe(false)
     expect(services.has('learningNoteSink')).toBe(false)
+    expect(services.has('learningBackend')).toBe(false)
     dispose()
   })
 
@@ -423,6 +424,6 @@ describe('self-learning API adapter', () => {
       installDeps: () => installDeps(new MemoryStore()).deps,
     })
     expect(hooks).toEqual([])
-    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
   })
 })

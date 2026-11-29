@@ -120,13 +120,17 @@ describe('native DSH integration gate', () => {
     const llm = reviewLlm()
     host.services.set('llm', llm)
 
+    const skillsDir = join(root, 'dsh-skills')
     const dispose = plugin.apply(host.ctx as never, {
       enabled: true,
       memoryDir: root,
       profileId: PROFILE_ID,
+      skillsDir,
     })
     expect(host.provides).toEqual(['selfLearning'])
-    expect(host.ctx.on).toHaveBeenCalledTimes(1)
+    expect(host.ctx.on).toHaveBeenCalledTimes(2)
+    expect(host.ctx.on).toHaveBeenCalledWith('session/event', expect.any(Function))
+    expect(host.ctx.on).toHaveBeenCalledWith('agent/created', expect.any(Function))
     // The API, its sink and its identity adapter are all absent from this profile.
     expect([...host.services.keys()]).toEqual(['llm', 'selfLearning'])
 
@@ -139,7 +143,7 @@ describe('native DSH integration gate', () => {
 
     const encoded = createHash('sha256').update(PROFILE_ID, 'utf8').digest('hex')
     const principalDir = join(root, 'profile', encoded)
-    const skillFile = join(principalDir, 'skills', SKILL_NAME, 'SKILL.md')
+    const skillFile = join(skillsDir, SKILL_NAME, 'SKILL.md')
     await vi.waitFor(() => {
       expect(llm.stream).toHaveBeenCalledTimes(1)
       expect(existsSync(skillFile)).toBe(true)
@@ -159,8 +163,8 @@ describe('native DSH integration gate', () => {
     })
     expect(String(options['system'])).toContain('skill')
 
-    // Exactly one pending draft under the principal's hashed root.
-    expect(skillFile.startsWith(`${resolve(principalDir)}/`)).toBe(true)
+    // A real, loadable DSH skill, written directly in Hermes mode.
+    expect(skillFile.startsWith(`${resolve(skillsDir)}/`)).toBe(true)
     const skillText = readFileSync(skillFile, 'utf8')
     expect(skillText).toContain(`name: ${SKILL_NAME}`)
     expect(skillText).toContain('# Release checklist')
@@ -174,20 +178,22 @@ describe('native DSH integration gate', () => {
       location: string
     }
     expect(row).toMatchObject({
-      status: 'pending',
+      status: 'applied',
       principal: { kind: 'profile', id: PROFILE_ID },
       proposal: { name: SKILL_NAME, provenance: { sessionId: 'sess_native', model: 'test/model', trigger: 'user' } },
       location: skillFile,
     })
 
-    // No activation, no second skill, nothing written outside the principal root.
+    // One loadable skill with its flags and history; all bookkeeping stays under the hashed root.
     expect(filesUnder(root).sort()).toEqual([
+      `dsh-skills/${SKILL_NAME}/.meta.json`,
+      `dsh-skills/${SKILL_NAME}/.versions/1.json`,
+      `dsh-skills/${SKILL_NAME}/SKILL.md`,
       `profile/${encoded}/MEMORY.md`,
       `profile/${encoded}/USER.md`,
       `profile/${encoded}/audit.jsonl`,
       `profile/${encoded}/counters.json`,
       `profile/${encoded}/proposals/${proposalFiles[0]}`,
-      `profile/${encoded}/skills/${SKILL_NAME}/SKILL.md`,
       `profile/${encoded}/usage.json`,
     ])
     expect(host.provides).toEqual(['selfLearning'])
@@ -197,7 +203,7 @@ describe('native DSH integration gate', () => {
     for (const source of ['../src/self-learning.ts', ...readdirSync('src/self-learning').map(name => `../src/self-learning/${name}`)]) {
       const text = readFileSync(new URL(source, import.meta.url), 'utf8')
       expect(text).not.toMatch(/(?:from\s+|import\s*\(|require\s*\(|import\s+)\s*['"]@agentry\/api/u)
-      expect(text).not.toMatch(/\b(?:stageSkill|activateSkill)\s*\(/u)
+      expect(text).not.toMatch(/from\s+['"][^'"]*skills\/(?:install|learned)['"]/u)
     }
 
     dispose()
@@ -212,7 +218,7 @@ describe('native DSH integration gate', () => {
     const ctx = new Context()
     const llm = reviewLlm()
     ctx.provide('llm', llm)
-    await ctx.plugin(plugin as never, { enabled: true, memoryDir: root, profileId: PROFILE_ID } as never)
+    await ctx.plugin(plugin as never, { enabled: true, memoryDir: root, profileId: PROFILE_ID, skillsDir: join(root, 'dsh-skills') } as never)
     expect((ctx.get('selfLearning') as { isEnabled(): boolean }).isEnabled()).toBe(true)
 
     for (let turn = 1; turn <= 10; turn += 1) {
@@ -222,7 +228,7 @@ describe('native DSH integration gate', () => {
     }
 
     const encoded = createHash('sha256').update(PROFILE_ID, 'utf8').digest('hex')
-    const skillFile = join(root, 'profile', encoded, 'skills', SKILL_NAME, 'SKILL.md')
+    const skillFile = join(root, 'dsh-skills', SKILL_NAME, 'SKILL.md')
     await vi.waitFor(() => {
       expect(llm.stream).toHaveBeenCalledTimes(1)
       expect(existsSync(skillFile)).toBe(true)

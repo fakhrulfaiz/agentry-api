@@ -10,11 +10,15 @@ import {
 import { ConfigError, type LearningPrincipal, type Proposal, type SelfLearningService } from '../src/self-learning/contract.ts'
 
 const defaultMemoryDir = join(homedir(), '.dsh', 'agentry-self-learning')
+const configuredHome = process.env['DSH_HOME']?.trim()
+const defaultSkillsDir = join(configuredHome === undefined || configuredHome === '' ? join(homedir(), '.dsh') : configuredHome, 'skills')
 
 const defaults = {
   enabled: false,
   profileId: 'local',
   memoryDir: defaultMemoryDir,
+  review: false,
+  skillsDir: defaultSkillsDir,
   model: undefined,
   cadence: { turns: 10, toolIterations: 10 },
   limits: {
@@ -36,6 +40,8 @@ describe('resolveConfig', () => {
       enabled: true,
       memoryDir: '/tmp/learning',
       profileId: 'tester',
+      review: true,
+      skillsDir: '/tmp/my-skills',
       model: 'small-model',
       cadence: { turns: 3 },
       limits: { maxUserChars: 900 },
@@ -43,6 +49,8 @@ describe('resolveConfig', () => {
       enabled: true,
       profileId: 'tester',
       memoryDir: '/tmp/learning',
+      review: true,
+      skillsDir: '/tmp/my-skills',
       model: 'small-model',
       cadence: { turns: 3, toolIterations: 10 },
       limits: {

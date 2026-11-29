@@ -1,6 +1,6 @@
 /** Plugin configuration: the values in `cordis.patch.yml`, all optional before resolution. */
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { ConfigError } from './contract.ts'
 
 /** Hard ceilings; a deployment cannot raise these through config. */
@@ -12,6 +12,10 @@ export interface RawConfig {
   enabled?: boolean | undefined
   profileId?: string | undefined
   memoryDir?: string | undefined
+  /** Standalone only: keep clean proposals pending for a human instead of writing them at once. */
+  review?: boolean | undefined
+  /** Standalone only: where real DSH skills live; defaults to `$DSH_HOME/skills`. */
+  skillsDir?: string | undefined
   model?: string | undefined
   cadence?: {
     turns?: number | undefined
@@ -29,6 +33,8 @@ export interface ResolvedConfig {
   enabled: boolean
   profileId: string
   memoryDir: string
+  review: boolean
+  skillsDir: string
   model: string | undefined
   cadence: {
     turns: number
@@ -49,6 +55,12 @@ const DEFAULT_LIMITS = {
   maxUserChars: 1375,
   maxReviewInputChars: 24000,
   maxReviewCallsPerHour: 30,
+}
+
+/** DSH's own skill root; learned skills must land here to be discovered by the harness. */
+function defaultSkillsDir(): string {
+  const configured = process.env['DSH_HOME']?.trim()
+  return join(configured === undefined || configured === '' ? join(homedir(), '.dsh') : configured, 'skills')
 }
 
 function blank(value: string | undefined): boolean {
@@ -83,6 +95,8 @@ export function resolveConfig(raw: RawConfig): ResolvedConfig {
     enabled,
     profileId: blank(raw.profileId) ? 'local' : raw.profileId as string,
     memoryDir,
+    review: raw.review === true,
+    skillsDir: blank(raw.skillsDir) ? defaultSkillsDir() : resolve(raw.skillsDir as string),
     model,
     cadence: {
       turns: positiveInteger(raw.cadence?.turns, 'cadence.turns', DEFAULT_CADENCE.turns),

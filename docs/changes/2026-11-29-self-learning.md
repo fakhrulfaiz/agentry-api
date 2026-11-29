@@ -1,12 +1,15 @@
 # Hermes-style self-learning as a native DSH plugin (2026-11-29)
 
 A separate, opt-in Cordis plugin, `@agentry/api/self-learning`, watches completed
-turns and occasionally proposes a skill as a **pending skill draft**. It is a
-normal DSH plugin: it works in a plain profile with no `@agentry/api` service,
-no database, no web UI and no activation path. When the API plugin is also
-loaded, an additive adapter gives the plugin a server-side owner identity and a
-pending-review skill sink. This document covers both halves (Tasks 1–9) and the
-final verification and Phase 1 measurement (Task 10).
+turns and occasionally proposes a skill or a memory note. It is a normal DSH
+plugin: it works in a plain profile with no `@agentry/api` service, no database
+and no web UI. In standalone DSH (Hermes mode) clean proposals are written
+directly into DSH's own skills folder and memory files; `review: true` keeps
+them pending instead. When the API plugin is also loaded, an additive adapter
+gives the plugin a server-side owner identity and an agent-scoped backend where
+proposals wait for review unless that agent has `auto_approve`. This document
+covers both halves (Tasks 1–9) and the final verification and Phase 1
+measurement (Task 10).
 
 ## Install and remove
 
@@ -16,11 +19,12 @@ pnpm dsh plugin --profile web remove @agentry/api/self-learning
 ```
 
 The row is independent of `@agentry/api`. With only self-learning in a profile,
-learning writes local pending drafts; with only the API, learning is off. With
-both at boot and the self-learning plugin applied first, the API adapter stages
-a `pending_review` library skill for the authenticated owner instead of a local
-draft. If the CLI does not accept the subpath specifier, edit the profile patch
-instead (the same mechanism as `agentry-working-directory`):
+learning writes directly into DSH's skills folder and memory files by default
+(`review: true` keeps clean proposals pending); with only the API, learning is
+off. With both at boot, the API adapter stages a `pending_review` library skill
+for the authenticated owner instead of a standalone skill file. If the CLI does
+not accept the subpath specifier, edit the profile patch instead (the same
+mechanism as `agentry-working-directory`):
 
 ```yaml
 - insert:
@@ -30,6 +34,8 @@ instead (the same mechanism as `agentry-working-directory`):
         enabled: true
         profileId: local
         memoryDir: /path/to/self-learning
+        review: false
+        skillsDir: /path/to/dsh/skills
 ```
 
 Remove that row to uninstall. The plugin does not add itself to the API's
@@ -49,6 +55,11 @@ The profile row in `cordis.patch.yml` reads:
 | `AGENTRY_SELF_LEARNING_DIR` | `~/.dsh/agentry-self-learning` | Store root; required when enabled. |
 | `AGENTRY_SELF_LEARNING_MODEL` | parent turn's model | Optional reviewer model override. |
 
+Two more profile-row fields control standalone DSH (Task 2b): `review: true`
+keeps clean proposals pending instead of writing them directly, and `skillsDir`
+sets the harness skills folder (default `$DSH_HOME/skills`). The dev patch maps
+only the env vars in the table above; set these two in the row when needed.
+
 Fixed defaults: review every 10 user turns or 10 tool iterations, at most 30
 reviewer calls per hour, 2,200 characters per memory item, 1,375 user characters,
 24,000 review-input characters. Hard ceilings are 8,000 memory characters,
@@ -65,13 +76,19 @@ snapshot and skip or duplicate a review.
 
 ```
 <memoryDir>/<principal-kind>/<sha256(principal.id)>/
-  USER.md                 declarative user preferences (reserved, Phase 2)
-  MEMORY.md               durable facts (reserved, Phase 2)
+  USER.md                 active user notes, one paragraph each
+  MEMORY.md               active work notes, one paragraph each
+  notes.json              note ids, kinds, status and pending replacements
   proposals/<id>.json     proposal + provenance + status
   counters.json           user turns, tool iterations, last review time
-  usage.json              skill usage (reserved, Phase 3)
+  usage.json              skill usage
   audit.jsonl             append-only operational audit
-  skills/<name>/SKILL.md  pending draft with frontmatter and body
+  skills/<name>/SKILL.md  pending draft only when review: true
+  skills/.quarantine/<id>.md  refused content for a human only
+<skillsDir>/<name>/
+  SKILL.md                active standalone skill with frontmatter and body
+  .meta.json              locked/pinned flags, used count, pending patch
+  .versions/<n>.json      append-only learned/edited/rollback bodies
 ```
 
 `principal-kind` is `profile` in plain DSH; with the API adapter it is `owner`,
@@ -80,24 +97,30 @@ event or request body). The raw id never appears in a path; `null`, `undefined`,
 `global`, traversal and absolute ids are rejected before a path is built. There
 are no global rows. Refused or unsafe proposals go only to
 `skills/.quarantine/<id>.md` with a `quarantined` proposal row; they are never
-staged as drafts or shown to a model as active skills.
+staged as clean skills or notes and are never shown to a model.
 
-With the API sink attached, a clean proposal is written to the API's installed
+With the API backend attached, a clean proposal is written to the API's installed
 skills directory as `skills.dir/<encoded-owner>/library/<skill-name>/SKILL.md`
 plus a `pending_review`, `source: 'chat'` row in the API's skill catalog. The
 plugin's local `proposals/` row is not duplicated in that mode; a duplicate name
 becomes a `rejected` proposal through the plugin's `recordRejected` contract.
+In standalone mode a clean proposal is written straight to `<skillsDir>` unless
+`review: true`, in which case it waits under `skills/<name>/SKILL.md`.
 
-## No auto-activation
+## Activation is host-specific
 
-Nothing is ever activated. A clean proposal writes a `SKILL.md` plus a
-`proposals/<id>.json` row with `status: 'pending'` in native mode, or a
-`pending_review` row through the API sink. Neither plugin nor adapter calls
-`activateSkill`, registers a live DSH skill or imports `@agentry/api` internals
-from plugin sources. A human must approve a draft before it becomes usable. The
-native gate test asserts the complete file inventory contains only pending
-drafts under the principal root, and the API-present test asserts no `active`
-row for either owner.
+The Agentry host has no auto-activation: a clean proposal becomes a
+`pending_review` row unless the saved agent sets `auto_approve`. The API-present
+test asserts no `active` row for either owner. Neither plugin nor adapter calls
+`activateSkill` or imports `@agentry/api` internals from plugin sources.
+
+Standalone DSH is Hermes-shaped (Task 2b): one user, no approval route, so a
+clean proposal is written directly as an active DSH skill and active notes.
+That is what "loadable skill" means in a plain profile — DSH discovers
+`<skillsDir>/<name>/SKILL.md` on the next session. `review: true` deliberately
+slows this down by keeping clean proposals pending under the principal root;
+none of these paths is an Agentry route. A quarantined proposal is never made
+active in either mode.
 
 ## Rollback
 
@@ -726,3 +749,69 @@ covers all new paths, bodies and errors (`Conflict` now also documents `no_patch
 Verification: 27 focused and related suites / 361 tests passed twice, including store-contract coverage of the new
 migration, table and version collection, and `pnpm typecheck` green. No live model call and no dev API restart.
 Tasks 1 and 2 are ready for controller review; Tasks 3–7 are unbuilt.
+
+## Standalone DSH (Hermes mode) — Task 2b
+
+One `LearningBackend` contract in `src/self-learning/contract.ts` now carries notes
+(`list`/`stage` with `add`, `replace`, `remove`), skills (`list`, `view`, `stage`
+with create or patch, versions, patch approve/reject, lock and pin), usage and the
+memory snapshot. Tasks 1–2 read and write through that interface. The standalone
+file backend lives in `src/self-learning/backend.ts`; the Agentry adapter supplies
+the owner+agent-scoped backend in `src/self-learning-adapter.ts`. The service
+resolves the backend lazily so the two Cordis plugin fibers can start in either
+order, and the plugin imports no `@agentry/api` type.
+
+### Enable it
+
+Install the plugin row as above with no `@agentry/api` plugin in the profile,
+`enabled: true`, a `memoryDir`, and optionally:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `profileId` | `local` | The single local principal id; its SHA-256 is the folder name. |
+| `review` | `false` | `true` keeps clean proposals pending instead of writing them at once. |
+| `skillsDir` | `$DSH_HOME/skills` | The real DSH skills folder where learned skills become loadable. |
+
+No API key, route, database or owner identity is involved. Every agent in the
+profile gets a `memory` tool (`add`, `replace`, `remove`, `list`; kinds `user` and
+`work`) and, when active notes exist, one frozen system-prompt section with the
+same wording as Agentry's notes block. A note changed mid-chat reaches only new
+sessions, as in Hermes.
+
+### Where things live
+
+- Notes: `<memoryDir>/profile/<sha256(profileId)>/USER.md` and `MEMORY.md`, one
+  paragraph per note, with `notes.json` keeping stable ids and pending actions.
+  A kind's total is 1,375 (`user`) or 2,200 (`work`) characters; when full the
+  tool answers `full: x/y, replace or remove first`.
+- Skills: `<skillsDir>/<name>/SKILL.md` with YAML frontmatter and the body,
+  `<name>/.versions/<n>.json` for append-only `learned`/`edited`/`rollback`
+  history, and `<name>/.meta.json` for `locked`, `pinned`, usage and the one
+  pending patch. A patch stays beside the applied body until approved.
+- Refusals: `<memoryDir>/profile/<sha256(profileId)>/skills/.quarantine/<id>.md`
+  plus a `quarantined` proposal row. The injection scan and quarantine are the
+  same in both modes; quarantined content is never active or auto-approved.
+
+### How it differs from the Agentry API
+
+Standalone is one user and writes directly by default, like Hermes. The reviewed
+turn's skill becomes an active DSH skill on the next session; its notes go into
+the two files. `review: true` is the one brake: clean proposals stay pending
+under the principal root. In the API host, the adapter's backend keeps the
+existing owner+agent scope, Postgres catalog, 404 on foreign ids, review before
+use unless `auto_approve`, and all routes and wire formats unchanged. Locked
+skills refuse patch proposals, patch approvals and rollbacks in both backends.
+
+### Verification (Task 2b)
+
+TDD RED: `tests/self-learning-standalone.spec.ts` failed before the backend
+existed with `Cannot find module '../src/self-learning/backend.ts'`. A plain DSH
+profile with no `@agentry/api` service then passed four gates: memory round trip
+and Hermes limits with the `replace or remove first` answer; a frozen block in a
+new session after a note was removed; a reviewed turn producing a loadable
+`<skillsDir>/<name>/SKILL.md` with a `learned` version; and a staged patch kept
+beside the active body, approved into an `edited` version, rolled back into a new
+version, then refused by a lock. Agentry routes, OpenAPI contract and drift
+suites stayed green. Final run: 20 focused/related suites, 231 tests passed;
+`pnpm typecheck` clean; `git diff --check` clean. No live model call, no dev API
+restart, no merge or push.
