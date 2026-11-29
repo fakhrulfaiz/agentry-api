@@ -76,7 +76,7 @@ export function findCliError(output: string): string | null {
 
 /** The output's last characters with anything token-like removed, for the server log. */
 export function redactedTail(output: string): string {
-  return stripVTControlCharacters(output).replace(/sk-ant-[A-Za-z0-9_-]+/gu, 'sk-ant-[removed]').replace(/\s+/gu, ' ').slice(-800)
+  return stripVTControlCharacters(output).replace(/sk-ant-[A-Za-z0-9_-]+/gu, 'sk-ant-[removed]').replace(/[A-Za-z0-9_-]{40,}/gu, '[long-removed]').replace(/\s+/gu, ' ').slice(-800)
 }
 
 /**
@@ -92,6 +92,8 @@ export function cleanCode(pasted: string): string | null {
 export interface SignInOptions {
   /** The CLI to run (`claude`, or an absolute path). */
   cli: string
+  /** Pause between typing the code and pressing Enter (default 500 ms). */
+  enterDelayMs?: number
   /** Told the CLI's last output (tokens removed) when a sign-in fails, for the server log. */
   log?: (message: string) => void
   /** How long the CLI may take to print the link. */
@@ -186,7 +188,11 @@ export class ClaudeSignIn {
     flow.codeSent = true
     try {
       const before = flow.output.length
-      flow.child.stdin.write(`${code}\r`)
+      // A long chunk is taken as a paste, Enter included (it would become a new line, not a submit): send the code,
+      // give the CLI a moment to take it in, then press Enter on its own.
+      flow.child.stdin.write(code)
+      await new Promise(resolve => setTimeout(resolve, this.#options.enterDelayMs ?? 500))
+      flow.child.stdin.write('\r')
       // The CLI either prints the token, or shows its own error and waits ("Press Enter to retry") without exiting.
       const result = await this.#until(flow, () => {
         const token = findToken(flow.output)
