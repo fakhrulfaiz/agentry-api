@@ -81,6 +81,8 @@ export interface SkillProposal {
   name: string
   description: string
   body: string
+  /** Phase 3: this clean proposal replaces the named learned skill; the owner still reviews it. */
+  patch?: { name: string; reason: string }
   provenance: { sessionId: string; model: string; at: string; trigger: TurnCompleteInput['trigger'] }
 }
 
@@ -88,7 +90,23 @@ export interface MemoryProposal {
   /** `user`: a fact about the person; `work`: a fact about their work and environment. */
   kind: 'user' | 'work'
   content: string
+  /** Phase 3: `replace` targets an existing note id; `remove` needs only that id. Default `add`. */
+  action?: 'add' | 'replace' | 'remove'
+  id?: string
   provenance: SkillProposal['provenance']
+}
+
+/** Read-only catalog the review fork may inspect; a host scopes it to one owner and agent. */
+export interface LearningReviewRead {
+  list(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<{
+    skills: Array<{ name: string; description: string; status: string; usedCount: number }>
+    notes: Array<{ id?: string; kind: string; content: string; status: string }>
+  }>
+  viewSkill(principal: LearningPrincipal, agent: AgentLearningTarget | undefined, name: string): Promise<{
+    name: string
+    description: string
+    body: string
+  } | undefined>
 }
 
 export type Proposal =

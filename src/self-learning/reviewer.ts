@@ -358,7 +358,7 @@ export function parseReviewerOutput(
 }
 
 /** Text from common one-shot LLM response shapes, including DSH stream chunks. */
-async function responseText(value: unknown): Promise<string> {
+export async function responseText(value: unknown): Promise<string> {
   const resolved: unknown = await value
   if (typeof resolved === 'string') return resolved
   if (Array.isArray(resolved)) return resolved.map(item => asString(item) ?? '').join('')

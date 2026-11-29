@@ -120,6 +120,56 @@ function ownerFor(store: MemoryStore): (id: string) => Promise<OwnerId | undefin
 }
 
 describe('self-learning API adapter', () => {
+  it('scopes review-fork reads to one owner and one agent', async () => {
+    const store = new MemoryStore()
+    await addAgent(store)
+    await addAgent(store, ownerA, 'agent_2')
+    const { deps } = installDeps(store)
+    const { ctx } = fakeContext()
+    const adapter = createSelfLearningAdapter(ctx, {
+      ownerFor: ownerFor(store),
+      ...noAgent,
+      installDeps: () => deps,
+    })
+    await adapter.sink.stage(principal, proposal, target)
+    await adapter.sink.stage(principal, { ...proposal, name: 'other-agent-skill' }, { agentId: 'agent_2', memory: false, autoApprove: false })
+    await adapter.notes.stage(principal, { kind: 'user', content: 'Likes short answers', provenance: proposal.provenance }, { ...target, memory: true })
+
+    const listed = await adapter.reviewRead.list(principal, target)
+    expect(listed.skills.map(skill => skill.name)).toEqual(['review-contracts'])
+    expect(listed.notes).toEqual([expect.objectContaining({ kind: 'user', content: 'Likes short answers' })])
+    const viewed = await adapter.reviewRead.viewSkill(principal, target, 'review-contracts')
+    expect(viewed?.body).toContain(proposal.body)
+    expect(await adapter.reviewRead.viewSkill(principal, target, 'other-agent-skill')).toBeUndefined()
+    expect((await adapter.reviewRead.list({ kind: 'owner', id: ownerB }, target)).skills).toEqual([])
+  })
+
+  it('honours replace and remove actions from the review fork for one agent', async () => {
+    const store = new MemoryStore()
+    await addAgent(store)
+    const { deps } = installDeps(store)
+    const { ctx } = fakeContext()
+    const adapter = createSelfLearningAdapter(ctx, {
+      ownerFor: ownerFor(store),
+      ...noAgent,
+      installDeps: () => deps,
+    })
+    const notesTarget = { ...target, memory: true }
+    const added = await adapter.notes.stage(principal, { kind: 'user', content: 'Likes short answers', provenance: proposal.provenance }, notesTarget)
+    expect(added?.status).toBe('pending_review')
+    const noteId = added?.id ?? ''
+    expect(noteId).not.toBe('')
+
+    const replaced = await adapter.notes.stage(principal, { kind: 'user', content: 'Likes brief answers', action: 'replace', id: noteId, provenance: proposal.provenance }, notesTarget)
+    expect(replaced?.id).toBe(noteId)
+    expect((await store.agentNotes.get(ownerA, 'agent_1', noteId))?.content).toBe('Likes brief answers')
+
+    expect(await adapter.notes.stage(principal, { kind: 'user', content: '', action: 'remove', id: noteId, provenance: proposal.provenance }, notesTarget)).toEqual({ id: noteId, status: 'pending_review' })
+    expect(await store.agentNotes.get(ownerA, 'agent_1', noteId)).toBeUndefined()
+    // An unknown note id is a warning, not a turn failure.
+    expect(await adapter.notes.stage(principal, { kind: 'user', content: '', action: 'remove', id: 'note_missing', provenance: proposal.provenance }, notesTarget)).toBeUndefined()
+  })
+
   it('takes the owner only from the server-side session index row', async () => {
     const store = new MemoryStore()
     await addSession(store, 'sess_1', ownerA)
@@ -267,7 +317,7 @@ describe('self-learning API adapter', () => {
 
     const present = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     apply(present.ctx, config)
-    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink'])
+    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink'])
     expect(present.hooks).toEqual(absent.hooks)
     expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(2)
     expect(present.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
@@ -286,7 +336,7 @@ describe('self-learning API adapter', () => {
 
     provideSelfLearningApiHost(ctx)
     const disposePlugin = ctx.provide('selfLearning', { version: 1 })
-    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
     expect(hooks.filter(name => name === 'session/event')).toEqual([])
 
     disposePlugin()
@@ -319,6 +369,6 @@ describe('self-learning API adapter', () => {
       installDeps: () => installDeps(new MemoryStore()).deps,
     })
     expect(hooks).toEqual([])
-    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
   })
 })

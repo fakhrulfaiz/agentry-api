@@ -8,14 +8,16 @@
  * itself. With the plugin absent, installation is a no-op.
  */
 
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
 import { skillDir } from './skills/disk.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
-import { packageFromEditor } from './skills/package.ts'
-import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningSkillSink, type MemoryProposal, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
+import { packageFromEditor, skillBody } from './skills/package.ts'
+import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningReviewRead, type LearningSkillSink, type MemoryProposal, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
 import { learningOf } from './learning-settings.ts'
-import { writeNote } from './learning-notes.ts'
+import { removeNote, writeNote } from './learning-notes.ts'
 import { SkillNameTakenError, type Store } from './store/store.ts'
 import type { OAILearningProposedEvent } from './types.ts'
 
@@ -51,6 +53,8 @@ export interface SelfLearningAdapter {
   readonly agents: LearningAgents
   readonly sink: LearningSkillSink
   readonly notes: LearningNoteSink
+  /** Read-only, owner+agent scoped catalog for the Phase 3 review fork. */
+  readonly reviewRead: LearningReviewRead
   readonly rejected: readonly RejectedProposal[]
 }
 
@@ -191,7 +195,16 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
       const store = deps.installDeps().store
       if (await store.agents.get(owner, target.agentId) === undefined) throw new Error(`self-learning: agent "${target.agentId}" not found for this owner`)
       // Same rules as the agent's live `remember` tool: kind totals, scan, pending unless auto-approved and it fits.
-      const result = await writeNote(store, owner, target.agentId, { kind: proposal.kind, content: proposal.content, sessionId: proposal.provenance.sessionId, autoApprove: target.autoApprove })
+      // An active note may be replaced or removed only when the agent auto-approves; pending ones always may.
+      const result = proposal.action === 'remove'
+        ? await removeNote(store, owner, target.agentId, proposal.id ?? '', target.autoApprove)
+        : await writeNote(store, owner, target.agentId, {
+          kind: proposal.kind,
+          content: proposal.content,
+          ...(proposal.action === 'replace' && proposal.id !== undefined ? { replaces: proposal.id } : {}),
+          sessionId: proposal.provenance.sessionId,
+          autoApprove: target.autoApprove,
+        })
       if (!result.ok) {
         deps.warn?.(`self-learning: a note for agent "${target.agentId}" was not kept: ${result.message}`)
         return undefined
@@ -203,7 +216,43 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
-  return { identity, agents, sink, notes, rejected }
+  /**
+   * The fork's read tools never see another owner's or agent's rows. A body is
+   * read from the staged SKILL.md only after the row has been matched here; the
+   * model supplies a name, never a path.
+   */
+  const reviewRead: LearningReviewRead = {
+    async list(principal, agent) {
+      const owner = principal.kind === 'owner' ? asOwner(principal.id, 'principal') : undefined
+      if (owner === undefined || agent === undefined) return { skills: [], notes: [] }
+      const store = deps.installDeps().store
+      const skills = (await store.skills.list(owner, { scope: 'agent', agentId: agent.agentId })).map(row => ({
+        name: row.name,
+        description: row.description,
+        status: row.status,
+        usedCount: row.used_count ?? 0,
+      }))
+      const notes = (await store.agentNotes.list(owner, agent.agentId)).map(note => ({
+        id: note.id,
+        kind: note.kind,
+        content: note.content,
+        status: note.status,
+      }))
+      return { skills, notes }
+    },
+    async viewSkill(principal, agent, name) {
+      const owner = principal.kind === 'owner' ? asOwner(principal.id, 'principal') : undefined
+      if (owner === undefined || agent === undefined) return undefined
+      const depsForRead = deps.installDeps()
+      const row = (await depsForRead.store.skills.list(owner, { scope: 'agent', agentId: agent.agentId }))
+        .find(skill => skill.name === name)
+      if (row === undefined) return undefined
+      const text = await readFile(join(skillDir(depsForRead.root, row), 'SKILL.md'), 'utf8')
+      return { name: row.name, description: row.description, body: skillBody(text) }
+    },
+  }
+
+  return { identity, agents, sink, notes, reviewRead, rejected }
 }
 
 /**
@@ -225,11 +274,15 @@ export function installSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapt
   const disposeNotes = (ctx as unknown as {
     provide(name: 'learningNoteSink', value: LearningNoteSink): () => void
   }).provide('learningNoteSink', adapter.notes)
+  const disposeReviewRead = (ctx as unknown as {
+    provide(name: 'learningReviewRead', value: LearningReviewRead): () => void
+  }).provide('learningReviewRead', adapter.reviewRead)
   return () => {
     disposeIdentity()
     disposeSink()
     disposeAgents()
     disposeNotes()
+    disposeReviewRead()
   }
 }
 

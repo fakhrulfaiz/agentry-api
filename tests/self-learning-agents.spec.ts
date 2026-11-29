@@ -4,7 +4,7 @@
  * the proposal is clean; the chat is told with an ephemeral event.
  */
 
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,6 +15,7 @@ import type { OwnerId } from '../src/auth/authenticator.ts'
 import { type AgentLearning } from '../src/learning-settings.ts'
 import plugin from '../src/self-learning.ts'
 import { installSelfLearningAdapter, learningTargetFor, provideSelfLearningApiHost } from '../src/self-learning-adapter.ts'
+import { principalRoot } from '../src/self-learning/store.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
 import { logEvent } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -55,9 +56,15 @@ function setup(answer: unknown) {
     logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
   } as unknown as Context
   const prompts: string[] = []
+  let streamCalls = 0
   const llm = {
     stream: vi.fn(async function* (options: { system?: string }) {
       prompts.push(options.system ?? '')
+      streamCalls += 1
+      if (Array.isArray(answer)) {
+        for (const chunk of answer[streamCalls - 1] ?? []) yield chunk
+        return
+      }
       yield { type: 'text-delta', text: typeof answer === 'string' ? answer : JSON.stringify(answer) }
     }),
   }
@@ -213,5 +220,48 @@ describe('notes', () => {
     await h.session('chat', on({ memory: true }))
     await h.turn('chat')
     expect(await h.store.agentNotes.list(alice, 'agent_chat')).toEqual([])
+  })
+})
+
+describe('forked review agent on a turn', () => {
+  const TOOL_SKILL = { name: 'release-checklist', description: 'Prepare a release checklist', body: '# Checklist\n\n1. Gather notes.\n2. List steps.' }
+
+  it('stages a tool-proposed skill through the adapter and audits steps, tools, tokens and duration', async () => {
+    const h = setup([
+      [
+        { type: 'tool-call-delta', index: 0, id: 'c1', name: 'propose_skill', argumentsDelta: JSON.stringify(TOOL_SKILL) },
+        { type: 'finish', reason: { kind: 'tool-calls' } },
+      ],
+      [
+        { type: 'usage', usage: { inputTokens: 500, outputTokens: 30 } },
+        { type: 'text-delta', text: '{"kind":"none","reason":"done"}' },
+      ],
+    ])
+    await h.session('chat', on())
+    await h.turn('chat')
+    expect(h.llm.stream).toHaveBeenCalledTimes(2)
+    expect(await h.store.skills.list(alice)).toEqual([expect.objectContaining({
+      scope: 'agent', agent_id: 'agent_chat', status: 'pending_review', source: 'chat', name: TOOL_SKILL.name,
+    })])
+    const audit = readFileSync(join(principalRoot(h.root, { kind: 'owner', id: alice }), 'audit.jsonl'), 'utf8')
+    expect(audit).toContain('review-decision')
+    expect(audit).toContain('"steps":2')
+    expect(audit).toContain('propose_skill')
+    expect(audit).toContain('"durationMs"')
+  })
+
+  it('offers the API-scoped read tools and refuses a patch before a view', async () => {
+    const h = setup([
+      [
+        { type: 'tool-call-delta', index: 0, id: 'c1', name: 'propose_skill_patch', argumentsDelta: JSON.stringify({ name: TOOL_SKILL.name, body: '# New\n\n1. New step.', reason: 'corrected' }) },
+        { type: 'finish', reason: { kind: 'tool-calls' } },
+      ],
+      [{ type: 'text-delta', text: '{"kind":"none","reason":"done"}' }],
+    ])
+    await h.session('chat', on())
+    await h.turn('chat')
+    expect(await h.store.skills.list(alice)).toEqual([])
+    const audit = readFileSync(join(principalRoot(h.root, { kind: 'owner', id: alice }), 'audit.jsonl'), 'utf8')
+    expect(audit).toContain('requires learning_view_skill')
   })
 })

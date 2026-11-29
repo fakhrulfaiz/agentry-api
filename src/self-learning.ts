@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
-import { review, type ReviewLogger, type ReviewStats, type ReviewedProposal } from './self-learning/reviewer.ts'
+import { filesystemReviewRead, reviewAgent, type ReviewAgentStats } from './self-learning/review-agent.ts'
+import { review, type ReviewLogger, type ReviewedProposal } from './self-learning/reviewer.ts'
 import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
 import { registerTurnHook } from './self-learning/session.ts'
 import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
@@ -8,6 +9,7 @@ import type {
   AgentLearningTarget,
   CurationReport,
   LearningPrincipal,
+  LearningReviewRead,
   MemoryProposal,
   MemorySnapshot,
   ProposalInput,
@@ -34,6 +36,8 @@ interface ReviewRun { outcome: ReviewOutcome; retries: number }
 /** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
 export interface SelfLearningRuntime {
   resolveLlm?: () => unknown
+  /** Host-scoped read catalog for the fork; the plugin falls back to its own drafts. */
+  resolveReviewRead?: () => LearningReviewRead | undefined
 }
 
 function describe(error: unknown): string {
@@ -134,14 +138,19 @@ class SelfLearning implements SelfLearningService {
     }
   }
 
-  /** One bounded reviewer pass; a failed or refused answer never yields a staged proposal. */
+  /** One bounded review fork; a failed run or a refused tool write never yields a staged proposal. */
   private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<ReviewRun> {
-    const stats: ReviewStats = { retries: 0 }
-    const outcome = await this.reviewTurnInner(store, input, stats)
-    if (stats.retries > 0) {
-      await this.audit(store, input, 'review-retry', { missing: stats.retryReason, sessionId: input.sessionId, outcome })
+    const stats: ReviewAgentStats = {
+      retries: 0, steps: 0, tools: [], toolErrors: [], inputTokens: 0, outputTokens: 0,
+      durationMs: 0, overBudget: false, proposals: 0,
     }
-    // One line per review, so a turn that learned nothing can be explained afterwards.
+    const outcome = await this.reviewTurnInner(store, input, stats)
+    if (stats.retryReason !== undefined) {
+      await this.audit(store, input, 'review-retry', { missing: stats.retryReason, sessionId: input.sessionId, outcome, steps: stats.steps })
+    } else if (stats.steps > 1) {
+      await this.audit(store, input, 'review-steps', { sessionId: input.sessionId, outcome, steps: stats.steps, tools: stats.tools })
+    }
+    // One line per review, including a run that learned nothing or hit a budget.
     await this.audit(store, input, 'review-decision', {
       sessionId: input.sessionId,
       outcome,
@@ -152,37 +161,32 @@ class SelfLearning implements SelfLearningService {
       inputChars: stats.inputChars,
       answers: stats.answers,
       chunkTypes: stats.chunkTypes,
+      steps: stats.steps,
+      tools: stats.tools,
+      toolErrors: stats.toolErrors,
+      proposals: stats.proposals,
+      inputTokens: stats.inputTokens,
+      outputTokens: stats.outputTokens,
+      durationMs: stats.durationMs,
+      overBudget: stats.overBudget,
     })
     return { outcome, retries: stats.retries }
   }
 
-  private async reviewTurnInner(store: LearningStore, input: TurnCompleteInput, stats: ReviewStats): Promise<ReviewOutcome> {
-    const warnings: string[] = []
-    const transcript = boundedTranscript(input.transcript, this.config.limits.maxReviewInputChars)
-    let result: ReviewedProposal | undefined
-    try {
-      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, collectingLogger(warnings), stats)
-    } catch (error) {
-      stats.decision = { kind: 'failed', reason: describe(error) }
-      await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
-      return 'failed'
-    }
-    if (result === undefined) {
-      stats.decision = { kind: 'failed', reason: warnings.at(-1) ?? 'reviewer returned no result' }
-      await this.audit(store, input, 'review-error', {
-        message: warnings.at(-1) ?? 'reviewer returned no result',
-        sessionId: input.sessionId,
-      })
-      return 'failed'
-    }
-    stats.decision = result.kind === 'none' ? { kind: 'none', reason: result.reason } : { kind: result.kind }
+  /** Stage one clean or refused result; the fork may return several from one turn. */
+  private async stageReviewed(
+    store: LearningStore,
+    input: TurnCompleteInput,
+    transcript: TranscriptSlice[],
+    result: ReviewedProposal,
+  ): Promise<void> {
     if (result.kind === 'none') {
       if (result.quarantined !== undefined) {
         await this.audit(store, input, 'review-quarantine', {
           reasons: result.quarantined.reasons,
           sessionId: input.sessionId,
         })
-        // A refusal is stored for review, never handed to a staging service.
+        // A refusal is stored for review, never handed to a staging service as a clean skill.
         if (this.sink !== undefined) {
           try {
             await this.sink.stage(input.principal, result.quarantined)
@@ -191,10 +195,9 @@ class SelfLearning implements SelfLearningService {
           }
         }
       }
-      return 'decision'
+      return
     }
     if (result.kind === 'memory') {
-      // A note only exists for an agent that keeps notes; its clean text goes to the host's note sink, never to a file.
       if (input.agent?.memory === true && this.sink !== undefined) {
         try {
           await this.sink.stageNote(input.principal, result.memory, input.agent)
@@ -202,7 +205,7 @@ class SelfLearning implements SelfLearningService {
           await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
         }
       }
-      return 'decision'
+      return
     }
     const proposalInput: ProposalInput = {
       principal: input.principal,
@@ -219,6 +222,36 @@ class SelfLearning implements SelfLearningService {
       this.reviewed.delete(proposalInput)
       this.targets.delete(proposalInput)
     }
+  }
+
+  private async reviewTurnInner(store: LearningStore, input: TurnCompleteInput, stats: ReviewAgentStats): Promise<ReviewOutcome> {
+    const warnings: string[] = []
+    const transcript = boundedTranscript(input.transcript, this.config.limits.maxReviewInputChars)
+    let result: Awaited<ReturnType<typeof reviewAgent>>
+    try {
+      const read = this.runtime.resolveReviewRead?.() ?? filesystemReviewRead(store)
+      result = await reviewAgent(
+        this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, read,
+        collectingLogger(warnings), stats,
+      )
+    } catch (error) {
+      stats.decision = { kind: 'failed', reason: describe(error) }
+      await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
+      return 'failed'
+    }
+    if (result === undefined) {
+      stats.decision = { kind: 'failed', reason: warnings.at(-1) ?? 'review agent returned no result' }
+      await this.audit(store, input, 'review-error', {
+        message: warnings.at(-1) ?? 'review agent returned no result',
+        sessionId: input.sessionId,
+      })
+      return 'failed'
+    }
+    stats.decision = result.proposals.length === 0
+      ? { kind: 'none', reason: 'the review fork made no proposal' }
+      : { kind: result.proposals.at(-1)?.kind ?? 'none' }
+    stats.proposals = result.proposals.length
+    for (const proposal of result.proposals) await this.stageReviewed(store, input, transcript, proposal)
     return 'decision'
   }
 
@@ -406,6 +439,15 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
         const provided = get?.call(ctx, 'llm', false)
         if (provided !== undefined && provided !== null) return provided
         return (ctx as { llm?: unknown }).llm
+      } catch {
+        return undefined
+      }
+    },
+    resolveReviewRead: () => {
+      try {
+        const get = ctx.get as ((name: string, strict?: boolean) => unknown) | undefined
+        const provided = get?.call(ctx, 'learningReviewRead', false)
+        return provided === undefined || provided === null ? undefined : provided as LearningReviewRead
       } catch {
         return undefined
       }
