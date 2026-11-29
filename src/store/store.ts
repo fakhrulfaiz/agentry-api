@@ -317,6 +317,8 @@ export interface AgentNoteRow {
   status: 'pending_review' | 'active'
   /** The chat the note was learned in; null for a note the owner wrote. */
   source_session_id: string | null
+  /** The active note of this agent that approving this one replaces; absent or null for an ordinary note. */
+  replaces?: string | null
   /** Epoch seconds. */
   created_at: number
   /** Epoch seconds. */
@@ -330,7 +332,7 @@ export interface AgentNoteCollection {
   /** @returns the agent's notes, newest first. */
   list(owner: OwnerId, agentId: string, filter?: { status?: AgentNoteRow['status'] }): Promise<AgentNoteRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
-  update(owner: OwnerId, agentId: string, id: string, patch: Partial<Pick<AgentNoteRow, 'content' | 'status' | 'updated_at'>>): Promise<AgentNoteRow | undefined>
+  update(owner: OwnerId, agentId: string, id: string, patch: Partial<Pick<AgentNoteRow, 'content' | 'status' | 'updated_at' | 'kind' | 'replaces'>>): Promise<AgentNoteRow | undefined>
   /** @returns whether a note was removed. */
   delete(owner: OwnerId, agentId: string, id: string): Promise<boolean>
   /** @returns how many notes were removed. */

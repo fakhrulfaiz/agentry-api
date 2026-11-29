@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { materializeAgent } from '../src/agent-records.ts'
 import type { OwnerId } from '../src/auth/authenticator.ts'
-import { MEMORY_MAX_CHARS, type AgentLearning } from '../src/learning-settings.ts'
+import { type AgentLearning } from '../src/learning-settings.ts'
 import plugin from '../src/self-learning.ts'
 import { installSelfLearningAdapter, learningTargetFor, provideSelfLearningApiHost } from '../src/self-learning-adapter.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
@@ -184,11 +184,11 @@ describe('notes', () => {
     expect(auto.events[0]).toMatchObject({ kind: 'note', status: 'active' })
   })
 
-  it('keeps an auto-approved note pending when active notes are full, and ignores a repeat', async () => {
+  it('keeps an auto-approved note pending when its kind is full, and ignores a repeat', async () => {
     const h = setup(NOTE)
     await h.session('chat', on({ memory: true, auto_approve: true }))
     const base = { owner: alice, agent_id: 'agent_chat', kind: 'user' as const, status: 'active' as const, source_session_id: null, created_at: 1, updated_at: 1 }
-    for (let i = 0; i < 4; i += 1) await h.store.agentNotes.insert({ ...base, id: `note_${String(i).padStart(32, '0')}`, content: 'x'.repeat(i === 3 ? MEMORY_MAX_CHARS - 3 * 2_000 - 10 : 2_000) })
+    await h.store.agentNotes.insert({ ...base, id: `note_${'1'.padStart(32, '0')}`, content: 'x'.repeat(1_360) })
     await h.turn('chat')
     expect((await h.store.agentNotes.list(alice, 'agent_chat', { status: 'pending_review' })).map(n => n.content)).toEqual(['The user prefers short answers.'])
     await h.turn('chat')

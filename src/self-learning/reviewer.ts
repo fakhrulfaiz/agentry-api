@@ -289,7 +289,8 @@ function quarantine(proposal: SkillProposal | MemoryProposal, reasons: readonly 
 }
 
 /** Default longest note, matching the API's per-note limit. */
-const DEFAULT_NOTE_MAX = 2200
+/** A kind's whole total is the most one note may use (Hermes' memory defaults). */
+const NOTE_KIND_MAX = { user: 1375, work: 2200 } as const
 
 function memoryFrom(value: unknown, provenance: SkillProposal['provenance']): MemoryProposal | undefined {
   if (value === null || typeof value !== 'object') return undefined
@@ -347,7 +348,7 @@ export function parseReviewerOutput(
     if (options.memory !== true) return none('notes are not enabled for this agent')
     const memory = memoryFrom(record.memory, provenance)
     if (memory === undefined) return none('reviewer returned an invalid note')
-    const max = cap(limits.maxCharsPerMemory ?? DEFAULT_NOTE_MAX)
+    const max = NOTE_KIND_MAX[memory.kind]
     if (memory.content.length > max) return none(`the note is longer than ${String(max)} characters`)
     const scan = scanProposal(memory)
     if (!scan.safe) return quarantine(memory, scan.reasons)

@@ -531,19 +531,19 @@ describe.each(harnesses)('Projects store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'])
     } finally {
       await client.end()
     }
@@ -716,7 +716,7 @@ describe.each(harnesses)('Skill store (%s)', (_name, harness) => {
 function noteRow(owner: OwnerId, agentId: string, n: number, extra: Partial<AgentNoteRow> = {}): AgentNoteRow {
   return {
     id: `note_${String(n).padStart(32, '0')}`, owner, agent_id: agentId, kind: 'user', content: `note ${String(n)}`, status: 'pending_review',
-    source_session_id: null, created_at: 1_000 + n, updated_at: 1_000 + n, ...extra,
+    source_session_id: null, replaces: null, created_at: 1_000 + n, updated_at: 1_000 + n, ...extra,
   }
 }
 

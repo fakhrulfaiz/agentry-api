@@ -4,7 +4,7 @@ import type pg from 'pg'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { AgentNoteCollection, AgentNoteRow } from './store.ts'
 
-const COLUMNS = 'id, owner_id, agent_id, kind, content, status, source_session_id, created_at, updated_at'
+const COLUMNS = 'id, owner_id, agent_id, kind, content, status, source_session_id, replaces, created_at, updated_at'
 
 interface NoteDbRow {
   id: string
@@ -14,6 +14,7 @@ interface NoteDbRow {
   content: string
   status: AgentNoteRow['status']
   source_session_id: string | null
+  replaces: string | null
   created_at: Date
   updated_at: Date
 }
@@ -30,12 +31,13 @@ function fromDb(row: NoteDbRow): AgentNoteRow {
     content: row.content,
     status: row.status,
     source_session_id: row.source_session_id,
+    replaces: row.replaces,
     created_at: seconds(row.created_at),
     updated_at: seconds(row.updated_at),
   }
 }
 
-const PATCHABLE = ['content', 'status', 'updated_at'] as const
+const PATCHABLE = ['content', 'status', 'updated_at', 'kind', 'replaces'] as const
 
 /**
  * @param pool - connection pool.
@@ -45,8 +47,8 @@ export function agentNoteCollection(pool: pg.Pool): AgentNoteCollection {
   return {
     async insert(row) {
       await pool.query(
-        `insert into agent_notes (${COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-        [row.id, row.owner, row.agent_id, row.kind, row.content, row.status, row.source_session_id, timestamp(row.created_at), timestamp(row.updated_at)],
+        `insert into agent_notes (${COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+        [row.id, row.owner, row.agent_id, row.kind, row.content, row.status, row.source_session_id, row.replaces ?? null, timestamp(row.created_at), timestamp(row.updated_at)],
       )
     },
     async get(owner, agentId, id) {

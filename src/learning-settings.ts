@@ -16,11 +16,18 @@ export interface AgentLearning {
   auto_approve: boolean
 }
 
-/** Most characters in one note. */
-export const NOTE_MAX_CHARS = 2_200
+/**
+ * Most characters in an agent's notes of one kind, active ones together; a single note may use all of it.
+ * The defaults of Hermes' memory store (`memory_tool_store.py`, MIT): `user` 1,375 and `work` 2,200.
+ */
+export const NOTE_LIMITS = { user: 1_375, work: 2_200 } as const
 
-/** Most characters in an agent's active notes together. */
-export const MEMORY_MAX_CHARS = 8_000
+export type NoteKind = keyof typeof NOTE_LIMITS
+
+/** `1,310/1,375`: how much of a kind's total is used. */
+export function usageText(used: number, kind: NoteKind): string {
+  return `${used.toLocaleString('en-US')}/${NOTE_LIMITS[kind].toLocaleString('en-US')}`
+}
 
 const KEYS = ['enabled', 'memory', 'auto_approve'] as const
 

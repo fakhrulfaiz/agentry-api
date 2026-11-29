@@ -8,15 +8,15 @@
  * itself. With the plugin absent, installation is a no-op.
  */
 
-import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
 import { skillDir } from './skills/disk.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor } from './skills/package.ts'
 import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningSkillSink, type MemoryProposal, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
-import { learningOf, MEMORY_MAX_CHARS, NOTE_MAX_CHARS } from './learning-settings.ts'
-import { SkillNameTakenError, type AgentNoteRow, type Store } from './store/store.ts'
+import { learningOf } from './learning-settings.ts'
+import { writeNote } from './learning-notes.ts'
+import { SkillNameTakenError, type Store } from './store/store.ts'
 import type { OAILearningProposedEvent } from './types.ts'
 
 /** What the adapter needs from its host: server-side session state and install deps. */
@@ -184,43 +184,22 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
-  /** Pending notes an agent may hold before new proposals are dropped (they would otherwise pile up unseen). */
-  const MAX_PENDING_NOTES = 50
-
   const notes: LearningNoteSink = {
     async stage(principal, proposal: MemoryProposal, target) {
       const owner = principal.kind === 'owner' ? asOwner(principal.id, 'principal') : undefined
       if (owner === undefined) throw new Error('self-learning: the API note sink needs an owner principal')
       const store = deps.installDeps().store
-      const content = proposal.content.trim()
-      if (content === '' || content.length > NOTE_MAX_CHARS) return undefined
       if (await store.agents.get(owner, target.agentId) === undefined) throw new Error(`self-learning: agent "${target.agentId}" not found for this owner`)
-      const existing = await store.agentNotes.list(owner, target.agentId)
-      const same = existing.find(note => note.content.trim().toLowerCase() === content.toLowerCase())
-      if (same !== undefined) return { id: same.id, status: same.status }
-      const pending = existing.filter(note => note.status === 'pending_review').length
-      if (pending >= MAX_PENDING_NOTES) {
-        deps.warn?.(`self-learning: agent "${target.agentId}" has ${String(pending)} notes waiting for review; a new note was not kept`)
+      // Same rules as the agent's live `remember` tool: kind totals, scan, pending unless auto-approved and it fits.
+      const result = await writeNote(store, owner, target.agentId, { kind: proposal.kind, content: proposal.content, sessionId: proposal.provenance.sessionId, autoApprove: target.autoApprove })
+      if (!result.ok) {
+        deps.warn?.(`self-learning: a note for agent "${target.agentId}" was not kept: ${result.message}`)
         return undefined
       }
-      const used = existing.filter(note => note.status === 'active').reduce((sum, note) => sum + note.content.length, 0)
-      // Auto-approval never overflows the memory limit: a note that does not fit waits for the owner.
-      const status = target.autoApprove && used + content.length <= MEMORY_MAX_CHARS ? 'active' : 'pending_review'
-      const at = Math.floor(Date.now() / 1000)
-      const row: AgentNoteRow = {
-        id: `note_${randomUUID().replaceAll('-', '')}`,
-        owner,
-        agent_id: target.agentId,
-        kind: proposal.kind,
-        content,
-        status,
-        source_session_id: proposal.provenance.sessionId === '' ? null : proposal.provenance.sessionId,
-        created_at: at,
-        updated_at: at,
-      }
-      await store.agentNotes.insert(row)
-      deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'note', preview: preview(content), status })
-      return { id: row.id, status }
+      const { note } = result
+      if (result.action === 'unchanged') return { id: note.id, status: note.status }
+      deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'note', preview: preview(note.content), status: note.status })
+      return { id: note.id, status: note.status }
     },
   }
 
