@@ -5,6 +5,7 @@ import { openLearningStore, type CounterUpdate, type LearningStore } from './sel
 import { registerTurnHook } from './self-learning/session.ts'
 import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
 import type {
+  AgentLearningTarget,
   CurationReport,
   LearningPrincipal,
   MemoryProposal,
@@ -97,6 +98,9 @@ class SelfLearning implements SelfLearningService {
   /** Associates one reviewed proposal with the unchanged Task 6 `proposeSkill` input. */
   private readonly reviewed = new WeakMap<ProposalInput, StageProposal>()
 
+  /** The agent a reviewed proposal belongs to, kept beside `reviewed` (the public `ProposalInput` has no room for it). */
+  private readonly targets = new WeakMap<ProposalInput, AgentLearningTarget | undefined>()
+
   /** One queue per principal: read, review decision and counter write are one turn-sized step. */
   private readonly turnLocks = lockMap()
 
@@ -175,7 +179,14 @@ class SelfLearning implements SelfLearningService {
       return 'decision'
     }
     if (result.kind === 'memory') {
-      // Phase 1 stages no memory; proposeMemory stays a no-op.
+      // A note only exists for an agent that keeps notes; its clean text goes to the host's note sink, never to a file.
+      if (input.agent?.memory === true && this.sink !== undefined) {
+        try {
+          await this.sink.stageNote(input.principal, result.memory, input.agent)
+        } catch (error) {
+          await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+        }
+      }
       return 'decision'
     }
     const proposalInput: ProposalInput = {
@@ -184,12 +195,14 @@ class SelfLearning implements SelfLearningService {
       loadedSkillNames: input.loadedSkillNames,
     }
     this.reviewed.set(proposalInput, result.skill)
+    this.targets.set(proposalInput, input.agent)
     try {
       await this.proposeSkill(proposalInput)
     } catch (error) {
       await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
     } finally {
       this.reviewed.delete(proposalInput)
+      this.targets.delete(proposalInput)
     }
     return 'decision'
   }
@@ -330,7 +343,7 @@ class SelfLearning implements SelfLearningService {
     if (staged === undefined) return this.reviewAndPropose(input)
     this.reviewed.delete(input)
     if (this.sink === undefined) return 'name' in staged ? staged : undefined
-    await this.sink.stage(input.principal, staged)
+    await this.sink.stage(input.principal, staged, this.targets.get(input))
     return 'name' in staged ? staged : undefined
   }
 

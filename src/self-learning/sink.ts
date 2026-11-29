@@ -13,7 +13,7 @@ import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { stringify } from 'yaml'
 import type { Context } from '@deepseek-ai/cordis'
-import type { LearningPrincipal, LearningSkillSink, SkillProposal, SkillSinkResult } from './contract.ts'
+import type { AgentLearningTarget, LearningNoteSink, LearningPrincipal, LearningSkillSink, MemoryProposal, NoteSinkResult, SkillProposal, SkillSinkResult } from './contract.ts'
 import type { QuarantineRecord } from './reviewer.ts'
 import { principalRoot, type LearningStore } from './store.ts'
 
@@ -106,8 +106,7 @@ type ReflectiveContext = {
  * non-strict `ctx.get` that returns undefined. A throwing lookup is a failure,
  * not absence: it must never be swallowed into a silent filesystem draft.
  */
-function providedSink(ctx: Context): LearningSkillSink | undefined {
-  const name = 'learningSkillSink'
+function providedService<T extends { stage?: unknown }>(ctx: Context, name: 'learningSkillSink' | 'learningNoteSink'): T | undefined {
   const host = ctx as ReflectiveContext
   let absence: boolean | undefined
   try {
@@ -123,13 +122,20 @@ function providedSink(ctx: Context): LearningSkillSink | undefined {
   const provided = host.get(name, false)
   if (provided === undefined || provided === null) return undefined
   if (typeof (provided as { stage?: unknown }).stage !== 'function') {
-    throw new Error('self-learning: learningSkillSink has no stage()')
+    throw new Error(`self-learning: ${name} has no stage()`)
   }
-  return provided as LearningSkillSink
+  return provided as T
 }
 
+const providedSink = (ctx: Context): LearningSkillSink | undefined => providedService<LearningSkillSink>(ctx, 'learningSkillSink')
+const providedNoteSink = (ctx: Context): LearningNoteSink | undefined => providedService<LearningNoteSink>(ctx, 'learningNoteSink')
+
 /** Native filesystem sink: only pending drafts, plus quarantine for refusals. */
-export function createSkillSink(ctx: Context, store: LearningStore): { stage(principal: LearningPrincipal, proposal: StageProposal): Promise<SkillSinkResult> } {
+export function createSkillSink(ctx: Context, store: LearningStore): {
+  stage(principal: LearningPrincipal, proposal: StageProposal, target?: AgentLearningTarget): Promise<SkillSinkResult>
+  /** A clean note goes to the host's `learningNoteSink`; with none (a plain profile) it is dropped, never written as a file. */
+  stageNote(principal: LearningPrincipal, note: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined>
+} {
   const withLock = lockMap()
 
   const filesystemSink = {
@@ -164,14 +170,17 @@ export function createSkillSink(ctx: Context, store: LearningStore): { stage(pri
   }
 
   return {
-    async stage(principal: LearningPrincipal, proposal: StageProposal): Promise<SkillSinkResult> {
+    async stage(principal: LearningPrincipal, proposal: StageProposal, target?: AgentLearningTarget): Promise<SkillSinkResult> {
       // Only a validated, clean skill may reach a host staging service.
       if (quarantineOf(proposal) === undefined) {
         const skill = skillOf(proposal)
         const service = providedSink(ctx)
-        if (service !== undefined && skill !== undefined) return service.stage(principal, skill)
+        if (service !== undefined && skill !== undefined) return service.stage(principal, skill, target)
       }
       return filesystemSink.write(principal, proposal)
+    },
+    async stageNote(principal: LearningPrincipal, note: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined> {
+      return providedNoteSink(ctx)?.stage(principal, note, target)
     },
   }
 }

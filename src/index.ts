@@ -67,7 +67,7 @@ import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
-import { provideSelfLearningApiHost, watchSelfLearningAdapter } from './self-learning-adapter.ts'
+import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, watchSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
@@ -544,6 +544,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     officeToPdf: () => ctx.get('officeToPdf') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
+    learningAvailable: () => selfLearningAvailable(ctx),
   })
 
   ctx.effect(() => () => {
@@ -599,7 +600,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       if (row === undefined) throw new Error(`self-learning: no API session index row for "${sessionId}"`)
       return row.ownerId
     },
+    learningFor: sessionId => learningTargetFor(sessionStore, sessionId),
     installDeps: () => gateway.installDeps(),
+    emit: (sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
     warn: message => ctx.logger.warn(message),
   })
   ctx.effect(() => () => {

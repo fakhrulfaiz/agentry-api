@@ -174,9 +174,9 @@ describe('self-learning reviewer prompt and bounded input', () => {
     expect(prompt).not.toMatch(/deepseek[-\s]?harness/i)
   })
 
-  it('treats a memory answer as none in Phase 1', () => {
+  it('treats a memory answer as none when the agent keeps no notes', () => {
     const text = JSON.stringify({ kind: 'memory', memory: { kind: 'user', content: 'Likes short answers' } })
-    expect(parseReviewerOutput(text, config().limits)).toEqual({ kind: 'none', reason: 'memory is not enabled in Phase 1' })
+    expect(parseReviewerOutput(text, config().limits)).toEqual({ kind: 'none', reason: 'notes are not enabled for this agent' })
     expect(JSON.stringify(REVIEW_OUTPUT_SCHEMA)).not.toContain('memory')
   })
 

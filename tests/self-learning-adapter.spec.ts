@@ -10,6 +10,7 @@ import type { LearningPrincipal, LearningSkillSink, SelfLearningService, SkillPr
 import { openLearningStore, principalRoot } from '../src/self-learning/store.ts'
 import plugin from '../src/self-learning.ts'
 import { apply } from '../src/index.ts'
+import { materializeAgent } from '../src/agent-records.ts'
 import { MemoryStore } from './support/memory-store.ts'
 import { createSelfLearningAdapter, installSelfLearningAdapter, provideSelfLearningApiHost, watchSelfLearningAdapter } from '../src/self-learning-adapter.ts'
 
@@ -22,6 +23,13 @@ const proposal: SkillProposal = {
   provenance: { sessionId: 'sess_1', model: 'test-model', at: '2026-11-29T00:00:00Z', trigger: 'user' },
 }
 const principal: LearningPrincipal = { kind: 'owner', id: ownerA }
+const target = { agentId: 'agent_1', memory: false, autoApprove: false }
+const noAgent = { learningFor: async () => undefined }
+
+async function addAgent(store: MemoryStore, owner: OwnerId = ownerA, id = 'agent_1'): Promise<void> {
+  await store.ensureOwner(owner)
+  await store.agents.create(owner, { ...materializeAgent({ model: 'm' }), id })
+}
 
 const roots: string[] = []
 afterEach(() => {
@@ -120,6 +128,7 @@ describe('self-learning API adapter', () => {
     const { ctx } = fakeContext()
     const adapter = createSelfLearningAdapter(ctx, {
       ownerFor: ownerLookup,
+      ...noAgent,
       installDeps: () => installDeps(store).deps,
     })
 
@@ -134,23 +143,26 @@ describe('self-learning API adapter', () => {
     await expect(adapter.identity.principalFor({})).rejects.toThrow(/no id/u)
   })
 
-  it('stages a pending_review library skill owned by the principal and returns its id and location', async () => {
+  it('stages a pending_review agent skill owned by the principal and returns its id and location', async () => {
     const store = new MemoryStore()
+    await addAgent(store)
     const { deps, root, invalidate } = installDeps(store)
     const { ctx } = fakeContext()
     const adapter = createSelfLearningAdapter(ctx, {
       ownerFor: ownerFor(store),
+      ...noAgent,
       installDeps: () => deps,
     })
 
-    const result = await adapter.sink.stage(principal, proposal)
+    const result = await adapter.sink.stage(principal, proposal, target)
 
-    expect(result).toEqual({ id: expect.stringMatching(/^skill_[0-9a-f]{32}$/u), location: skillDir(root, { owner: ownerA, scope: 'library', agent_id: null, name: proposal.name }) })
+    expect(result).toEqual({ id: expect.stringMatching(/^skill_[0-9a-f]{32}$/u), location: skillDir(root, { owner: ownerA, scope: 'agent', agent_id: 'agent_1', name: proposal.name }) })
     const rows = await store.skills.list(ownerA)
     expect(rows).toEqual([expect.objectContaining({
       owner: ownerA,
-      scope: 'library',
-      agent_id: null,
+      scope: 'agent',
+      agent_id: 'agent_1',
+      source_session_id: 'sess_1',
       name: proposal.name,
       description: proposal.description,
       source: 'chat',
@@ -167,16 +179,17 @@ describe('self-learning API adapter', () => {
 
   it('never activates a skill and never writes skills.dir itself', async () => {
     const store = new MemoryStore()
+    await addAgent(store)
     const { deps, root, invalidate } = installDeps(store)
     const { ctx } = fakeContext()
-    const adapter = createSelfLearningAdapter(ctx, { ownerFor: ownerFor(store), installDeps: () => deps })
+    const adapter = createSelfLearningAdapter(ctx, { ownerFor: ownerFor(store), ...noAgent, installDeps: () => deps })
 
-    await adapter.sink.stage(principal, proposal)
+    await adapter.sink.stage(principal, proposal, target)
 
     expect(invalidate).not.toHaveBeenCalled()
     expect(await store.skills.list(ownerA, { status: 'active' })).toEqual([])
-    // stageSkill is the only writer: one SKILL.md in the new library folder, nothing else.
-    expect(readdirSync(join(root, 'owner_a', 'library', proposal.name))).toEqual(['SKILL.md'])
+    // stageSkill is the only writer: one SKILL.md in the new agent folder, nothing else.
+    expect(readdirSync(join(root, 'owner_a', 'agents', 'agent_1', proposal.name))).toEqual(['SKILL.md'])
     const source = readFileSync(new URL('../src/self-learning-adapter.ts', import.meta.url), 'utf8')
     expect(source).not.toContain('activateSkill')
     expect(source).not.toMatch(/\b(?:writeFile|mkdir|rm)\s*\(/u)
@@ -184,6 +197,7 @@ describe('self-learning API adapter', () => {
 
   it('records a duplicate name through the contract method without a concrete store field or throwing into the chat flow', async () => {
     const store = new MemoryStore()
+    await addAgent(store)
     const { deps } = installDeps(store)
     const recordRejected = vi.fn(async () => ({ id: 'prop_rejected', location: `rejected:${proposal.name}` }))
     // The fake exposes only the contract method: a concrete-class `store` field cannot be relied on.
@@ -191,11 +205,11 @@ describe('self-learning API adapter', () => {
     expect('store' in service).toBe(false)
     const harness = fakeContext(new Map<string, unknown>([['selfLearning', service as unknown as SelfLearningService]]))
     const warn = vi.fn()
-    const dispose = installSelfLearningAdapter(harness.ctx, { ownerFor: ownerFor(store), installDeps: () => deps, warn })
+    const dispose = installSelfLearningAdapter(harness.ctx, { ownerFor: ownerFor(store), ...noAgent, installDeps: () => deps, warn })
     const sink = harness.services.get('learningSkillSink') as LearningSkillSink
 
-    await expect(sink.stage(principal, proposal)).resolves.toEqual(expect.objectContaining({ id: expect.stringMatching(/^skill_/u) }))
-    await expect(sink.stage(principal, proposal)).resolves.toEqual({ id: 'prop_rejected', location: `rejected:${proposal.name}` })
+    await expect(sink.stage(principal, proposal, target)).resolves.toEqual(expect.objectContaining({ id: expect.stringMatching(/^skill_/u) }))
+    await expect(sink.stage(principal, proposal, target)).resolves.toEqual({ id: 'prop_rejected', location: `rejected:${proposal.name}` })
 
     expect(recordRejected).toHaveBeenCalledWith(principal, proposal, 'duplicate skill name')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('duplicate'))
@@ -253,7 +267,7 @@ describe('self-learning API adapter', () => {
 
     const present = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     apply(present.ctx, config)
-    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningIdentity', 'learningSkillSink'])
+    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink'])
     expect(present.hooks).toEqual(absent.hooks)
     expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(2)
     expect(present.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
@@ -264,6 +278,7 @@ describe('self-learning API adapter', () => {
     const installDepsFor = installDeps(new MemoryStore())
     const dispose = watchSelfLearningAdapter(ctx, {
       ownerFor: async () => undefined,
+      ...noAgent,
       installDeps: () => installDepsFor.deps,
     })
     expect(services.has('learningIdentity')).toBe(false)
@@ -271,12 +286,14 @@ describe('self-learning API adapter', () => {
 
     provideSelfLearningApiHost(ctx)
     const disposePlugin = ctx.provide('selfLearning', { version: 1 })
-    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningIdentity', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink', 'selfLearning'])
     expect(hooks.filter(name => name === 'session/event')).toEqual([])
 
     disposePlugin()
     expect(services.has('learningIdentity')).toBe(false)
     expect(services.has('learningSkillSink')).toBe(false)
+    expect(services.has('learningAgents')).toBe(false)
+    expect(services.has('learningNoteSink')).toBe(false)
     dispose()
   })
 
@@ -288,6 +305,7 @@ describe('self-learning API adapter', () => {
     expect(provideSelfLearningApiHost(ctx)()).toBeUndefined()
     expect(watchSelfLearningAdapter(ctx, {
       ownerFor: async () => undefined,
+      ...noAgent,
       installDeps: () => installDeps(new MemoryStore()).deps,
     })()).toBeUndefined()
     expect(listeners).toEqual([])
@@ -297,9 +315,10 @@ describe('self-learning API adapter', () => {
     const { ctx, hooks, services } = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     installSelfLearningAdapter(ctx, {
       ownerFor: async () => undefined,
+      ...noAgent,
       installDeps: () => installDeps(new MemoryStore()).deps,
     })
     expect(hooks).toEqual([])
-    expect([...services.keys()].sort()).toEqual(['learningIdentity', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink', 'selfLearning'])
   })
 })

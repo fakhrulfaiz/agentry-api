@@ -12,6 +12,8 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ResolvedConfig } from './config.ts'
 import {
   SELF_LEARNING_API_HOST,
+  type AgentLearningTarget,
+  type LearningAgents,
   type LearningIdentity,
   type LearningPrincipal,
   type SelfLearningApiHost,
@@ -180,8 +182,10 @@ export function registerTurnHook(
     if (!apiHostDetected(ctx)) return false
     const identity = isServiceProvided(ctx, 'learningIdentity')
     const sink = isServiceProvided(ctx, 'learningSkillSink')
-    if (identity === true && sink === true) return false
-    warn(ctx, 'self-learning: API host detected without owner identity and sink; skipped turn (no profile fallback)')
+    const agents = isServiceProvided(ctx, 'learningAgents')
+    const notes = isServiceProvided(ctx, 'learningNoteSink')
+    if (identity === true && sink === true && agents === true && notes === true) return false
+    warn(ctx, 'self-learning: API host detected without owner identity, agent lookup and sinks; skipped turn (no profile fallback)')
     return true
   }
 
@@ -193,6 +197,19 @@ export function registerTurnHook(
       return
     }
     await audit(defaultPrincipal, action, detail)
+  }
+
+  /**
+   * When a host provides `learningAgents` (the API does), a turn is reviewed only when its
+   * session belongs to a saved agent that learns; otherwise it is skipped quietly: no reviewer
+   * call, no counters. A plain DSH profile has no such lookup and reviews every turn as before.
+   */
+  async function resolveTarget(session: Session): Promise<{ skip: boolean; target?: AgentLearningTarget }> {
+    if (isServiceProvided(ctx, 'learningAgents') !== true) return { skip: false }
+    const provided = await (ctx.get as (name: string, strict?: boolean) => unknown)('learningAgents', false)
+    const agents = (await provided) as LearningAgents | undefined
+    const target = await agents?.targetFor(session)
+    return target === undefined ? { skip: true } : { skip: false, target }
   }
 
   async function resolvePrincipal(session: Session): Promise<LearningPrincipal> {
@@ -291,6 +308,16 @@ export function registerTurnHook(
       return
     }
 
+    let target: AgentLearningTarget | undefined
+    try {
+      const resolved = await resolveTarget(session)
+      if (resolved.skip) return
+      target = resolved.target
+    } catch (error) {
+      await auditFallback('agent-lookup-error', { message: describes(error), sessionId })
+      return
+    }
+
     const { messages, from } = transcriptSource(session)
     if (from === 'none') {
       await audit(principal, 'transcript-unavailable', {
@@ -300,7 +327,8 @@ export function registerTurnHook(
     }
 
     try {
-      await service.onTurnComplete(buildInput(principal, sessionId, event, messages, iterations, header))
+      const input = buildInput(principal, sessionId, event, messages, iterations, header)
+      await service.onTurnComplete(target === undefined ? input : { ...input, agent: target })
     } catch (error) {
       await audit(principal, 'turn-error', { message: describes(error), sessionId })
     }

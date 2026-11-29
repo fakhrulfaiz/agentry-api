@@ -6,7 +6,7 @@ import type pg from 'pg'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { SkillNameTakenError, type SkillCollection, type SkillRow } from './store.ts'
 
-const COLUMNS = 'id, owner_id, scope, agent_id, name, description, source, origin, content_hash, has_scripts, status, created_at, updated_at'
+const COLUMNS = 'id, owner_id, scope, agent_id, name, description, source, origin, content_hash, has_scripts, status, source_session_id, used_count, created_at, updated_at'
 
 interface SkillDbRow {
   id: string
@@ -20,6 +20,8 @@ interface SkillDbRow {
   content_hash: string
   has_scripts: boolean
   status: SkillRow['status']
+  source_session_id: string | null
+  used_count: number
   created_at: Date
   updated_at: Date
 }
@@ -40,13 +42,15 @@ function fromDb(row: SkillDbRow): SkillRow {
     content_hash: row.content_hash,
     has_scripts: row.has_scripts,
     status: row.status,
+    source_session_id: row.source_session_id,
+    used_count: row.used_count,
     created_at: seconds(row.created_at),
     updated_at: seconds(row.updated_at),
   }
 }
 
 /** Patchable columns, in a fixed order. */
-const PATCHABLE = ['description', 'content_hash', 'has_scripts', 'status', 'origin', 'updated_at'] as const
+const PATCHABLE = ['description', 'content_hash', 'has_scripts', 'status', 'origin', 'updated_at', 'scope', 'agent_id'] as const
 
 /**
  * @param pool - connection pool.
@@ -58,9 +62,9 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
     async insert(row) {
       try {
         await pool.query(
-          `insert into skills (${COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          `insert into skills (${COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
           [row.id, row.owner, row.scope, row.agent_id, row.name, row.description, row.source, row.origin === null ? null : JSON.stringify(row.origin),
-            row.content_hash, row.has_scripts, row.status, timestamp(row.created_at), timestamp(row.updated_at)],
+            row.content_hash, row.has_scripts, row.status, row.source_session_id ?? null, row.used_count ?? 0, timestamp(row.created_at), timestamp(row.updated_at)],
         )
       } catch (error: unknown) {
         const { code, constraint } = error as { code?: string; constraint?: string }
@@ -91,6 +95,10 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
       }
       if (sets.length === 0) return this.get(id, owner)
       return one((await pool.query<SkillDbRow>(`update skills set ${sets.join(', ')} where id = $1 and owner_id = $2 returning ${COLUMNS}`, values)).rows)
+    },
+    async countUse(id, owner) {
+      const result = await pool.query('update skills set used_count = used_count + 1 where id = $1 and owner_id = $2', [id, owner])
+      return (result.rowCount ?? 0) > 0
     },
     async delete(id, owner) {
       return one((await pool.query<SkillDbRow>(`delete from skills where id = $1 and owner_id = $2 returning ${COLUMNS}`, [id, owner])).rows)

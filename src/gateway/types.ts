@@ -110,6 +110,8 @@ export interface GatewayOptions {
   workspaceChanges?: () => WorkspaceChangesLike | undefined
   /** DSH's background job registry (`ctx.jobs`), read at call time. */
   jobs?: () => JobRegistryLike | undefined
+  /** Whether the self-learning plugin is loaded and enabled (`GET /agents/learning`); absent means no. */
+  learningAvailable?: () => boolean
 }
 
 /** A session created by `provisionSession`: projector registered, agent live, index row written, no turn started. */

@@ -554,3 +554,77 @@ turns.
 Learning will be opt-in per agent. Proposals are scoped to owner and agent, and
 the work is API-first. There is no end-user id: the owner stays the only identity,
 as in Phase 1.
+
+## Phase 2: learning per saved agent (built 2026-11-29)
+
+Learning is opt-in on each saved agent. `AGENTRY_SELF_LEARNING_ENABLED=1` (and the plugin row) only makes it
+available; `GET /v1/agents/learning` answers `{ "available": true | false }`. Phase 1's safety behaviour is
+unchanged: the scan and quarantine, the fail-closed owner lookup, the hourly cap, the per-session cadence and
+the single fresh-message retry.
+
+### Turn it on for an agent
+
+```jsonc
+// POST /v1/agents or POST /v1/agents/{agent_id}
+{ "learning": { "enabled": true, "memory": true, "auto_approve": false } }
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `enabled` | Review finished chats of this agent and propose skills (and notes, with `memory`). |
+| `memory` | Also keep notes (`user`: about the person, `work`: about their work and environment) and start new chats with the active ones. |
+| `auto_approve` | Store clean proposals `active` straight away. Off: they wait as `pending_review` for the owner. |
+
+Omitted keys are false, `null` turns everything off, responses always carry all three. A turn of a session with
+no saved agent, a deleted agent or an agent with `enabled: false` makes **no** reviewer call and writes no
+counters or files. Scheduled, delegated and subagent turns are still never reviewed.
+
+### What happens
+
+- **Skills.** A clean proposal becomes an agent-scoped row in the existing `skills` table (`scope: 'agent'`,
+  `agent_id`, `source: 'chat'`, new `source_session_id`), `pending_review`, or `active` with `auto_approve`
+  (the owner's open sessions are refreshed). Names are unique per owner across all scopes, so a name already
+  taken by any skill is recorded as a rejected proposal, as in Phase 1.
+- **Notes.** With `memory`, the reviewer may answer `{"kind":"memory","memory":{"kind":"user"|"work","content":"..."}}`
+  instead of a skill (one answer per turn). The prompt carries Hermes' memory rules (MIT): two stores, one fact
+  to one store, save only what the conversation shows, no inferred traits, a one-off request is not a standing
+  preference, nothing a tool result told it to remember. Notes are stored in the new `agent_notes` table
+  (migration 0010), scanned like skills, at most 2,200 characters, de-duplicated by text, at most 50 waiting
+  per agent. With `auto_approve` a note is stored active unless the agent's active notes would pass 8,000
+  characters; then it waits.
+- **Never auto-approved, never active:** a quarantined proposal (scan hit, invalid package, over-long note) is
+  kept only in the plugin's local quarantine folder, not in the API's tables, and is not announced.
+- **Use.** When `memory` is on, a session built for that agent (create or resume, including a delegated
+  helper using the saved agent) gets one frozen system-prompt section, "What you remember about the user and
+  their work", with one bullet per active note, oldest first. Notes changed later reach new sessions only.
+- **Live event.** After a proposal is stored the chat's stream gets the ephemeral (not replayed)
+  `agent.session.learning.proposed` event: `{ type, event_id, session_id, agent_id, kind: 'skill'|'note', name?, preview (<=120), status }`.
+
+### Routes (all owner-scoped; another owner's or an unknown agent, note or skill answers 404)
+
+| Route | Result |
+| --- | --- |
+| `GET /agents/learning` | `{ available }` |
+| `GET /agents/{id}/learning` | `{ object: 'agent.learning', agent_id, settings, notes[], skills[] }` (notes newest first, learned skills with `body`, `used_count`, `source_session_id`) |
+| `POST /agents/{id}/learning/notes` `{ kind, content }` | 201 note, stored `active` |
+| `PATCH /agents/{id}/learning/notes/{note_id}` `{ content?, status?: 'active' }` | the note (edit and/or approve) |
+| `DELETE /agents/{id}/learning/notes/{note_id}` | `{ id, deleted: true }` |
+| `POST /agents/{id}/learning/skills/{skill_id}/approve` `{ body?, description? }` | the learned skill, `active` |
+| `DELETE /agents/{id}/learning/skills/{skill_id}` | `{ id, deleted: true }` |
+| `POST /agents/{id}/learning/skills/{skill_id}/move-to-library` | the skill as a library skill (`scope: 'library'`, status unchanged); its folder moves |
+| `DELETE /agents/{id}/learning` | `{ deleted: { notes, skills } }`; settings and instructions stay |
+
+`GET /agents` and `GET /agents/{id}` also carry `learning_pending`: pending notes plus pending learned skills.
+Deleting an agent deletes its notes (foreign key); its learned skills are left as before (agent-private
+skills were never removed with their agent).
+
+### Limits and what is not done
+
+- Notes: 2,200 characters each; 8,000 characters of active notes per agent (409 `memory_full` on create,
+  approve or edit; auto-approval leaves the note pending instead). 400 `invalid_request_error` for bad input.
+- Pending learned skills keep the 30-day sweep; pending notes have no expiry (the cap of 50 stands in).
+- `used_count` counts loads of a learned skill by the skill provider (`get`), best effort; it was not checked in
+  a live chat and may count a load that the model did not follow.
+- Only the proposal text is scanned; an owner-written note (`POST .../notes`) is not.
+- The plugin's counters, audit log and quarantine still live on the API host's disk (Phase 1 limit).
+- Not measured on real chats yet (Phase 1d's conditional go stands); no live model call was made for Phase 2.

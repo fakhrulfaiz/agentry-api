@@ -138,7 +138,7 @@ describe('self-learning skill sink', () => {
 
     expect(result).toEqual({ id: 'api-id', location: 'api://skills/api-skill' })
     expect(stage).toHaveBeenCalledTimes(1)
-    expect(stage).toHaveBeenCalledWith(alice, proposal('api-skill'))
+    expect(stage).toHaveBeenCalledWith(alice, proposal('api-skill'), undefined)
     expect(existsSync(principalRoot(root, alice))).toBe(false)
   })
 

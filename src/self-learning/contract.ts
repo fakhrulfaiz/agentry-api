@@ -27,8 +27,35 @@ export interface SkillSinkResult {
   location: string
 }
 
+/**
+ * The saved agent a turn belongs to, when the host learns per agent (the Agentry API).
+ * Present only for an agent with learning switched on; a plain DSH profile never has one.
+ */
+export interface AgentLearningTarget {
+  agentId: string
+  /** The agent also keeps notes about the user and their work. */
+  memory: boolean
+  /** Clean proposals are stored active instead of waiting for the owner. */
+  autoApprove: boolean
+}
+
+/** Which agent, if any, a session belongs to and what it may learn. Absent target: skip the turn. */
+export interface LearningAgents {
+  targetFor(session: unknown): Promise<AgentLearningTarget | undefined>
+}
+
 export interface LearningSkillSink {
-  stage(principal: LearningPrincipal, proposal: SkillProposal): Promise<SkillSinkResult>
+  stage(principal: LearningPrincipal, proposal: SkillProposal, target?: AgentLearningTarget): Promise<SkillSinkResult>
+}
+
+export interface NoteSinkResult {
+  id: string
+  status: 'pending_review' | 'active'
+}
+
+/** Where a host keeps the notes an agent proposes. Never called for a quarantined note. */
+export interface LearningNoteSink {
+  stage(principal: LearningPrincipal, proposal: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined>
 }
 
 export interface TranscriptSlice {
@@ -46,6 +73,8 @@ export interface TurnCompleteInput {
   loadedSkillNames: readonly string[]
   model: string
   trigger: 'user' | 'scheduled' | 'delegated'
+  /** Set by an API host for a saved agent that learns; leaves the reviewer without notes when absent. */
+  agent?: AgentLearningTarget
 }
 
 export interface SkillProposal {
@@ -56,7 +85,8 @@ export interface SkillProposal {
 }
 
 export interface MemoryProposal {
-  kind: 'user' | 'agent'
+  /** `user`: a fact about the person; `work`: a fact about their work and environment. */
+  kind: 'user' | 'work'
   content: string
   provenance: SkillProposal['provenance']
 }
