@@ -70,7 +70,7 @@ async function start(available = true) {
 async function agentFor(call: Awaited<ReturnType<typeof start>>['call'], owner: string, learning?: unknown) {
   const res = await call(owner, 'POST', '/agents', { model: 'm', name: 'Helper', description: 'Helps out', ...(learning === undefined ? {} : { learning }) })
   expect(res.status).toBe(200)
-  return res.body as { id: string }
+  return res.body as { id: string; learning_pending: number }
 }
 
 const addNote = async (store: MemoryStore, owner: string, agentId: string, n: number, extra: Partial<AgentNoteRow> = {}) => {
@@ -86,8 +86,10 @@ describe('agent.learning setting', () => {
     expect((await call('alice', 'GET', `/agents/${plain.id}`)).body).not.toHaveProperty('learning')
     const on = await agentFor(call, 'alice', { enabled: true })
     expect((await call('alice', 'GET', `/agents/${on.id}`)).body.learning).toEqual({ enabled: true, memory: false, auto_approve: false })
+    expect(on.learning_pending).toBe(0)
     const changed = await call('alice', 'POST', `/agents/${on.id}`, { learning: { enabled: true, memory: true, auto_approve: true } })
     expect(changed.body.learning).toEqual({ enabled: true, memory: true, auto_approve: true })
+    expect(changed.body.learning_pending).toBe(0)
     const cleared = await call('alice', 'POST', `/agents/${on.id}`, { learning: null })
     expect(cleared.body.learning).toEqual({ enabled: false, memory: false, auto_approve: false })
   })

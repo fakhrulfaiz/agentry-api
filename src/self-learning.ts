@@ -141,6 +141,18 @@ class SelfLearning implements SelfLearningService {
     if (stats.retries > 0) {
       await this.audit(store, input, 'review-retry', { missing: stats.retryReason, sessionId: input.sessionId, outcome })
     }
+    // One line per review, so a turn that learned nothing can be explained afterwards.
+    await this.audit(store, input, 'review-decision', {
+      sessionId: input.sessionId,
+      outcome,
+      decision: stats.decision ?? { kind: 'none', reason: 'no decision recorded' },
+      retried: stats.retries > 0,
+      model: stats.model,
+      slices: stats.slices,
+      inputChars: stats.inputChars,
+      answers: stats.answers,
+      chunkTypes: stats.chunkTypes,
+    })
     return { outcome, retries: stats.retries }
   }
 
@@ -151,16 +163,19 @@ class SelfLearning implements SelfLearningService {
     try {
       result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, collectingLogger(warnings), stats)
     } catch (error) {
+      stats.decision = { kind: 'failed', reason: describe(error) }
       await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
       return 'failed'
     }
     if (result === undefined) {
+      stats.decision = { kind: 'failed', reason: warnings.at(-1) ?? 'reviewer returned no result' }
       await this.audit(store, input, 'review-error', {
         message: warnings.at(-1) ?? 'reviewer returned no result',
         sessionId: input.sessionId,
       })
       return 'failed'
     }
+    stats.decision = result.kind === 'none' ? { kind: 'none', reason: result.reason } : { kind: result.kind }
     if (result.kind === 'none') {
       if (result.quarantined !== undefined) {
         await this.audit(store, input, 'review-quarantine', {

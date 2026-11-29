@@ -384,9 +384,17 @@ async function responseText(value: unknown): Promise<string> {
 }
 
 /** A DSH `ctx.llm.stream()` adapter: collect `text-delta` chunks in order. */
-async function streamText(stream: AsyncIterable<unknown>): Promise<string> {
+async function streamText(stream: AsyncIterable<unknown>, seen?: Record<string, number>): Promise<string> {
   let text = ''
   for await (const chunk of stream) {
+    if (seen !== undefined) {
+      const type = chunk !== null && typeof chunk === 'object' ? String((chunk as { type?: unknown }).type) : typeof chunk
+      seen[type] = (seen[type] ?? 0) + 1
+      if (type === 'error' || type === 'finish') {
+        const detail = `${type}:${JSON.stringify(chunk).slice(0, 160)}`
+        seen[detail] = 1
+      }
+    }
     if (typeof chunk === 'string') {
       text += chunk
       continue
@@ -422,7 +430,7 @@ function dshStreamOptions(options: ReviewCallOptions): Record<string, unknown> {
   }
 }
 
-async function callLlm(llm: unknown, options: ReviewCallOptions): Promise<string> {
+async function callLlm(llm: unknown, options: ReviewCallOptions, seen?: Record<string, number>): Promise<string> {
   if (typeof llm === 'function') return responseText(await llm(options))
   if (llm !== null && typeof llm === 'object') {
     const call = llm as Record<string, unknown>
@@ -436,7 +444,7 @@ async function callLlm(llm: unknown, options: ReviewCallOptions): Promise<string
     if (typeof stream === 'function') {
       const iterable = (stream as (options: Record<string, unknown>) => unknown).call(llm, dshStreamOptions(options))
       if (iterable !== null && typeof iterable === 'object' && Symbol.asyncIterator in iterable) {
-        return streamText(iterable as AsyncIterable<unknown>)
+        return streamText(iterable as AsyncIterable<unknown>, seen)
       }
       return responseText(iterable)
     }
@@ -450,6 +458,17 @@ export interface ReviewStats {
   retries: number
   /** The missing part that caused the retry. */
   retryReason?: string
+  /** Model the reviewer call asked for. */
+  model?: string
+  /** What the review decided (set by the caller): kind and, for none, the reason. */
+  decision?: { kind: string; reason?: string }
+  /** Characters and slices of the transcript the reviewer was sent. */
+  inputChars?: number
+  slices?: number
+  /** Each answer's length and first 200 characters (for debugging an unusable answer). */
+  answers?: Array<{ chars: number; head: string }>
+  /** Stream chunk types seen across the calls (how a reasoning-only or errored stream shows up). */
+  chunkTypes?: Record<string, number>
 }
 
 /**
@@ -500,7 +519,13 @@ export async function review(
       temperature: 0,
       purpose: 'self-learning-review',
     }
-    let answer = await callLlm(llm, options)
+    stats.model = model
+    stats.inputChars = messages.reduce((sum, message) => sum + message.content.length, 0)
+    stats.slices = input.transcript.length
+    stats.answers = []
+    stats.chunkTypes = {}
+    let answer = await callLlm(llm, options, stats.chunkTypes)
+    stats.answers.push({ chars: answer.length, head: answer.slice(0, 200) })
     const missing = missingPart(answer)
     if (missing !== undefined) {
       // One correction retry as a single fresh user message (the transcript prompt plus a
@@ -515,7 +540,8 @@ export async function review(
           role: 'user',
           content: `${first}\n\nYour previous answer was missing ${missing}. Reply with one JSON object matching the schema.`,
         }],
-      })
+      }, stats.chunkTypes)
+      stats.answers.push({ chars: answer.length, head: answer.slice(0, 200) })
     }
     const proposal = parseReviewerOutput(answer, config.limits, {
       sessionId: input.sessionId,

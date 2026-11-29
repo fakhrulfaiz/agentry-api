@@ -26,7 +26,7 @@ import { principalRoot, type LearningStore } from './store.ts'
 type Message = {
   role?: unknown
   content?: unknown
-  source?: { kind?: unknown; model?: unknown; name?: unknown } | undefined
+  source?: { kind?: unknown; provider?: unknown; model?: unknown; name?: unknown } | undefined
 }
 
 /** Reuse the store's validator so an identity result can never become an unsafe path. */
@@ -149,6 +149,16 @@ function apiHostDetected(ctx: Context): boolean {
   return marker.version === 1 && marker.requiresAdapter === true
 }
 
+/** `provider/model` for a bare model name, using the profile's default model's provider; unchanged when there is none. */
+function withDefaultProvider(ctx: Context, model: string): string {
+  try {
+    const selection = (ctx as unknown as { agentDefaultModel?: { currentSelection?: () => { provider?: unknown } } }).agentDefaultModel?.currentSelection?.()
+    return typeof selection?.provider === 'string' && selection.provider !== '' ? `${selection.provider}/${model}` : model
+  } catch {
+    return model
+  }
+}
+
 function warn(ctx: Context, message: string): void {
   const logger = (ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
   logger?.warn?.(message)
@@ -262,7 +272,10 @@ export function registerTurnHook(
       if (message.role !== 'assistant') continue
       const text = messageText(message)
       if (text !== '') finalText = text
-      if (typeof source?.model === 'string' && source.model !== '') model = source.model
+      if (typeof source?.model === 'string' && source.model !== '') {
+        // The reviewer call needs the provider as well: a bare model name has no adapter to run on.
+        model = !source.model.includes('/') && typeof source.provider === 'string' && source.provider !== '' ? `${source.provider}/${source.model}` : source.model
+      }
     }
 
     // Keep the most recent messages when the transcript has to be clipped.
@@ -281,6 +294,7 @@ export function registerTurnHook(
     }
     transcript.reverse()
 
+    if (model !== '' && !model.includes('/')) model = withDefaultProvider(ctx, model)
     const turn = (event.data as { turn?: unknown } | undefined)?.turn
     return {
       principal,

@@ -254,7 +254,7 @@ describe('self-learning reviewer call', () => {
     const stats = { retries: 0 } as { retries: number; retryReason?: string }
     const result = await review(llm, turn(), config(), console, stats)
     expect(llm).toHaveBeenCalledTimes(2)
-    expect(stats).toEqual({ retries: 1, retryReason: '"skill.body"' })
+    expect(stats).toMatchObject({ retries: 1, retryReason: '"skill.body"' })
     expect(result?.kind).toBe('skill')
     const second = llm.mock.calls[1]?.[0] as ReviewCallOptions
     // One fresh user message: the original prompt plus the correction line, no replayed assistant turn.

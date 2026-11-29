@@ -79,7 +79,7 @@ export class AgentRoutes {
     if (body.learning !== undefined) body.learning = normalizeLearning(body.learning)
     try {
       await validateAgentParams(body, owner, this.host.store)
-      json(res, 200, redactAgentSecrets(await createSavedAgent(this.host.store, owner, body)))
+      json(res, 200, withPending(redactAgentSecrets(await createSavedAgent(this.host.store, owner, body)), await this.learningPending(owner)))
     } catch (error) {
       if (!(error instanceof AgentInputError)) throw error
       badRequest(res, error.message)
@@ -197,7 +197,7 @@ export class AgentRoutes {
     }
     this.host.skillInvalidations.invalidate(owner)
     await this.host.delegatePresets?.evictAgent(agentId)
-    json(res, 200, redactAgentSecrets(updated))
+    json(res, 200, withPending(redactAgentSecrets(updated), await this.learningPending(owner)))
   }
 
   async deleteAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
