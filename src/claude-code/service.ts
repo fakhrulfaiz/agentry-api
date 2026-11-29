@@ -59,11 +59,12 @@ function findClaude(env: NodeJS.ProcessEnv): string | undefined {
 }
 
 /**
- * Whether the agent hands tasks to Claude Code: `Any` (the default) includes it, `Choose` only when it is picked,
- * `Off` never.
+ * Whether the agent hands tasks to Claude Code. It is one of the helpers an agent can delegate to, so the agent's
+ * subagents switch must be on; then `Any` (the default) includes it, `Choose` only when it is picked, `Off` never.
  * @param agent - the saved agent.
  */
-export function agentUsesClaudeCode(agent: Pick<OAIAgent, 'delegation'>): boolean {
+export function agentUsesClaudeCode(agent: Pick<OAIAgent, 'delegation' | 'multi_agent'>): boolean {
+  if (agent.multi_agent?.enabled !== true) return false
   const delegation = agent.delegation
   if (delegation === undefined || delegation === null || delegation.mode === 'any') return true
   return delegation.mode === 'choose' && delegation.agent_ids.includes(CLAUDE_CODE_DELEGATE_ID)

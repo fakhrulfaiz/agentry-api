@@ -28,7 +28,7 @@ DSH creates no child Session for an external provider, so each run is a row in `
 
 ## Per agent
 
-`delegation`: Any includes Claude Code, Choose only with the id `claude-code` in `agent_ids` (exempt from the saved-agent check), Off never. A masked tool is denied through the agent's tool mask. Config env: `AGENTRY_CLAUDE_CODE_COMMAND` (sandbox command, default `claude`).
+The agent's subagents switch (`multi_agent.enabled`) must be on, as for every helper; then `delegation`: Any includes Claude Code, Choose only with the id `claude-code` in `agent_ids` (exempt from the saved-agent check), Off never. A masked tool is denied through the agent's tool mask. Config env: `AGENTRY_CLAUDE_CODE_COMMAND` (sandbox command, default `claude`).
 
 ## Not done
 

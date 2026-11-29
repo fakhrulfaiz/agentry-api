@@ -176,12 +176,15 @@ describe('the helper as a synthetic subagent', () => {
 })
 
 describe('choosing it per agent', () => {
-  it('Any includes it, Choose only when picked, Off never', () => {
-    expect(agentUsesClaudeCode({})).toBe(true)
-    expect(agentUsesClaudeCode({ delegation: { mode: 'any', agent_ids: [] } })).toBe(true)
-    expect(agentUsesClaudeCode({ delegation: { mode: 'choose', agent_ids: ['a'] } })).toBe(false)
-    expect(agentUsesClaudeCode({ delegation: { mode: 'choose', agent_ids: ['claude-code'] } })).toBe(true)
-    expect(agentUsesClaudeCode({ delegation: { mode: 'off', agent_ids: [] } })).toBe(false)
+  it('needs the subagents switch; then Any includes it, Choose only when picked, Off never', () => {
+    const on = { multi_agent: { enabled: true } }
+    expect(agentUsesClaudeCode({})).toBe(false)
+    expect(agentUsesClaudeCode({ delegation: { mode: 'any', agent_ids: [] } })).toBe(false)
+    expect(agentUsesClaudeCode(on)).toBe(true)
+    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'any', agent_ids: [] } })).toBe(true)
+    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'choose', agent_ids: ['a'] } })).toBe(false)
+    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'choose', agent_ids: ['claude-code'] } })).toBe(true)
+    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'off', agent_ids: [] } })).toBe(false)
   })
 })
 
