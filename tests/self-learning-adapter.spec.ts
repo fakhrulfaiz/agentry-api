@@ -6,7 +6,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from '../src/auth/authenticator.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
 import { skillDir } from '../src/skills/disk.ts'
-import type { LearningPrincipal, LearningSkillSink, SkillProposal } from '../src/self-learning/contract.ts'
+import type { LearningPrincipal, LearningSkillSink, SelfLearningService, SkillProposal } from '../src/self-learning/contract.ts'
+import { openLearningStore, principalRoot } from '../src/self-learning/store.ts'
+import plugin from '../src/self-learning.ts'
 import { apply } from '../src/index.ts'
 import { MemoryStore } from './support/memory-store.ts'
 import { createSelfLearningAdapter, installSelfLearningAdapter } from '../src/self-learning-adapter.ts'
@@ -176,30 +178,51 @@ describe('self-learning API adapter', () => {
     expect(source).not.toMatch(/\b(?:writeFile|mkdir|rm)\s*\(/u)
   })
 
-  it('records a duplicate name as a rejected proposal without throwing into the chat flow', async () => {
+  it('records a duplicate name through the contract method without a concrete store field or throwing into the chat flow', async () => {
     const store = new MemoryStore()
     const { deps } = installDeps(store)
-    const insertProposal = vi.fn(async (owner: LearningPrincipal, value: SkillProposal, options: { status?: string } = {}) => ({
-      id: 'prop_rejected',
-      principal: owner,
-      status: options.status,
-      proposal: value,
-      createdAt: '2026-11-29T00:00:00Z',
-      updatedAt: '2026-11-29T00:00:00Z',
-    }))
-    const services = new Map<string, unknown>([['selfLearning', { store: { insertProposal } }]])
+    const recordRejected = vi.fn(async () => ({ id: 'prop_rejected', location: `rejected:${proposal.name}` }))
+    // The fake exposes only the contract method: a concrete-class `store` field cannot be relied on.
+    const service = { recordRejected }
+    expect('store' in service).toBe(false)
+    const harness = fakeContext(new Map<string, unknown>([['selfLearning', service as unknown as SelfLearningService]]))
     const warn = vi.fn()
-    const harness = fakeContext(services)
     const dispose = installSelfLearningAdapter(harness.ctx, { ownerFor: ownerFor(store), installDeps: () => deps, warn })
     const sink = harness.services.get('learningSkillSink') as LearningSkillSink
 
     await expect(sink.stage(principal, proposal)).resolves.toEqual(expect.objectContaining({ id: expect.stringMatching(/^skill_/u) }))
     await expect(sink.stage(principal, proposal)).resolves.toEqual({ id: 'prop_rejected', location: `rejected:${proposal.name}` })
 
-    expect(insertProposal).toHaveBeenCalledWith(principal, proposal, expect.objectContaining({ status: 'rejected' }))
+    expect(recordRejected).toHaveBeenCalledWith(principal, proposal, 'duplicate skill name')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('duplicate'))
     expect(await store.skills.list(ownerA)).toHaveLength(1)
     dispose()
+  })
+
+  it('the plugin contract method records a rejected proposal row and audit reason', async () => {
+    const storeRoot = mkdtempSync(join(tmpdir(), 'self-learning-contract-'))
+    roots.push(storeRoot)
+    const harness = fakeContext()
+    const disposePlugin = plugin.apply(harness.ctx, { enabled: true, memoryDir: storeRoot })
+    const service = harness.services.get('selfLearning') as SelfLearningService
+
+    const result = await service.recordRejected(principal, proposal, 'duplicate skill name')
+    const row = await openLearningStore(storeRoot).getProposal(result.id, principal)
+
+    expect(result).toEqual({ id: expect.any(String), location: `rejected:${proposal.name}` })
+    expect(row).toMatchObject({
+      principal,
+      status: 'rejected',
+      location: `rejected:${proposal.name}`,
+      proposal,
+    })
+    expect(await openLearningStore(storeRoot).listProposals(principal, 'rejected')).toEqual([expect.objectContaining({ id: result.id })])
+    const audit = readFileSync(join(principalRoot(storeRoot, principal), 'audit.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line) as Record<string, unknown>)
+    expect(audit).toEqual([expect.objectContaining({
+      action: 'proposal-rejected',
+      detail: { proposalId: result.id, reason: 'duplicate skill name' },
+    })])
+    disposePlugin()
   })
 
   it('provides both optional services only when the plugin is present, without new event hooks', () => {

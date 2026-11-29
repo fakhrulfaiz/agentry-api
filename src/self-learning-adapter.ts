@@ -13,8 +13,7 @@ import type { OwnerId } from './auth/authenticator.ts'
 import { skillDir } from './skills/disk.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor } from './skills/package.ts'
-import type { LearningIdentity, LearningPrincipal, LearningSkillSink, SkillProposal, SkillSinkResult } from './self-learning/contract.ts'
-import type { LearningStore } from './self-learning/store.ts'
+import type { LearningIdentity, LearningPrincipal, LearningSkillSink, SelfLearningService, SkillProposal, SkillSinkResult } from './self-learning/contract.ts'
 import { SkillNameTakenError } from './store/store.ts'
 
 /** What the adapter needs from its host: server-side session state and install deps. */
@@ -52,12 +51,11 @@ function asOwner(id: unknown, what: string): OwnerId {
 }
 
 /** Cordis `get` throws when a service is absent; the service is optional here. */
-function pluginStore(ctx: Context): LearningStore | undefined {
+function pluginService(ctx: Context): SelfLearningService | undefined {
   const get = (ctx as { get?: (name: string, strict?: boolean) => unknown }).get
   if (typeof get !== 'function') return undefined
   try {
-    const service = get.call(ctx, 'selfLearning', false) as { store?: LearningStore } | undefined
-    return service?.store
+    return get.call(ctx, 'selfLearning', false) as SelfLearningService | undefined
   } catch {
     return undefined
   }
@@ -101,20 +99,18 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
 
   /** Keep a refusal out of the chat flow and in the plugin's proposal history. */
   async function refuse(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult> {
-    const location = `rejected:${proposal.name}`
-    let id = location
-    const store = pluginStore(ctx)
-    if (store !== undefined) {
+    let result: SkillSinkResult = { id: `rejected:${proposal.name}`, location: `rejected:${proposal.name}` }
+    const service = pluginService(ctx)
+    if (service !== undefined) {
       try {
-        const row = await store.insertProposal(principal, proposal, { status: 'rejected', location })
-        id = row.id
+        result = await service.recordRejected(principal, proposal, reason)
       } catch (error: unknown) {
         deps.warn?.(`self-learning: could not record the rejected proposal for "${proposal.name}": ${String(error)}`)
       }
     }
-    rejected.push({ principal, proposal, reason, id, location })
+    rejected.push({ principal, proposal, reason, id: result.id, location: result.location })
     deps.warn?.(`self-learning: duplicate skill "${proposal.name}" was not staged: ${reason}`)
-    return { id, location }
+    return result
   }
 
   const sink: LearningSkillSink = {

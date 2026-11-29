@@ -12,6 +12,7 @@ import type {
   ProposalInput,
   SelfLearningService,
   SkillProposal,
+  SkillSinkResult,
   TranscriptSlice,
   TurnCompleteInput,
 } from './self-learning/contract.ts'
@@ -325,6 +326,20 @@ class SelfLearning implements SelfLearningService {
 
   /** Phase 2 no-op: no memory proposal is ever applied yet. */
   async applyMemoryProposal(_id: string, _principal: LearningPrincipal): Promise<void> {}
+
+  /**
+   * Record a host-sink refusal as a rejected proposal in the principal's store.
+   * The reason is audit context only; a broken audit file cannot fail the recording.
+   * @throws when the plugin is disabled and has no store.
+   */
+  async recordRejected(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult> {
+    const store = this.store
+    if (store === undefined) throw new Error('self-learning: cannot record a rejected proposal while disabled')
+    const location = `rejected:${proposal.name}`
+    const row = await store.insertProposal(principal, proposal, { status: 'rejected', location })
+    await store.appendAudit(principal, { action: 'proposal-rejected', at: new Date().toISOString(), detail: { proposalId: row.id, reason } }).catch(() => undefined)
+    return { id: row.id, location: row.location ?? location }
+  }
 
   /** Phase 3 no-op: no curator pass runs yet; the caller still gets an empty, principal-scoped report. */
   async curate(principal: LearningPrincipal): Promise<CurationReport> {

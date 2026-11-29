@@ -84,6 +84,8 @@ export interface SelfLearningService {
   proposeMemory(input: ProposalInput): Promise<MemoryProposal | undefined>
   applyMemoryProposal(id: string, principal: LearningPrincipal): Promise<void>
   curate(principal: LearningPrincipal): Promise<CurationReport>
+  /** Record a proposal a host sink refused (for example, a duplicate skill name). */
+  recordRejected(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult>
 }
 
 /** Invalid plugin configuration; thrown from `apply` so boot fails loudly. */
