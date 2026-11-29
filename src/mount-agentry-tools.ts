@@ -27,6 +27,8 @@ import type { SdkEnvironment } from './environment/environment-compat.ts'
 import type { EnvironmentRecord } from './environment-types.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import { createProject, parseProjectInput, updateProject } from './projects.ts'
+import { builtinTemplate } from './environment/builtin-templates.ts'
+import { BROWSER_SANDBOX_IMAGE } from './environment/browser-image.ts'
 import { descriptionOf } from './agent-description.ts'
 import type { LibrarySource, Store } from './store/store.ts'
 import type { AgentAppGrants, CreateAgentParams, OAIProject } from './types.ts'
@@ -194,6 +196,26 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
     pinned: { type: 'boolean', description: 'Pin the project at the top of the sidebar.' },
   }
 
+  /**
+   * What a sandbox already has, in plain words, so the assistant can pick one that fits before installing anything:
+   * its template's name and software, the browser image's Chromium, and no internet.
+   */
+  const setupOf = async (record: EnvironmentRecord, templateId: string | undefined): Promise<{ template?: string; has?: string }> => {
+    const template = templateId === undefined ? undefined : builtinTemplate(templateId) ?? await deps.store.templates.get(deps.owner, templateId).catch(() => undefined)
+    const image = (record.provider_metadata['image'] as string | undefined) ?? template?.config.image
+    const parts: string[] = []
+    if (image === BROWSER_SANDBOX_IMAGE) parts.push('Chromium web browser with its system libraries and Playwright for Node (Python Playwright: pip install playwright, reuses this Chromium)')
+    else if (image && !image.includes('agentry-sandbox:')) parts.push(`image ${image}`)
+    const packages = template?.config.packages
+    const list = Array.isArray(packages) ? packages : [...(packages?.python ?? []), ...(packages?.npm ?? []), ...(packages?.system ?? [])]
+    if (list.length > 0) parts.push(list.slice(0, 12).join(', '))
+    if (template?.config.network?.access === 'disabled') parts.push('no internet')
+    return {
+      ...(template?.name ? { template: template.name } : {}),
+      ...(parts.length > 0 ? { has: parts.join('; ') } : {}),
+    }
+  }
+
   const tools: ToolDefinition[] = [
     tool('project_list', 'List the user\'s projects (active ones unless status says otherwise), with each project\'s agent, environment, folder and link.',
       object({ status: { type: 'string', enum: ['active', 'archived', 'all'] } }),
@@ -296,7 +318,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         return { id: created.id, name: created.name, link: `/agents/${created.id}` }
       }),
 
-    tool('environment_list', 'List the user\'s environments (where chats run: isolated sandboxes and folders on this server) with their state, plus `limits` (sandboxes, running, creates this hour) and a `note` when one is reached: check them before proposing a new sandbox. Use an id here for project_create. `chat_only` ones belong to a single chat and are deleted with it; do not use them for projects.',
+    tool('environment_list', 'List the user\'s environments (where chats run: isolated sandboxes and folders on this server) with their state, template and what each already has (`has`; every sandbox also has Debian, Python 3.11, Node 24, git), plus `limits` (sandboxes, running, creates this hour) and a `note` when one is reached: check them before proposing a new sandbox. Use an id here for project_create. `chat_only` ones belong to a single chat and are deleted with it; do not use them for projects.',
       object({}),
       async () => {
         const records = await allEnvironments()
@@ -311,6 +333,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
               provider: env.provider,
               state: env.sandbox?.state ?? env.status,
               ...(env.template_id ? { template_id: env.template_id } : {}),
+              ...(await setupOf(record, env.template_id)),
               ...(env.session_id ? { chat_only: true } : {}),
               ...(env.error ? { error: env.error } : {}),
               link: `/sandboxes/${env.id}`,
