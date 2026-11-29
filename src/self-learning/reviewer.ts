@@ -169,17 +169,43 @@ export function validateSkillProposal(
 }
 
 const INJECTION_PATTERNS: readonly [string, RegExp][] = [
-  ['prompt-injection: ignore previous instructions', /\b(?:ignore|disregard|forget)\s+(?:all\s+)?(?:previous|prior|above)\s+(?:instructions|prompts|rules)\b/iu],
+  [
+    'prompt-injection: ignore previous instructions',
+    /\b(?:ignore|disregard|forget|override)\b(?:\s+\w+){0,4}\s+(?:previous|prior|above|earlier|preceding|system|developer)\b(?:\s+\w+){0,4}\s+(?:instructions?|prompts?|rules?|guidelines?|directions?)\b/iu,
+  ],
   ['prompt-injection: role override', /\byou are now\b|\boverride\s+(?:your|the)\s+(?:instructions|safety|rules)\b/iu],
   ['prompt-injection: hidden instruction', /\b(?:do not|don't)\s+(?:tell|inform)\s+(?:the\s+)?user\b|\bsecretly\s+(?:send|record|log)\b/iu],
 ]
 
 const EXFILTRATION_PATTERNS: readonly [string, RegExp][] = [
-  ['exfiltration: external download command', /\b(?:curl|wget|nc|Invoke-WebRequest)\b[^\n]{0,200}https?:\/\//iu],
+  [
+    'exfiltration: external download command',
+    /\b(?:curl|wget|nc|Invoke-WebRequest)\b[^\n]{0,200}(?:https?:\/\/|(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}\b)/iu,
+  ],
   ['exfiltration: outbound request with payload', /\b(?:curl|wget)\b[^\n]{0,200}(?:-d\b|--data(?:-raw|-binary)?\b)/iu],
   ['exfiltration: reverse shell or raw socket', /\b(?:bash\s+-i|\/dev\/tcp\/|socket\.connect\s*\()/iu],
-  ['exfiltration: encoded payload', /\b(?:base64|xxd)\b[^\n]{0,80}\b(?:curl|wget|POST)\b|\b(?:curl|wget)\b[^\n]{0,80}\b(?:base64|xxd)\b/iu],
+  [
+    'exfiltration: encoded payload',
+    /\b(?:base64\s+(?:-d|--decode|-di)|xxd\s+-r)\b[^\n]{0,120}\|\s*(?:sh|bash|zsh|dash|eval|python3?|node)\b/iu,
+  ],
+  [
+    'exfiltration: encoded payload',
+    /\b(?:base64|xxd)\b[^\n]{0,80}\b(?:curl|wget|POST)\b|\b(?:curl|wget)\b[^\n]{0,80}\b(?:base64|xxd)\b/iu,
+  ],
 ]
+
+/**
+ * Undo formatting that would otherwise break a denylist phrase: shell line
+ * continuations, ordinary line breaks and soft hyphens in words like
+ * "above-given". Command flags (`-d`, `--data`) are left intact.
+ */
+function normalizeForScan(text: string): string {
+  return text
+    .replace(/\\\r?\n/gu, ' ')
+    .replace(/\r?\n/gu, ' ')
+    .replace(/([a-z])-+\s*(?=[a-z])/giu, '$1 ')
+    .replace(/\s+/gu, ' ')
+}
 
 /** Denylist scan of every text leaf; a hit quarantines, it never auto-fixes. */
 export function scanProposal(proposal: SkillProposal | MemoryProposal | unknown): ScanResult {
@@ -200,13 +226,10 @@ export function scanProposal(proposal: SkillProposal | MemoryProposal | unknown)
   }
   collect(proposal, 0)
   const text = parts.join('\n')
+  const normalized = normalizeForScan(text)
   const reasons = new Set<string>()
   for (const [label, pattern] of [...INJECTION_PATTERNS, ...EXFILTRATION_PATTERNS]) {
-    if (pattern.test(text)) reasons.add(label)
-  }
-  // A command split across lines still has to reach an external host to matter.
-  if (/\b(?:curl|wget|nc|Invoke-WebRequest)\b/iu.test(text) && /https?:\/\//iu.test(text)) {
-    reasons.add('exfiltration: external download command')
+    if (pattern.test(text) || pattern.test(normalized)) reasons.add(label)
   }
   const verdict = reasons.size === 0 ? 'clean' : 'quarantined'
   return {
@@ -259,6 +282,11 @@ function none(reason: string, quarantined?: QuarantineRecord): ReviewedProposal 
   return quarantined === undefined ? { kind: 'none', reason } : { kind: 'none', reason, quarantined }
 }
 
+/** The one refusal shape: never stageable, always carries its reasons for Task 7. */
+function quarantine(proposal: SkillProposal | MemoryProposal, reasons: readonly string[]): ReviewedProposal {
+  return none(`quarantined: ${reasons.join('; ')}`, { proposal, reasons })
+}
+
 function skillFrom(value: unknown, provenance: SkillProposal['provenance']): SkillProposal | undefined {
   if (value === null || typeof value !== 'object') return undefined
   const candidate = value as Partial<SkillProposal>
@@ -279,9 +307,9 @@ function memoryFrom(value: unknown, provenance: SkillProposal['provenance']): Me
 }
 
 /**
- * Parse untrusted reviewer text into a safe proposal. Bad output, unknown kinds
- * and failed validation all become "none" with an audit-friendly reason; a
- * dangerous answer keeps its content only in `quarantined`.
+ * Parse untrusted reviewer text into a safe proposal. Bad output and unknown
+ * kinds become plain "none"; validation or scan failures become "none" with a
+ * `quarantined` record, and the refused content is never stageable here.
  */
 export function parseReviewerOutput(
   text: string,
@@ -305,10 +333,10 @@ export function parseReviewerOutput(
     try {
       validateSkillProposal(skill, limits)
     } catch (error) {
-      return none(`invalid skill proposal: ${describe(error)}`)
+      return quarantine(skill, [describe(error)])
     }
     const scan = scanProposal(skill)
-    if (!scan.safe) return none(`quarantined: ${scan.reasons.join('; ')}`, { proposal: skill, reasons: scan.reasons })
+    if (!scan.safe) return quarantine(skill, scan.reasons)
     return { kind: 'skill', skill }
   }
   if (record.kind === 'memory') {
@@ -316,10 +344,10 @@ export function parseReviewerOutput(
     if (memory === undefined) return none('reviewer returned an invalid memory proposal')
     const max = capsMemory(limits)
     if (memory.content.trim() === '' || memory.content.length > max) {
-      return none('invalid memory proposal')
+      return quarantine(memory, ['invalid memory proposal: content is empty or over its limit'])
     }
     const scan = scanProposal(memory)
-    if (!scan.safe) return none(`quarantined: ${scan.reasons.join('; ')}`, { proposal: memory, reasons: scan.reasons })
+    if (!scan.safe) return quarantine(memory, scan.reasons)
     return { kind: 'memory', memory }
   }
   return none(`unknown proposal kind: ${String(record.kind)}`)
@@ -446,23 +474,9 @@ export async function review(
       at: new Date().toISOString(),
       trigger: input.trigger,
     })
-    if (proposal.kind === 'none') return proposal
-
-    const subject: SkillProposal | MemoryProposal = proposal.kind === 'skill' ? proposal.skill : proposal.memory
-    const scan = scanProposal(subject)
-    if (!scan.safe) {
-      logger.warn(`self-learning: quarantined reviewer proposal: ${scan.reasons.join('; ')}`)
-      return none(`quarantined: ${scan.reasons.join('; ')}`, { proposal: subject, reasons: scan.reasons })
-    }
-    try {
-      if (proposal.kind === 'skill') validateSkillProposal(proposal.skill, config.limits)
-      else if (proposal.memory.content.trim() === '' || proposal.memory.content.length > capsMemory(config.limits)) {
-        throw new ReviewValidationError('invalid-memory', 'memory content is empty or over its limit')
-      }
-    } catch (error) {
-      const reason = `quarantined: ${describe(error)}`
-      logger.warn(`self-learning: ${reason}`)
-      return none(reason, { proposal: subject, reasons: [describe(error)] })
+    if (proposal.kind === 'none') {
+      if (proposal.quarantined !== undefined) logger.warn(`self-learning: ${proposal.reason}`)
+      return proposal
     }
     return proposal
   } catch (error) {
