@@ -4,6 +4,7 @@
  */
 
 import type { AppToolRecord } from '../../src/app-tools.ts'
+import type { ExternalRun } from '../../src/claude-code/runs.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../../src/environment-types.ts'
 import type { ListQuery } from '../../src/http.ts'
@@ -12,6 +13,7 @@ import {
   SkillNameTakenError,
   type SkillCollection,
   type SecretCollection,
+  type ExternalRunCollection,
   type SecretRow,
   type SkillRow,
   type FileCollection,
@@ -123,6 +125,11 @@ export class MemoryStore implements Store {
     },
   }
 
+  readonly #runs = new Map<string, { owner: OwnerId; run: ExternalRun; seq: number }>()
+  readonly externalRuns: ExternalRunCollection = {
+    put: (owner, run) => this.#async(() => { this.#runs.set(run.id, { owner, run: structuredClone(run), seq: this.#runs.get(run.id)?.seq ?? this.#seq++ }) }),
+    list: (owner, sessionId) => this.#async(() => [...this.#runs.values()].filter(e => e.owner === owner && e.run.session_id === sessionId).sort((a, b) => a.seq - b.seq).map(e => structuredClone(e.run))),
+  }
   readonly #secrets = new Map<string, SecretRow>()
   readonly secrets: SecretCollection = {
     get: (owner, name) => this.#async(() => {

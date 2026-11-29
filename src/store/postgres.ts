@@ -12,6 +12,7 @@ import { secretCollection } from './postgres-secrets.ts'
 import { skillCollection } from './postgres-skills.ts'
 import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
+import { externalRunCollection } from './postgres-external-runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -398,6 +399,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     files: fileCollection(pool),
     skills: skillCollection(pool),
     secrets: secretCollection(pool),
+    externalRuns: externalRunCollection(pool),
     sessions: {
       async insert(row) {
         await pool.query(

@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { json, notFound, routeParam } from '../http.ts'
 import { subagentResource } from '../session-registry.ts'
 import { baseOf } from '../session-resource.ts'
+import { runItems, runResource, runTurn } from '../claude-code/runs.ts'
 import type { LoggedSubagent } from '../history/session-history.ts'
 import { type SessionIndexRow } from '../store/store.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -18,7 +19,7 @@ import type { GatewayHost } from './host.ts'
 
 /** Subagent resources, turns and items. */
 export class SubagentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'history' | 'requireSession' | 'sessionRegistry'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'history' | 'requireSession' | 'sessionRegistry' | 'store'>) {}
 
   /**
    * Subagents of a session: children seen live by this process come from the
@@ -38,6 +39,11 @@ export class SubagentRoutes {
     const merged = logged.map(child => live.get(child.resource.id) ?? child)
     for (const [id, child] of live) {
       if (!merged.some(row => row.resource.id === id)) merged.push(child)
+    }
+    // External helpers (Claude Code) have no child Session; each run is kept as a row.
+    for (const run of await this.host.store.externalRuns.list(row.ownerId, row.id)) {
+      if (childId !== undefined && run.id !== childId) continue
+      merged.push({ resource: runResource(run), turns: [runTurn(run, baseOf(row).agent.id)], items: runItems(run) })
     }
     return merged.sort((a, b) => a.resource.created_at - b.resource.created_at)
   }

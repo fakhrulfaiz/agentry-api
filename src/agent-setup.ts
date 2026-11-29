@@ -27,6 +27,8 @@ import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
 import { mountSkillTools } from './skills/tools.ts'
 import type { InstallDeps } from './skills/install.ts'
 import type { GithubDeps } from './skills/github.ts'
+import { CLAUDE_CODE_TOOL, claudeCodeHost } from './claude-code/host.ts'
+import { agentUsesClaudeCode } from './claude-code/service.ts'
 import { mountSandboxTools } from './mount-sandbox-tools.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import type { SandboxRegistry } from './sandbox/registry.ts'
@@ -224,7 +226,9 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
     // which refuses names it does not know and fails the whole session.
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
-    applyHostToolsRestrict(agentCtx, agent.host_tools, scopeNames)
+    // Claude Code is a preset tool of the sandbox's group: an agent that does not hand tasks to it has it masked.
+    const claudeMasked = claudeCodeHost() !== undefined && sandbox !== undefined && !(sessionId !== undefined && agentUsesClaudeCode(agent))
+    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames)
     // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
     // Loaded only with a Host schedule service: the schedule packages are optional peers.
     if (host.schedule?.() !== undefined) {
