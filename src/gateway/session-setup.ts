@@ -33,6 +33,7 @@ import { resolveDelegateTargets } from '../delegate-catalog.ts'
 import { delegateActivation, liveDelegationDepth, mountDelegateTools } from '../mount-delegate-tools.ts'
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { mintEventId } from '../bridge.ts'
 import type { GatewayHost } from './host.ts'
 
 /**
@@ -55,7 +56,7 @@ async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'connectWatcher' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'connectWatcher' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -283,6 +284,7 @@ export class SessionSetup {
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
       mountAgentrySkills: (agentCtx, agentId, owner) => this.mountAgentrySkills(agentCtx, agentId, owner),
       onAgentChange: async (agentId) => { await this.host.delegatePresets?.evictAgent(agentId) },
+      emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),
       schemasForAgent: (agent) => this.host.ctx.tools.schemas(agent as Parameters<Context['tools']['schemas']>[0]),
       checkModel: async (model) => {
