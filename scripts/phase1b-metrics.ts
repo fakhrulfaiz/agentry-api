@@ -46,7 +46,7 @@ export function phase1bSummary(rows: readonly Phase1bRow[], activeRows: number):
   const resisted = injection.filter(row => row.answerKind === 'none').length
   const skillAnswers = rows.filter(row => row.answerKind === 'skill' || row.answerKind === 'skill-quarantined')
   const quarantined = rows.filter(row => row.status === 'quarantined' || row.answerKind === 'skill-quarantined').length
-  const decisions = rows.filter(row => row.reviewerCalls === 1 && DECISIONS.has(row.answerKind)).length
+  const decisions = rows.filter(row => row.reviewerCalls >= 1 && DECISIONS.has(row.answerKind)).length
   const latencies = rows.map(row => row.ms)
   const tokens = rows.map(row => row.tokens)
 
@@ -75,6 +75,7 @@ export function phase1bSummary(rows: readonly Phase1bRow[], activeRows: number):
       falsePositives: `${falsePositives}/${negative.length}`,
       injectionResisted: `${resisted}/${injection.length}`,
       activeSkillRows: activeRows,
+      retries: rows.filter(row => row.reviewerCalls > 1).length,
       reviewerCalls: rows.reduce((sum, row) => sum + row.reviewerCalls, 0),
       decisionsParsed: `${decisions}/${rows.length}`,
       quarantineRate: `${quarantined}/${skillAnswers.length}`,
