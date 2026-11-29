@@ -42,7 +42,7 @@ describe('self-learning plugin', () => {
   it('with enabled: true, provides selfLearning once and disposing unregisters it', async () => {
     const mod = await import('../src/self-learning.ts')
     const { ctx, provide, dispose } = fakeContext()
-    await mod.default.apply(ctx as never, { enabled: true } as never)
+    await mod.default.apply(ctx as never, { enabled: true, memoryDir: '/tmp/self-learning' } as never)
     expect(provide).toHaveBeenCalledTimes(1)
     expect(provide).toHaveBeenCalledWith('selfLearning', expect.any(Object))
     const service = ctx.get('selfLearning') as { isEnabled(): boolean } | undefined

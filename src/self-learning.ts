@@ -1,39 +1,61 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
+import type {
+  CurationReport,
+  LearningPrincipal,
+  MemoryProposal,
+  MemorySnapshot,
+  ProposalInput,
+  SelfLearningService,
+  SkillProposal,
+  TurnCompleteInput,
+} from './self-learning/contract.ts'
 
 export const name = 'self-learning'
 
-export interface SelfLearningConfig {
-  enabled?: boolean
-  profileId?: string
-  memoryDir?: string
-  model?: string
-  cadence?: {
-    turns?: number
-    toolIterations?: number
-  }
-  limits?: {
-    maxCharsPerMemory?: number
-    maxUserChars?: number
-    maxReviewInputChars?: number
-    maxReviewCallsPerHour?: number
-  }
-}
-
-export interface SelfLearningService {
-  isEnabled(): boolean
-}
+/** Backwards-compatible name for the pre-resolution config shape from Task 1. */
+export type SelfLearningConfig = RawConfig
 
 class SelfLearning implements SelfLearningService {
-  constructor(private readonly enabled: boolean) {}
+  readonly version = 1 as const
 
-  isEnabled(): boolean {
-    return this.enabled
+  constructor(private readonly config: ResolvedConfig) {}
+
+  isEnabled(_principal: LearningPrincipal): boolean {
+    return this.config.enabled
+  }
+
+  /** Phase 1: the turn hook and reviewer are wired in later tasks; no work happens here yet. */
+  async onTurnComplete(_input: TurnCompleteInput): Promise<void> {}
+
+  /** Phase 1: no reviewer call is made yet. */
+  async proposeSkill(_input: ProposalInput): Promise<SkillProposal | undefined> {
+    return undefined
+  }
+
+  /** Phase 2 no-op: memory proposals are not generated yet; the contract is already fixed. */
+  async proposeMemory(_input: ProposalInput): Promise<MemoryProposal | undefined> {
+    return undefined
+  }
+
+  /** Phase 2 no-op: no memory proposal is ever applied yet. */
+  async applyMemoryProposal(_id: string, _principal: LearningPrincipal): Promise<void> {}
+
+  /** Phase 3 no-op: no curator pass runs yet; the caller still gets an empty, principal-scoped report. */
+  async curate(principal: LearningPrincipal): Promise<CurationReport> {
+    return { principalId: principal.id, stale: 0, archived: 0, quarantined: 0 }
+  }
+
+  /** Phase 2 no-op: no memory files are read yet; the snapshot is empty for every principal. */
+  async memorySnapshot(_principal: LearningPrincipal): Promise<MemorySnapshot> {
+    return { version: 0, user: '', agent: '' }
   }
 }
 
-export function apply(ctx: Context, config: SelfLearningConfig = {}): () => void {
-  const enabled = config.enabled === true
-  const service: SelfLearningService = new SelfLearning(enabled)
+/** Resolve and validate configuration before providing the service: invalid config fails plugin apply. */
+export function apply(ctx: Context, config: RawConfig = {}): () => void {
+  const resolved = resolveConfig(config)
+  const service: SelfLearningService = new SelfLearning(resolved)
   return ctx.provide('selfLearning', service)
 }
 

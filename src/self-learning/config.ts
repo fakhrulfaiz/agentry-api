@@ -1,0 +1,98 @@
+/** Plugin configuration: the values in `cordis.patch.yml`, all optional before resolution. */
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { ConfigError } from './contract.ts'
+
+/** Hard ceilings; a deployment cannot raise these through config. */
+export const MAX_MEMORY_CHARS = 8000
+export const MAX_REVIEW_INPUT_CHARS = 60000
+export const MAX_REVIEW_CALLS_PER_HOUR = 1000
+
+export interface RawConfig {
+  enabled?: boolean | undefined
+  profileId?: string | undefined
+  memoryDir?: string | undefined
+  model?: string | undefined
+  cadence?: {
+    turns?: number | undefined
+    toolIterations?: number | undefined
+  } | undefined
+  limits?: {
+    maxCharsPerMemory?: number | undefined
+    maxUserChars?: number | undefined
+    maxReviewInputChars?: number | undefined
+    maxReviewCallsPerHour?: number | undefined
+  } | undefined
+}
+
+export interface ResolvedConfig {
+  enabled: boolean
+  profileId: string
+  memoryDir: string
+  model: string | undefined
+  cadence: {
+    turns: number
+    toolIterations: number
+  }
+  limits: {
+    maxCharsPerMemory: number
+    maxUserChars: number
+    maxReviewInputChars: number
+    maxReviewCallsPerHour: number
+  }
+}
+
+const DEFAULT_MEMORY_DIR = join(homedir(), '.dsh', 'agentry-self-learning')
+const DEFAULT_CADENCE = { turns: 10, toolIterations: 10 }
+const DEFAULT_LIMITS = {
+  maxCharsPerMemory: 2200,
+  maxUserChars: 1375,
+  maxReviewInputChars: 24000,
+  maxReviewCallsPerHour: 30,
+}
+
+function blank(value: string | undefined): boolean {
+  return value === undefined || value.trim() === ''
+}
+
+function positiveInteger(value: number | undefined, field: string, fallback: number): number {
+  if (value === undefined) return fallback
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ConfigError(`self-learning.${field} must be a positive integer`)
+  }
+  return value
+}
+
+function limited(value: number | undefined, field: string, fallback: number, ceiling: number): number {
+  if (value === undefined) return fallback
+  if (!Number.isInteger(value) || value <= 0) {
+    throw new ConfigError(`self-learning.${field} must be a positive integer`)
+  }
+  return Math.min(value, ceiling)
+}
+
+/** Validate profile config and fill in the documented defaults. Disabled configs need no directory. */
+export function resolveConfig(raw: RawConfig): ResolvedConfig {
+  const enabled = raw.enabled === true
+  let memoryDir = DEFAULT_MEMORY_DIR
+  if (!blank(raw.memoryDir)) memoryDir = raw.memoryDir as string
+  else if (enabled) throw new ConfigError('self-learning.memoryDir is required when enabled')
+  const model = blank(raw.model) ? undefined : raw.model as string
+
+  return {
+    enabled,
+    profileId: blank(raw.profileId) ? 'local' : raw.profileId as string,
+    memoryDir,
+    model,
+    cadence: {
+      turns: positiveInteger(raw.cadence?.turns, 'cadence.turns', DEFAULT_CADENCE.turns),
+      toolIterations: positiveInteger(raw.cadence?.toolIterations, 'cadence.toolIterations', DEFAULT_CADENCE.toolIterations),
+    },
+    limits: {
+      maxCharsPerMemory: limited(raw.limits?.maxCharsPerMemory, 'limits.maxCharsPerMemory', DEFAULT_LIMITS.maxCharsPerMemory, MAX_MEMORY_CHARS),
+      maxUserChars: limited(raw.limits?.maxUserChars, 'limits.maxUserChars', DEFAULT_LIMITS.maxUserChars, MAX_MEMORY_CHARS),
+      maxReviewInputChars: limited(raw.limits?.maxReviewInputChars, 'limits.maxReviewInputChars', DEFAULT_LIMITS.maxReviewInputChars, MAX_REVIEW_INPUT_CHARS),
+      maxReviewCallsPerHour: limited(raw.limits?.maxReviewCallsPerHour, 'limits.maxReviewCallsPerHour', DEFAULT_LIMITS.maxReviewCallsPerHour, MAX_REVIEW_CALLS_PER_HOUR),
+    },
+  }
+}
