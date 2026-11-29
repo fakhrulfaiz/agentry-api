@@ -81,6 +81,10 @@ function assistantMessage(text: string, model = 'model-1'): unknown {
   return { role: 'assistant', content: [{ type: 'text', text }], source: { kind: 'model', provider: 'test', model } }
 }
 
+function toolCallMessage(name: string, args: string): unknown {
+  return { role: 'assistant', content: [{ type: 'tool-call', id: 'call_1', name, arguments: args }], source: { kind: 'model', provider: 'test', model: 'model-1' } }
+}
+
 function skillMessage(name: string): unknown {
   return { role: 'user', content: [], source: { kind: 'skill-invocation', name, form: 'instructions' } }
 }
@@ -166,6 +170,25 @@ describe('self-learning native session hook', () => {
       model: 'model-2',
       trigger: 'user',
     })
+  })
+
+  it('shows assistant tool calls (name and clipped arguments) to the reviewer', async () => {
+    const h = harness()
+    boot(h)
+    const onTurnComplete = vi.fn<(input: TurnCompleteInput) => Promise<void>>(async () => {})
+    h.service().onTurnComplete = onTurnComplete
+    const long = JSON.stringify({ command: `git tag v1 ${'x'.repeat(500)}` })
+    const messages = [userMessage('tag it'), toolCallMessage('bash', long), toolMessage('ok'), assistantMessage('tagged')]
+    h.emit(session('sess_1', {}, messages), logEvent('turn/start', { turn: 1 }, 1))
+    h.emit(session('sess_1', {}, messages), logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+    await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1))
+
+    const slices = onTurnComplete.mock.calls[0]?.[0].transcript ?? []
+    const call = slices.find(slice => slice.text.startsWith('(tool call) bash'))
+    expect(call?.role).toBe('assistant')
+    expect(call?.text).toContain('git tag v1')
+    expect(call?.text.length).toBeLessThan(340)
+    expect(onTurnComplete.mock.calls[0]?.[0].finalText).toBe('tagged')
   })
 
   it('ignores interrupted, aborted, error and non-turn events', async () => {

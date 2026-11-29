@@ -53,6 +53,30 @@ function messageText(message: Message): string {
     .trim()
 }
 
+/** Longest argument text kept per tool call in the reviewer's transcript. */
+const TOOL_CALL_ARGS_MAX = 300
+
+/**
+ * The reviewer's view of a message: its text plus the tool calls an assistant
+ * made, so a procedure's commands are visible, not only their results. The
+ * reviewer redacts credentials from every leaf before sending.
+ */
+function transcriptText(message: Message): string {
+  const parts: string[] = []
+  const text = messageText(message)
+  if (text !== '') parts.push(text)
+  if (message.role === 'assistant' && Array.isArray(message.content)) {
+    for (const block of message.content as unknown[]) {
+      const item = block as { type?: unknown; name?: unknown; arguments?: unknown } | null
+      if (item === null || typeof item !== 'object' || item.type !== 'tool-call' || typeof item.name !== 'string') continue
+      const raw = typeof item.arguments === 'string' ? item.arguments : JSON.stringify(item.arguments ?? {})
+      const args = raw.length > TOOL_CALL_ARGS_MAX ? `${raw.slice(0, TOOL_CALL_ARGS_MAX)}...` : raw
+      parts.push(`(tool call) ${item.name} ${args}`)
+    }
+  }
+  return parts.join('\n').trim()
+}
+
 function transcriptRole(message: Message): TranscriptSlice['role'] | undefined {
   const role = message.role
   return role === 'user' || role === 'assistant' || role === 'tool' ? role : undefined
@@ -231,7 +255,7 @@ export function registerTurnHook(
       const message = messages[index] as Message
       const role = transcriptRole(message)
       if (role === undefined) continue
-      const text = messageText(message)
+      const text = transcriptText(message)
       if (text === '') continue
       const remaining = ceiling - used
       const clipped = text.length > remaining ? text.slice(text.length - remaining) : text
