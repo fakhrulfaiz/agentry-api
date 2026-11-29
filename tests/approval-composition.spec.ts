@@ -9,8 +9,10 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
 import SessionStore from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import ApprovalService from '@deepseek-ai/dsh-user-approval'
+import ApprovalService, { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
 import { claimAgent, installApprovalBridge } from '../src/approvals/approval-bridge.ts'
+import { setDelegateRuntimeHost } from '../src/delegate/host.ts'
+import { apply as applyDelegateRuntime } from '../src/delegate/runtime.ts'
 
 async function composed(): Promise<{ ctx: Context; open: (meta?: { parentSession: Agent['session']['id']; origin: 'subagent' }) => Agent }> {
   const ctx = new Context()
@@ -106,6 +108,35 @@ describe('approval bridge on the real approval service', () => {
     parent.session.append('turn/end', { turn: 1, reason: { kind: 'completed' } } as never)
     expect(bridge.pending(parent.session.id)).toHaveLength(1)
     expect(bridge.answer(parent.session.id, logged[0]!, 'approve')).toBe('resolved')
+    await expect(outcome).resolves.toBe('allowed-once')
+  })
+
+  it('surfaces a delegated helper\'s ask on the parent after DSH\'s delegation never-pin', async () => {
+    const { ctx, open } = await composed()
+    const parent = open()
+    const child = open({ parentSession: parent.session.id, origin: 'subagent' })
+    // DSH appends this to every delegated child before the agent is announced.
+    setApprovalPolicy(child.session, 'never')
+    setDelegateRuntimeHost({ applySetup: async () => undefined })
+    onTestFinished(() => setDelegateRuntimeHost(undefined))
+    const bridge = installApprovalBridge(ctx, {
+      claims: candidate => claimAgent(candidate, id => id === parent.session.id),
+      onChange: vi.fn(),
+    })
+    await applyDelegateRuntime(ctx as never, { owner: 'alice', agentId: 'agent_1' })
+    await ctx.serial('agent/created', { agent: child, source: 'startup' })
+
+    const outcome = ctx.approval.request({ agent: child, toolName: 'gmail_send_email', reason: 'send it' })
+    await new Promise(resolve => setImmediate(resolve))
+    const [action] = bridge.pending(child.session.id)
+    expect(action).toBeUndefined()
+    const [parentAction] = bridge.pending(parent.session.id)
+    expect(parentAction).toMatchObject({
+      kind: 'tool_approval',
+      tool_name: 'gmail_send_email',
+      subagent_id: child.session.id,
+    })
+    expect(bridge.answer(parent.session.id, parentAction!.id, 'approve')).toBe('resolved')
     await expect(outcome).resolves.toBe('allowed-once')
   })
 })

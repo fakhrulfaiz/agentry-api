@@ -141,6 +141,27 @@ export function toOAIUsage(usage: TokenUsage | undefined): OAITokenUsage | null 
   }
 }
 
+/**
+ * Combine the step usages one turn reported. DSH re-sends the conversation on
+ * every step, so input (and its cache) comes from the last step, while output
+ * and reasoning are produced once per step and add up.
+ * @param steps - the turn's step usages, in log order.
+ * @returns the turn's usage, or `undefined` when no step reported any.
+ */
+export function turnUsageOf(steps: readonly OAITokenUsage[]): OAITokenUsage | undefined {
+  const last = steps.at(-1)
+  if (last === undefined) return undefined
+  const output = steps.reduce((total, step) => total + step.output_tokens, 0)
+  const reasoning = steps.reduce((total, step) => total + step.output_tokens_details.reasoning_tokens, 0)
+  return {
+    input_tokens: last.input_tokens,
+    input_tokens_details: { cached_tokens: last.input_tokens_details.cached_tokens },
+    output_tokens: output,
+    output_tokens_details: { reasoning_tokens: reasoning },
+    total_tokens: last.input_tokens + output,
+  }
+}
+
 /** Decisions accepted on `agent.session.input.approval_response`. */
 const APPROVAL_DECISIONS: readonly OAIApprovalResponseInputEvent['decision'][] = ['approve', 'deny', 'answer']
 

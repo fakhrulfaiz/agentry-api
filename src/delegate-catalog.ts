@@ -91,7 +91,7 @@ export async function resolveDelegateTargets(deps: DelegateCatalogDeps): Promise
  * @param targets - allowed targets.
  */
 export function delegateToolDescription(targets: readonly DelegateSummary[]): string {
-  const header = 'Start a saved agent on a task. Use its exact qualified name, never a bare name. Delegated children cannot ask the user for approval; work needing approval is refused.'
+  const header = 'Start a saved agent on a task. Use its exact qualified name, never a bare name. A delegated child can ask for approval; its request appears in this chat for the user to answer.'
   if (targets.length > DELEGATE_SEARCH_THRESHOLD) {
     return `${header} More than ${String(DELEGATE_SEARCH_THRESHOLD)} agents are available: call find_agent with a query to get qualified names and descriptions, then call this tool with one.`
   }

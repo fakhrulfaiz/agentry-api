@@ -11,7 +11,7 @@
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import { textFromContent, toOAIUsage, parseToolArguments } from '../input.ts'
+import { textFromContent, toOAIUsage, turnUsageOf, parseToolArguments } from '../input.ts'
 import { redactAgentSecrets } from '../redact.ts'
 import { itemsFromEvent, slashCommandItem, type CommandRun } from '../items.ts'
 import { ItemTimer } from './item-timer.ts'
@@ -89,6 +89,20 @@ export function framePosition(frame: Pick<ReplayFrame, 'id' | 'sub'>): FramePosi
 
 /** One saved item, with the child id when it belongs to a subagent. */
 export type StoredSessionItem = OAISessionItem & { subagent_id?: string }
+
+/**
+ * Step usages saved on a turn's assistant messages. DSH records usage there,
+ * not on `turn/end`, so this is the source for a turn's token accounting.
+ * @param items - saved items, in log order.
+ * @param turnId - the turn whose steps to collect.
+ * @returns the usages that step messages reported.
+ */
+export function stepUsagesOf(items: readonly OAISessionItem[], turnId: string): OAITokenUsage[] {
+  return items.flatMap(item =>
+    item.type === 'message' && item.role === 'assistant' && item.turn_id === turnId && item.usage !== undefined
+      ? [item.usage]
+      : [])
+}
 
 /** Session configuration that is not part of the Session log. */
 export interface ProjectionBase {
@@ -385,14 +399,16 @@ export class WireProjector {
       usage?: TokenUsage
       reason?: { kind: string; error?: { message?: string; code?: string } }
     }
-    const usage = toOAIUsage(data.usage)
     const kind = data.reason?.kind
     const turn = this.turns.find(row => row.id === this.currentTurnId)
+    // DSH records usage on each assistant/message, never on turn/end. Older logs
+    // with explicit turn/end usage still take precedence when one is present.
+    const usage = toOAIUsage(data.usage) ?? (turn === undefined ? undefined : turnUsageOf(stepUsagesOf(this.items, turn.id)))
     this.#required.length = 0
     this.#interaction = []
     if (turn !== undefined) {
       turn.completed_at = at
-      if (usage !== null) {
+      if (usage !== null && usage !== undefined) {
         turn.usage = usage
         this.usage = usage
       }
@@ -431,7 +447,9 @@ export class WireProjector {
     const data = event.data as {
       message?: { content?: unknown }
       stream?: Array<{ type: string; texts?: string[] }>
+      usage?: TokenUsage
     }
+    const usage = toOAIUsage(data.usage)
     const sessionId = this.base.sessionId
     const itemId = `item_msg_${String(event.seq)}`
     this.#emit(frames, {
@@ -484,6 +502,7 @@ export class WireProjector {
         content: [{ type: 'output_text', text: fullText }],
         status: 'completed',
         turn_id: turnId,
+        ...(usage === null ? {} : { usage }),
       },
     })
   }

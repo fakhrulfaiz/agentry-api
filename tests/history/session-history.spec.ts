@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { materializeAgent } from '../../src/agent-records.ts'
+import { foldChild } from '../../src/history/child-projector.ts'
 import { WireProjector, frameSseId, type ProjectionBase } from '../../src/history/projector.ts'
 import { createSessionHistory } from '../../src/history/session-history.ts'
 import { SessionRegistry, subagentResource } from '../../src/session-registry.ts'
@@ -157,6 +158,26 @@ describe('SessionHistory subagents', () => {
     expect(rebuilt!.items).toEqual(live.items)
     expect(rebuilt!.items.map(item => item.id)).toEqual(['item_msg_4', 'item_fn_6', 'item_fn_out_7', 'item_msg_8'])
     expect(rebuilt!.items.every(item => item.subagent_id === 'child_1')).toBe(true)
+  })
+
+  it('derives a helper turn\'s usage from its assistant steps, not from turn/end', () => {
+    const child = foldChild('sess_h', 'child_1', agent.id, [
+      logEvent('turn/start', { turn: 2 }, 3),
+      logEvent('assistant/message', {
+        turn: 2,
+        step: 1,
+        message: { content: [{ type: 'text', text: 'done' }] },
+        usage: { inputTokens: 40, outputTokens: 5, cacheReadTokens: 10 },
+      }, 8),
+      logEvent('turn/end', { reason: { kind: 'completed' } }, 9),
+    ])
+    expect(child.turns[0]).toMatchObject({ subagent_id: 'child_1', usage: {
+      input_tokens: 50,
+      input_tokens_details: { cached_tokens: 10 },
+      output_tokens: 5,
+      output_tokens_details: { reasoning_tokens: 0 },
+      total_tokens: 55,
+    } })
   })
 
   it('shows a child whose log is live as active, and finds one child by id', async () => {
