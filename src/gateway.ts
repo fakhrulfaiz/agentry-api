@@ -253,7 +253,7 @@ export class AgentsGateway {
     this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub)
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
     const claudeCode = options.claudeCode
-    const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude' })
+    const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
     this.claudeCodeApi = new ClaudeCodeApi({ enabled: claudeCode !== undefined, secrets: this.ownerSecrets, signIn: claudeSignIn })
     if (claudeCode === undefined) {
       setClaudeCodeHost(undefined)

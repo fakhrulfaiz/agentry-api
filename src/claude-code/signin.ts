@@ -66,6 +66,20 @@ export function findToken(output: string): string | null {
 }
 
 /**
+ * @param output - the CLI's terminal output after the code was entered.
+ * @returns the CLI's own error line (e.g. "OAuth error: That code wasn't accepted. …"), else `null`.
+ */
+export function findCliError(output: string): string | null {
+  const match = /(?:OAuth error|Error):\s*([^\r\n]+)/u.exec(stripVTControlCharacters(output))
+  return match === null ? null : match[1]!.replace(/\s+/gu, ' ').trim().slice(0, 300)
+}
+
+/** The output's last characters with anything token-like removed, for the server log. */
+export function redactedTail(output: string): string {
+  return stripVTControlCharacters(output).replace(/sk-ant-[A-Za-z0-9_-]+/gu, 'sk-ant-[removed]').replace(/\s+/gu, ' ').slice(-800)
+}
+
+/**
  * @param pasted - what the user pasted from Anthropic's page.
  * @returns the code (`code#state` as shown), or `null` when it is not a plausible code.
  */
@@ -78,6 +92,8 @@ export function cleanCode(pasted: string): string | null {
 export interface SignInOptions {
   /** The CLI to run (`claude`, or an absolute path). */
   cli: string
+  /** Told the CLI's last output (tokens removed) when a sign-in fails, for the server log. */
+  log?: (message: string) => void
   /** How long the CLI may take to print the link. */
   startTimeoutMs?: number
   /** How long a started sign-in waits for its code. */
@@ -169,9 +185,18 @@ export class ClaudeSignIn {
     }
     flow.codeSent = true
     try {
+      const before = flow.output.length
       flow.child.stdin.write(`${code}\r`)
-      const token = await this.#until(flow, () => findToken(flow.output), this.#options.completeTimeoutMs ?? 60_000)
-      if (token !== null) return token
+      // The CLI either prints the token, or shows its own error and waits ("Press Enter to retry") without exiting.
+      const result = await this.#until(flow, () => {
+        const token = findToken(flow.output)
+        if (token !== null) return { token }
+        const problem = findCliError(flow.output.slice(before))
+        return problem === null ? null : { problem }
+      }, this.#options.completeTimeoutMs ?? 60_000)
+      if (result !== null && 'token' in result) return result.token
+      this.#options.log?.(`agents-api: Claude sign-in failed; the CLI's last output: ${redactedTail(flow.output)}`)
+      if (result !== null) throw new SignInError('rejected', `Claude Code: ${result.problem}`)
       const output = stripVTControlCharacters(flow.output)
       throw flow.exited && /invalid|expired|denied|rejected|error/iu.test(output)
         ? new SignInError('rejected', 'Anthropic did not accept that code. Start sign-in again and paste the whole code it shows.')

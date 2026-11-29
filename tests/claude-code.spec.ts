@@ -11,7 +11,7 @@ import { ownerId } from '../src/auth/authenticator.ts'
 import { setClaudeCodeHost, CLAUDE_CODE_SECRET } from '../src/claude-code/host.ts'
 import { settleClaudeCodeCalls, type ExternalRun } from '../src/claude-code/runs.ts'
 import { agentUsesClaudeCode, ExternalRunRecorder } from '../src/claude-code/service.ts'
-import { cleanCode, ClaudeSignIn, findSignInLink, findToken, SignInError } from '../src/claude-code/signin.ts'
+import { cleanCode, ClaudeSignIn, findCliError, findSignInLink, findToken, redactedTail, SignInError } from '../src/claude-code/signin.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
@@ -256,5 +256,13 @@ describe('the sandbox wrapper', () => {
     expect(explainFailure('aborted', undefined, { ...facts, timedOut: true })).toBe('Claude Code timed out after 20 min and was stopped.')
     expect(explainFailure('error', 'x (exit code: 127)', facts)).toContain('not installed')
     expect(explainFailure('error', 'x (exit code: 1)', facts)).toContain('may have expired')
+  })
+})
+
+describe('Claude sign-in output', () => {
+  it("reads the CLI's own OAuth error and never logs a token", () => {
+    const out = "\u001b[2G\u2718 OAuth error: That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.\r\r\n\r\r\n Press Enter to retry"
+    expect(findCliError(out)).toBe("That code wasn't accepted. It may be incomplete, expired, already used, or from an earlier sign-in attempt. Sign in again to get a new code.")
+    expect(redactedTail('token sk-ant-oat01-abcdefghijklmnopqrstuvwxyz done')).toBe('token sk-ant-[removed] done')
   })
 })
