@@ -84,10 +84,18 @@ export interface TurnCompleteInput {
   agent?: AgentLearningTarget
 }
 
+/** A text file beside `SKILL.md`: `references/<name>.md` or `templates/<name>`. */
+export interface SupportFile {
+  path: string
+  content: string
+}
+
 export interface SkillProposal {
   name: string
   description: string
   body: string
+  /** Support files of a new skill (a patch changes the body only). */
+  files?: SupportFile[]
   /** Phase 3: this clean proposal replaces the named learned skill; the owner still reviews it. */
   patch?: { name: string; reason: string }
   /** Phase 3 curator: approving this skill archives these learned skills (a merge); reviewed like any proposal. */

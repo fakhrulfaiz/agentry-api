@@ -12,7 +12,8 @@
 
 import { lintSkillProposal } from './lint.ts'
 import { scanProposal, validateSkillProposal, type ReviewLimits } from './reviewer.ts'
-import type { SkillProposal, TurnCompleteInput } from './contract.ts'
+import type { SkillProposal, SupportFile, TurnCompleteInput } from './contract.ts'
+import { checkSupportFiles, SUPPORT_FILE_LIMITS } from './support-files.ts'
 
 export const LEARN_TOOL = 'learn_skill'
 
@@ -35,7 +36,12 @@ const AUTHORING = [
   '- No YAML frontmatter in the body, no scripts or `scripts/` paths, no secrets.',
 ].join('\n')
 
-const KNOWLEDGE = 'Large sources (a book, a spec, a docs corpus): do not reduce them to a lossy summary. Write the central mental models and decision rules, with section references back to the source, and process a large source one part at a time. Synthesize, never reproduce: structured notes ABOUT the source, no verbatim passages beyond a short quoted phrase.'
+const KNOWLEDGE = [
+  'Large sources (a book, a spec, a docs corpus): do not cram it into one body and do not reduce it to a lossy summary.',
+  `Keep the body a lean core - the central mental models and decision rules - plus an index of the support files, and put the bulk in \`files\` (up to ${String(SUPPORT_FILE_LIMITS.maxFiles)} files of at most ${String(SUPPORT_FILE_LIMITS.maxBytes / 1024)} KB each, paths \`references/<name>.md\` or \`templates/<name>\`, text only, never scripts).`,
+  'One file per chapter or major topic; distill structure (frameworks, definitions, decision rules, anti-patterns, key numbers) with section references back to the source. Process a large source one part at a time.',
+  'Synthesize, never reproduce: structured notes ABOUT the source, no verbatim passages beyond a short quoted phrase.',
+].join('\n')
 
 /** The user message that starts a learn run. An empty request means the workflow just completed. */
 export function buildLearnPrompt(request: string): string {
@@ -81,6 +87,16 @@ export const LEARN_TOOL_PARAMETERS = {
     body: { type: 'string', description: 'Markdown with a title, when to use, numbered procedure, pitfalls and verification; no frontmatter, no scripts.' },
     update_existing: { type: 'boolean', description: 'True to replace the body of a learned skill that already has this name.' },
     reason: { type: 'string', description: 'With update_existing: one line on what changed.' },
+    files: {
+      type: 'array',
+      description: `Optional support files for a new skill (at most ${String(SUPPORT_FILE_LIMITS.maxFiles)}): references/<name>.md or templates/<name>. Text only, never scripts.`,
+      items: {
+        type: 'object',
+        properties: { path: { type: 'string' }, content: { type: 'string' } },
+        required: ['path', 'content'],
+        additionalProperties: false,
+      },
+    },
   },
   required: ['name', 'description', 'body'],
   additionalProperties: false,
@@ -107,10 +123,18 @@ export function checkLearnArgs(
 ): LearnCheck {
   const name = asText(args['name']).trim()
   const update = args['update_existing'] === true
+  let files: SupportFile[] | undefined
+  if (args['files'] !== undefined) {
+    if (update) return { ok: false, error: 'a correction changes the body only; support files belong to a new skill' }
+    const checked = checkSupportFiles(args['files'])
+    if (!checked.ok) return { ok: false, error: checked.error }
+    files = checked.files
+  }
   const proposal: SkillProposal = {
     name,
     description: asText(args['description']),
     body: asText(args['body']),
+    ...(files === undefined || files.length === 0 ? {} : { files }),
     ...(update ? { patch: { name, reason: asText(args['reason']).trim() || 'learned from a source' } } : {}),
     provenance,
   }

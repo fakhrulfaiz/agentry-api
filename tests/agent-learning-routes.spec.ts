@@ -521,3 +521,21 @@ describe('POST /agents/{id}/learning/learn', () => {
     expect((await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x' })).body.error.code).toBe('learning_unavailable')
   })
 })
+
+describe('support files of a learned skill', () => {
+  it('stay beside SKILL.md when a correction is approved', async () => {
+    const { call, store, root, api } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const pkg = packageFromEditor({ name: 'handbook', description: 'A handbook skill', body: '# Handbook\n\n1. Read the index.' }, new Set(), [
+      { path: 'references/ch1.md', bytes: new TextEncoder().encode('# Chapter 1\n\n- rule') },
+      { path: 'templates/report.txt', bytes: new TextEncoder().encode('Report: {{x}}') },
+    ])
+    const row = await stageSkill(api.installDeps(), ownerId('alice'), pkg, { scope: 'agent', agentId: agent.id }, 'chat', null, 'active')
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: { body: '# Handbook\n\n1. Read the index.\n2. Check.', reason: 'fix', created_at: 1 } })
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, {})).status).toBe(200)
+    const dir = skillDir(root, row)
+    expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toContain('2. Check.')
+    expect(await readFile(join(dir, 'references', 'ch1.md'), 'utf8')).toContain('Chapter 1')
+    expect(await readFile(join(dir, 'templates', 'report.txt'), 'utf8')).toBe('Report: {{x}}')
+  })
+})

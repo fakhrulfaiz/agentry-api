@@ -9,7 +9,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type {
@@ -140,6 +140,22 @@ function skillOf(value: StageProposal): SkillProposal | undefined {
     throw new Error('self-learning: a staged skill needs a description and a body')
   }
   return candidate
+}
+
+/** Write a skill's support files (already validated) under its folder. */
+async function writeSupportFiles(dir: string, files: ReadonlyArray<{ path: string; content: string }> | undefined): Promise<void> {
+  for (const file of files ?? []) {
+    const target = join(dir, ...file.path.split('/'))
+    await mkdir(dirname(target), { recursive: true })
+    await writeAtomic(target, file.content)
+  }
+}
+
+/** Copy a pending skill's support folders next to the activated SKILL.md. */
+async function copySupportFolders(from: string, to: string): Promise<void> {
+  for (const folder of ['references', 'templates']) {
+    await cp(join(from, folder), join(to, folder), { recursive: true, force: true }).catch(() => undefined)
+  }
 }
 
 function skillText(skill: { name: string; description: string; body: string }): string {
@@ -399,6 +415,7 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
         if (existing !== undefined) throw new Error(`self-learning: learned skill "${name}" already exists; patch it instead`)
         if (direct) {
           await writeAtomic(activeFile(name), skillText(skill))
+          await writeSupportFiles(activeDir(name), skill.files)
           await appendVersion(name, skill.body, skill.description, 'learned')
           await writeAtomic(metaFile(name), `${JSON.stringify({ status: STATUS_ACTIVE, locked: false, pinned: false, usedCount: 0, lifecycle: 'active', createdAt: new Date().toISOString() })}\n`)
           await options.store.insertProposal(principal, skill, { status: 'applied', location: activeFile(name) })
@@ -406,6 +423,7 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
           return { id: name, location: activeFile(name) }
         }
         await writeAtomic(pendingFile(principal, name), skillText(skill))
+        await writeSupportFiles(dirname(pendingFile(principal, name)), skill.files)
         await writeAtomic(pendingMetaFile(principal, name), `${JSON.stringify({ status: STATUS_PENDING, locked: false, pinned: false, usedCount: 0, lifecycle: 'active', createdAt: new Date().toISOString(), ...(skill.merge === undefined ? {} : { mergeSources: skill.merge.archives }) })}\n`)
         await options.store.insertProposal(principal, skill, { status: 'pending', location: pendingFile(principal, name) })
         return { id: name, location: pendingFile(principal, name) }
@@ -646,6 +664,7 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
           if (pending !== undefined) {
             const meta = await readMeta(principal, name)
             await writeAtomic(activeFile(name), skillText(pending))
+            await copySupportFolders(dirname(pendingFile(principal, name)), activeDir(name))
             await appendVersion(name, pending.body, pending.description, 'learned')
             await writeAtomic(metaFile(name), `${JSON.stringify({ ...meta, status: STATUS_ACTIVE })}\n`)
             await rm(dirname(pendingFile(principal, name)), { recursive: true, force: true })

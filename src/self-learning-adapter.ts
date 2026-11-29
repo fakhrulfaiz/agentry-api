@@ -12,6 +12,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
+import { strToU8 } from 'fflate'
 import { skillDir } from './skills/disk.ts'
 import { applyLearnedSkillBody } from './skills/learned.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
@@ -215,7 +216,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
         deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'skill', name: updated.name, preview: preview(patch.reason), status: 'pending_review' })
         return { id: updated.id, location: skillDir(install.root, updated) }
       }
-      const pkg = packageFromEditor({ name: proposal.name, description: proposal.description, body: proposal.body }, install.reserved())
+      const pkg = packageFromEditor({ name: proposal.name, description: proposal.description, body: proposal.body }, install.reserved(), (proposal.files ?? []).map(file => ({ path: file.path, bytes: strToU8(file.content) })))
       // A clean proposal is active only when the owner switched on auto-approval for this agent.
       const status = target.autoApprove ? 'active' : 'pending_review'
       try {

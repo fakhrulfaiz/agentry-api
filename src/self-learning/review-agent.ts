@@ -23,8 +23,10 @@ import type {
   LearningReviewRead,
   MemoryProposal,
   SkillProposal,
+  SupportFile,
   TurnCompleteInput,
 } from './contract.ts'
+import { checkSupportFiles } from './support-files.ts'
 import {
   REVIEW_MEMORY_BLOCK,
   REVIEW_SYSTEM_PROMPT,
@@ -74,6 +76,16 @@ const TOOL_PARAMETERS = {
       name: { type: 'string', description: 'Lowercase kebab-case class of task, at most 64 characters.' },
       description: { type: 'string', description: 'One line explaining when this skill applies.' },
       body: { type: 'string', description: 'Markdown body with a title and numbered steps; no frontmatter or scripts.' },
+      files: {
+        type: 'array',
+        description: 'Optional support files (at most 20): references/<name>.md or templates/<name>. Text only, never scripts.',
+        items: {
+          type: 'object',
+          properties: { path: { type: 'string' }, content: { type: 'string' } },
+          required: ['path', 'content'],
+          additionalProperties: false,
+        },
+      },
     },
     required: ['name', 'description', 'body'],
     additionalProperties: false,
@@ -385,10 +397,20 @@ async function runTool(
       }
       description = existing?.description ?? 'Correction to a learned skill'
     }
+    let files: SupportFile[] | undefined
+    if (name === 'propose_skill' && args['files'] !== undefined) {
+      const checked = checkSupportFiles(args['files'])
+      if (!checked.ok) {
+        stats.toolErrors.push(checked.error)
+        return { ok: false, error: checked.error }
+      }
+      files = checked.files
+    }
     const proposal: SkillProposal = {
       name: skillName,
       description,
       body,
+      ...(files === undefined || files.length === 0 ? {} : { files }),
       ...(patchName === undefined ? {} : { patch: { name: patchName, reason: asString(args['reason']) ?? 'user correction' } }),
       provenance: prov,
     }

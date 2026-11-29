@@ -860,3 +860,11 @@ Turn a source into one reviewed skill, in both hosts. The agent reads the source
 - **Agentry:** `POST /agents/{agent_id}/learning/learn {source}` starts a normal chat of that agent with the learn prompt and returns `202 {session_id}`. `learn_skill` is mounted on every chat of an agent that learns but answers only in a chat this route started (once); an ordinary chat is told there is nothing to save. The skill is pending for the owner unless the agent has `auto_approve`. 409 `learning_disabled` (the agent does not learn), 409 `learning_unavailable` (the server has self-learning off), 404 for another owner's agent.
 - **Same checks as the review fork:** validation, injection scan (quarantined, never staged), lint, no `scripts/`; a name clash needs `update_existing` (which becomes a reviewed patch and respects lock and pending patches).
 - Not done: a sandbox folder is read by the agent's own tools, so it works only where the agent has file tools; no web button.
+
+## Phase 3 Task 6: support files (2026-11-29)
+
+A new learned skill may carry `files`: `references/<name>.md` and `templates/<name>` (text), at most 20 files of 64 KB each. Both hosts: the `learn_skill` tool and the review fork's `propose_skill` take a `files` argument; the same injection scan covers the file text. `scripts/`, executable file types (`.sh`, `.py`, `.js` ...), nested or odd paths, non-`.md` references, duplicate paths and `scripts/` references inside a file are refused.
+
+- Plain profile: written beside `SKILL.md` in `$DSH_HOME/skills/<name>/` (a pending skill keeps them in its pending folder until `/learning approve`).
+- Agentry: stored with the skill package (`packageFromEditor` takes extra files); approving a correction (`editSkill`) now keeps the `references/` and `templates/` of a learned skill instead of rewriting the folder to one file.
+- Not done: a correction cannot change support files (body only); no routes to list or read the files; the web editor does not show them.

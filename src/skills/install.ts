@@ -8,7 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { SkillOrigin, SkillRow, SkillScope, SkillSource, Store } from '../store/store.ts'
-import { removeSkill, skillDir, writeSkill } from './disk.ts'
+import { readSupportFiles, removeSkill, skillDir, writeSkill } from './disk.ts'
 import { packageFromEditor, packageFromFiles, skillBody, SkillInvalidError, type SkillPackage } from './package.ts'
 import { readdir, stat } from 'node:fs/promises'
 
@@ -134,7 +134,7 @@ export async function editSkill(deps: InstallDeps, owner: OwnerId, id: string, i
   if (row === undefined) return undefined
   if (row.source !== 'editor' && row.source !== 'chat') throw new SkillInvalidError('only skills written in Agentry can be edited; re-upload or update this one')
   const text = await readFile(join(skillDir(deps.root, row), 'SKILL.md'), 'utf8').catch(() => '')
-  const pkg = packageFromEditor({ name: row.name, description: input.description ?? row.description, body: input.body ?? skillBody(text) }, deps.reserved())
+  const pkg = packageFromEditor({ name: row.name, description: input.description ?? row.description, body: input.body ?? skillBody(text) }, deps.reserved(), row.source === 'chat' ? await readSupportFiles(skillDir(deps.root, row)) : [])
   return replaceSkill(deps, owner, row, pkg, null, row.status)
 }
 
