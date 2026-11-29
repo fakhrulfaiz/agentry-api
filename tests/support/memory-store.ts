@@ -177,8 +177,8 @@ export class MemoryStore implements Store {
       this.#skills.delete(id)
       return Promise.resolve(row)
     },
-    deleteStagedBefore: (cutoff) => {
-      const removed = [...this.#skills.values()].filter(r => r.status === 'pending_review' && r.updated_at < cutoff)
+    deleteStagedBefore: (cutoff, chatCutoff = cutoff) => {
+      const removed = [...this.#skills.values()].filter(r => r.status === 'pending_review' && r.updated_at < (r.source === 'chat' ? chatCutoff : cutoff))
       for (const r of removed) this.#skills.delete(r.id)
       return Promise.resolve(removed)
     },

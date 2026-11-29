@@ -133,6 +133,23 @@ describe('skill install routes', () => {
     expect(existsSync(join(root, 'skills', 'test', 'library', 'old-one'))).toBe(false)
     expect(await store.skills.get(fresh.id, ownerId('test'))).toBeDefined()
   })
+
+  it('sweepStaged keeps a self-learning proposal (source chat) for 30 days, other pending skills for 24 hours', async () => {
+    const { upload, store, root } = await start()
+    const now = Math.floor(Date.now() / 1000)
+    const upl = await (await upload(skillZip('upload-old'))).json() as Wire
+    await store.skills.update(upl.id, ownerId('test'), { updated_at: now - 25 * 3600 })
+    const row = (name: string, age: number) => ({
+      id: `skill_${name.replaceAll('-', '').padEnd(32, '0').slice(0, 32)}`, owner: ownerId('test'), scope: 'library' as const,
+      agent_id: null, name, description: name, source: 'chat' as const, origin: null, content_hash: 'h', has_scripts: false,
+      status: 'pending_review' as const, created_at: now - age, updated_at: now - age,
+    })
+    await store.skills.insert(row('learned-week', 7 * 24 * 3600))
+    await store.skills.insert(row('learned-ancient', 31 * 24 * 3600))
+    const removed = await sweepStaged({ store, root: join(root, 'skills'), reserved: () => new Set(), invalidate: () => {} }, now)
+    expect(removed).toBe(2)
+    expect((await store.skills.list(ownerId('test'))).map(r => r.name)).toEqual(['learned-week'])
+  })
 })
 
 describe('GitHub import routes', () => {

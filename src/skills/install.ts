@@ -148,12 +148,19 @@ export async function deleteSkill(deps: InstallDeps, owner: OwnerId, id: string)
 export const STAGED_TTL_SECONDS = 24 * 3600
 
 /**
+ * Seconds a self-learning proposal (`source = 'chat'`) waits for review. Longer
+ * than other staged skills: there is no review UI yet and nobody is watching
+ * the moment a proposal is staged.
+ */
+export const LEARNED_STAGED_TTL_SECONDS = 30 * 24 * 3600
+
+/**
  * Delete skills that stayed in review for more than a day, with their folders.
  * @param at - current time, epoch seconds.
  * @returns how many were removed.
  */
 export async function sweepStaged(deps: InstallDeps, at: number): Promise<number> {
-  const removed = await deps.store.skills.deleteStagedBefore(at - STAGED_TTL_SECONDS)
+  const removed = await deps.store.skills.deleteStagedBefore(at - STAGED_TTL_SECONDS, at - LEARNED_STAGED_TTL_SECONDS)
   for (const row of removed) await removeSkill(skillDir(deps.root, row))
   return removed.length
 }

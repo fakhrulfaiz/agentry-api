@@ -95,8 +95,10 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
     async delete(id, owner) {
       return one((await pool.query<SkillDbRow>(`delete from skills where id = $1 and owner_id = $2 returning ${COLUMNS}`, [id, owner])).rows)
     },
-    async deleteStagedBefore(cutoff) {
-      const result = await pool.query<SkillDbRow>(`delete from skills where status = 'pending_review' and updated_at < $1 returning ${COLUMNS}`, [timestamp(cutoff)])
+    async deleteStagedBefore(cutoff, chatCutoff = cutoff) {
+      const result = await pool.query<SkillDbRow>(
+        `delete from skills where status = 'pending_review' and updated_at < (case when source = 'chat' then $2::timestamptz else $1::timestamptz end) returning ${COLUMNS}`,
+        [timestamp(cutoff), timestamp(chatCutoff)])
       return result.rows.map(fromDb)
     },
   }

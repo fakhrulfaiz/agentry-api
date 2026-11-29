@@ -290,8 +290,11 @@ export interface SkillCollection {
   update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at'>>): Promise<SkillRow | undefined>
   /** @returns the removed row, or `undefined` when missing or foreign. */
   delete(id: string, owner: OwnerId): Promise<SkillRow | undefined>
-  /** Remove every owner's `pending_review` rows last updated before `cutoff` (epoch seconds). */
-  deleteStagedBefore(cutoff: number): Promise<SkillRow[]>
+  /**
+   * Remove every owner's `pending_review` rows last updated before `cutoff` (epoch seconds).
+   * Rows with `source = 'chat'` (self-learning proposals) wait for `chatCutoff` instead.
+   */
+  deleteStagedBefore(cutoff: number, chatCutoff?: number): Promise<SkillRow[]>
 }
 
 /** One sealed owner secret; `sealed` is opened only by `OwnerSecrets`. */
