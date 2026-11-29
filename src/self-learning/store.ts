@@ -64,6 +64,8 @@ export interface ProposalOptions {
 }
 
 export interface LearningStore {
+  /** Absolute store root, so the sink can place quarantine files beside drafts. */
+  readonly root: string
   getCounters(principal: LearningPrincipal): Promise<LearningCounters>
   bumpCounters(principal: LearningPrincipal, update: CounterUpdate): Promise<LearningCounters>
   insertProposal(principal: LearningPrincipal, proposal: StoredProposal['proposal'], options?: ProposalOptions): Promise<StoredProposal>
@@ -363,6 +365,7 @@ export function openLearningStore(root: string): LearningStore {
   }
 
   return {
+    root: base,
     getCounters,
     bumpCounters,
     insertProposal,

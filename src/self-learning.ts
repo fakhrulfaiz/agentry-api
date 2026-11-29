@@ -3,6 +3,7 @@ import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learn
 import { review, type ReviewLogger, type ReviewedProposal } from './self-learning/reviewer.ts'
 import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
 import { registerTurnHook } from './self-learning/session.ts'
+import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
 import type {
   CurationReport,
   LearningPrincipal,
@@ -57,10 +58,14 @@ class SelfLearning implements SelfLearningService {
   /** Undefined while disabled: no memory directory is created in that case. */
   readonly store: LearningStore | undefined
 
+  /** Associates one reviewed proposal with the unchanged Task 6 `proposeSkill` input. */
+  private readonly reviewed = new WeakMap<ProposalInput, StageProposal>()
+
   constructor(
     private readonly config: ResolvedConfig,
     store?: LearningStore,
     private readonly runtime: SelfLearningRuntime = {},
+    private readonly sink?: ReturnType<typeof createSkillSink>,
   ) {
     this.store = store
   }
@@ -116,6 +121,14 @@ class SelfLearning implements SelfLearningService {
           reasons: result.quarantined.reasons,
           sessionId: input.sessionId,
         })
+        // A refusal is stored for review, never handed to a staging service.
+        if (this.sink !== undefined) {
+          try {
+            await this.sink.stage(input.principal, result.quarantined)
+          } catch (error) {
+            await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+          }
+        }
       }
       return 'decision'
     }
@@ -123,15 +136,18 @@ class SelfLearning implements SelfLearningService {
       // Phase 1 stages no memory; proposeMemory stays a no-op.
       return 'decision'
     }
+    const proposalInput: ProposalInput = {
+      principal: input.principal,
+      turns: transcript,
+      loadedSkillNames: input.loadedSkillNames,
+    }
+    this.reviewed.set(proposalInput, result.skill)
     try {
-      // Task 7 fills this seam with the filesystem/API skill sink. Never stage a quarantine.
-      await this.proposeSkill({
-        principal: input.principal,
-        turns: transcript,
-        loadedSkillNames: input.loadedSkillNames,
-      })
+      await this.proposeSkill(proposalInput)
     } catch (error) {
       await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+    } finally {
+      this.reviewed.delete(proposalInput)
     }
     return 'decision'
   }
@@ -190,9 +206,13 @@ class SelfLearning implements SelfLearningService {
     }
   }
 
-  /** Task 7 replaces this no-op with the optional skill sink; no skill is ever activated here. */
-  async proposeSkill(_input: ProposalInput): Promise<SkillProposal | undefined> {
-    return undefined
+  /** Stage the reviewed skill through the optional sink; never activate it. */
+  async proposeSkill(input: ProposalInput): Promise<SkillProposal | undefined> {
+    const staged = this.reviewed.get(input)
+    this.reviewed.delete(input)
+    if (staged === undefined || this.sink === undefined) return undefined
+    await this.sink.stage(input.principal, staged)
+    return 'name' in staged ? staged : undefined
   }
 
   /** Phase 2 no-op: memory proposals are not generated yet; the contract is already fixed. */
@@ -230,7 +250,8 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
       }
     },
   }
-  const service: SelfLearningService = new SelfLearning(resolved, store, runtime)
+  const sink = store === undefined ? undefined : createSkillSink(ctx, store)
+  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink)
   const disposeService = ctx.provide('selfLearning', service)
   const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
   return () => {
