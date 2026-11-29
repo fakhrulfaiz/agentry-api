@@ -67,6 +67,7 @@ import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
+import { installSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
@@ -560,7 +561,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const sweep = staging === undefined
     ? undefined
     : { staging, ttlMs: config.uploads.stagedTtlMinutes * 60_000, intervalMs: config.uploads.sweepIntervalMinutes * 60_000 }
-  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep), 'agents-api: postgres store')
+  // The self-learning adapter resolves session owners from this index; the store is attached asynchronously.
+  let sessionStore: Store | undefined
+  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep, (attached) => {
+    sessionStore = attached
+    return () => { sessionStore = undefined }
+  }), 'agents-api: postgres store')
 
   ctx.effect(() => {
     // Staged skills not reviewed within a day are deleted; the first sweep waits for the store to open.
@@ -582,6 +588,18 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
     gateway.applySessionEvent(session.id, event)
   })
+  // Optional native self-learning plugin: give it the server-side owner and a
+  // pending-review skill sink. This adds no event hook and is a no-op without it.
+  const disposeSelfLearning = installSelfLearningAdapter(ctx, {
+    ownerFor: async (sessionId) => {
+      const row = await sessionStore?.sessions.get(sessionId, 'any')
+      if (row === undefined) throw new Error(`self-learning: no API session index row for "${sessionId}"`)
+      return row.ownerId
+    },
+    installDeps: () => gateway.installDeps(),
+    warn: message => ctx.logger.warn(message),
+  })
+  ctx.effect(() => disposeSelfLearning, 'agents-api: self-learning adapter')
   // A sandbox session's tools wait for its turn-start snapshot (src/history/sandbox-changes.ts), as DSH's recorder does for local ones.
   ctx.on('tools/pre-execute', (async (exec: { agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
     const id = exec.agent?.session?.id
@@ -683,6 +701,7 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
  * @param url - Postgres connection URL.
  * @param gateway - gateway that serves from the store.
  * @param sweep - staging bytes, TTL, and interval of the upload sweeper started once the store is attached; `undefined` when uploads are off.
+ * @param onAttach - notified when the store is attached; its disposer runs before the store closes.
  * @returns the effect disposer.
  * @throws StoreStartError after recording it on the gateway and logging it.
  */
@@ -691,6 +710,7 @@ async function openStore(
   url: string,
   gateway: AgentsGateway,
   sweep: { staging: FileStore; ttlMs: number; intervalMs: number } | undefined,
+  onAttach?: (store: Store) => () => void,
 ): Promise<() => Promise<void>> {
   let store: Store
   try {
@@ -713,6 +733,7 @@ async function openStore(
     throw failure
   }
   gateway.attachStore(store)
+  const detach = onAttach?.(store)
   if (unavailable !== undefined) {
     ctx.logger.warn(`agents-api: recovery: skipped (${unavailable.message}); rows are left as they are and sessions resume lazily`)
   } else {
@@ -729,6 +750,7 @@ async function openStore(
     : startSweeper({ ...sweep, store: () => store, warn: message => ctx.logger.warn(message) })
   return async () => {
     await stopSweeper?.()
+    detach?.()
     gateway.detachStore()
     await store.close()
   }
