@@ -72,6 +72,7 @@ import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authe
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
+import { AppToolRoutes } from './gateway/app-tools.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -159,6 +160,7 @@ export class AgentsGateway {
   private readonly commandsRunning = new Set<string>()
   private readonly agentRoutes: AgentRoutes
   private readonly projectRoutes: ProjectRoutes
+  private readonly appToolRoutes: AppToolRoutes
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
   private readonly sessionEvents: SessionEvents
@@ -194,6 +196,7 @@ export class AgentsGateway {
     const host = this.makeHost()
     this.agentRoutes = new AgentRoutes(host)
     this.projectRoutes = new ProjectRoutes(host)
+    this.appToolRoutes = new AppToolRoutes(host)
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)
@@ -335,6 +338,8 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/tools', handler: (_req, res, url, _params, p) => this.agentRoutes.listHostTools(res, url, p.owner) },
+      { method: 'GET', pattern: '/agents/app-tools', handler: (_req, res, _url, _params, p) => this.appToolRoutes.listAppTools(res, p.owner) },
+      { method: 'DELETE', pattern: '/agents/app-tools/:app_tool_id', handler: (_req, res, _url, params, p) => this.appToolRoutes.deleteAppTool(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/projects', handler: (req, res, _url, _params, p) => this.projectRoutes.createProject(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/projects', handler: (_req, res, url, _params, p) => this.projectRoutes.listProjects(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/projects/:project_id/archive', handler: (_req, res, _url, params, p) => this.projectRoutes.setProjectStatus(res, params, p.owner, true) },

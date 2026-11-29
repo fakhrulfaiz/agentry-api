@@ -23,6 +23,7 @@ tags:
   - name: Schedules
   - name: Files
   - name: Projects
+  - name: Apps
   - name: Health
 paths:
   /v1/agents:
@@ -124,6 +125,104 @@ paths:
                 required:
                   - object
                   - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/app-tools:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List saved app tools
+      description: The caller's saved app wrapper tools (made by the Agentry assistant), newest first, up to 100.
+      tags:
+        - Apps
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id:
+                          type: string
+                        name:
+                          type: string
+                        app:
+                          type: string
+                        slug:
+                          type: string
+                        description:
+                          type: string
+                        inputs:
+                          type: array
+                          items:
+                            type: string
+                        write:
+                          type: boolean
+                        created_at:
+                          type: integer
+                      required:
+                        - id
+                        - name
+                        - app
+                        - slug
+                        - description
+                        - inputs
+                        - write
+                        - created_at
+                required:
+                  - object
+                  - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/app-tools/{app_tool_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: app_tool_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      summary: Delete a saved app tool
+      description: Agents stop seeing the tool in new chats. 404 for an unknown id or another owner's tool.
+      tags:
+        - Apps
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  object:
+                    const: app_tool.deleted
+                  deleted:
+                    const: true
+                required:
+                  - id
+                  - object
+                  - deleted
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
