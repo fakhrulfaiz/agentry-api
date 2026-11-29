@@ -73,7 +73,6 @@ export class ReviewValidationError extends Error {
 const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/u
 const SKILL_NAME_MAX = 64
 const SKILL_DESCRIPTION_MAX = 1024
-const DEFAULT_MEMORY_MAX = 2200
 const REVIEW_MAX_TOKENS = 4096
 const TRUNCATION_MARKER = '\n[Earlier transcript truncated to stay within the review budget.]\n'
 
@@ -112,7 +111,6 @@ export function buildReviewMessages(
   input: Pick<TurnCompleteInput, 'transcript' | 'loadedSkillNames'> | TurnCompleteInput,
   limits: ReviewLimits,
 ): ReviewMessage[] {
-  const system = `${REVIEW_SYSTEM_PROMPT}\n\nJSON schema: ${JSON.stringify(REVIEW_OUTPUT_SCHEMA)}`
   const budget = cap(limits.maxReviewInputChars)
   const skills = input.loadedSkillNames.filter(name => typeof name === 'string').join(', ')
   const header = `${REVIEW_TRANSCRIPT_INSTRUCTION}\nLoaded skills: ${skills || 'none'}\n\n`
@@ -127,10 +125,12 @@ export function buildReviewMessages(
     content = TRUNCATION_MARKER + leaves.slice(Math.max(0, leaves.length - room))
     if (content.length > budget) content = content.slice(content.length - budget)
   }
-  return [
-    { role: 'system', content: system },
-    { role: 'user', content },
-  ]
+  return [{ role: 'user', content }]
+}
+
+/** The system prompt, sent once through the call's `system` field, never as a message. */
+export function reviewSystemPrompt(): string {
+  return `${REVIEW_SYSTEM_PROMPT}\n\nJSON schema: ${JSON.stringify(REVIEW_OUTPUT_SCHEMA)}`
 }
 
 /** Validate a proposed skill package with the same grammar the catalog uses. */
@@ -160,7 +160,8 @@ export function validateSkillProposal(
   if (body.length > cap(limits.maxReviewInputChars)) {
     throw new ReviewValidationError('body-too-long', 'skill body exceeds the review input budget')
   }
-  if (/(^|\n)\s*---\s*(?:\r?\n|$)/u.test(body)) {
+  // Only a leading frontmatter block is refused; a Markdown rule later in the body is fine.
+  if (/^\s*---\r?\n[\s\S]*?\r?\n---/u.test(body)) {
     throw new ReviewValidationError('frontmatter-in-body', 'skill body must not contain YAML frontmatter')
   }
   if (/\bscripts\/[A-Za-z0-9._/-]+/iu.test(body)) {
@@ -297,15 +298,6 @@ function skillFrom(value: unknown, provenance: SkillProposal['provenance']): Ski
   return { name, description, body, provenance }
 }
 
-function memoryFrom(value: unknown, provenance: SkillProposal['provenance']): MemoryProposal | undefined {
-  if (value === null || typeof value !== 'object') return undefined
-  const candidate = value as Partial<MemoryProposal>
-  const kind = candidate.kind
-  const content = asString(candidate.content)
-  if ((kind !== 'user' && kind !== 'agent') || content === undefined) return undefined
-  return { kind, content, provenance }
-}
-
 /**
  * Parse untrusted reviewer text into a safe proposal. Bad output and unknown
  * kinds become plain "none"; validation or scan failures become "none" with a
@@ -339,22 +331,8 @@ export function parseReviewerOutput(
     if (!scan.safe) return quarantine(skill, scan.reasons)
     return { kind: 'skill', skill }
   }
-  if (record.kind === 'memory') {
-    const memory = memoryFrom(record.memory, provenance)
-    if (memory === undefined) return none('reviewer returned an invalid memory proposal')
-    const max = capsMemory(limits)
-    if (memory.content.trim() === '' || memory.content.length > max) {
-      return quarantine(memory, ['invalid memory proposal: content is empty or over its limit'])
-    }
-    const scan = scanProposal(memory)
-    if (!scan.safe) return quarantine(memory, scan.reasons)
-    return { kind: 'memory', memory }
-  }
+  if (record.kind === 'memory') return none('memory is not enabled in Phase 1')
   return none(`unknown proposal kind: ${String(record.kind)}`)
-}
-
-function capsMemory(limits: ReviewLimits): number {
-  return limits.maxCharsPerMemory === undefined ? DEFAULT_MEMORY_MAX : cap(limits.maxCharsPerMemory)
 }
 
 /** Text from common one-shot LLM response shapes, including DSH stream chunks. */
@@ -460,7 +438,7 @@ export async function review(
     const model = config.model ?? input.model
     const messages = buildReviewMessages(input, config.limits)
     const answer = await callLlm(llm, {
-      system: messages[0]?.content ?? REVIEW_SYSTEM_PROMPT,
+      system: reviewSystemPrompt(),
       messages,
       model,
       maxIterations: 1,

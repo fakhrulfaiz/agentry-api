@@ -159,8 +159,11 @@ export function installSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapt
  */
 export function provideSelfLearningApiHost(ctx: Context): () => void {
   const host = ctx as unknown as {
-    provide(name: typeof SELF_LEARNING_API_HOST, value: SelfLearningApiHost): () => void
+    provide?(name: typeof SELF_LEARNING_API_HOST, value: SelfLearningApiHost): () => void
   }
+  // Minimal hosts have no service registry; adding nothing keeps their boot
+  // surface exactly as it was before the plugin was available.
+  if (typeof host.provide !== 'function') return () => {}
   return host.provide(SELF_LEARNING_API_HOST, { version: 1, requiresAdapter: true })
 }
 
@@ -172,6 +175,12 @@ export function provideSelfLearningApiHost(ctx: Context): () => void {
  * nothing when no plugin is ever installed.
  */
 export function watchSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapterDeps): () => void {
+  const services = ctx as unknown as {
+    provide?: unknown
+    on?(name: 'internal/service', listener: (name: unknown) => void): () => void
+  }
+  // Keep minimal hosts (no Cordis service registry) byte-for-byte unchanged.
+  if (typeof services.provide !== 'function' || typeof services.on !== 'function') return () => {}
   let disposeAdapter: (() => void) | undefined
   const sync = (): void => {
     if (pluginProvided(ctx)) {

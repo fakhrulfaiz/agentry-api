@@ -280,6 +280,19 @@ describe('self-learning API adapter', () => {
     dispose()
   })
 
+  it('marker and watcher are no-ops in a minimal host with no service APIs', () => {
+    const listeners: string[] = []
+    const ctx = {
+      on: (name: string) => { listeners.push(name); return () => {} },
+    } as unknown as Context
+    expect(provideSelfLearningApiHost(ctx)()).toBeUndefined()
+    expect(watchSelfLearningAdapter(ctx, {
+      ownerFor: async () => undefined,
+      installDeps: () => installDeps(new MemoryStore()).deps,
+    })()).toBeUndefined()
+    expect(listeners).toEqual([])
+  })
+
   it('the adapter installer itself adds no listeners', () => {
     const { ctx, hooks, services } = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     installSelfLearningAdapter(ctx, {
