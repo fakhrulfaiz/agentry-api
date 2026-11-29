@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
 import { openLearningStore, type LearningStore } from './self-learning/store.ts'
+import { registerTurnHook } from './self-learning/session.ts'
 import type {
   CurationReport,
   LearningPrincipal,
@@ -63,7 +64,12 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
   const resolved = resolveConfig(config)
   const store = resolved.enabled ? openLearningStore(resolved.memoryDir) : undefined
   const service: SelfLearningService = new SelfLearning(resolved, store)
-  return ctx.provide('selfLearning', service)
+  const disposeService = ctx.provide('selfLearning', service)
+  const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
+  return () => {
+    disposeHook()
+    disposeService()
+  }
 }
 
 const plugin: typeof apply & { name: string; apply: typeof apply } = Object.assign(apply, { apply })

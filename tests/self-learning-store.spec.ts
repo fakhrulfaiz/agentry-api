@@ -212,6 +212,7 @@ describe('openLearningStore', () => {
             services.set(name, value)
             return () => { services.delete(name) }
           },
+          on: () => () => {},
         },
       }
     }
