@@ -13,7 +13,7 @@ import type { OwnerId } from './auth/authenticator.ts'
 import { skillDir } from './skills/disk.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor } from './skills/package.ts'
-import type { LearningIdentity, LearningPrincipal, LearningSkillSink, SelfLearningService, SkillProposal, SkillSinkResult } from './self-learning/contract.ts'
+import { SELF_LEARNING_API_HOST, type LearningIdentity, type LearningPrincipal, type LearningSkillSink, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
 import { SkillNameTakenError } from './store/store.ts'
 
 /** What the adapter needs from its host: server-side session state and install deps. */
@@ -149,5 +149,49 @@ export function installSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapt
   return () => {
     disposeIdentity()
     disposeSink()
+  }
+}
+
+/**
+ * Publish the API-host marker. It is deliberately not one of the optional
+ * identity/sink services: a standalone DSH profile has no such service, while
+ * the plugin can see an API host before the adapter is attached.
+ */
+export function provideSelfLearningApiHost(ctx: Context): () => void {
+  const host = ctx as unknown as {
+    provide(name: typeof SELF_LEARNING_API_HOST, value: SelfLearningApiHost): () => void
+  }
+  return host.provide(SELF_LEARNING_API_HOST, { version: 1, requiresAdapter: true })
+}
+
+/**
+ * Order-independent adapter installation. Cordis starts plugin entries with
+ * `Promise.all` and defers their callbacks, so the API cannot assume it boots
+ * after `self-learning`. A single `internal/service` listener rechecks when the
+ * plugin appears or disappears; it is not a `session/event` hook and does
+ * nothing when no plugin is ever installed.
+ */
+export function watchSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapterDeps): () => void {
+  let disposeAdapter: (() => void) | undefined
+  const sync = (): void => {
+    if (pluginProvided(ctx)) {
+      if (disposeAdapter === undefined) disposeAdapter = installSelfLearningAdapter(ctx, deps)
+    } else if (disposeAdapter !== undefined) {
+      disposeAdapter()
+      disposeAdapter = undefined
+    }
+  }
+  const off = (ctx as unknown as {
+    on(name: 'internal/service', listener: (name: unknown) => void): () => void
+  }).on('internal/service', (name) => {
+    if (name === 'selfLearning') sync()
+  })
+  // Register before checking: a service published in the gap must not be lost
+  // or installed twice (sync is idempotent).
+  sync()
+  return () => {
+    off()
+    disposeAdapter?.()
+    disposeAdapter = undefined
   }
 }

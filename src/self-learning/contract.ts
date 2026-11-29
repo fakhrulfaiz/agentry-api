@@ -3,6 +3,16 @@
  * types so the plugin also loads in a plain DSH profile.
  */
 
+/** Service name an API host provides so a native plugin can tell it from a plain DSH profile. */
+export const SELF_LEARNING_API_HOST = 'agentrySelfLearningApi'
+
+/** Presence marker only: it carries no identity, sink, proposal data or activation path. */
+export interface SelfLearningApiHost {
+  readonly version: 1
+  /** In an API host, every proposal must come from the adapter's owner identity and sink. */
+  readonly requiresAdapter: true
+}
+
 export interface LearningPrincipal {
   kind: 'owner' | 'profile'
   id: string

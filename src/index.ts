@@ -67,7 +67,7 @@ import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
-import { installSelfLearningAdapter } from './self-learning-adapter.ts'
+import { provideSelfLearningApiHost, watchSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
@@ -588,9 +588,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
     gateway.applySessionEvent(session.id, event)
   })
-  // Optional native self-learning plugin: give it the server-side owner and a
-  // pending-review skill sink. This adds no event hook and is a no-op without it.
-  const disposeSelfLearning = installSelfLearningAdapter(ctx, {
+  // Optional native self-learning plugin. The marker lets the plugin detect an
+  // API host (and fail closed until its owner identity/sink are ready); the
+  // watcher attaches those two services in either apply order. No `session/event`
+  // hook is added, and without the plugin no identity or sink service appears.
+  const disposeHostMarker = provideSelfLearningApiHost(ctx)
+  const disposeSelfLearning = watchSelfLearningAdapter(ctx, {
     ownerFor: async (sessionId) => {
       const row = await sessionStore?.sessions.get(sessionId, 'any')
       if (row === undefined) throw new Error(`self-learning: no API session index row for "${sessionId}"`)
@@ -599,7 +602,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     installDeps: () => gateway.installDeps(),
     warn: message => ctx.logger.warn(message),
   })
-  ctx.effect(() => disposeSelfLearning, 'agents-api: self-learning adapter')
+  ctx.effect(() => () => {
+    disposeSelfLearning()
+    disposeHostMarker()
+  }, 'agents-api: self-learning adapter')
   // A sandbox session's tools wait for its turn-start snapshot (src/history/sandbox-changes.ts), as DSH's recorder does for local ones.
   ctx.on('tools/pre-execute', (async (exec: { agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
     const id = exec.agent?.session?.id

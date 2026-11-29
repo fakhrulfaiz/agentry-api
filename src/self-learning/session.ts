@@ -10,12 +10,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import type { ResolvedConfig } from './config.ts'
-import type {
-  LearningIdentity,
-  LearningPrincipal,
-  SelfLearningService,
-  TranscriptSlice,
-  TurnCompleteInput,
+import {
+  SELF_LEARNING_API_HOST,
+  type LearningIdentity,
+  type LearningPrincipal,
+  type SelfLearningApiHost,
+  type SelfLearningService,
+  type TranscriptSlice,
+  type TurnCompleteInput,
 } from './contract.ts'
 import { principalRoot, type LearningStore } from './store.ts'
 
@@ -77,11 +79,53 @@ type ServiceReflection = { _getImpl?: (name: string, strict?: boolean) => unknow
 function isServiceProvided(ctx: Context, name: string): boolean | undefined {
   try {
     const reflect = (ctx as unknown as { reflect?: ServiceReflection }).reflect
-    if (typeof reflect?._getImpl !== 'function') return undefined
-    return reflect._getImpl(name, false) !== undefined
+    if (typeof reflect?._getImpl === 'function') return reflect._getImpl(name, false) !== undefined
+  } catch {
+    // Fall through to the non-strict lookup below.
+  }
+  const get = (ctx as { get?: (name: string, strict?: boolean) => unknown }).get
+  if (typeof get !== 'function') return undefined
+  try {
+    const value = get.call(ctx, name, false)
+    return value !== undefined && value !== null
   } catch {
     return undefined
   }
+}
+
+/** Read a marker's value without resolving an injected service or throwing on absence. */
+function serviceValue(ctx: Context, name: string): unknown {
+  try {
+    const reflect = (ctx as unknown as { reflect?: ServiceReflection }).reflect
+    if (typeof reflect?._getImpl === 'function') {
+      const impl = reflect._getImpl(name, false)
+      if (impl === undefined) return undefined
+      const candidate = impl as { value?: unknown }
+      return 'value' in candidate ? candidate.value : impl
+    }
+  } catch {
+    // Fall through to the non-strict lookup below.
+  }
+  try {
+    const get = (ctx as { get?: (name: string, strict?: boolean) => unknown }).get
+    return typeof get === 'function' ? get.call(ctx, name, false) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** True only for the marker the API publishes; a plain DSH profile has none. */
+function apiHostDetected(ctx: Context): boolean {
+  if (isServiceProvided(ctx, SELF_LEARNING_API_HOST) !== true) return false
+  const value = serviceValue(ctx, SELF_LEARNING_API_HOST)
+  if (value === null || typeof value !== 'object') return false
+  const marker = value as Partial<SelfLearningApiHost>
+  return marker.version === 1 && marker.requiresAdapter === true
+}
+
+function warn(ctx: Context, message: string): void {
+  const logger = (ctx as unknown as { logger?: { warn?: (message: string) => void } }).logger
+  logger?.warn?.(message)
 }
 
 /** Register the plugin's only DSH event listener. The returned disposer unregisters it. */
@@ -101,6 +145,30 @@ export function registerTurnHook(
     } catch {
       // The hook is off the critical path; a broken audit file cannot break a turn.
     }
+  }
+
+  /**
+   * The static profile is for standalone DSH only. In an API host an owner
+   * cannot be known until both adapter services are present, so fail before
+   * any store, sink or audit write can create a shared profile directory.
+   */
+  function missingAdapter(ctx: Context): boolean {
+    if (!apiHostDetected(ctx)) return false
+    const identity = isServiceProvided(ctx, 'learningIdentity')
+    const sink = isServiceProvided(ctx, 'learningSkillSink')
+    if (identity === true && sink === true) return false
+    warn(ctx, 'self-learning: API host detected without owner identity and sink; skipped turn (no profile fallback)')
+    return true
+  }
+
+  /** Prefer the logger over the profile audit once an API host is detected. */
+  async function auditFallback(action: string, detail: unknown): Promise<void> {
+    if (apiHostDetected(ctx)) {
+      const rendered = typeof detail === 'object' && detail !== null ? JSON.stringify(detail) : String(detail)
+      warn(ctx, `self-learning: ${action}: ${rendered}`)
+      return
+    }
+    await audit(defaultPrincipal, action, detail)
   }
 
   async function resolvePrincipal(session: Session): Promise<LearningPrincipal> {
@@ -193,8 +261,9 @@ export function registerTurnHook(
     try {
       principal = await resolvePrincipal(session)
     } catch (error) {
-      // Audit only: the local profile is the log location, never a fallback turn principal.
-      await audit(defaultPrincipal, 'identity-error', { message: describes(error), sessionId })
+      // Audit only: a local profile is the log location in standalone DSH; an
+      // API host logs instead of creating the shared profile directory.
+      await auditFallback('identity-error', { message: describes(error), sessionId })
       return
     }
 
@@ -231,15 +300,19 @@ export function registerTurnHook(
       toolIterations.delete(sessionId)
       if ((event.data as { reason?: { kind?: unknown } } | undefined)?.reason?.kind !== 'completed') return
 
+      // An API host without both adapter services has no owner identity. Stop
+      // here, before any store, sink or audit write can create a shared profile.
+      if (missingAdapter(ctx)) return
+
       // Read the header here: a throwing getter is a handler failure, not a turn to review.
       const header = (session as { header?: unknown } | undefined)?.header
       if ((header as { origin?: unknown } | undefined)?.origin === 'subagent') return
 
       void complete(session, event, iterations, header).catch((error: unknown) => {
-        void audit(defaultPrincipal, 'hook-error', { message: describes(error), sessionId })
+        void auditFallback('hook-error', { message: describes(error), sessionId })
       })
     } catch (error) {
-      void audit(defaultPrincipal, 'hook-error', { message: describes(error) })
+      void auditFallback('hook-error', { message: describes(error) })
     }
   }
 

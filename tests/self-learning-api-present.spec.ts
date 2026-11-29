@@ -4,7 +4,7 @@
  * row in the API catalog, with no cross-owner access and no activation path.
  */
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
@@ -14,7 +14,7 @@ import type { OwnerId } from '../src/auth/authenticator.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
 import { activateSkill, deleteSkill } from '../src/skills/install.ts'
 import type { LearningPrincipal, SkillProposal } from '../src/self-learning/contract.ts'
-import { installSelfLearningAdapter } from '../src/self-learning-adapter.ts'
+import { installSelfLearningAdapter, provideSelfLearningApiHost, watchSelfLearningAdapter } from '../src/self-learning-adapter.ts'
 import plugin from '../src/self-learning.ts'
 import { logEvent } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -37,11 +37,13 @@ function apiContext(): {
   ctx: Context
   services: Map<string, unknown>
   hooks: string[]
+  logger: { warn: ReturnType<typeof vi.fn>; error: ReturnType<typeof vi.fn>; info: ReturnType<typeof vi.fn> }
   emits: (session: unknown, event: SessionEvent) => void
 } {
   const services = new Map<string, unknown>()
   const listeners = new Map<string, Listener[]>()
   const hooks: string[] = []
+  const logger = { warn: vi.fn(), error: vi.fn(), info: vi.fn() }
   const ctx = {
     reflect: {
       _getImpl: (name: string) => services.has(name) ? { name, value: services.get(name) } : undefined,
@@ -63,12 +65,13 @@ function apiContext(): {
       return () => { listeners.set(name, current.filter(item => item !== listener)) }
     },
     effect: (fn: () => unknown) => fn(),
-    logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+    logger,
   }
   return {
     ctx: ctx as unknown as Context,
     services,
     hooks,
+    logger,
     emits: (session, event) => {
       for (const listener of [...(listeners.get('session/event') ?? [])]) listener(session, event)
     },
@@ -198,6 +201,69 @@ describe('self-learning with the API present', () => {
     }
   })
 
+  it('fails closed under the shared profile when the API host has no identity or sink', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'self-learning-api-fail-closed-'))
+    try {
+      const host = apiContext()
+      const llm = reviewLlm()
+      host.services.set('llm', llm)
+      const disposeHost = provideSelfLearningApiHost(host.ctx)
+      const disposePlugin = plugin.apply(host.ctx, {
+        enabled: true,
+        memoryDir: root,
+        profileId: 'api-profile',
+        cadence: { turns: 1, toolIterations: 1000 },
+      })
+      expect([...host.services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'llm', 'selfLearning'])
+
+      const session = turnSession('sess_a')
+      host.emits(session, logEvent('turn/start', { turn: 1 }, 1))
+      host.emits(session, logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+      await settle()
+
+      expect(llm.stream).not.toHaveBeenCalled()
+      expect(readdirSync(root)).toEqual([])
+      expect(host.logger.warn).toHaveBeenCalledWith(expect.stringContaining('without owner identity and sink'))
+
+      disposePlugin()
+      disposeHost()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not write a profile audit when an API-host identity lookup fails', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'self-learning-api-identity-error-'))
+    try {
+      const host = apiContext()
+      const llm = reviewLlm()
+      host.services.set('llm', llm)
+      const disposeHost = provideSelfLearningApiHost(host.ctx)
+      host.services.set('learningIdentity', { principalFor: () => { throw new Error('identity down') } })
+      host.services.set('learningSkillSink', { stage: async () => ({ id: 'unused', location: 'unused' }) })
+      const disposePlugin = plugin.apply(host.ctx, {
+        enabled: true,
+        memoryDir: root,
+        profileId: 'api-profile',
+        cadence: { turns: 1, toolIterations: 1000 },
+      })
+
+      const session = turnSession('sess_a')
+      host.emits(session, logEvent('turn/start', { turn: 1 }, 1))
+      host.emits(session, logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+      await settle()
+
+      expect(llm.stream).not.toHaveBeenCalled()
+      expect(readdirSync(root)).toEqual([])
+      expect(host.logger.warn).toHaveBeenCalledWith(expect.stringContaining('identity-error'))
+
+      disposePlugin()
+      disposeHost()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
   it('leaves the API healthy after the plugin is removed', async () => {
     const root = mkdtempSync(join(tmpdir(), 'self-learning-api-remove-'))
     try {
@@ -244,41 +310,80 @@ describe('self-learning with the API present', () => {
   })
 })
 
-/** Real Cordis fibers defer their callback by a microtask, so boot order matters. */
+/** Real Cordis fibers defer their callback by a microtask, so apply order is not guaranteed. */
 describe('self-learning dual-plugin boot order', () => {
-  const config = { enabled: false }
+  const config = { enabled: true, cadence: { turns: 1, toolIterations: 1000 } }
 
   function apiPlugin(ctx: Context, root: string, store: MemoryStore): () => void {
-    return installSelfLearningAdapter(ctx, {
-      ownerFor: async () => undefined,
+    const disposeHost = provideSelfLearningApiHost(ctx)
+    const disposeAdapter = watchSelfLearningAdapter(ctx, {
+      ownerFor: async id => (await store.sessions.get(id, 'any'))?.ownerId,
       installDeps: () => installDeps(store, root),
     })
+    return () => { disposeAdapter(); disposeHost() }
   }
 
-  it('installs both adapter services when the self-learning plugin is already active', async () => {
+  async function stageOneTurn(ctx: Context, store: MemoryStore): Promise<void> {
+    await addSession(store, 'sess_a', ownerA)
+    const llm = reviewLlm()
+    ctx.provide('llm', llm as never)
+    const emit = ctx.emit as (name: string, ...args: unknown[]) => void
+    const session = turnSession('sess_a')
+    emit('session/event', session, logEvent('turn/start', { turn: 1 }, 1))
+    emit('session/event', session, logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+    await vi.waitFor(async () => {
+      expect(await store.skills.list(ownerA)).toHaveLength(1)
+    }, { timeout: 5000 })
+  }
+
+  async function expectOwnerRow(store: MemoryStore): Promise<void> {
+    await vi.waitFor(async () => {
+      const rows = await store.skills.list(ownerA)
+      expect(rows).toEqual([expect.objectContaining({
+        owner: ownerA,
+        scope: 'library',
+        status: 'pending_review',
+        source: 'chat',
+        name: 'release-checklist',
+      })])
+      expect(await store.skills.list(ownerA, { status: 'active' })).toEqual([])
+    }, { timeout: 5000 })
+  }
+
+  it('stages an owner row when the plugin fiber starts first', async () => {
     const root = mkdtempSync(join(tmpdir(), 'self-learning-boot-first-'))
+    const ctx = new Context()
     try {
-      const ctx = new Context()
+      const store = new MemoryStore()
       await ctx.plugin(plugin as never, { ...config, memoryDir: root } as never)
-      await ctx.plugin((host: Context) => apiPlugin(host, root, new MemoryStore()) as never)
+      await ctx.plugin((host: Context) => apiPlugin(host, root, store) as never)
       expect(ctx.reflect._getImpl('selfLearning', false)).toBeDefined()
       expect(ctx.reflect._getImpl('learningIdentity', false)).toBeDefined()
       expect(ctx.reflect._getImpl('learningSkillSink', false)).toBeDefined()
+
+      await stageOneTurn(ctx, store)
+      await expectOwnerRow(store)
     } finally {
+      await ctx.fiber.dispose()
       rmSync(root, { recursive: true, force: true })
     }
   })
 
-  it('does not install the adapter when the API fiber starts first (documented limitation)', async () => {
+  it('stages an owner row when the API fiber starts first', async () => {
     const root = mkdtempSync(join(tmpdir(), 'self-learning-boot-second-'))
+    const ctx = new Context()
     try {
-      const ctx = new Context()
-      await ctx.plugin((host: Context) => apiPlugin(host, root, new MemoryStore()) as never)
+      const store = new MemoryStore()
+      await ctx.plugin((host: Context) => apiPlugin(host, root, store) as never)
       await ctx.plugin(plugin as never, { ...config, memoryDir: root } as never)
       expect(ctx.reflect._getImpl('selfLearning', false)).toBeDefined()
-      expect(ctx.reflect._getImpl('learningIdentity', false)).toBeUndefined()
-      expect(ctx.reflect._getImpl('learningSkillSink', false)).toBeUndefined()
+      expect(ctx.reflect._getImpl('learningIdentity', false)).toBeDefined()
+      expect(ctx.reflect._getImpl('learningSkillSink', false)).toBeDefined()
+
+      await stageOneTurn(ctx, store)
+      await expectOwnerRow(store)
     } finally {
+      await ctx.fiber.dispose()
       rmSync(root, { recursive: true, force: true })
     }
   })

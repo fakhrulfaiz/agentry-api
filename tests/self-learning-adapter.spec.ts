@@ -11,7 +11,7 @@ import { openLearningStore, principalRoot } from '../src/self-learning/store.ts'
 import plugin from '../src/self-learning.ts'
 import { apply } from '../src/index.ts'
 import { MemoryStore } from './support/memory-store.ts'
-import { createSelfLearningAdapter, installSelfLearningAdapter } from '../src/self-learning-adapter.ts'
+import { createSelfLearningAdapter, installSelfLearningAdapter, provideSelfLearningApiHost, watchSelfLearningAdapter } from '../src/self-learning-adapter.ts'
 
 const ownerA = 'owner_a' as OwnerId
 const ownerB = 'owner_b' as OwnerId
@@ -42,12 +42,12 @@ function installDeps(store: MemoryStore): { deps: InstallDeps; root: string; inv
 function fakeContext(initial: ReadonlyMap<string, unknown> = new Map()): {
   ctx: Context
   services: Map<string, unknown>
-  listeners: Map<string, Array<() => void>>
+  listeners: Map<string, Array<(...args: unknown[]) => void>>
   provides: string[]
   hooks: string[]
 } {
   const services = new Map(initial)
-  const listeners = new Map<string, Array<() => void>>()
+  const listeners = new Map<string, Array<(...args: unknown[]) => void>>()
   const provides: string[] = []
   const hooks: string[] = []
   const ctx = {
@@ -63,9 +63,13 @@ function fakeContext(initial: ReadonlyMap<string, unknown> = new Map()): {
     provide: (name: string, value: unknown) => {
       provides.push(name)
       services.set(name, value)
-      return () => { services.delete(name) }
+      for (const listener of [...(listeners.get('internal/service') ?? [])]) listener(name, value)
+      return () => {
+        services.delete(name)
+        for (const listener of [...(listeners.get('internal/service') ?? [])]) listener(name, undefined)
+      }
     },
-    on: (name: string, listener: () => void) => {
+    on: (name: string, listener: (...args: unknown[]) => void) => {
       hooks.push(name)
       const current = listeners.get(name) ?? []
       current.push(listener)
@@ -225,7 +229,7 @@ describe('self-learning API adapter', () => {
     disposePlugin()
   })
 
-  it('provides both optional services only when the plugin is present, without new event hooks', () => {
+  it('provides only the host marker when the plugin is absent, and both optional services when present', () => {
     const absent = fakeContext()
     const config = {
       auth: { mode: 'development' as const, devKey: { key: 'k', owner: 'dev', admin: true } },
@@ -239,19 +243,41 @@ describe('self-learning API adapter', () => {
       uploads: { maxFileBytes: 1, maxFilesPerMessage: 1, maxMessageBytes: 1, maxStagedBytesPerOwner: 1, stagedTtlMinutes: 1, sweepIntervalMinutes: 1, allowedMediaTypes: ['text/plain'] },
     }
     apply(absent.ctx, config)
-    expect(absent.provides).toEqual([])
-    expect(absent.hooks).toContain('session/event')
-    const baseline = absent.hooks.length
+    expect(absent.provides).toEqual(['agentrySelfLearningApi'])
+    // Two pre-existing API listeners (index + approval bridge); the marker and
+    // watcher add no `session/event` listener of their own.
+    expect(absent.hooks.filter(name => name === 'session/event')).toHaveLength(2)
+    expect(absent.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
+    expect(absent.services.has('learningIdentity')).toBe(false)
+    expect(absent.services.has('learningSkillSink')).toBe(false)
 
     const present = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     apply(present.ctx, config)
-    expect(present.provides).toEqual(['learningIdentity', 'learningSkillSink'])
+    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningIdentity', 'learningSkillSink'])
     expect(present.hooks).toEqual(absent.hooks)
-    expect(present.hooks).toHaveLength(baseline)
-    expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(absent.hooks.filter(name => name === 'session/event').length)
-    // Booting without the plugin must not leave either service behind.
-    expect(absent.services.has('learningIdentity')).toBe(false)
-    expect(absent.services.has('learningSkillSink')).toBe(false)
+    expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(2)
+    expect(present.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
+  })
+
+  it('attaches the adapter when the plugin is provided after the API watcher', () => {
+    const { ctx, services, hooks } = fakeContext()
+    const installDepsFor = installDeps(new MemoryStore())
+    const dispose = watchSelfLearningAdapter(ctx, {
+      ownerFor: async () => undefined,
+      installDeps: () => installDepsFor.deps,
+    })
+    expect(services.has('learningIdentity')).toBe(false)
+    expect(hooks).toEqual(['internal/service'])
+
+    provideSelfLearningApiHost(ctx)
+    const disposePlugin = ctx.provide('selfLearning', { version: 1 })
+    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningIdentity', 'learningSkillSink', 'selfLearning'])
+    expect(hooks.filter(name => name === 'session/event')).toEqual([])
+
+    disposePlugin()
+    expect(services.has('learningIdentity')).toBe(false)
+    expect(services.has('learningSkillSink')).toBe(false)
+    dispose()
   })
 
   it('the adapter installer itself adds no listeners', () => {
