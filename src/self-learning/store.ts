@@ -22,6 +22,17 @@ export interface LearningCounters {
   reviewWindowStart: string | null
 }
 
+/** Per-session cadence kept beside the principal-wide hourly budget (Hermes counts per session). */
+interface SessionCadence {
+  userTurns: number
+  toolIterations: number
+  lastReviewAt: string | null
+  updatedAt: string
+}
+
+/** Sessions remembered per principal; the least recently updated are dropped. */
+const MAX_TRACKED_SESSIONS = 200
+
 /** Additive fields plus timestamps the turn hook marks when it reviews. */
 export interface CounterUpdate {
   userTurns?: number
@@ -66,8 +77,12 @@ export interface ProposalOptions {
 export interface LearningStore {
   /** Absolute store root, so the sink can place quarantine files beside drafts. */
   readonly root: string
-  getCounters(principal: LearningPrincipal): Promise<LearningCounters>
-  bumpCounters(principal: LearningPrincipal, update: CounterUpdate): Promise<LearningCounters>
+  /**
+   * With a `sessionId`, `userTurns`, `toolIterations` and `lastReviewAt` are that session's;
+   * `reviewCalls` and `reviewWindowStart` stay principal-wide (the hourly cap).
+   */
+  getCounters(principal: LearningPrincipal, sessionId?: string): Promise<LearningCounters>
+  bumpCounters(principal: LearningPrincipal, update: CounterUpdate, sessionId?: string): Promise<LearningCounters>
   insertProposal(principal: LearningPrincipal, proposal: StoredProposal['proposal'], options?: ProposalOptions): Promise<StoredProposal>
   getProposal(id: string, principal: LearningPrincipal): Promise<StoredProposal | undefined>
   listProposals(principal: LearningPrincipal, status?: ProposalStatus): Promise<StoredProposal[]>
@@ -132,6 +147,39 @@ function normalizeCounters(value: unknown): LearningCounters {
     lastReviewAt: typeof raw.lastReviewAt === 'string' ? raw.lastReviewAt : null,
     reviewCalls: finite(raw.reviewCalls) ?? 0,
     reviewWindowStart: typeof raw.reviewWindowStart === 'string' ? raw.reviewWindowStart : null,
+  }
+}
+
+type CounterFile = LearningCounters & { sessions: Record<string, SessionCadence> }
+
+function normalizeCounterFile(value: unknown): CounterFile {
+  const raw = value !== null && typeof value === 'object' ? value as { sessions?: unknown } : {}
+  const sessions: Record<string, SessionCadence> = {}
+  if (raw.sessions !== null && typeof raw.sessions === 'object') {
+    for (const [key, entry] of Object.entries(raw.sessions as Record<string, unknown>)) {
+      if (entry === null || typeof entry !== 'object') continue
+      const e = entry as Partial<SessionCadence>
+      sessions[key] = {
+        userTurns: typeof e.userTurns === 'number' && Number.isFinite(e.userTurns) ? e.userTurns : 0,
+        toolIterations: typeof e.toolIterations === 'number' && Number.isFinite(e.toolIterations) ? e.toolIterations : 0,
+        lastReviewAt: typeof e.lastReviewAt === 'string' ? e.lastReviewAt : null,
+        updatedAt: typeof e.updatedAt === 'string' ? e.updatedAt : '',
+      }
+    }
+  }
+  return { ...normalizeCounters(value), sessions }
+}
+
+/** The caller's view: session fields replace the principal-wide ones when a session is named. */
+function viewCounters(file: CounterFile, sessionId: string | undefined): LearningCounters {
+  const { sessions, ...top } = file
+  if (sessionId === undefined || sessionId === '') return top
+  const own = Object.prototype.hasOwnProperty.call(sessions, sessionId) ? sessions[sessionId] : undefined
+  return {
+    ...top,
+    userTurns: own?.userTurns ?? 0,
+    toolIterations: own?.toolIterations ?? 0,
+    lastReviewAt: own?.lastReviewAt ?? null,
   }
 }
 
@@ -217,12 +265,12 @@ export function openLearningStore(root: string): LearningStore {
 
   const proposalFile = (dir: string, id: string): string => join(dir, 'proposals', `${id}.json`)
 
-  async function getCounters(principal: LearningPrincipal): Promise<LearningCounters> {
+  async function getCounters(principal: LearningPrincipal, sessionId?: string): Promise<LearningCounters> {
     const dir = await ensurePrincipal(principal)
-    return normalizeCounters(await readJson<unknown>(join(dir, 'counters.json')))
+    return viewCounters(normalizeCounterFile(await readJson<unknown>(join(dir, 'counters.json'))), sessionId)
   }
 
-  async function bumpCounters(principal: LearningPrincipal, update: CounterUpdate): Promise<LearningCounters> {
+  async function bumpCounters(principal: LearningPrincipal, update: CounterUpdate, sessionId?: string): Promise<LearningCounters> {
     for (const field of COUNTER_NUMBER_FIELDS) {
       const value = update[field]
       if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
@@ -238,17 +286,35 @@ export function openLearningStore(root: string): LearningStore {
     const dir = await ensurePrincipal(principal)
     const file = join(dir, 'counters.json')
     return withLock(file, async () => {
-      const next = normalizeCounters(await readJson<unknown>(file))
+      const next = normalizeCounterFile(await readJson<unknown>(file))
+      const scoped = sessionId !== undefined && sessionId !== ''
+      const sessionOnly = new Set<string>(['userTurns', 'toolIterations', 'lastReviewAt'])
+      const entry: SessionCadence = scoped
+        ? { ...(Object.prototype.hasOwnProperty.call(next.sessions, sessionId) ? next.sessions[sessionId] as SessionCadence : { userTurns: 0, toolIterations: 0, lastReviewAt: null, updatedAt: '' }) }
+        : { userTurns: 0, toolIterations: 0, lastReviewAt: null, updatedAt: '' }
       for (const field of COUNTER_NUMBER_FIELDS) {
         const value = update[field]
-        if (value !== undefined) next[field] += value
+        if (value === undefined) continue
+        if (scoped && sessionOnly.has(field)) entry[field as 'userTurns' | 'toolIterations'] += value
+        else next[field] += value
       }
       for (const field of COUNTER_TIMESTAMP_FIELDS) {
         const value = update[field]
-        if (value !== undefined) next[field] = value
+        if (value === undefined) continue
+        if (scoped && sessionOnly.has(field)) entry.lastReviewAt = value
+        else next[field] = value
+      }
+      if (scoped) {
+        entry.updatedAt = new Date().toISOString()
+        next.sessions[sessionId] = entry
+        const keys = Object.keys(next.sessions)
+        if (keys.length > MAX_TRACKED_SESSIONS) {
+          keys.sort((a, b) => (next.sessions[a]?.updatedAt ?? '').localeCompare(next.sessions[b]?.updatedAt ?? ''))
+          for (const key of keys.slice(0, keys.length - MAX_TRACKED_SESSIONS)) delete next.sessions[key]
+        }
       }
       await writeAtomic(file, `${JSON.stringify(next)}\n`)
-      return next
+      return viewCounters(next, sessionId)
     })
   }
 

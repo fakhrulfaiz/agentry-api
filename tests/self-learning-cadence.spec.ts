@@ -62,7 +62,7 @@ function turn(overrides: Partial<TurnCompleteInput> = {}): TurnCompleteInput {
 }
 
 function counters(): Promise<LearningCounters> {
-  return openLearningStore(root).getCounters(alice)
+  return openLearningStore(root).getCounters(alice, 'sess_1')
 }
 
 function auditRows(): AuditRow[] {
@@ -124,6 +124,17 @@ describe('self-learning cadence and off-path turn review', () => {
     expect(await counters()).toMatchObject({ userTurns: 0, toolIterations: 0 })
   })
 
+  it('counts cadence per session so turns spread over many chats never trigger a review', async () => {
+    const h = boot()
+    const llm = vi.fn(() => none())
+    h.setLlm(llm)
+    for (let index = 0; index < 10; index += 1) {
+      await h.service().onTurnComplete(turn({ sessionId: `chat_${index}` }))
+    }
+    expect(llm).not.toHaveBeenCalled()
+    expect((await openLearningStore(root).getCounters(alice, 'chat_3')).userTurns).toBe(1)
+  })
+
   it('records last_review_at and needs a fresh interval before the next review', async () => {
     const h = boot()
     const llm = vi.fn(() => none())
@@ -144,7 +155,7 @@ describe('self-learning cadence and off-path turn review', () => {
     const h = boot()
     const llm = vi.fn(() => none())
     h.setLlm(llm)
-    await openLearningStore(root).bumpCounters(alice, { userTurns: 5, toolIterations: 3 })
+    await openLearningStore(root).bumpCounters(alice, { userTurns: 5, toolIterations: 3 }, 'sess_1')
     const before = await counters()
 
     const interrupted = { ...turn(), interrupted: true } as TurnCompleteInput

@@ -200,7 +200,7 @@ class SelfLearning implements SelfLearningService {
     try {
       if (this.isOffPath(input)) return
 
-      const before = await store.getCounters(input.principal)
+      const before = await store.getCounters(input.principal, input.sessionId)
       const now = new Date()
       const at = now.toISOString()
       const windowAge = before.reviewWindowStart === null
@@ -238,7 +238,7 @@ class SelfLearning implements SelfLearningService {
         ...(attempted ? { reviewCalls: callsThisHour + 1 - before.reviewCalls } : {}),
         ...(attempted && !windowed ? { reviewWindowStart: at } : {}),
       }
-      await store.bumpCounters(input.principal, update)
+      await store.bumpCounters(input.principal, update, input.sessionId)
     } catch (error) {
       await this.audit(store, input, 'turn-error', { message: describe(error), sessionId: input.sessionId })
     }
