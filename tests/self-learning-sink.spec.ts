@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   LearningPrincipal,
+  ProposalInput,
   SelfLearningService,
   SkillProposal,
   TurnCompleteInput,
@@ -98,9 +99,11 @@ describe('self-learning skill sink', () => {
 
   it('falls back to the filesystem when the optional service is absent', async () => {
     const store = openLearningStore(root)
-    // Cordis's default strict get throws for an unregistered service.
-    const get = vi.fn((name: string) => {
-      if (name === 'learningSkillSink') throw new Error('service "learningSkillSink" not found')
+    // Without a reflection surface, a non-strict lookup returning undefined is
+    // the only unambiguous absence signal; throwing is treated as a failure.
+    const get = vi.fn((name: string, strict?: boolean) => {
+      expect(name).toBe('learningSkillSink')
+      expect(strict).toBe(false)
       return undefined
     })
     const sink = createSkillSink({ get } as never, store)
@@ -110,6 +113,18 @@ describe('self-learning skill sink', () => {
     expect(existsSync(result.location)).toBe(true)
     expect(readRow(result.id).status).toBe('pending')
     expect(get).toHaveBeenCalledWith('learningSkillSink', false)
+  })
+
+  it('falls back without calling get when reflection says the service is absent', async () => {
+    const store = openLearningStore(root)
+    const get = vi.fn(() => { throw new Error('strict lookup must not be used') })
+    const reflect = { _getImpl: () => undefined }
+    const sink = createSkillSink({ get, reflect } as never, store)
+
+    const result = await sink.stage(alice, proposal('reflected-absent-skill'))
+
+    expect(existsSync(result.location)).toBe(true)
+    expect(get).not.toHaveBeenCalled()
   })
 
   it('prefers a provided learningSkillSink service and does not write to disk', async () => {
@@ -152,13 +167,22 @@ describe('self-learning skill sink', () => {
     expect(existsSync(principalRoot(root, alice))).toBe(false)
   })
 
-  it('does not fall back when a present service lookup fails', async () => {
+  it('does not fall back when a reflected service lookup fails', async () => {
     const store = openLearningStore(root)
     const get = vi.fn((_name: string) => { throw new Error('lookup boom') })
     const reflect = { _getImpl: () => ({ value: { stage: vi.fn() } }) }
     const sink = createSkillSink({ get, reflect } as never, store)
 
     await expect(sink.stage(alice, proposal('lookup-failure'))).rejects.toThrow('lookup boom')
+    expect(existsSync(principalRoot(root, alice))).toBe(false)
+  })
+
+  it('does not fall back when a non-reflective service lookup throws', async () => {
+    const store = openLearningStore(root)
+    const get = vi.fn((_name: string) => { throw new Error('service lookup failed') })
+    const sink = createSkillSink({ get } as never, store)
+
+    await expect(sink.stage(alice, proposal('non-reflective-failure'))).rejects.toThrow('service lookup failed')
     expect(existsSync(principalRoot(root, alice))).toBe(false)
   })
 
@@ -234,6 +258,39 @@ describe('self-learning skill sink', () => {
     expect(rows[0]?.proposal).toMatchObject({ name: 'native-skill' })
     expect(existsSync(join(principalRoot(root, alice), 'skills', 'native-skill', 'SKILL.md'))).toBe(true)
     expect(ctx.provide).toHaveBeenCalledTimes(1)
+  })
+
+  it('stages when the public proposeSkill is called directly with a ProposalInput', async () => {
+    const services = new Map<string, unknown>()
+    const ctx = {
+      get: vi.fn((name: string) => services.get(name)),
+      provide: vi.fn((name: string, value: unknown) => {
+        services.set(name, value)
+        return () => { services.delete(name) }
+      }),
+      on: vi.fn(() => () => {}),
+    }
+    plugin.apply(ctx as never, { enabled: true, memoryDir: root, profileId: 'local' })
+    const llm = vi.fn(() => JSON.stringify({
+      kind: 'skill',
+      skill: { name: 'direct-skill', description: 'A direct workflow', body: 'Do the direct thing.' },
+    }))
+    services.set('llm', llm)
+    const service = services.get('selfLearning') as SelfLearningService
+    const input: ProposalInput = {
+      principal: alice,
+      turns: [{ role: 'user', text: 'Do it directly' }, { role: 'assistant', text: 'Done.' }],
+      loadedSkillNames: [],
+    }
+
+    const result = await service.proposeSkill(input)
+
+    expect(result).toMatchObject({ name: 'direct-skill', description: 'A direct workflow' })
+    expect(llm).toHaveBeenCalledTimes(1)
+    const rows = await openLearningStore(root).listProposals(alice, 'pending')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.proposal).toMatchObject({ name: 'direct-skill' })
+    expect(existsSync(join(principalRoot(root, alice), 'skills', 'direct-skill', 'SKILL.md'))).toBe(true)
   })
 
   it('stages a refused reviewer skill from the plugin only into quarantine', async () => {

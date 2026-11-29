@@ -35,6 +35,15 @@ function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+function collectingLogger(warnings: string[]): ReviewLogger {
+  return {
+    warn: (...args: unknown[]) => {
+      const message = args.map(part => (part instanceof Error ? part.message : String(part))).join(' ')
+      if (message !== '') warnings.push(message)
+    },
+  }
+}
+
 /** Keep the most recent transcript slices inside the reviewer's character budget. */
 function boundedTranscript(transcript: readonly TranscriptSlice[], maxChars: number): TranscriptSlice[] {
   const budget = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 0
@@ -94,16 +103,10 @@ class SelfLearning implements SelfLearningService {
   /** One bounded reviewer pass; a failed or refused answer never yields a staged proposal. */
   private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<ReviewOutcome> {
     const warnings: string[] = []
-    const logger: ReviewLogger = {
-      warn: (...args: unknown[]) => {
-        const message = args.map(part => (part instanceof Error ? part.message : String(part))).join(' ')
-        if (message !== '') warnings.push(message)
-      },
-    }
     const transcript = boundedTranscript(input.transcript, this.config.limits.maxReviewInputChars)
     let result: ReviewedProposal | undefined
     try {
-      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, logger)
+      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, collectingLogger(warnings))
     } catch (error) {
       await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
       return 'failed'
@@ -206,11 +209,77 @@ class SelfLearning implements SelfLearningService {
     }
   }
 
-  /** Stage the reviewed skill through the optional sink; never activate it. */
+  /**
+   * Direct callers of the public `proposeSkill` contract have no turn result to
+   * hand us, so this synthesizes a bounded review input from the ProposalInput
+   * and runs exactly one reviewer pass. `sessionId` is deliberately blank: a
+   * ProposalInput carries no session and provenance may not be invented.
+   */
+  private directTurnInput(input: ProposalInput): TurnCompleteInput {
+    const transcript = boundedTranscript(input.turns, this.config.limits.maxReviewInputChars)
+    const lastAssistant = [...transcript].reverse().find(slice => slice.role === 'assistant')?.text ?? ''
+    return {
+      principal: input.principal,
+      sessionId: '',
+      finalText: lastAssistant,
+      transcript,
+      userTurn: 0,
+      toolIterations: 0,
+      loadedSkillNames: input.loadedSkillNames,
+      model: this.config.model ?? '',
+      trigger: 'user',
+    }
+  }
+
+  /** The public seam's standalone path: review, validate, stage, never activate. */
+  private async reviewAndPropose(input: ProposalInput): Promise<SkillProposal | undefined> {
+    const store = this.store
+    const sink = this.sink
+    if (store === undefined || sink === undefined || !this.isEnabled(input.principal)) return undefined
+    const turn = this.directTurnInput(input)
+    const warnings: string[] = []
+    let result: ReviewedProposal | undefined
+    try {
+      result = await review(this.runtime.resolveLlm?.(), turn, this.config, collectingLogger(warnings))
+    } catch (error) {
+      await this.audit(store, turn, 'review-error', { message: describe(error) })
+      return undefined
+    }
+    if (result === undefined) {
+      await this.audit(store, turn, 'review-error', { message: warnings.at(-1) ?? 'reviewer returned no result' })
+      return undefined
+    }
+    if (result.kind === 'none') {
+      if (result.quarantined !== undefined) {
+        await this.audit(store, turn, 'review-quarantine', { reasons: result.quarantined.reasons })
+        try {
+          await sink.stage(input.principal, result.quarantined)
+        } catch (error) {
+          await this.audit(store, turn, 'propose-error', { message: describe(error) })
+        }
+      }
+      return undefined
+    }
+    if (result.kind === 'memory') return undefined
+    try {
+      await sink.stage(input.principal, result.skill)
+      return result.skill
+    } catch (error) {
+      await this.audit(store, turn, 'propose-error', { message: describe(error) })
+      return undefined
+    }
+  }
+
+  /**
+   * Stage the reviewed skill through the optional sink; never activate it.
+   * The turn path supplies its already-reviewed proposal through `reviewed`
+   * (no second reviewer call); a direct public call gets a standalone review.
+   */
   async proposeSkill(input: ProposalInput): Promise<SkillProposal | undefined> {
     const staged = this.reviewed.get(input)
+    if (staged === undefined) return this.reviewAndPropose(input)
     this.reviewed.delete(input)
-    if (staged === undefined || this.sink === undefined) return undefined
+    if (this.sink === undefined) return 'name' in staged ? staged : undefined
     await this.sink.stage(input.principal, staged)
     return 'name' in staged ? staged : undefined
   }

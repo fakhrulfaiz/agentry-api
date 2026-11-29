@@ -102,35 +102,28 @@ type ReflectiveContext = {
 }
 
 /**
- * An unregistered Cordis service makes a strict `ctx.get` throw. Reflection
- * distinguishes that absence from a provided service whose lookup really fails;
- * only the latter is allowed to reject into the caller.
+ * Absence is only either a reflection lookup that says "not provided" or a
+ * non-strict `ctx.get` that returns undefined. A throwing lookup is a failure,
+ * not absence: it must never be swallowed into a silent filesystem draft.
  */
 function providedSink(ctx: Context): LearningSkillSink | undefined {
   const name = 'learningSkillSink'
   const host = ctx as ReflectiveContext
-  let presence: boolean | undefined
+  let absence: boolean | undefined
   try {
     if (typeof host.reflect?._getImpl === 'function') {
-      presence = host.reflect._getImpl(name, false) !== undefined
+      absence = host.reflect._getImpl(name, false) === undefined
     }
   } catch {
-    presence = undefined
+    absence = undefined
   }
-  if (presence === false) return undefined
+  if (absence === true) return undefined
   if (typeof host.get !== 'function') return undefined
 
-  let provided: unknown
-  try {
-    provided = host.get(name, false)
-  } catch (error: unknown) {
-    if (presence === true) throw error
-    return undefined
-  }
+  const provided = host.get(name, false)
   if (provided === undefined || provided === null) return undefined
   if (typeof (provided as { stage?: unknown }).stage !== 'function') {
-    if (presence === true) throw new Error('self-learning: learningSkillSink has no stage()')
-    return undefined
+    throw new Error('self-learning: learningSkillSink has no stage()')
   }
   return provided as LearningSkillSink
 }
