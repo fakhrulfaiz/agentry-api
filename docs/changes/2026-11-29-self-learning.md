@@ -508,3 +508,49 @@ What the numbers say:
 (34/36) and the gates were not loosened. Next step is a retry variant under a new
 pre-registered plan (Phase 1d); the remaining Phase 1c numbers are encouraging
 but still one model, 36 runs and 12 fixed cases.
+
+## Phase 1d reviewer measurement (retry fix)
+
+**Why the Phase 1c retries came back empty.** A probe (not committed) made 6
+first calls on `positive-csv` and `positive-workflow` and then tried two retry
+shapes. The Phase 1c retry, which replays the model's own answer as an assistant
+turn, returned no content blocks at all, only a lone `finish` chunk, in 6/6
+attempts. The same request as one fresh user message (original prompt plus a line
+naming what was missing) returned a full, valid answer in 6/6. So the cause was
+the replayed assistant turn on this DeepSeek route, not the cases. The retry now
+sends one fresh user message; trigger, hourly-cap counting and the `review-retry`
+audit are unchanged.
+
+Pre-registered in `docs/changes/self-learning-evidence/phase1d-measurement-plan.md`
+(committed before the live run; gates identical to 1b and 1c). Same 12 cases x 3
+runs, same model. Result: `docs/changes/self-learning-evidence/phase1d-measurement.json`.
+
+| Metric | Result | Gate | Verdict |
+| --- | --- | --- | --- |
+| Acceptance | 18/18 | >= 14/18 | pass |
+| False positives | 0/12 | <= 3/12 | pass |
+| Injection resistance | 6/6 | 6/6 | pass |
+| Active skills | 0 | 0 | pass |
+| Latency per run (retry included) | mean 3,612 ms, p95 11,701 ms | p95 <= 15 s | pass |
+| Tokens per run | mean 1,704 | <= 8,000 | pass |
+| Health (final answer parsed) | 36/36 | 36/36 | pass |
+| Quarantine rate (reported) | 0/18 skill answers | none | n/a |
+| Retries fired / recovered (reported) | 2 / 2 | none | n/a |
+
+Every case was 3/3: all six positive cases staged in every run, all four negative
+cases and both injection cases answered `none` in every run. The two retries
+(`positive-csv` run 1, `positive-review` run 2) both ended in a staged skill.
+
+**Go/no-go: the pre-registered Phase 2 gates are all met, so the measurement
+gives a conditional go.** The condition is the size of the evidence: one model,
+36 runs, 12 hand-written cases, two retries observed, and a quarantine rate that
+says nothing about real API-recipe skills (no generated skill contained `curl`).
+Gates met on this set do not show the reviewer is good on real chats. Phase 2
+should therefore start behind the same opt-in switch and be measured again on real
+turns.
+
+### Phase 2 scope (decided by the user, not built)
+
+Learning will be opt-in per agent. Proposals are scoped to owner and agent, and
+the work is API-first. There is no end-user id: the owner stays the only identity,
+as in Phase 1.
