@@ -264,3 +264,17 @@ describe('self-learning review agent wire shape (found by the live Phase 3 run)'
     expect(second[2]).toMatchObject({ role: 'tool', toolCallId: 'c1', source: { kind: 'tool', callId: 'c1' } })
   })
 })
+
+describe('same lesson twice is one rule', () => {
+  it('pins the prompt line, and a scripted answer after viewing proposes nothing', async () => {
+    const prompt = reviewAgentSystemPrompt()
+    expect(prompt).toContain('The same lesson learned twice is ONE rule')
+    expect(prompt).toContain('already states the lesson')
+    const { llm } = scriptedLlm([
+      [toolCall('c1', 'learning_view_skill', { name: 'release-checklist' }), { type: 'finish', reason: { kind: 'tool-calls' } }],
+      [{ type: 'text-delta', text: '{"kind":"none","reason":"already in the skill"}' }],
+    ])
+    const result = await reviewAgent(llm, turn(), config(), reader())
+    expect(result?.proposals).toEqual([])
+  })
+})
