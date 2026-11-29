@@ -93,6 +93,7 @@ export class SessionSetup {
     const create = createAgentrySkillProvider({
       root: this.host.skillsRoot,
       resolve: async () => resolveAgentSkills({ agent: await this.host.store.agents.get(owner, agentId), owner, store: this.host.store, builtins: this.host.builtinSkills() }),
+      onLoad: (row) => { void this.host.store.skills.countUse(row.id, owner).catch(() => undefined) },
     })
     const unregister = registry.registerProvider((control) => {
       const forget = this.host.skillInvalidations.add(owner, control.invalidate)
