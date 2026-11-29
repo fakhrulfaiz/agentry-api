@@ -9,6 +9,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
+import { mountAgentNotes } from './mount-agent-notes.ts'
 import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
 import { DELEGATE_TOOL_NAMES } from './mount-delegate-tools.ts'
 import { SANDBOX_TOOL_NAMES } from './mount-sandbox-tools.ts'
@@ -138,6 +139,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       : { ...inheritedSandbox }
     host.mountAgentrySkills(agentCtx, agent.id, owner)
     mountAgentInstructions(agentCtx, agent.instructions, agent.name)
+    await mountAgentNotes(agentCtx, host.store, owner, agent)
     // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them
     // here, and a built-in agent's `allow` keeps only the ones it lists (saved agents keep them all).
     const scopeNames = new Set<string>()
