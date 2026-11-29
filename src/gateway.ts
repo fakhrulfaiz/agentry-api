@@ -31,6 +31,10 @@ import type { ComposioRelay } from './composio-relay.ts'
 import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
+import { CLAUDE_CODE_SECRET, setClaudeCodeHost } from './claude-code/host.ts'
+import { ClaudeCodeApi } from './claude-code/routes.ts'
+import { ExternalRunRecorder } from './claude-code/service.ts'
+import { ClaudeSignIn } from './claude-code/signin.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
 import { LibrarySourcesApi } from './agent-import/library.ts'
@@ -172,6 +176,9 @@ export class AgentsGateway {
   private readonly environmentFileRoutes: EnvironmentFileRoutes
   private readonly artifactRoutes: ArtifactRoutes
   private readonly subagentRoutes: SubagentRoutes
+  private readonly claudeCodeApi: ClaudeCodeApi
+  /** Stops running Claude sign-ins. */
+  readonly disposeClaudeSignIn: () => Promise<void>
   #store: Store | undefined
   #storeError: string | undefined
   /** Owners whose `owners` row this store already holds. */
@@ -245,6 +252,20 @@ export class AgentsGateway {
     this.startBrowserRelay = options.startBrowserRelay ?? startRelay
     this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub)
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
+    const claudeCode = options.claudeCode
+    const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude' })
+    this.claudeCodeApi = new ClaudeCodeApi({ enabled: claudeCode !== undefined, secrets: this.ownerSecrets, signIn: claudeSignIn })
+    if (claudeCode === undefined) {
+      setClaudeCodeHost(undefined)
+    } else {
+      const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
+      setClaudeCodeHost({
+        settings: claudeCode.settings,
+        token: owner => this.ownerSecrets.get(owner as OwnerId, CLAUDE_CODE_SECRET),
+        record: (owner, run) => recorder.record(owner as OwnerId, run),
+      })
+    }
+    this.disposeClaudeSignIn = () => claudeSignIn.dispose()
     const importApi = new AgentImportApi({
       github: options.skillsGithub ?? DEFAULT_GITHUB,
       hosts: options.importHosts ?? DEFAULT_IMPORT_HOSTS,
@@ -413,6 +434,7 @@ export class AgentsGateway {
       { method: 'DELETE', pattern: '/agents/sessions/:session_id', handler: (_req, res, _url, params, p) => this.sessionRoutes.deleteSession(res, params, p.owner) },
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
+      ...this.claudeCodeApi.routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),

@@ -813,6 +813,10 @@ export interface OAISubagent {
   closed_at?: number
   /** Model of the subagent's latest model request, from its Session log; `null` before its first request. */
   model: string | null
+  /** Agentry extension: display name of an external helper (`Claude Code`), which has no child Session. */
+  name?: string
+  /** Agentry extension: the external provider behind the helper (`claude-code`). */
+  provider?: string
 }
 
 /** Local calendar time of an `at` timing. */

@@ -48,7 +48,9 @@ import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.t
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
-import { agentryPresetRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { setClaudeCodeHost } from './claude-code/host.ts'
+import { claudeCodeConfig } from './claude-code/service.ts'
+import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
@@ -472,6 +474,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     builtinSkills = loaded
     if (loaded.length === 0) ctx.logger.warn(`agents-api: no built-in skills under ${config.skills.builtinDir}`)
   })
+  const claudeCode = claudeCodeConfig()
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
   const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
@@ -497,6 +500,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     sandboxPresets = createSandboxPresets({
       presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
       rows: () => presetRows,
+      // Claude Code helper in sandbox chats, only with AGENTRY_CLAUDE_CODE=1.
+      ...(claudeCode === undefined ? {} : { extraRows: claudeCodeRows }),
     })
     ctx.effect(() => () => { void sandboxPresets?.dispose() })
   }
@@ -526,6 +531,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     skillsRoot: config.skills.dir,
     composio: config.composio,
     secretsKey: config.secrets?.key ?? undefined,
+    claudeCode,
     importHosts: config.agents?.importHosts ?? DEFAULT_IMPORT_HOSTS,
     ...(relay === undefined ? {} : { composioRelay: relay }),
     browserDefault: config.browser.default,
@@ -538,6 +544,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
   })
+
+  ctx.effect(() => () => {
+    setClaudeCodeHost(undefined)
+    void gateway.disposeClaudeSignIn()
+  }, 'agents-api: claude code')
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {

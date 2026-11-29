@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { settleClaudeCodeCalls } from '../claude-code/runs.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -195,7 +196,7 @@ export class SessionEvents {
   ): Promise<OAIAgentSession & { session: OAIAgentSession; items: unknown[]; turns: unknown[] }> {
     const page = { limit: 100, order: 'asc' as const }
     const folded = await this.host.history.fold(base)
-    const items = await withFileIds(this.host.store, owner, base.sessionId, paginate(folded.items, page).data)
+    const items = settleClaudeCodeCalls(await withFileIds(this.host.store, owner, base.sessionId, paginate(folded.items, page).data))
     return { ...session, session, items, turns: paginate(folded.turns, page).data }
   }
 
@@ -296,7 +297,7 @@ export class SessionEvents {
     const row = await this.host.requireSession(res, owner, routeParam(params, 'session_id'))
     if (!row) return
     const page = await this.host.history.items(baseOf(row), listQuery(url))
-    json(res, 200, { ...page, data: await withFileIds(this.host.store, owner, row.id, page.data) })
+    json(res, 200, { ...page, data: settleClaudeCodeCalls(await withFileIds(this.host.store, owner, row.id, page.data)) })
   }
 
   async listTurns(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {

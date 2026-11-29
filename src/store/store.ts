@@ -9,6 +9,7 @@
 
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AppToolRecord } from '../app-tools.ts'
+import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -322,6 +323,14 @@ export interface LibrarySource {
   created_at: number
 }
 
+/** Runs of external coding agents a session delegated to (`claude-code/runs.ts`). */
+export interface ExternalRunCollection {
+  /** Insert or replace by id; the session must exist. */
+  put(owner: OwnerId, run: ExternalRun): Promise<void>
+  /** @returns the session's runs of `owner`, oldest first. */
+  list(owner: OwnerId, sessionId: string): Promise<ExternalRun[]>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -338,6 +347,7 @@ export interface Store {
   librarySources: OwnedCollection<LibrarySource>
   /** The owner's stored app wrapper tools (`app-tools.ts`). */
   appTools: OwnedCollection<AppToolRecord>
+  externalRuns: ExternalRunCollection
   sessions: {
     /**
      * @param row - new index row; its owner must exist.
@@ -547,6 +557,10 @@ export function guardStore(store: Store): Store {
     environments: guardCollection(store.environments),
     librarySources: guardCollection(store.librarySources),
     appTools: guardCollection(store.appTools),
+    externalRuns: {
+      put: guard(store.externalRuns.put.bind(store.externalRuns)),
+      list: guard(store.externalRuns.list.bind(store.externalRuns)),
+    },
     projects: guardProjects(store.projects),
     sessions: {
       insert: guard(sessions.insert.bind(sessions)),

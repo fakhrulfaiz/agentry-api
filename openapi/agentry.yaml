@@ -1110,6 +1110,153 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/connectors/claude-code:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The caller's Claude Code sign-in status
+      description: Agentry extension. Whether the helper is on for this deployment and whether the caller has signed in to Claude. Never returns the token.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeCodeStatus"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    delete:
+      summary: Sign out of Claude
+      description: Agentry extension. Deletes the caller's stored token. Claude Code runs started afterwards use a login the sandbox user made itself, if any.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeCodeStatus"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`claude_code_disabled`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/connectors/claude-code/sign-in:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Start signing in to Claude
+      description: Agentry extension. Runs `claude setup-token` in a short-lived helper process (throwaway home, pseudo-terminal) and returns the sign-in link it prints. Starting again cancels the caller's unfinished sign-in.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The link to open
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeCodeSignIn"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`claude_code_disabled`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+        "502":
+          description: "`claude_sign_in_no_link`: the CLI is missing or showed no link in time."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/connectors/claude-code/sign-in/complete:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Finish signing in to Claude
+      description: Agentry extension. Types the code Anthropic's page showed into the sign-in process and seals the token it prints (AES-256-GCM, bound to the owner).
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                code:
+                  type: string
+              required: [id, code]
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ClaudeCodeStatus"
+        "400":
+          description: "`claude_sign_in_bad_code` or `claude_sign_in_rejected`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`claude_code_disabled`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`claude_sign_in_unknown_flow`: the sign-in is no longer running."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+        "502":
+          description: "`claude_sign_in_timeout` or `claude_sign_in_failed`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/connectors/claude-code/sign-in/{sign_in_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: sign_in_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      summary: Cancel a started sign-in
+      description: Agentry extension.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
   /v1/agents/connectors/composio/connections:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -4524,6 +4671,38 @@ components:
           type: [integer, "null"]
           description: Unix seconds of the last save; null when none.
       required: [object, configured, last4, updated_at]
+    ClaudeCodeStatus:
+      type: object
+      properties:
+        object:
+          const: connector.claude_code
+        enabled:
+          type: boolean
+          description: The deployment turned the Claude Code helper on (`AGENTRY_CLAUDE_CODE=1`).
+        secrets_enabled:
+          type: boolean
+          description: The server can store sign-in tokens (`AGENTRY_SECRETS_KEY`).
+        configured:
+          type: boolean
+          description: The caller has signed in to Claude; the token itself is never returned.
+        updated_at:
+          type: [integer, "null"]
+          description: Unix seconds of the sign-in; null when not signed in.
+        delegate_id:
+          type: string
+          description: The id that stands for Claude Code in an agent's `delegation.agent_ids`.
+      required: [object, enabled, secrets_enabled, configured, updated_at, delegate_id]
+    ClaudeCodeSignIn:
+      type: object
+      properties:
+        object:
+          const: connector.claude_code.sign_in
+        id:
+          type: string
+        url:
+          type: string
+          description: Anthropic's sign-in page to open; it shows a code to paste back.
+      required: [object, id]
     ConnectorConnections:
       type: object
       properties:
@@ -6743,6 +6922,12 @@ components:
             - string
             - "null"
           description: Model of the subagent's latest model request, from its Session log; null before its first request.
+        name:
+          type: string
+          description: Agentry extension. Display name of an external helper such as `Claude Code`, which runs without a child Session.
+        provider:
+          type: string
+          description: Agentry extension. The external provider behind the helper (`claude-code`).
       required:
         - id
         - object

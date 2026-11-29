@@ -77,6 +77,8 @@ export interface GatewayOptions {
   composio?: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string }
   /** `secrets.key`: seals owners' connector keys; absent means the key routes answer 501 and no owner key is mounted. */
   secretsKey?: string | undefined
+  /** The Claude Code helper (`AGENTRY_CLAUDE_CODE=1`); absent means it is off. */
+  claudeCode?: import('../claude-code/service.ts').ClaudeCodeConfig | undefined
   /** Hosts agent-import links may point at (`agents.importHosts`; default GitHub and gists). */
   importHosts?: readonly string[]
   /** Fetch for Composio connection lookups (tests point it at a fake). */
