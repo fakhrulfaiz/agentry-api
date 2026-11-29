@@ -415,6 +415,7 @@ describe('self-learning native session hook', () => {
       review: false,
       skillsDir: join(root, 'skills'),
       model: undefined,
+      curator: { consolidate: false },
       cadence: { turns: 10, toolIterations: 10 },
       limits: {
         maxCharsPerMemory: 2200,

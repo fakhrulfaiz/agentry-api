@@ -13,6 +13,8 @@ export interface SelfLearningApiHost {
   readonly requiresAdapter: true
 }
 
+import type { SessionSearchSource } from './recall.ts'
+
 export interface LearningPrincipal {
   kind: 'owner' | 'profile'
   id: string
@@ -74,6 +76,8 @@ export interface TurnCompleteInput {
   userTurn: number
   toolIterations: number
   loadedSkillNames: readonly string[]
+  /** Times each skill was loaded in this session so far (a `/name` invocation or a `skill` tool call). */
+  skillLoads?: Readonly<Record<string, number>>
   model: string
   trigger: 'user' | 'scheduled' | 'delegated'
   /** Set by an API host for a saved agent that learns; leaves the reviewer without notes when absent. */
@@ -86,6 +90,8 @@ export interface SkillProposal {
   body: string
   /** Phase 3: this clean proposal replaces the named learned skill; the owner still reviews it. */
   patch?: { name: string; reason: string }
+  /** Phase 3 curator: approving this skill archives these learned skills (a merge); reviewed like any proposal. */
+  merge?: { archives: string[]; reason: string }
   provenance: { sessionId: string; model: string; at: string; trigger: TurnCompleteInput['trigger'] }
 }
 
@@ -101,6 +107,8 @@ export interface MemoryProposal {
 
 /** Read-only catalog the review fork may inspect; a host scopes it to one owner and agent. */
 export interface LearningReviewRead {
+  /** Past-chat search for the review fork; scoped by the host to one owner and agent. */
+  recall?: SessionSearchSource
   list(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<{
     skills: Array<{ name: string; description: string; status: string; usedCount: number }>
     notes: Array<{ id?: string; kind: string; content: string; status: string }>
@@ -156,6 +164,29 @@ export interface LearningSkillView extends LearningSkillSummary {
   body: string
 }
 
+/** Learned-skill lifecycle: the curator moves a skill `active` -> `stale` -> `archived`. */
+export type SkillLifecycle = 'active' | 'stale' | 'archived'
+
+/** One learned skill with what the curator needs, archived ones included. */
+export interface LearnedSkillInfo {
+  name: string
+  description: string
+  status: 'active' | 'pending' | 'pending_review'
+  usedCount: number
+  pinned: boolean
+  lifecycle: SkillLifecycle
+  /** ISO time of the last load; absent when never loaded. */
+  lastUsedAt?: string
+  createdAt: string
+}
+
+export interface CuratorState {
+  /** ISO time of the last curator pass (or of the first observation, which seeds it). */
+  lastRunAt?: string
+  /** Merge proposals made so far. */
+  proposals: number
+}
+
 export interface SkillVersionView {
   id: string
   version: number
@@ -185,8 +216,22 @@ export interface LearningBackend {
   rollback(principal: LearningPrincipal, agent: AgentLearningTarget, name: string, version: number): Promise<LearningSkillView | undefined>
   setFlags(principal: LearningPrincipal, agent: AgentLearningTarget, name: string, flags: { locked?: boolean; pinned?: boolean }): Promise<LearningSkillView | undefined>
   listNotes(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<LearningNoteRecord[]>
-  recordUsage(principal: LearningPrincipal, entry: { name: string; at: string; proposalId?: string; success?: boolean }): Promise<void>
+  /**
+   * A learned skill was loaded. Hosts that count loads themselves (the API's skill provider) ignore this.
+   * `loads` is the total of load events seen so far in `sessionId`; a backend counts only the increase.
+   */
+  recordUsage(principal: LearningPrincipal, entry: { name: string; at: string; proposalId?: string; success?: boolean; sessionId?: string; loads?: number }): Promise<void>
+  /** Every learned skill of this principal (agent), archived ones included. */
+  listLearned(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<LearnedSkillInfo[]>
+  /** Move a learned skill along its lifecycle; `archived` takes it out of use, `active` restores it. False when unknown. */
+  setLifecycle(principal: LearningPrincipal, agent: AgentLearningTarget | undefined, name: string, lifecycle: SkillLifecycle, at: Date): Promise<boolean>
+  getCurator(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<CuratorState>
+  putCurator(principal: LearningPrincipal, agent: AgentLearningTarget | undefined, state: CuratorState): Promise<void>
   memorySnapshot(principal: LearningPrincipal): Promise<MemorySnapshot>
+  /** Recall over past sessions (`session_search`); absent when the host has none. */
+  readonly recall?: SessionSearchSource
+  /** Index one finished turn for recall. Hosts that search their own session store do not need it. */
+  indexTurn?(principal: LearningPrincipal, agent: AgentLearningTarget | undefined, turn: { sessionId: string; user: string; assistant: string }): Promise<void>
   /** Standalone review queue behind `/learning`; the file backend implements these. */
   approvePending?(principal: LearningPrincipal, id: string): Promise<boolean>
   rejectPending?(principal: LearningPrincipal, id: string): Promise<boolean>

@@ -13,6 +13,8 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.ts'
 import { HERMES_NOTE_LIMITS, memoryBlockText } from './backend.ts'
 import { SELF_LEARNING_API_HOST, type LearningBackend, type LearningPrincipal, type MemoryProposal } from './contract.ts'
+import { createDshSessionSource } from './recall-dsh.ts'
+import { sessionSearchTool } from './recall.ts'
 import { principalRoot } from './store.ts'
 
 export const STANDALONE_MEMORY_TOOL = 'memory'
@@ -188,6 +190,13 @@ export function registerStandalone(
     } as ToolDefinition
     const offTool = tools.register(definition)
     if (typeof offTool === 'function') disposers.push(offTool)
+
+    // Recall over the profile's own past sessions (DSH's full-text session query), when that service is loaded.
+    const hasQuery = (() => { try { return (ctx as { sessionQuery?: unknown }).sessionQuery !== undefined } catch { return false } })()
+    if (hasQuery) {
+      const offSearch = tools.register(sessionSearchTool(createDshSessionSource(ctx), () => ({ principal, agent: undefined })) as unknown as ToolDefinition)
+      if (typeof offSearch === 'function') disposers.push(offSearch)
+    }
 
     const notes = activeNotes(config.memoryDir, principal)
     const systemPrompt = (scope as { systemPrompt?: { section(section: { name: string; order: number; text: string }): Disposer } }).systemPrompt

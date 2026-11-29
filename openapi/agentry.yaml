@@ -2188,12 +2188,29 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/LearnedSkill"
+                  archived:
+                    type: array
+                    description: Learned skills the curator archived (never loaded); restore one with `POST .../skills/{skill_id}/restore`.
+                    items:
+                      $ref: "#/components/schemas/LearnedSkill"
+                  curator:
+                    type: object
+                    description: The curator's last pass. It runs at most every 7 days; `last_run_at` is null until the agent's first learning turn seeds it.
+                    properties:
+                      last_run_at:
+                        type: [integer, "null"]
+                      proposals:
+                        type: integer
+                        description: Merge proposals made so far (only with the server's `curator.consolidate` on).
+                    required: [last_run_at, proposals]
                 required:
                   - object
                   - agent_id
                   - settings
                   - notes
                   - skills
+                  - archived
+                  - curator
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2503,6 +2520,145 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/SkillVersionList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/search:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Search the agent's past chats
+      description: >-
+        Extension. The agent's `session_search` for clients: keyword full-text over the stored messages of this agent's chats
+        (this owner and this agent only). With only `q`, ranked chats (at most one hit per chat, at most 5, the top hit with more
+        text). With `session_id` and `q`, matches inside one chat. With `session_id` and `around` (a message `ref`), the messages
+        near it. With `session_id` and `read` (`head` or `tail`), the start or end of that chat (capped). 400 when none of
+        these is usable; 404 for an unknown agent and another owner's agent.
+      tags:
+        - Learning
+      parameters:
+        - name: q
+          in: query
+          schema:
+            type: string
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 5
+        - name: session_id
+          in: query
+          schema:
+            type: string
+        - name: around
+          in: query
+          schema:
+            type: integer
+        - name: read
+          in: query
+          schema:
+            type: string
+            enum: [head, tail]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: agent.learning.search
+                  agent_id:
+                    type: string
+                  mode:
+                    type: string
+                    enum: [discover, within, scroll, read]
+                  results:
+                    type: array
+                    description: Present for `discover`.
+                    items:
+                      type: object
+                      properties:
+                        session_id:
+                          type: string
+                        title:
+                          type: string
+                        at:
+                          type: string
+                        messages:
+                          type: array
+                          items:
+                            $ref: "#/components/schemas/LearningRecallMessage"
+                      required: [session_id, title, at, messages]
+                  matches:
+                    type: array
+                    description: Present for `within`.
+                    items:
+                      $ref: "#/components/schemas/LearningRecallMessage"
+                  messages:
+                    type: array
+                    description: Present for `scroll` and `read`.
+                    items:
+                      $ref: "#/components/schemas/LearningRecallMessage"
+                  session_id:
+                    type: string
+                  title:
+                    type: string
+                  at:
+                    type: string
+                  total_messages:
+                    type: integer
+                required:
+                  - object
+                  - agent_id
+                  - mode
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Restore an archived learned skill
+      description: Extension. Puts a skill the curator archived back in use (`lifecycle` active, its idle clock restarts). Harmless on a skill that is not archived.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearnedSkill"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -8052,11 +8208,29 @@ components:
         pinned:
           type: boolean
           description: The curator never archives a pinned skill.
+        lifecycle:
+          type: string
+          enum: [active, stale, archived]
+          description: The curator marks a skill stale after 14 days unused and archives it after 30; pinned skills never move. Archived skills are never loaded.
+        last_used_at:
+          type: [integer, "null"]
+          description: When a chat last loaded the skill.
         created_at:
           type: integer
         updated_at:
           type: integer
-      required: [id, name, description, body, status, source_session_id, used_count, locked, pinned, created_at, updated_at]
+      required: [id, name, description, body, status, source_session_id, used_count, locked, pinned, lifecycle, last_used_at, created_at, updated_at]
+    LearningRecallMessage:
+      type: object
+      description: One stored message of a past chat. `ref` positions it in the chat (use it as `around`).
+      properties:
+        ref:
+          type: integer
+        role:
+          type: string
+        text:
+          type: string
+      required: [ref, role, text]
     SkillVersion:
       type: object
       description: One body that was actually applied to a learned skill.

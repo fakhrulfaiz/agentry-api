@@ -429,7 +429,7 @@ function dshStreamOptions(options: ReviewCallOptions): Record<string, unknown> {
   }
 }
 
-async function callLlm(llm: unknown, options: ReviewCallOptions, seen?: Record<string, number>): Promise<string> {
+export async function callLlm(llm: unknown, options: ReviewCallOptions, seen?: Record<string, number>): Promise<string> {
   if (typeof llm === 'function') return responseText(await llm(options))
   if (llm !== null && typeof llm === 'object') {
     const call = llm as Record<string, unknown>

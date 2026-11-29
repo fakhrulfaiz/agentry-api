@@ -9,11 +9,14 @@
  */
 
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { parse, stringify } from 'yaml'
 import type {
+  CuratorState,
+  LearnedSkillInfo,
   LearningBackend,
+  SkillLifecycle,
   LearningNoteRecord,
   LearningPrincipal,
   LearningSkillSummary,
@@ -166,6 +169,13 @@ interface SkillMeta {
   usedCount?: number | undefined
   pendingPatch?: { body: string; reason: string; created_at: number } | undefined
   status?: string | undefined
+  lifecycle?: SkillLifecycle | undefined
+  lastUsedAt?: string | undefined
+  createdAt?: string | undefined
+  /** A merge proposal: approving the skill archives these. */
+  mergeSources?: string[] | undefined
+  /** Loads counted so far per session, so a repeated turn hook never counts a load twice (newest 100 kept). */
+  loads?: Record<string, number> | undefined
 }
 
 interface VersionsFile {
@@ -294,6 +304,44 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
     return view(principal, name)
   }
 
+  const archiveDir = (principal: LearningPrincipal, name: string): string =>
+    join(principalRoot(options.store.root, principal), 'archive', name)
+  const curatorFile = (principal: LearningPrincipal): string =>
+    join(principalRoot(options.store.root, principal), 'curator.json')
+
+  /** Learned skills are the ones this plugin wrote (they carry a `.meta.json`); other DSH skills are left alone. */
+  async function learnedNames(principal: LearningPrincipal): Promise<{ active: string[]; archived: string[] }> {
+    const dirs = async (root: string, needsMeta: boolean): Promise<string[]> => {
+      const found: string[] = []
+      for (const entry of await readdir(root).catch(() => [] as string[])) {
+        if (entry.startsWith('.') || !SKILL_NAME.test(entry)) continue
+        if (!await exists(join(root, entry, 'SKILL.md'))) continue
+        if (needsMeta && !await exists(join(root, entry, '.meta.json'))) continue
+        found.push(entry)
+      }
+      return found
+    }
+    return { active: await dirs(skillsRoot, true), archived: await dirs(join(principalRoot(options.store.root, principal), 'archive'), false) }
+  }
+
+  async function createdAtOf(meta: SkillMeta, file: string): Promise<string> {
+    if (meta.createdAt !== undefined) return meta.createdAt
+    const info = await stat(file).catch(() => undefined)
+    return (info?.mtime ?? new Date(0)).toISOString()
+  }
+
+  /** Caller holds `skill:<name>`. Pinned and pending skills never move. */
+  async function archiveUnlocked(principal: LearningPrincipal, name: string): Promise<boolean> {
+    if (!await exists(activeFile(name)) || !await exists(metaFile(name))) return false
+    const meta = await readMeta(principal, name)
+    if (meta.pinned === true) return false
+    await rm(archiveDir(principal, name), { recursive: true, force: true })
+    await mkdir(dirname(archiveDir(principal, name)), { recursive: true })
+    await rename(activeDir(name), archiveDir(principal, name))
+    await writeAtomic(join(archiveDir(principal, name), '.meta.json'), `${JSON.stringify({ ...meta, lifecycle: 'archived' })}\n`)
+    return true
+  }
+
   const backend: LearningBackend = {
     mode: 'file',
 
@@ -352,12 +400,13 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
         if (direct) {
           await writeAtomic(activeFile(name), skillText(skill))
           await appendVersion(name, skill.body, skill.description, 'learned')
-          await writeAtomic(metaFile(name), `${JSON.stringify({ status: STATUS_ACTIVE, locked: false, pinned: false, usedCount: 0 })}\n`)
+          await writeAtomic(metaFile(name), `${JSON.stringify({ status: STATUS_ACTIVE, locked: false, pinned: false, usedCount: 0, lifecycle: 'active', createdAt: new Date().toISOString() })}\n`)
           await options.store.insertProposal(principal, skill, { status: 'applied', location: activeFile(name) })
+          for (const source of skill.merge?.archives ?? []) if (source !== name && SKILL_NAME.test(source)) await withLock(`skill:${source}`, () => archiveUnlocked(principal, source))
           return { id: name, location: activeFile(name) }
         }
         await writeAtomic(pendingFile(principal, name), skillText(skill))
-        await writeAtomic(pendingMetaFile(principal, name), `${JSON.stringify({ status: STATUS_PENDING, locked: false, pinned: false, usedCount: 0 })}\n`)
+        await writeAtomic(pendingMetaFile(principal, name), `${JSON.stringify({ status: STATUS_PENDING, locked: false, pinned: false, usedCount: 0, lifecycle: 'active', createdAt: new Date().toISOString(), ...(skill.merge === undefined ? {} : { mergeSources: skill.merge.archives }) })}\n`)
         await options.store.insertProposal(principal, skill, { status: 'pending', location: pendingFile(principal, name) })
         return { id: name, location: pendingFile(principal, name) }
       })
@@ -487,11 +536,78 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
     },
 
     async recordUsage(principal, entry) {
-      await options.store.recordUsage(principal, entry)
-      const current = await view(principal, entry.name)
-      if (current === undefined) return
-      const meta = await readMeta(principal, entry.name)
-      await writeMeta(principal, entry.name, { ...meta, usedCount: (meta.usedCount ?? 0) + 1 })
+      return withLock(`skill:${entry.name}`, async () => {
+        // Only skills this plugin wrote carry a meta file; the profile's other skills are not tracked.
+        if (!SKILL_NAME.test(entry.name) || !await exists(activeFile(entry.name)) || !await exists(metaFile(entry.name))) return
+        const meta = await readMeta(principal, entry.name)
+        const loads = { ...(meta.loads ?? {}) }
+        let add = 1
+        if (entry.loads !== undefined && entry.sessionId !== undefined) {
+          add = Math.max(0, entry.loads - (loads[entry.sessionId] ?? 0))
+          loads[entry.sessionId] = Math.max(entry.loads, loads[entry.sessionId] ?? 0)
+          for (const key of Object.keys(loads).slice(0, Math.max(0, Object.keys(loads).length - 100))) delete loads[key]
+        }
+        if (add === 0) return
+        await options.store.recordUsage(principal, entry)
+        await writeMeta(principal, entry.name, {
+          ...meta,
+          usedCount: (meta.usedCount ?? 0) + add,
+          lastUsedAt: entry.at,
+          lifecycle: 'active',
+          loads,
+        })
+      })
+    },
+
+    async listLearned(principal) {
+      const { active, archived } = await learnedNames(principal)
+      const rows: LearnedSkillInfo[] = []
+      for (const [names, inArchive] of [[active, false], [archived, true]] as const) {
+        for (const name of names) {
+          const dir = inArchive ? archiveDir(principal, name) : activeDir(name)
+          const parsed = parseSkill(await readText(join(dir, 'SKILL.md')))
+          if (parsed === undefined) continue
+          const meta = await readJson<SkillMeta>(join(dir, '.meta.json'), {})
+          rows.push({
+            name,
+            description: parsed.description,
+            status: STATUS_ACTIVE,
+            usedCount: meta.usedCount ?? 0,
+            pinned: meta.pinned === true,
+            lifecycle: inArchive ? 'archived' : meta.lifecycle ?? 'active',
+            ...(meta.lastUsedAt === undefined ? {} : { lastUsedAt: meta.lastUsedAt }),
+            createdAt: await createdAtOf(meta, join(dir, 'SKILL.md')),
+          })
+        }
+      }
+      return rows
+    },
+
+    async setLifecycle(principal, _agent, name, lifecycle, at) {
+      if (!SKILL_NAME.test(name)) return false
+      return withLock(`skill:${name}`, async () => {
+        if (lifecycle === 'archived') return archiveUnlocked(principal, name)
+        if (lifecycle === 'active' && !await exists(activeFile(name)) && await exists(join(archiveDir(principal, name), 'SKILL.md'))) {
+          const meta = await readJson<SkillMeta>(join(archiveDir(principal, name), '.meta.json'), {})
+          await mkdir(skillsRoot, { recursive: true })
+          await rename(archiveDir(principal, name), activeDir(name))
+          await writeAtomic(metaFile(name), `${JSON.stringify({ ...meta, lifecycle: 'active', lastUsedAt: at.toISOString() })}\n`)
+          return true
+        }
+        if (!await exists(activeFile(name)) || !await exists(metaFile(name))) return false
+        const meta = await readMeta(principal, name)
+        await writeMeta(principal, name, { ...meta, lifecycle })
+        return true
+      })
+    },
+
+    async getCurator(principal) {
+      const state = await readJson<{ lastRunAt?: string; proposals?: number }>(curatorFile(principal), {})
+      return { ...(state.lastRunAt === undefined ? {} : { lastRunAt: state.lastRunAt }), proposals: state.proposals ?? 0 }
+    },
+
+    async putCurator(principal, _agent, state: CuratorState) {
+      await writeAtomic(curatorFile(principal), `${JSON.stringify(state)}\n`)
     },
 
     async memorySnapshot(principal) {
@@ -533,6 +649,7 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
             await appendVersion(name, pending.body, pending.description, 'learned')
             await writeAtomic(metaFile(name), `${JSON.stringify({ ...meta, status: STATUS_ACTIVE })}\n`)
             await rm(dirname(pendingFile(principal, name)), { recursive: true, force: true })
+            for (const source of meta.mergeSources ?? []) if (source !== name && SKILL_NAME.test(source)) await withLock(`skill:${source}`, () => archiveUnlocked(principal, source))
             await options.store.insertProposal(principal, { ...pending, provenance: { sessionId: '', model: '', at: new Date().toISOString(), trigger: 'user' } }, { status: 'applied', location: activeFile(name) })
             return true
           }

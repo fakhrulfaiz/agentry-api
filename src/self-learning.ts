@@ -6,6 +6,7 @@ import { openLearningStore, type CounterUpdate, type LearningStore } from './sel
 import { isApiHost, registerTurnHook } from './self-learning/session.ts'
 import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
 import { createFileLearningBackend } from './self-learning/backend.ts'
+import { createConsolidator, runCurator } from './self-learning/curator.ts'
 import { registerStandalone } from './self-learning/standalone.ts'
 import type {
   AgentLearningTarget,
@@ -119,6 +120,8 @@ class SelfLearning implements SelfLearningService {
     private readonly sink?: ReturnType<typeof createSkillSink>,
     private readonly backendFor: () => LearningBackend | undefined = () => undefined,
     private readonly apiMode: () => boolean = () => false,
+    /** Injected so curator tests never sleep. */
+    private readonly clock: () => Date = () => new Date(),
   ) {
     this.store = store
   }
@@ -141,6 +144,37 @@ class SelfLearning implements SelfLearningService {
     if (input.finalText.trim() === '') return true
     const raw = input as TurnCompleteInput & { interrupted?: unknown; reason?: { kind?: unknown } }
     return raw.interrupted === true || raw.reason?.kind === 'interrupted'
+  }
+
+  /** Last curator check per principal and agent; the state record is read at most hourly. */
+  private readonly curatorChecked = new Map<string, number>()
+
+  /**
+   * The curator pass for this agent when it is due (every 7 days; the first sighting only seeds the clock).
+   * Runs from the turn hook, never on the chat's critical path: errors are audited, not thrown.
+   */
+  private async maybeCurate(input: TurnCompleteInput): Promise<void> {
+    const backend = this.backend
+    if (backend === undefined) return
+    const now = this.clock()
+    const key = `${input.principal.kind}:${input.principal.id}:${input.agent?.agentId ?? ''}`
+    const last = this.curatorChecked.get(key)
+    if (last !== undefined && now.getTime() - last < HOUR_MS) return
+    this.curatorChecked.set(key, now.getTime())
+    try {
+      const model = this.config.model ?? input.model
+      await runCurator({
+        backend,
+        principal: input.principal,
+        agent: input.agent,
+        now,
+        consolidate: this.config.curator.consolidate
+          ? createConsolidator({ llm: () => this.runtime.resolveLlm?.(), backend, principal: input.principal, agent: input.agent, model, now, limits: this.config.limits })
+          : undefined,
+      })
+    } catch (error) {
+      if (this.store !== undefined) await this.audit(this.store, input, 'curator-error', { message: describe(error) })
+    }
   }
 
   /** Every write goes through the host's backend; the older sink services remain a fallback. */
@@ -300,6 +334,19 @@ class SelfLearning implements SelfLearningService {
   private async completeTurn(store: LearningStore, input: TurnCompleteInput): Promise<void> {
     try {
       if (this.isOffPath(input)) return
+
+      // Exact usage in a plain profile; the API counts each load in its own skill provider.
+      if (this.backend?.mode === 'file') {
+        for (const [name, loads] of Object.entries(input.skillLoads ?? {})) {
+          await this.backend.recordUsage(input.principal, { name, at: this.clock().toISOString(), sessionId: input.sessionId, loads }).catch(() => undefined)
+        }
+      }
+      await this.maybeCurate(input)
+      // Recall: remember this chat's words for `session_search` (best effort; only a host that needs an index).
+      const lastUser = [...input.transcript].reverse().find(slice => slice.role === 'user')?.text ?? ''
+      if (input.trigger === 'user' && lastUser !== '') {
+        await this.backend?.indexTurn?.(input.principal, input.agent, { sessionId: input.sessionId, user: lastUser, assistant: input.finalText }).catch(() => undefined)
+      }
 
       const before = await store.getCounters(input.principal, input.sessionId)
       const now = new Date()

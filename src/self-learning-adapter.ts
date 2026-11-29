@@ -18,6 +18,8 @@ import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor, skillBody } from './skills/package.ts'
 import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningBackend, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningReviewRead, type LearningSkillSink, type LearningSkillView, type MemoryProposal, type QuarantineRecord, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult, type SkillVersionView, type StageProposal } from './self-learning/contract.ts'
 import { learningOf } from './learning-settings.ts'
+import { createAgentryRecallSource } from './self-learning-recall.ts'
+import { redactSecrets } from './self-learning/reviewer.ts'
 import { removeNote, writeNote } from './learning-notes.ts'
 import { SkillNameTakenError, type SkillRow, type Store } from './store/store.ts'
 import type { OAILearningProposedEvent } from './types.ts'
@@ -73,6 +75,16 @@ export async function learningTargetFor(store: Store | undefined, sessionId: str
   if (agent === undefined) return undefined
   const learning = learningOf(agent)
   return learning.enabled ? { agentId: agent.id, memory: learning.memory, autoApprove: learning.auto_approve } : undefined
+}
+
+/** Archive the named learned skills of one agent (pinned ones stay). Used when a merge proposal is approved. */
+export async function archiveMergeSources(store: Store, owner: OwnerId, agentId: string, names: readonly string[], at: Date): Promise<void> {
+  const rows = (await store.skills.list(owner, { scope: 'agent', agentId })).filter(row => row.source === 'chat')
+  for (const name of names) {
+    const row = rows.find(skill => skill.name === name)
+    if (row === undefined || row.pinned === true) continue
+    await store.skills.update(row.id, owner, { lifecycle: 'archived', updated_at: Math.floor(at.getTime() / 1000) })
+  }
 }
 
 const RESERVED_IDS = new Set(['null', 'undefined', 'global'])
@@ -208,6 +220,11 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
       const status = target.autoApprove ? 'active' : 'pending_review'
       try {
         const row = await stageSkill(install, owner, pkg, { scope: 'agent', agentId: target.agentId }, 'chat', null, status, proposal.provenance.sessionId === '' ? null : proposal.provenance.sessionId)
+        if (proposal.merge !== undefined) {
+          // A merge archives the skills it replaces once the owner approves it (at once under auto-approval).
+          if (target.autoApprove) await archiveMergeSources(install.store, owner, target.agentId, proposal.merge.archives, new Date())
+          else await install.store.skills.update(row.id, owner, { merge_sources: proposal.merge.archives })
+        }
         deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'skill', name: row.name, preview: preview(row.description), status })
         return { id: row.id, location: skillDir(install.root, row) }
       } catch (error: unknown) {
@@ -252,6 +269,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
    * model supplies a name, never a path.
    */
   const reviewRead: LearningReviewRead = {
+    recall: createAgentryRecallSource(() => deps.installDeps().store, scope => (scope.principal.kind === 'owner' ? asOwner(scope.principal.id, 'principal') : undefined)),
     async list(principal, agent) {
       const owner = principal.kind === 'owner' ? asOwner(principal.id, 'principal') : undefined
       if (owner === undefined || agent === undefined) return { skills: [], notes: [] }
@@ -444,12 +462,62 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
       }))
     },
 
+    recall: createAgentryRecallSource(() => deps.installDeps().store, scope => (scope.principal.kind === 'owner' ? asOwner(scope.principal.id, 'principal') : undefined)),
+
+    async indexTurn(principal, agent, turn) {
+      if (agent === undefined) return
+      await deps.installDeps().store.learningData.indexMessages(ownerOf(principal), agent.agentId, turn.sessionId, [
+        { role: 'user', text: redactSecrets(turn.user) },
+        { role: 'assistant', text: redactSecrets(turn.assistant) },
+      ])
+    },
+
+    async listLearned(principal, agent) {
+      if (agent === undefined) return []
+      return (await skillsOf(ownerOf(principal), agent.agentId)).map(row => ({
+        name: row.name,
+        description: row.description,
+        status: row.status,
+        usedCount: row.used_count ?? 0,
+        pinned: row.pinned ?? false,
+        lifecycle: row.lifecycle ?? 'active',
+        ...(row.last_used_at == null ? {} : { lastUsedAt: new Date(row.last_used_at * 1000).toISOString() }),
+        createdAt: new Date(row.created_at * 1000).toISOString(),
+      }))
+    },
+
+    async setLifecycle(principal, agent, name, lifecycle, at) {
+      const row = await rowNamed(principal, agent, name)
+      if (row === undefined) return false
+      if (lifecycle === 'archived' && row.pinned === true) return false
+      const updated = await deps.installDeps().store.skills.update(row.id, ownerOf(principal), {
+        lifecycle,
+        updated_at: now(),
+        ...(lifecycle === 'active' ? { last_used_at: Math.floor(at.getTime() / 1000) } : {}),
+      })
+      return updated !== undefined
+    },
+
+    async getCurator(principal, agent) {
+      if (agent === undefined) return { proposals: 0 }
+      const state = await deps.installDeps().store.learningData.getCurator(ownerOf(principal), agent.agentId)
+      return { ...(state.last_run_at === null ? {} : { lastRunAt: new Date(state.last_run_at * 1000).toISOString() }), proposals: state.proposals }
+    },
+
+    async putCurator(principal, agent, state) {
+      if (agent === undefined) return
+      await deps.installDeps().store.learningData.putCurator(ownerOf(principal), agent.agentId, {
+        last_run_at: Math.floor(Date.parse(state.lastRunAt ?? new Date().toISOString()) / 1000),
+        proposals: state.proposals,
+      })
+    },
+
     async recordUsage(principal, entry) {
       const owner = ownerOf(principal)
       const row = (await deps.installDeps().store.skills.list(owner, { scope: 'agent' }))
         .find(skill => skill.name === entry.name && skill.source === 'chat')
       if (row === undefined) return
-      await deps.installDeps().store.skills.countUse(row.id, owner)
+      await deps.installDeps().store.skills.countUse(row.id, owner, Math.floor(Date.parse(entry.at) / 1000) || undefined)
     },
 
     async memorySnapshot() {

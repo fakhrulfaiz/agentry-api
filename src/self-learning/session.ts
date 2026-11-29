@@ -266,12 +266,29 @@ export function registerTurnHook(
   ): TurnCompleteInput {
     const ceiling = Math.max(1, config.limits.maxReviewInputChars)
     const skillNames = new Set<string>()
+    const skillLoads: Record<string, number> = {}
     let finalText = ''
     let model = config.model ?? ''
 
     for (const message of messages) {
       const source = message.source
-      if (source?.kind === 'skill-invocation' && typeof source.name === 'string') skillNames.add(source.name)
+      if (source?.kind === 'skill-invocation' && typeof source.name === 'string') {
+        skillNames.add(source.name)
+        skillLoads[source.name] = (skillLoads[source.name] ?? 0) + 1
+      }
+      // The model loads a skill by calling DSH's `skill` tool with its name.
+      if (message.role === 'assistant' && Array.isArray(message.content)) {
+        for (const block of message.content as unknown[]) {
+          const call = block as { type?: unknown; name?: unknown; arguments?: unknown } | null
+          if (call === null || typeof call !== 'object' || call.type !== 'tool-call' || call.name !== 'skill') continue
+          try {
+            const args = (typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments) as { name?: unknown } | null
+            if (typeof args?.name === 'string' && args.name !== '') skillLoads[args.name] = (skillLoads[args.name] ?? 0) + 1
+          } catch {
+            // An unreadable call is not a load.
+          }
+        }
+      }
       if (message.role !== 'assistant') continue
       const text = messageText(message)
       if (text !== '') finalText = text
@@ -307,6 +324,7 @@ export function registerTurnHook(
       userTurn: typeof turn === 'number' ? turn : 0,
       toolIterations: iterations,
       loadedSkillNames: [...skillNames],
+      skillLoads,
       model,
       trigger: triggerFor(header),
     }

@@ -13,6 +13,8 @@ import {
   SkillNameTakenError,
   type AgentNoteCollection,
   type AgentNoteRow,
+  type LearningDataCollection,
+  type RecallRow,
   type SkillCollection,
   type SkillVersionCollection,
   type SkillVersionRow,
@@ -217,10 +219,10 @@ export class MemoryStore implements Store {
       for (const [key, version] of this.#skillVersions) if (version.owner === owner && version.skill_id === id) this.#skillVersions.delete(key)
       return Promise.resolve(row)
     },
-    countUse: (id, owner) => {
+    countUse: (id, owner, at) => {
       const row = this.#skills.get(id)
       if (row === undefined || row.owner !== owner) return Promise.resolve(false)
-      this.#skills.set(id, { ...row, used_count: (row.used_count ?? 0) + 1 })
+      this.#skills.set(id, { ...row, used_count: (row.used_count ?? 0) + 1, last_used_at: at ?? Math.floor(Date.now() / 1000), lifecycle: row.lifecycle === 'archived' ? 'archived' : 'active' })
       return Promise.resolve(true)
     },
     deleteStagedBefore: (cutoff, chatCutoff = cutoff) => {
@@ -228,6 +230,66 @@ export class MemoryStore implements Store {
       for (const r of removed) this.#skills.delete(r.id)
       return Promise.resolve(removed)
     },
+  }
+
+  #docs: Array<RecallRow & { owner: string; agent: string }> = []
+  readonly #curator = new Map<string, { last_run_at: number | null; proposals: number }>()
+
+  readonly learningData: LearningDataCollection = {
+    indexMessages: (owner, agentId, sessionId, messages) => this.#async(() => {
+      for (const message of messages) {
+        if (message.text.trim() === '') continue
+        const seq = this.#docs.filter(d => d.owner === owner && d.agent === agentId && d.session_id === sessionId).length + 1
+        this.#docs.push({ owner, agent: agentId, session_id: sessionId, seq, role: message.role, text: message.text, created_at: Math.floor(Date.now() / 1000) })
+      }
+    }),
+    searchSessions: (owner, agentId, query, limit, excludeSessionId) => this.#async(() => {
+      const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+      const score = (text: string, all: boolean): number => {
+        const hit = words.filter(w => text.toLowerCase().includes(w)).length
+        return all && hit < words.length ? 0 : hit
+      }
+      const best = new Map<string, RecallRow & { rank: number }>()
+      const scan = (all: boolean): void => {
+      for (const d of this.#docs) {
+        if (d.owner !== owner || d.agent !== agentId || d.session_id === excludeSessionId) continue
+        const rank = score(d.text, all)
+        if (rank === 0) continue
+        const current = best.get(d.session_id)
+        if (current === undefined || rank > current.rank) best.set(d.session_id, { session_id: d.session_id, seq: d.seq, role: d.role, text: d.text, created_at: d.created_at, rank })
+      }
+      }
+      scan(true)
+      if (best.size === 0) scan(false)
+      return [...best.values()].sort((a, b) => b.rank - a.rank || b.created_at - a.created_at).slice(0, limit).map(({ rank: _rank, ...row }) => row)
+    }),
+    searchWithin: (owner, agentId, sessionId, query, limit) => this.#async(() => {
+      const words = [...new Set(query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])]
+      return this.#docs
+        .filter(d => d.owner === owner && d.agent === agentId && d.session_id === sessionId && words.some(w => d.text.toLowerCase().includes(w)))
+        .slice(0, limit).map(({ owner: _o, agent: _a, ...row }) => row)
+    }),
+    window: (owner, agentId, sessionId, seq, radius) => this.#async(() => this.#docs
+      .filter(d => d.owner === owner && d.agent === agentId && d.session_id === sessionId && d.seq >= seq - radius && d.seq <= seq + radius)
+      .map(({ owner: _o, agent: _a, ...row }) => row)),
+    edge: (owner, agentId, sessionId, which, count) => this.#async(() => {
+      const all = this.#docs.filter(d => d.owner === owner && d.agent === agentId && d.session_id === sessionId).map(({ owner: _o, agent: _a, ...row }) => row)
+      return { rows: which === 'head' ? all.slice(0, count) : all.slice(-count), total: all.length }
+    }),
+    headers: (owner, agentId, sessionIds) => this.#async(() => {
+      const found = new Map<string, { title: string; at: number }>()
+      for (const d of this.#docs) {
+        if (d.owner === owner && d.agent === agentId && sessionIds.includes(d.session_id) && !found.has(d.session_id)) found.set(d.session_id, { title: d.text.replace(/\s+/gu, ' ').trim().slice(0, 80), at: d.created_at })
+      }
+      return found
+    }),
+    deleteSession: (owner, sessionId) => this.#async(() => { this.#docs = this.#docs.filter(d => !(d.owner === owner && d.session_id === sessionId)) }),
+    deleteAgent: (owner, agentId) => this.#async(() => {
+      this.#docs = this.#docs.filter(d => !(d.owner === owner && d.agent === agentId))
+      this.#curator.delete(`${owner}\0${agentId}`)
+    }),
+    getCurator: (owner, agentId) => this.#async(() => this.#curator.get(`${owner}\0${agentId}`) ?? { last_run_at: null, proposals: 0 }),
+    putCurator: (owner, agentId, state) => this.#async(() => { this.#curator.set(`${owner}\0${agentId}`, { ...state }) }),
   }
 
   readonly #notes = new Map<string, AgentNoteRow>()
@@ -417,6 +479,7 @@ export class MemoryStore implements Store {
     delete: async (id, owner) => {
       this.#check()
       if (this.#session(id, owner) === undefined) return false
+      this.#docs = this.#docs.filter(doc => doc.session_id !== id)
       return this.#sessions.delete(id)
     },
     list: async (q: SessionListQuery) => {

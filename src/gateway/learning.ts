@@ -15,6 +15,9 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import { json, notFound, readBody, routeParam } from '../http.ts'
 import { learningOf, NOTE_LIMITS, usageText, type AgentLearning, type NoteKind } from '../learning-settings.ts'
 import { usedChars } from '../learning-notes.ts'
+import { archiveMergeSources } from '../self-learning-adapter.ts'
+import { createAgentryRecallSource } from '../self-learning-recall.ts'
+import { runSessionSearch } from '../self-learning/recall.ts'
 import { skillDir } from '../skills/disk.ts'
 import { activateSkill, deleteSkill, editSkill, toWireInstalled, type InstallDeps } from '../skills/install.ts'
 import { applyLearnedSkillBody, recordSkillVersion } from '../skills/learned.ts'
@@ -51,6 +54,10 @@ export interface WireLearnedSkill {
   locked: boolean
   /** A pinned skill is never archived by the curator. */
   pinned: boolean
+  /** `stale` after 14 days unused, `archived` after 30; archived skills are never loaded. */
+  lifecycle: 'active' | 'stale' | 'archived'
+  /** When the skill was last loaded into a chat, or null. */
+  last_used_at: number | null
   created_at: number
   updated_at: number
 }
@@ -100,6 +107,8 @@ export class LearningApi {
     return [
       { method: 'GET', pattern: '/agents/learning', handler: (_req, res) => Promise.resolve(void json(res, 200, { available: this.deps.available() })) },
       { method: 'GET', pattern: '/agents/:agent_id/learning', handler: (_req, res, _url, params, p) => this.get(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/:agent_id/learning/search', handler: (_req, res, url, params, p) => this.search(res, url, params, p.owner) },
+      { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/restore', handler: (_req, res, _url, params, p) => this.restoreSkill(res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/learning', handler: (_req, res, _url, params, p) => this.forgetAll(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/notes', handler: (req, res, _url, params, p) => this.createNote(req, res, params, p.owner) },
       { method: 'PATCH', pattern: '/agents/:agent_id/learning/notes/:note_id', handler: (req, res, _url, params, p) => this.updateNote(req, res, params, p.owner) },
@@ -149,6 +158,8 @@ export class LearningApi {
       ...(row.pending_patch === undefined ? {} : { pending_patch: row.pending_patch }),
       locked: row.locked ?? false,
       pinned: row.pinned ?? false,
+      lifecycle: row.lifecycle ?? 'active',
+      last_used_at: row.last_used_at ?? null,
       created_at: row.created_at,
       updated_at: row.updated_at,
     }
@@ -184,8 +195,19 @@ export class LearningApi {
     const agent = await this.agentOf(res, params, owner)
     if (agent === undefined) return
     const notes = await this.deps.store().agentNotes.list(owner, agent.id)
-    const skills = (await this.learnedSkills(owner, agent.id)).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))
-    json(res, 200, { object: 'agent.learning', agent_id: agent.id, settings: agent.learning, notes: notes.map(wireNote), skills: await Promise.all(skills.map(row => this.wireSkill(row))) })
+    const learned = (await this.learnedSkills(owner, agent.id)).sort((a, b) => b.created_at - a.created_at || (a.id < b.id ? 1 : -1))
+    const skills = learned.filter(row => row.lifecycle !== 'archived')
+    const archived = learned.filter(row => row.lifecycle === 'archived')
+    const curator = await this.deps.store().learningData.getCurator(owner, agent.id)
+    json(res, 200, {
+      object: 'agent.learning',
+      agent_id: agent.id,
+      settings: agent.learning,
+      notes: notes.map(wireNote),
+      skills: await Promise.all(skills.map(row => this.wireSkill(row))),
+      archived: await Promise.all(archived.map(row => this.wireSkill(row))),
+      curator: { last_run_at: curator.last_run_at, proposals: curator.proposals },
+    })
   }
 
   /** @returns an error message for note text that is not a non-empty string within its kind's total. */
@@ -279,6 +301,10 @@ export class LearningApi {
       }
       const approved = await activateSkill(deps, owner, row.id)
       if (approved === undefined) return notFound(res, `Skill "${row.id}" not found`)
+      if (row.merge_sources != null && row.merge_sources.length > 0) {
+        await archiveMergeSources(this.deps.store(), owner, agent.id, row.merge_sources, new Date())
+        await this.deps.store().skills.update(row.id, owner, { merge_sources: null })
+      }
       const wire = await this.wireSkill(approved)
       // The first approval is the version the agent learned, even when the owner edited it here.
       if ((await this.deps.store().skillVersions.list(owner, row.id)).length === 0) {
@@ -400,10 +426,43 @@ export class LearningApi {
     json(res, 200, toWireInstalled(moved, []))
   }
 
+  /** Put an archived learned skill back in use; its idle clock restarts. */
+  private async restoreSkill(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const row = await this.skillOf(res, agent.id, routeParam(params, 'skill_id'), owner)
+    if (row === undefined) return
+    const restored = await this.deps.store().skills.update(row.id, owner, { lifecycle: 'active', last_used_at: now(), updated_at: now() })
+    if (restored === undefined) return notFound(res, `Skill "${row.id}" not found`)
+    json(res, 200, await this.wireSkill(restored))
+  }
+
+  /** `GET .../learning/search?q=`: the agent's own `session_search`, for clients (owner + agent only). */
+  private async search(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const query = url.searchParams
+    const num = (name: string): number | undefined => {
+      const value = query.get(name)
+      return value === null || value.trim() === '' || !Number.isFinite(Number(value)) ? undefined : Number(value)
+    }
+    const source = createAgentryRecallSource(() => this.deps.store(), () => owner)
+    const result = await runSessionSearch(source, { principal: { kind: 'owner', id: owner }, agent: { agentId: agent.id, memory: false, autoApprove: false } }, {
+      query: query.get('q') ?? '',
+      limit: num('limit'),
+      session_id: query.get('session_id') ?? undefined,
+      around: num('around'),
+      read: query.get('read') ?? undefined,
+    })
+    if (result['ok'] !== true) return invalid(res, String(result['message'] ?? 'bad search'))
+    json(res, 200, { object: 'agent.learning.search', agent_id: agent.id, ...result })
+  }
+
   private async forgetAll(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agent = await this.agentOf(res, params, owner)
     if (agent === undefined) return
     const notes = await this.deps.store().agentNotes.deleteAll(owner, agent.id)
+    await this.deps.store().learningData.deleteAgent(owner, agent.id)
     const skills = await this.learnedSkills(owner, agent.id)
     for (const row of skills) await deleteSkill(this.deps.installDeps(), owner, row.id)
     json(res, 200, { deleted: { notes, skills: skills.length } })

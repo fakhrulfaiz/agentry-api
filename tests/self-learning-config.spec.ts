@@ -20,6 +20,7 @@ const defaults = {
   review: false,
   skillsDir: defaultSkillsDir,
   model: undefined,
+  curator: { consolidate: false },
   cadence: { turns: 10, toolIterations: 10 },
   limits: {
     maxCharsPerMemory: 2200,
@@ -43,6 +44,7 @@ describe('resolveConfig', () => {
       review: true,
       skillsDir: '/tmp/my-skills',
       model: 'small-model',
+      curator: { consolidate: true },
       cadence: { turns: 3 },
       limits: { maxUserChars: 900 },
     })).toEqual({
@@ -52,6 +54,7 @@ describe('resolveConfig', () => {
       review: true,
       skillsDir: '/tmp/my-skills',
       model: 'small-model',
+      curator: { consolidate: true },
       cadence: { turns: 3, toolIterations: 10 },
       limits: {
         maxCharsPerMemory: 2200,

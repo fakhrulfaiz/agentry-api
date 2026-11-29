@@ -6,7 +6,8 @@ import type pg from 'pg'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { SkillNameTakenError, type SkillCollection, type SkillRow } from './store.ts'
 
-const COLUMNS = 'id, owner_id, scope, agent_id, name, description, source, origin, content_hash, has_scripts, status, source_session_id, used_count, locked, pinned, pending_patch_body, pending_patch_reason, pending_patch_created_at, created_at, updated_at'
+const INSERT_COLUMNS = 'id, owner_id, scope, agent_id, name, description, source, origin, content_hash, has_scripts, status, source_session_id, used_count, locked, pinned, pending_patch_body, pending_patch_reason, pending_patch_created_at, created_at, updated_at, lifecycle, last_used_at, merge_sources'
+const COLUMNS = INSERT_COLUMNS
 
 interface SkillDbRow {
   id: string
@@ -27,6 +28,9 @@ interface SkillDbRow {
   pending_patch_body: string | null
   pending_patch_reason: string | null
   pending_patch_created_at: Date | null
+  lifecycle: NonNullable<SkillRow['lifecycle']>
+  last_used_at: Date | null
+  merge_sources: string[] | null
   created_at: Date
   updated_at: Date
 }
@@ -51,6 +55,9 @@ function fromDb(row: SkillDbRow): SkillRow {
     used_count: row.used_count,
     locked: row.locked,
     pinned: row.pinned,
+    lifecycle: row.lifecycle,
+    last_used_at: row.last_used_at === null ? null : seconds(row.last_used_at),
+    ...(row.merge_sources === null ? {} : { merge_sources: row.merge_sources }),
     ...(row.pending_patch_body === null || row.pending_patch_created_at === null || row.pending_patch_reason === null ? {} : {
       pending_patch: {
         body: row.pending_patch_body,
@@ -64,7 +71,7 @@ function fromDb(row: SkillDbRow): SkillRow {
 }
 
 /** Patchable columns, in a fixed order. */
-const PATCHABLE = ['description', 'content_hash', 'has_scripts', 'status', 'origin', 'updated_at', 'scope', 'agent_id', 'locked', 'pinned'] as const
+const PATCHABLE = ['description', 'content_hash', 'has_scripts', 'status', 'origin', 'updated_at', 'scope', 'agent_id', 'locked', 'pinned', 'lifecycle', 'last_used_at'] as const
 
 /**
  * @param pool - connection pool.
@@ -76,11 +83,12 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
     async insert(row) {
       try {
         await pool.query(
-          `insert into skills (${COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+          `insert into skills (${INSERT_COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
           [row.id, row.owner, row.scope, row.agent_id, row.name, row.description, row.source, row.origin === null ? null : JSON.stringify(row.origin),
             row.content_hash, row.has_scripts, row.status, row.source_session_id ?? null, row.used_count ?? 0, row.locked ?? false, row.pinned ?? false,
             row.pending_patch?.body ?? null, row.pending_patch?.reason ?? null,
-            row.pending_patch === undefined ? null : timestamp(row.pending_patch.created_at), timestamp(row.created_at), timestamp(row.updated_at)],
+            row.pending_patch === undefined ? null : timestamp(row.pending_patch.created_at), timestamp(row.created_at), timestamp(row.updated_at),
+            row.lifecycle ?? 'active', row.last_used_at == null ? null : timestamp(row.last_used_at), row.merge_sources == null ? null : JSON.stringify(row.merge_sources)],
         )
       } catch (error: unknown) {
         const { code, constraint } = error as { code?: string; constraint?: string }
@@ -106,9 +114,10 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
       for (const key of PATCHABLE) {
         if (!(key in patch)) continue
         const value = patch[key]
-        const param = key === 'updated_at' ? timestamp(value as number) : key === 'origin' ? (value === null ? null : JSON.stringify(value)) : value
+        const param = key === 'updated_at' || key === 'last_used_at' ? timestamp(value as number) : key === 'origin' ? (value === null ? null : JSON.stringify(value)) : value
         sets.push(`${key} = $${String(values.push(param))}`)
       }
+      if ('merge_sources' in patch) sets.push(`merge_sources = $${String(values.push(patch.merge_sources == null ? null : JSON.stringify(patch.merge_sources)))}`)
       if ('pending_patch' in patch) {
         const pending = patch.pending_patch
         sets.push(`pending_patch_body = $${String(values.push(pending?.body ?? null))}`)
@@ -118,8 +127,10 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
       if (sets.length === 0) return this.get(id, owner)
       return one((await pool.query<SkillDbRow>(`update skills set ${sets.join(', ')} where id = $1 and owner_id = $2 returning ${COLUMNS}`, values)).rows)
     },
-    async countUse(id, owner) {
-      const result = await pool.query('update skills set used_count = used_count + 1 where id = $1 and owner_id = $2', [id, owner])
+    async countUse(id, owner, at) {
+      const result = await pool.query(
+        "update skills set used_count = used_count + 1, last_used_at = $3, lifecycle = case when lifecycle = 'stale' then 'active' else lifecycle end where id = $1 and owner_id = $2",
+        [id, owner, at === undefined ? new Date() : timestamp(at)])
       return (result.rowCount ?? 0) > 0
     },
     async delete(id, owner) {

@@ -95,9 +95,9 @@ describe('self-learning review agent prompt and tool surface', () => {
     expect(prompt).not.toContain('deepseek')
   })
 
-  it('offers only the five review tools and hard budgets', () => {
+  it('offers only the six review tools and hard budgets', () => {
     expect(REVIEW_TOOL_NAMES).toEqual([
-      'learning_list', 'learning_view_skill', 'propose_skill', 'propose_skill_patch', 'remember',
+      'learning_list', 'learning_view_skill', 'propose_skill', 'propose_skill_patch', 'remember', 'session_search',
     ])
     expect(REVIEW_AGENT_LIMITS).toMatchObject({ maxSteps: 8, maxOutputTokens: 12000, timeoutMs: 60000 })
   })

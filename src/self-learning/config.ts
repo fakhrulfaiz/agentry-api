@@ -17,6 +17,8 @@ export interface RawConfig {
   /** Standalone only: where real DSH skills live; defaults to `$DSH_HOME/skills`. */
   skillsDir?: string | undefined
   model?: string | undefined
+  /** Curator: the stale/archive pass always runs; the model-written merge proposals are off unless asked for. */
+  curator?: { consolidate?: boolean | undefined } | undefined
   cadence?: {
     turns?: number | undefined
     toolIterations?: number | undefined
@@ -36,6 +38,7 @@ export interface ResolvedConfig {
   review: boolean
   skillsDir: string
   model: string | undefined
+  curator: { consolidate: boolean }
   cadence: {
     turns: number
     toolIterations: number
@@ -98,6 +101,7 @@ export function resolveConfig(raw: RawConfig): ResolvedConfig {
     review: raw.review === true,
     skillsDir: blank(raw.skillsDir) ? defaultSkillsDir() : resolve(raw.skillsDir as string),
     model,
+    curator: { consolidate: raw.curator?.consolidate === true },
     cadence: {
       turns: positiveInteger(raw.cadence?.turns, 'cadence.turns', DEFAULT_CADENCE.turns),
       toolIterations: positiveInteger(raw.cadence?.toolIterations, 'cadence.toolIterations', DEFAULT_CADENCE.toolIterations),

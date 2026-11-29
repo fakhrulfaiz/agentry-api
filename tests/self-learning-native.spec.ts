@@ -194,6 +194,8 @@ describe('native DSH integration gate', () => {
       `profile/${encoded}/USER.md`,
       `profile/${encoded}/audit.jsonl`,
       `profile/${encoded}/counters.json`,
+      // The curator's first sighting seeds its clock and does nothing else.
+      `profile/${encoded}/curator.json`,
       `profile/${encoded}/proposals/${proposalFiles[0]}`,
       `profile/${encoded}/usage.json`,
     ])

@@ -828,3 +828,26 @@ version, then refused by a lock. Agentry routes, OpenAPI contract and drift
 suites stayed green. Final run: 20 focused/related suites, 231 tests passed;
 `pnpm typecheck` clean; `git diff --check` clean. No live model call, no dev API
 restart, no merge or push.
+
+## Phase 3 Task 3: `session_search` (2026-11-29)
+
+One tool, `session_search`, in the plugin; a `SessionSearchSource` supplies the data.
+
+- **Modes** (as Hermes' `session_search_tool.py`): `query` alone discovers (ranked, at most one hit per chat, at most 5 chats, the top hit with neighbouring messages and a longer excerpt); `session_id` + `query` searches inside one chat; `session_id` + `around` (a message `ref`) scrolls; `session_id` + `read` (`head` or `tail`) reads at most 12 messages of 1,000 characters.
+- **Agentry**: table `learning_session_docs` (migration 0013), one row per user or assistant message, filled by the turn hook (`backend.indexTurn`, secrets redacted) for agents with learning on. Search is `plainto_tsquery` over a stored `tsvector` with a GIN index, ranked with `ts_rank`; when all words match nowhere it retries with any word. Every query filters by owner and agent (never by workspace); a foreign or running chat id answers "no such session". The running chat is left out. Deleting a chat or "forget everything" removes its rows. Mounted in `agent-setup.ts` only for saved agents with `learning.enabled`.
+- **Standalone**: the plugin registers the same tool when DSH's `sessionQuery` service is loaded, over `searchSessions` / `searchEvents` / `readSurface` (keyword full-text, no vectors). It does not mount `@deepseek-ai/dsh-tool-session-query`: that package's tools are scoped to the caller's workspace, have their own names and shapes and would clash with this tool. Not exercised against a live DSH profile; the service is duck-typed and tested with a fake.
+- **Review fork**: `session_search` is a sixth review tool (Agentry only; the standalone fork has no `ctx`).
+- **Route**: `GET /agents/{agent_id}/learning/search?q=` (also `limit`, `session_id`, `around`, `read`), same results; 400 when nothing usable is given.
+- **Not done**: messages from before this change are not indexed; no vector search; no cross-agent recall.
+
+## Phase 3 Task 4: curator (2026-11-29)
+
+`src/self-learning/curator.ts`, on the `LearningBackend` (files or Postgres). Numbers follow Hermes' curator doc, not the first plan.
+
+- **Lifecycle**: `active` -> `stale` after 14 days unused -> `archived` after 30 (`CURATOR_STALE_AFTER_DAYS`, `CURATOR_ARCHIVE_AFTER_DAYS`). Idle time counts from the last load, or creation when never loaded. Archived skills are never loaded: Agentry filters them in `resolveAgentSkills`; standalone moves the skill folder out of the DSH skills directory into the plugin's `archive/` and back on restore. A load wakes a stale skill; an archived one stays archived until restored.
+- **Never moved**: pinned skills, skills named in `protectedNames`, pending skills, and never-used skills younger than 14 days. Skills a schedule refers to: the curator takes a set of names, but no host passes one yet (Agentry schedules are DSH tasks with free-text prompts; there is no clean skill reference to read).
+- **Cadence**: at most every 7 days per agent, checked from the turn hook (state read at most hourly per process). First sighting seeds `last_run_at = now` and does nothing. State: `curator.json` (standalone) or `learning_curator` (Agentry).
+- **Usage**: Agentry counts every load in its skill provider (`countUse`, now also `last_used_at`). Standalone counts `/name` invocations and `skill` tool calls found in the session, once per load (per-session totals, only for skills the plugin wrote).
+- **Merge pass** (`curator.consolidate`, off by default): near-duplicate learned skills (word overlap of name and description, 2-3 per group, at most 3 groups per pass) go to one model call that writes a merged skill; the proposal carries `merge.archives`. It is reviewed like any proposal (direct in standalone unless `review: true`); approving it archives the sources (not pinned ones). No candidates, no model call.
+- **Routes**: `GET /agents/{agent_id}/learning` adds `archived` and `curator { last_run_at, proposals }`; skills add `lifecycle` and `last_used_at`; `POST .../skills/{skill_id}/restore`.
+- **Not done**: the hourly gateway sweep does not run the curator (it runs from turns); no web UI.
