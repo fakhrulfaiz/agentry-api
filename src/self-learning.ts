@@ -1,6 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
-import { review, type ReviewLogger, type ReviewedProposal } from './self-learning/reviewer.ts'
+import { review, type ReviewLogger, type ReviewStats, type ReviewedProposal } from './self-learning/reviewer.ts'
 import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
 import { registerTurnHook } from './self-learning/session.ts'
 import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
@@ -26,6 +26,9 @@ const HOUR_MS = 60 * 60 * 1000
 
 /** A reviewer pass either produced a decision (including "none") or failed to produce one. */
 type ReviewOutcome = 'decision' | 'failed'
+
+/** The reviewer outcome plus how many correction retries it spent (each one counts in the hourly cap). */
+interface ReviewRun { outcome: ReviewOutcome; retries: number }
 
 /** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
 export interface SelfLearningRuntime {
@@ -128,12 +131,21 @@ class SelfLearning implements SelfLearningService {
   }
 
   /** One bounded reviewer pass; a failed or refused answer never yields a staged proposal. */
-  private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<ReviewOutcome> {
+  private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<ReviewRun> {
+    const stats: ReviewStats = { retries: 0 }
+    const outcome = await this.reviewTurnInner(store, input, stats)
+    if (stats.retries > 0) {
+      await this.audit(store, input, 'review-retry', { missing: stats.retryReason, sessionId: input.sessionId, outcome })
+    }
+    return { outcome, retries: stats.retries }
+  }
+
+  private async reviewTurnInner(store: LearningStore, input: TurnCompleteInput, stats: ReviewStats): Promise<ReviewOutcome> {
     const warnings: string[] = []
     const transcript = boundedTranscript(input.transcript, this.config.limits.maxReviewInputChars)
     let result: ReviewedProposal | undefined
     try {
-      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, collectingLogger(warnings))
+      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, collectingLogger(warnings), stats)
     } catch (error) {
       await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
       return 'failed'
@@ -216,6 +228,7 @@ class SelfLearning implements SelfLearningService {
       const due = userTurns >= this.config.cadence.turns || toolIterations >= this.config.cadence.toolIterations
 
       let attempted = false
+      let retries = 0
       let decision = false
       if (due && callsThisHour >= this.config.limits.maxReviewCallsPerHour) {
         await this.audit(store, input, 'review-cap', {
@@ -225,7 +238,9 @@ class SelfLearning implements SelfLearningService {
         })
       } else if (due) {
         attempted = true
-        decision = (await this.reviewTurn(store, input)) === 'decision'
+        const run = await this.reviewTurn(store, input)
+        decision = run.outcome === 'decision'
+        retries = run.retries
       }
 
       // One write from the single snapshot. A decision consumes the interval;
@@ -235,7 +250,7 @@ class SelfLearning implements SelfLearningService {
         userTurns: decision ? -before.userTurns : 1,
         toolIterations: decision ? -before.toolIterations : iterations,
         ...(decision ? { lastReviewAt: at } : {}),
-        ...(attempted ? { reviewCalls: callsThisHour + 1 - before.reviewCalls } : {}),
+        ...(attempted ? { reviewCalls: callsThisHour + 1 + retries - before.reviewCalls } : {}),
         ...(attempted && !windowed ? { reviewWindowStart: at } : {}),
       }
       await store.bumpCounters(input.principal, update, input.sessionId)

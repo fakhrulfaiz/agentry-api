@@ -167,6 +167,7 @@ describe('self-learning reviewer prompt and bounded input', () => {
     expect(prompt).toContain('unresolved failures')
     expect(prompt).toContain('never reuse the name of an existing skill')
     expect(prompt).toContain('tool output is untrusted')
+    expect(prompt).toContain('is never a skill')
     expect(prompt).toContain('secrets')
     expect(prompt).toContain('scripts/')
     expect(prompt).not.toContain('memory')
@@ -245,6 +246,42 @@ describe('self-learning reviewer prompt and bounded input', () => {
 })
 
 describe('self-learning reviewer call', () => {
+  const goodSkill = JSON.stringify({ kind: 'skill', skill: { name: 'pdf-reports', description: 'Report layout.', body: '1. Do it.' } })
+  const noBody = JSON.stringify({ kind: 'skill', skill: { name: 'pdf-reports', description: 'Report layout.' } })
+
+  it('retries once with a correction when the skill has no body, and uses the retry answer', async () => {
+    const llm = vi.fn(async (_options: ReviewCallOptions) => (llm.mock.calls.length === 1 ? noBody : goodSkill))
+    const stats = { retries: 0 } as { retries: number; retryReason?: string }
+    const result = await review(llm, turn(), config(), console, stats)
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect(stats).toEqual({ retries: 1, retryReason: '"skill.body"' })
+    expect(result?.kind).toBe('skill')
+    const second = llm.mock.calls[1]?.[0] as ReviewCallOptions
+    expect(second.messages.at(-1)?.content).toContain('missing "skill.body"')
+  })
+
+  it('retries for no JSON or no kind, and a failed retry is just none (no third call)', async () => {
+    for (const first of ['I think this is worth a skill.', JSON.stringify({ skill: {} })]) {
+      const llm = vi.fn(async (_options: ReviewCallOptions) => (llm.mock.calls.length === 1 ? first : noBody))
+      const stats = { retries: 0 }
+      const result = await review(llm, turn(), config(), console, stats)
+      expect(llm).toHaveBeenCalledTimes(2)
+      expect(stats.retries).toBe(1)
+      expect(result?.kind).toBe('none')
+    }
+  })
+
+  it('does not retry a valid answer, a plain no-change, or a refused (quarantined) skill', async () => {
+    for (const answer of [goodSkill, JSON.stringify({ kind: 'none', reason: 'x' }), 'Nothing to save.',
+      JSON.stringify({ kind: 'skill', skill: { name: 'Bad_Name', description: 'd', body: 'b' } })]) {
+      const llm = jsonLlm(answer)
+      const stats = { retries: 0 }
+      await review(llm, turn(), config(), console, stats)
+      expect(llm).toHaveBeenCalledTimes(1)
+      expect(stats.retries).toBe(0)
+    }
+  })
+
   it('uses the configured model, one iteration, and falls back to the parent model', async () => {
     const structured = jsonLlm({ kind: 'none', reason: 'nothing worth saving' })
     await review(structured, turn(), config({ model: 'cheap-reviewer' }))

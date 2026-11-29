@@ -84,6 +84,17 @@ describe('self-learning cadence and off-path turn review', () => {
     expect(await counters()).toMatchObject({ reviewCalls: 1, lastReviewAt: expect.any(String) })
   })
 
+  it('counts a correction retry in the hourly cap and records it in the audit', async () => {
+    const h = boot({ cadence: { turns: 1, toolIterations: 1000 } })
+    const llm = vi.fn(() => (llm.mock.calls.length === 1 ? 'not json' : none()))
+    h.setLlm(llm)
+    await h.service().onTurnComplete(turn())
+    expect(llm).toHaveBeenCalledTimes(2)
+    expect((await counters()).reviewCalls).toBe(2)
+    const retry = auditRows().find(row => row.action === 'review-retry')
+    expect(retry?.detail).toMatchObject({ missing: 'a JSON object', outcome: 'decision' })
+  })
+
   it('resets both counters to zero after a reviewed turn that added tool iterations', async () => {
     const h = boot({ cadence: { turns: 10, toolIterations: 1000 } })
     const llm = vi.fn(() => none())

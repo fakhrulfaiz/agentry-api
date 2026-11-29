@@ -24,7 +24,7 @@ export interface ReviewLimits {
 }
 
 export interface ReviewMessage {
-  role: 'system' | 'user'
+  role: 'system' | 'user' | 'assistant'
   content: string
 }
 
@@ -423,6 +423,33 @@ async function callLlm(llm: unknown, options: ReviewCallOptions): Promise<string
   throw new Error('self-learning: llm has no supported call surface')
 }
 
+/** What `review` did beyond the first call, so the caller can count and audit it. */
+export interface ReviewStats {
+  /** Correction retries made (0 or 1). */
+  retries: number
+  /** The missing part that caused the retry. */
+  retryReason?: string
+}
+
+/**
+ * Name the part of an answer that makes it unusable, or `undefined` when it is
+ * usable (including a plain "no change", a refusal and a quarantine case, which
+ * are decisions). Only structural gaps trigger a correction retry.
+ */
+export function missingPart(text: string): string | undefined {
+  const trimmed = asString(text)?.trim() ?? ''
+  if (/^(?:no change|nothing to save)(?:\.|$)/iu.test(trimmed)) return undefined
+  const record = extractJsonObject(trimmed)
+  if (record === undefined) return 'a JSON object'
+  if (typeof record.kind !== 'string') return '"kind"'
+  if (record.kind === 'skill') {
+    const skill = record.skill as { body?: unknown } | null | undefined
+    if (skill === null || typeof skill !== 'object') return '"skill"'
+    if (typeof skill.body !== 'string' || skill.body.trim() === '') return '"skill.body"'
+  }
+  return undefined
+}
+
 /**
  * One bounded reviewer pass. The parent turn has already been delivered: an
  * error means no proposal, and a dangerous answer is quarantined rather than
@@ -433,11 +460,12 @@ export async function review(
   input: TurnCompleteInput,
   config: Pick<ResolvedConfig, 'model' | 'limits'>,
   logger: ReviewLogger = console,
+  stats: ReviewStats = { retries: 0 },
 ): Promise<ReviewedProposal | undefined> {
   try {
     const model = config.model ?? input.model
     const messages = buildReviewMessages(input, config.limits)
-    const answer = await callLlm(llm, {
+    const options: ReviewCallOptions = {
       system: reviewSystemPrompt(),
       messages,
       model,
@@ -445,7 +473,23 @@ export async function review(
       maxTokens: REVIEW_MAX_TOKENS,
       temperature: 0,
       purpose: 'self-learning-review',
-    })
+    }
+    let answer = await callLlm(llm, options)
+    const missing = missingPart(answer)
+    if (missing !== undefined) {
+      // One correction retry: show the model its own answer and name what was missing.
+      stats.retries += 1
+      stats.retryReason = missing
+      const first = messages[0]?.content ?? ''
+      answer = await callLlm(llm, {
+        ...options,
+        messages: [
+          { role: 'user', content: first },
+          { role: 'assistant', content: answer.slice(0, 4000) },
+          { role: 'user', content: `Your answer was missing ${missing}. Reply with one JSON object matching the schema.` },
+        ],
+      })
+    }
     const proposal = parseReviewerOutput(answer, config.limits, {
       sessionId: input.sessionId,
       model,
