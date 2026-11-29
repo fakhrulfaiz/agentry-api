@@ -120,7 +120,7 @@ describe('who is reviewed', () => {
     expect(h.llm.stream).toHaveBeenCalledTimes(1)
     expect(await h.store.skills.list(alice)).toEqual([expect.objectContaining({ scope: 'agent', agent_id: 'agent_chat', status: 'pending_review', source: 'chat', source_session_id: 'chat', name: 'release-checklist' })])
     expect(h.invalidate).not.toHaveBeenCalled()
-    expect(h.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'skill', name: 'release-checklist', preview: 'Prepare a release checklist from the notes', status: 'pending_review' }])
+    await vi.waitFor(() => { expect(h.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'skill', name: 'release-checklist', preview: 'Prepare a release checklist from the notes', status: 'pending_review' }]) })
   })
 
   it('stores the skill active and refreshes the owner\'s sessions when the agent auto-approves', async () => {
@@ -129,7 +129,7 @@ describe('who is reviewed', () => {
     await h.turn('chat')
     expect(await h.store.skills.list(alice, { status: 'active' })).toEqual([expect.objectContaining({ scope: 'agent', agent_id: 'agent_chat', name: 'release-checklist' })])
     expect(h.invalidate).toHaveBeenCalledWith(alice)
-    expect(h.events[0]).toMatchObject({ kind: 'skill', status: 'active' })
+    await vi.waitFor(() => { expect(h.events[0]).toMatchObject({ kind: 'skill', status: 'active' }) })
   })
 
   it('never activates, or stores, a quarantined proposal even with auto-approve', async () => {
@@ -175,13 +175,13 @@ describe('notes', () => {
     await pending.session('chat', on({ memory: true }))
     await pending.turn('chat')
     expect(await pending.store.agentNotes.list(alice, 'agent_chat')).toEqual([expect.objectContaining({ kind: 'user', content: 'The user prefers short answers.', status: 'pending_review', source_session_id: 'chat' })])
-    expect(pending.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'note', preview: 'The user prefers short answers.', status: 'pending_review' }])
+    await vi.waitFor(() => { expect(pending.events).toEqual([{ type: 'agent.session.learning.proposed', session_id: 'chat', agent_id: 'agent_chat', kind: 'note', preview: 'The user prefers short answers.', status: 'pending_review' }]) })
 
     const auto = setup(NOTE)
     await auto.session('chat', on({ memory: true, auto_approve: true }))
     await auto.turn('chat')
     expect((await auto.store.agentNotes.list(alice, 'agent_chat', { status: 'active' }))).toHaveLength(1)
-    expect(auto.events[0]).toMatchObject({ kind: 'note', status: 'active' })
+    await vi.waitFor(() => { expect(auto.events[0]).toMatchObject({ kind: 'note', status: 'active' }) })
   })
 
   it('keeps an auto-approved note pending when its kind is full, and ignores a repeat', async () => {
