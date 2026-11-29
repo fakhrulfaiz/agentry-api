@@ -6,6 +6,7 @@
  * Reference: https://developers.openai.com/api/docs/guides/agents-api
  */
 
+import type { AgentLearning } from './learning-settings.ts'
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type {
   OAILocalEnvironment,
@@ -250,6 +251,8 @@ export interface OAIAgent {
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
+  learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
@@ -257,6 +260,8 @@ export interface OAIAgent {
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null
+  /** Read-only, on get and list: learned notes and skills of this agent still waiting for the owner. */
+  learning_pending?: number
   /** Agentry extension: a built-in agent (`src/builtin-agents.ts`), listed for every owner and read-only. */
   built_in?: boolean
 }
@@ -277,6 +282,8 @@ export interface CreateAgentParams {
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
+  learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
@@ -302,6 +309,8 @@ export interface UpdateAgentParams {
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
+  learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */

@@ -17,7 +17,7 @@ export function defaultDelegation(): AgentDelegation {
  * @param params - create or update fields.
  * @returns spreadable optional properties.
  */
-function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'browser'> {
+function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'browser' | 'learning'> {
   return {
     ...(params.multi_agent !== undefined ? { multi_agent: params.multi_agent } : {}),
     ...(params.delegation !== undefined ? { delegation: params.delegation } : {}),
@@ -29,6 +29,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.apps !== undefined ? { apps: params.apps } : {}),
     ...(params.send_policy !== undefined ? { send_policy: params.send_policy } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
+    ...(params.learning !== undefined ? { learning: params.learning } : {}),
   }
 }
 

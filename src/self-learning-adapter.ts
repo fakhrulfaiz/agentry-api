@@ -81,6 +81,16 @@ function pluginProvided(ctx: Context): boolean {
   }
 }
 
+/** Whether the plugin is loaded and switched on for this server (`AGENTRY_SELF_LEARNING_ENABLED`). */
+export function selfLearningAvailable(ctx: Context): boolean {
+  if (!pluginProvided(ctx)) return false
+  try {
+    return pluginService(ctx)?.isEnabled({ kind: 'owner', id: 'availability' }) === true
+  } catch {
+    return false
+  }
+}
+
 /**
  * Build the adapter services. The caller decides whether the plugin is present;
  * `installSelfLearningAdapter` does that check safely.

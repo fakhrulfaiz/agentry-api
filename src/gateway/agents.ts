@@ -17,9 +17,10 @@ import { validateSkillSelection } from '../skills/resolve.ts'
 import { validateMountableTools } from '../mount-function-tools.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { normalizeLearning, validateLearningField } from '../learning-settings.ts'
 import { findMaskedSecret, MASKED_SECRET, redactAgentSecrets } from '../redact.ts'
 import { configOf } from '../session-resource.ts'
-import type { CreateAgentParams, OAIHostToolsConfig, UpdateAgentParams } from '../types.ts'
+import type { CreateAgentParams, OAIAgent, OAIHostToolsConfig, UpdateAgentParams } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 
@@ -43,6 +44,11 @@ function maskHostCatalog<T extends { name: string }>(
     out = out.filter(row => !deny.has(row.name))
   }
   return out
+}
+
+/** The agent with its `learning_pending` count (always present on a saved agent). */
+function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent {
+  return { ...agent, learning_pending: pending[agent.id] ?? 0 }
 }
 
 /** Saved agents CRUD and the host tool catalog. */
@@ -70,6 +76,7 @@ export class AgentRoutes {
       badRequest(res, skillsError)
       return
     }
+    if (body.learning !== undefined) body.learning = normalizeLearning(body.learning)
     try {
       await validateAgentParams(body, owner, this.host.store)
       json(res, 200, redactAgentSecrets(await createSavedAgent(this.host.store, owner, body)))
@@ -84,7 +91,8 @@ export class AgentRoutes {
     const page = await this.host.store.agents.list(owner, query)
     // Built-in agents lead the first page (they have no cursor position).
     const builtins = query.after === undefined ? builtinAgents(this.defaultModelName()) : []
-    json(res, 200, { ...page, data: [...builtins, ...page.data.map(redactAgentSecrets)] })
+    const pending = await this.learningPending(owner)
+    json(res, 200, { ...page, data: [...builtins, ...page.data.map(agent => withPending(redactAgentSecrets(agent), pending))] })
   }
 
   /** The deployment's default model name (built-in agents use it). */
@@ -133,7 +141,16 @@ export class AgentRoutes {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
-    json(res, 200, redactAgentSecrets(agent))
+    json(res, 200, withPending(redactAgentSecrets(agent), await this.learningPending(owner)))
+  }
+
+  /** Learned notes and skills waiting for review, by agent id (agents with none are absent). */
+  async learningPending(owner: OwnerId): Promise<Record<string, number>> {
+    const counts = await this.host.store.agentNotes.pendingByAgent(owner)
+    for (const row of await this.host.store.skills.list(owner, { scope: 'agent', status: 'pending_review' })) {
+      if (row.source === 'chat' && row.agent_id !== null) counts[row.agent_id] = (counts[row.agent_id] ?? 0) + 1
+    }
+    return counts
   }
 
   async updateAgent(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -164,6 +181,7 @@ export class AgentRoutes {
       badRequest(res, skillsError)
       return
     }
+    if (body.learning !== undefined) body.learning = normalizeLearning(body.learning)
     let updated
     try {
       await validateAgentParams(body, owner, this.host.store)
@@ -205,11 +223,13 @@ export class AgentRoutes {
    * @param body - agent create or update body.
    * @returns an error message for Agentry's extension fields (`skills`, `apps`, `send_policy`, `browser`), or `undefined`.
    */
-  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; browser?: unknown }): string | undefined {
+  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; browser?: unknown; learning?: unknown }): string | undefined {
     const policy = body.send_policy
     if (policy !== undefined && policy !== null && policy !== 'ask' && policy !== 'auto') return 'send_policy must be "ask", "auto", or null'
     const browserError = validateBrowserField(body.browser)
     if (browserError !== undefined) return browserError
+    const learningError = validateLearningField(body.learning)
+    if (learningError !== undefined) return learningError
     return this.validateSkills(body.skills) ?? validateAppGrants(body.apps)
   }
 }

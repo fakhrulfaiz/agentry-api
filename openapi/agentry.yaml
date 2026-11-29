@@ -24,6 +24,7 @@ tags:
   - name: Files
   - name: Projects
   - name: Apps
+  - name: Learning
   - name: Health
 paths:
   /v1/agents:
@@ -2126,6 +2127,338 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/learning:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether learning is available
+      description: Extension. `available` is true when the server's self-learning plugin is loaded and enabled. When it is false the `learning` agent setting is stored but nothing is reviewed.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  available:
+                    type: boolean
+                required:
+                  - available
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /v1/agents/{agent_id}/learning:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: What an agent has learned
+      description: Extension. The agent's learning settings, its notes (newest first, pending and active) and its learned skills (agent-scoped skills proposed from chats, pending and active). 404 for an unknown agent, a built-in agent and another owner's agent.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: agent.learning
+                  agent_id:
+                    type: string
+                  settings:
+                    $ref: "#/components/schemas/AgentLearning"
+                  notes:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AgentNote"
+                  skills:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/LearnedSkill"
+                required:
+                  - object
+                  - agent_id
+                  - settings
+                  - notes
+                  - skills
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    delete:
+      summary: Forget everything an agent learned
+      description: Deletes all of the agent's notes and learned skills. Its learning settings and instructions stay.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted:
+                    type: object
+                    properties:
+                      notes:
+                        type: integer
+                      skills:
+                        type: integer
+                    required:
+                      - notes
+                      - skills
+                required:
+                  - deleted
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/notes:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Add a note
+      description: "Extension. A note written by the owner is stored active. Content is at most 2,200 characters; the agent's active notes together are limited to 8,000 characters (409 `memory_full`)."
+      tags:
+        - Learning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind:
+                  type: string
+                  enum: [user, work]
+                content:
+                  type: string
+                  maxLength: 2200
+              required:
+                - kind
+                - content
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentNote"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/notes/{note_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: note_id
+        in: path
+        required: true
+        schema:
+          type: string
+    patch:
+      summary: Edit or approve a note
+      description: "Extension. `content` replaces the text; `status: active` approves a pending note. Approving or editing an active note that would pass the 8,000-character limit answers 409 `memory_full`."
+      tags:
+        - Learning
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+                  maxLength: 2200
+                status:
+                  const: active
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentNote"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    delete:
+      summary: Reject or forget a note
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearningDeleted"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/approve:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Approve a learned skill
+      description: Extension. Activates the skill for this agent's chats, optionally with an edited body and description first (the same rules as editing any skill; 400 `skill_invalid` when they break).
+      tags:
+        - Learning
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                body:
+                  type: string
+                description:
+                  type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearnedSkill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}/move-to-library:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Move a learned skill to the owner's library
+      description: Extension. The skill becomes an ordinary library skill (`scope` library, no `agent_id`, status unchanged) and leaves the agent's learning list.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstalledSkill"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/skills/{skill_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: skill_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      summary: Reject or delete a learned skill
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LearningDeleted"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/environments/runtimes:
@@ -5338,6 +5671,14 @@ components:
           oneOf:
             - type: boolean
             - type: "null"
+        learning:
+          description: "Agentry extension: learning from chats, per agent and off by default. `enabled` reviews finished chats of this agent and proposes skills (and notes, with `memory`); `memory` keeps notes about the user and their work and tells new chats about them; `auto_approve` activates clean proposals without asking (quarantined ones are never activated). Needs the server's self-learning plugin (`GET /agents/learning`). Send null to turn everything off. Omitted keys are false; responses carry all three."
+          oneOf:
+            - $ref: "#/components/schemas/AgentLearning"
+            - type: "null"
+        learning_pending:
+          description: "Read-only, on get and list of saved agents: learned notes and skills of this agent still waiting for the owner's review."
+          type: integer
         built_in:
           description: "Agentry extension: a built-in agent (id `agentry`, the setup assistant), listed first on the first page of `GET /agents` for every owner, readable, usable as `agent_id` on a session, never changed or deleted (409 `agent_built_in`). Absent on saved agents."
           type: boolean
@@ -5428,6 +5769,11 @@ components:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
             - type: boolean
+            - type: "null"
+        learning:
+          description: "Agentry extension: learning from chats, per agent and off by default. `enabled` reviews finished chats of this agent and proposes skills (and notes, with `memory`); `memory` keeps notes about the user and their work and tells new chats about them; `auto_approve` activates clean proposals without asking (quarantined ones are never activated). Needs the server's self-learning plugin (`GET /agents/learning`). Send null to turn everything off. Omitted keys are false; responses carry all three."
+          oneOf:
+            - $ref: "#/components/schemas/AgentLearning"
             - type: "null"
         skills:
           description: "Agentry extension: skill selection. Absent or null uses every built-in skill; an explicit selection uses exactly the listed built-ins and library skills. The agent's private skills always apply."
@@ -7426,6 +7772,110 @@ components:
         - text
         - total_bytes
         - truncated
+    AgentLearning:
+      type: object
+      description: Per-agent learning settings.
+      properties:
+        enabled:
+          type: boolean
+        memory:
+          type: boolean
+        auto_approve:
+          type: boolean
+      required:
+        - enabled
+        - memory
+        - auto_approve
+    AgentNote:
+      type: object
+      description: A note an agent keeps about the user (`user`) or their work (`work`).
+      properties:
+        id:
+          type: string
+          description: "`note_` plus 32 hex characters."
+        kind:
+          type: string
+          enum: [user, work]
+        content:
+          type: string
+        status:
+          type: string
+          enum: [pending_review, active]
+        source_session_id:
+          type: [string, "null"]
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+      required: [id, kind, content, status, source_session_id, created_at, updated_at]
+    LearnedSkill:
+      type: object
+      description: A skill an agent proposed from a chat.
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        description:
+          type: string
+        body:
+          type: string
+          description: The `SKILL.md` text after its frontmatter.
+        status:
+          type: string
+          enum: [pending_review, active]
+        source_session_id:
+          type: [string, "null"]
+        used_count:
+          type: integer
+          description: How many chats loaded the skill.
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+      required: [id, name, description, body, status, source_session_id, used_count, created_at, updated_at]
+    LearningDeleted:
+      type: object
+      properties:
+        id:
+          type: string
+        deleted:
+          const: true
+      required:
+        - id
+        - deleted
+    LearningProposedEvent:
+      description: Ephemeral (no `id:`, never replayed). A review of this chat proposed a skill or note for the agent. `status` is `active` when the agent auto-approves. Quarantined proposals are not announced.
+      type: object
+      properties:
+        type:
+          const: agent.session.learning.proposed
+        event_id:
+          type: string
+        session_id:
+          type: string
+        agent_id:
+          type: string
+        kind:
+          type: string
+          enum: [skill, note]
+        name:
+          type: string
+          description: The skill's name (skills only).
+        preview:
+          type: string
+          maxLength: 120
+        status:
+          type: string
+          enum: [pending_review, active]
+      required:
+        - type
+        - event_id
+        - session_id
+        - agent_id
+        - kind
+        - preview
+        - status
     JobUpdatedEvent:
       description: Ephemeral (no `id:`, never replayed). A job of this session started, changed progress, is stopping, or settled.
       type: object
@@ -7586,6 +8036,7 @@ components:
         - $ref: "#/components/schemas/SubagentItemDoneEvent"
         - $ref: "#/components/schemas/JobUpdatedEvent"
         - $ref: "#/components/schemas/JobRemovedEvent"
+        - $ref: "#/components/schemas/LearningProposedEvent"
       discriminator:
         propertyName: type
     ScheduleStatus:

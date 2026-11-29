@@ -75,6 +75,7 @@ import { requireAnyRole } from './auth/authenticator.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
+import { LearningApi } from './gateway/learning.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { SessionCreate } from './gateway/session-create.ts'
@@ -251,6 +252,7 @@ export class AgentsGateway {
     this.browserRecorder = new BrowserRecorder(this.browserLive, { log: (message) => { this.ctx.logger.info(message) } })
     this.startBrowserRelay = options.startBrowserRelay ?? startRelay
     this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub)
+    const learningApi = new LearningApi({ store: () => this.store, installDeps: () => this.installDeps(), available: options.learningAvailable ?? (() => false) })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
     const claudeCode = options.claudeCode
     const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
@@ -442,6 +444,7 @@ export class AgentsGateway {
       ...skillsApi.routes(),
       ...this.commandsApi.routes(),
       ...filesApi.routes(),
+      ...learningApi.routes(),
       { method: 'GET', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.getAgent(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id', handler: (req, res, _url, params, p) => this.agentRoutes.updateAgent(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.deleteAgent(res, params, p.owner) },

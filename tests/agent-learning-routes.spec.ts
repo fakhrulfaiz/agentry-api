@@ -1,0 +1,309 @@
+/**
+ * `/v1/agents/learning` and `/v1/agents/{id}/learning...`: settings on the agent, the review
+ * lists, notes, learned skills, forgetting, limits, and owner isolation (404, never 403).
+ */
+
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Context } from '@deepseek-ai/cordis'
+import { ownerId, type Authenticator, type OwnerId } from '../src/auth/authenticator.ts'
+import { createLocalProvider } from '../src/environment/local.ts'
+import { AgentsGateway } from '../src/gateway.ts'
+import { SessionRegistry } from '../src/session-registry.ts'
+import { skillDir } from '../src/skills/disk.ts'
+import { stageSkill } from '../src/skills/install.ts'
+import { packageFromEditor } from '../src/skills/package.ts'
+import type { AgentNoteRow } from '../src/store/store.ts'
+import { fakeLlm } from './support/fake-model.ts'
+import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
+import { MemoryStore } from './support/memory-store.ts'
+import { SpecValidator } from './support/openapi.ts'
+
+const environments = createLocalProvider(join(tmpdir(), 'agentry-learning-spec'))
+const servers: Server[] = []
+const roots: string[] = []
+const spec = new SpecValidator()
+
+const ownerHeader: Authenticator = {
+  authenticate: req => Promise.resolve({
+    ok: true as const,
+    principal: { owner: ownerId(String(req.headers['x-owner'] ?? 'alice')), roles: new Set(['agentry-user' as const]) },
+  }),
+}
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => {
+    server.closeAllConnections()
+    server.close(() => { resolve() })
+  })))
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
+})
+
+async function start(available = true) {
+  const root = mkdtempSync(join(tmpdir(), 'agentry-learning-skills-'))
+  roots.push(root)
+  const ctx = { llm: fakeLlm(), agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }, logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } } as unknown as Context
+  const store = new MemoryStore()
+  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), skillsRoot: root, learningAvailable: () => available })
+  const server = createServer((req, res) => { void api.handle(req, res) })
+  servers.push(server)
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
+  const call = async (owner: string, method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${origin}/v1${path}`, {
+      method,
+      headers: { 'x-owner': owner, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    return { status: res.status, body: await res.json() as any }
+  }
+  const stage = (owner: string, agentId: string, name: string, status: 'pending_review' | 'active' = 'pending_review', body = 'Do the thing.') =>
+    stageSkill(api.installDeps(), ownerId(owner), packageFromEditor({ name, description: `${name} skill`, body }, new Set()), { scope: 'agent', agentId }, 'chat', null, status)
+  return { call, store, root, api, stage }
+}
+
+async function agentFor(call: Awaited<ReturnType<typeof start>>['call'], owner: string, learning?: unknown) {
+  const res = await call(owner, 'POST', '/agents', { model: 'm', name: 'Helper', description: 'Helps out', ...(learning === undefined ? {} : { learning }) })
+  expect(res.status).toBe(200)
+  return res.body as { id: string }
+}
+
+const addNote = async (store: MemoryStore, owner: string, agentId: string, n: number, extra: Partial<AgentNoteRow> = {}) => {
+  const row: AgentNoteRow = { id: `note_${String(n).padStart(32, '0')}`, owner: ownerId(owner), agent_id: agentId, kind: 'user', content: `note ${String(n)}`, status: 'pending_review', source_session_id: 'sess_1', created_at: 1_000 + n, updated_at: 1_000 + n, ...extra }
+  await store.agentNotes.insert(row)
+  return row
+}
+
+describe('agent.learning setting', () => {
+  it('is stored with every key present, omitted means off, null turns it off', async () => {
+    const { call } = await start()
+    const plain = await agentFor(call, 'alice')
+    expect((await call('alice', 'GET', `/agents/${plain.id}`)).body).not.toHaveProperty('learning')
+    const on = await agentFor(call, 'alice', { enabled: true })
+    expect((await call('alice', 'GET', `/agents/${on.id}`)).body.learning).toEqual({ enabled: true, memory: false, auto_approve: false })
+    const changed = await call('alice', 'POST', `/agents/${on.id}`, { learning: { enabled: true, memory: true, auto_approve: true } })
+    expect(changed.body.learning).toEqual({ enabled: true, memory: true, auto_approve: true })
+    const cleared = await call('alice', 'POST', `/agents/${on.id}`, { learning: null })
+    expect(cleared.body.learning).toEqual({ enabled: false, memory: false, auto_approve: false })
+  })
+
+  it('rejects settings that are not booleans or are unknown', async () => {
+    const { call } = await start()
+    expect((await call('alice', 'POST', '/agents', { model: 'm', description: 'd', learning: { enabled: 'yes' } })).status).toBe(400)
+    expect((await call('alice', 'POST', '/agents', { model: 'm', description: 'd', learning: { enabled: true, sparkle: true } })).status).toBe(400)
+    expect((await call('alice', 'POST', '/agents', { model: 'm', description: 'd', learning: [] })).status).toBe(400)
+  })
+
+  it('shows learning_pending on get and list: pending notes plus pending learned skills', async () => {
+    const { call, store, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    await addNote(store, 'alice', agent.id, 1)
+    await addNote(store, 'alice', agent.id, 2, { status: 'active' })
+    await stage('alice', agent.id, 'release-notes')
+    await stage('alice', agent.id, 'already-active', 'active')
+    expect((await call('alice', 'GET', `/agents/${agent.id}`)).body.learning_pending).toBe(2)
+    const listed = (await call('alice', 'GET', '/agents')).body.data.find((a: { id: string }) => a.id === agent.id)
+    expect(listed.learning_pending).toBe(2)
+    expect((await call('bob', 'GET', '/agents')).body.data.every((a: { learning_pending?: number }) => (a.learning_pending ?? 0) === 0)).toBe(true)
+  })
+})
+
+describe('GET /agents/learning', () => {
+  it('says whether the plugin is available', async () => {
+    expect((await (await start(true)).call('alice', 'GET', '/agents/learning')).body).toEqual({ available: true })
+    expect((await (await start(false)).call('alice', 'GET', '/agents/learning')).body).toEqual({ available: false })
+  })
+})
+
+describe('GET /agents/{id}/learning', () => {
+  it('lists settings, notes newest first and agent learned skills with their body', async () => {
+    const { call, store, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    await addNote(store, 'alice', agent.id, 1)
+    await addNote(store, 'alice', agent.id, 2, { status: 'active', kind: 'work' })
+    const row = await stage('alice', agent.id, 'release-notes', 'pending_review', 'Step one.\nStep two.')
+    const res = await call('alice', 'GET', `/agents/${agent.id}/learning`)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false } })
+    expect(res.body.notes.map((n: { content: string }) => n.content)).toEqual(['note 2', 'note 1'])
+    expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', created_at: 1_002, updated_at: 1_002 })
+    expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, created_at: row.created_at, updated_at: row.updated_at }])
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, res.body)).toEqual([])
+  })
+
+  it('leaves out other agents\' skills, library skills and skills that did not come from a chat', async () => {
+    const { call, api } = await start()
+    const one = await agentFor(call, 'alice', { enabled: true })
+    const two = await agentFor(call, 'alice', { enabled: true })
+    await stageSkill(api.installDeps(), ownerId('alice'), packageFromEditor({ name: 'by-hand', description: 'd', body: 'b' }, new Set()), { scope: 'agent', agentId: one.id }, 'editor')
+    await stageSkill(api.installDeps(), ownerId('alice'), packageFromEditor({ name: 'other-agent', description: 'd', body: 'b' }, new Set()), { scope: 'agent', agentId: two.id }, 'chat')
+    await stageSkill(api.installDeps(), ownerId('alice'), packageFromEditor({ name: 'in-library', description: 'd', body: 'b' }, new Set()), { scope: 'library' }, 'chat')
+    expect((await call('alice', 'GET', `/agents/${one.id}/learning`)).body.skills).toEqual([])
+  })
+
+  it('answers 404 for an unknown agent, a built-in agent and another owner\'s agent', async () => {
+    const { call } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    expect((await call('alice', 'GET', '/agents/agent_nope/learning')).status).toBe(404)
+    expect((await call('alice', 'GET', '/agents/agentry/learning')).status).toBe(404)
+    expect((await call('bob', 'GET', `/agents/${agent.id}/learning`)).status).toBe(404)
+  })
+})
+
+describe('notes', () => {
+  it('creates an active note, approves and edits a pending one, and deletes', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    const made = await call('alice', 'POST', `/agents/${agent.id}/learning/notes`, { kind: 'work', content: '  Uses pnpm.  ' })
+    expect(made.status).toBe(201)
+    expect(made.body).toMatchObject({ kind: 'work', content: 'Uses pnpm.', status: 'active', source_session_id: null })
+    expect(made.body.id).toMatch(/^note_[0-9a-f]{32}$/u)
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/notes', 201, made.body)).toEqual([])
+
+    const pending = await addNote(store, 'alice', agent.id, 7)
+    const approved = await call('alice', 'PATCH', `/agents/${agent.id}/learning/notes/${pending.id}`, { status: 'active', content: 'Prefers short answers.' })
+    expect(approved.status).toBe(200)
+    expect(approved.body).toMatchObject({ id: pending.id, status: 'active', content: 'Prefers short answers.' })
+    expect((await call('alice', 'PATCH', `/agents/${agent.id}/learning/notes/${pending.id}`, { status: 'pending_review' })).status).toBe(400)
+
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning/notes/${pending.id}`)).body).toEqual({ id: pending.id, deleted: true })
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning/notes/${pending.id}`)).status).toBe(404)
+  })
+
+  it('validates kind and content', async () => {
+    const { call } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    const path = `/agents/${agent.id}/learning/notes`
+    expect((await call('alice', 'POST', path, { kind: 'agent', content: 'x' })).status).toBe(400)
+    expect((await call('alice', 'POST', path, { kind: 'user', content: '   ' })).status).toBe(400)
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(2_201) })).status).toBe(400)
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(2_200) })).status).toBe(201)
+  })
+
+  it('refuses an active note that would pass 8,000 characters with 409 memory_full; pending notes do not count', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    const path = `/agents/${agent.id}/learning/notes`
+    for (let i = 0; i < 3; i += 1) expect((await call('alice', 'POST', path, { kind: 'user', content: 'x'.repeat(2_200) })).status).toBe(201)
+    const full = await call('alice', 'POST', path, { kind: 'user', content: 'y'.repeat(1_401) })
+    expect(full.status).toBe(409)
+    expect(full.body.error.code).toBe('memory_full')
+    expect((await call('alice', 'POST', path, { kind: 'user', content: 'y'.repeat(1_400) })).status).toBe(201)
+    const pending = await addNote(store, 'alice', agent.id, 9, { content: 'z'.repeat(500) })
+    const approve = await call('alice', 'PATCH', `${path}/${pending.id}`, { status: 'active' })
+    expect(approve.status).toBe(409)
+    expect((await store.agentNotes.get(ownerId('alice'), agent.id, pending.id))?.status).toBe('pending_review')
+  })
+
+  it('never lets another owner read, create, edit or delete notes (404)', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    const note = await addNote(store, 'alice', agent.id, 1)
+    const base = `/agents/${agent.id}/learning/notes`
+    expect((await call('bob', 'POST', base, { kind: 'user', content: 'x' })).status).toBe(404)
+    expect((await call('bob', 'PATCH', `${base}/${note.id}`, { status: 'active' })).status).toBe(404)
+    expect((await call('bob', 'DELETE', `${base}/${note.id}`)).status).toBe(404)
+    expect((await call('bob', 'DELETE', `/agents/${agent.id}/learning`)).status).toBe(404)
+    expect(await store.agentNotes.get(ownerId('alice'), agent.id, note.id)).toMatchObject({ status: 'pending_review', content: 'note 1' })
+    // A note id under another of the same owner's agents is not found either.
+    const second = await agentFor(call, 'alice', { enabled: true })
+    expect((await call('alice', 'PATCH', `/agents/${second.id}/learning/notes/${note.id}`, { status: 'active' })).status).toBe(404)
+  })
+})
+
+describe('learned skills', () => {
+  it('approves a skill, optionally editing it first', async () => {
+    const { call, stage, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes')
+    const res = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/approve`, { body: 'Edited steps.', description: 'Better description' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ id: row.id, status: 'active', body: 'Edited steps.', description: 'Better description' })
+    expect(await readFile(join(skillDir(root, row), 'SKILL.md'), 'utf8')).toContain('Edited steps.')
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/skills/{skill_id}/approve', 200, res.body)).toEqual([])
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/approve`, { body: 'x', description: 5 })).status).toBe(400)
+  })
+
+  it('approves without an edit, and rejects an edit that breaks the skill rules', async () => {
+    const { call, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const first = await stage('alice', agent.id, 'one')
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${first.id}/approve`, {})).body).toMatchObject({ status: 'active', body: 'Do the thing.' })
+    const second = await stage('alice', agent.id, 'two')
+    const bad = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${second.id}/approve`, { body: '   ' })
+    expect(bad.status).toBe(400)
+    expect((await call('alice', 'GET', `/agents/${agent.id}/learning`)).body.skills.find((s: { id: string }) => s.id === second.id).status).toBe('pending_review')
+  })
+
+  it('deletes a skill and its folder', async () => {
+    const { call, stage, root, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'gone')
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}`)).body).toEqual({ id: row.id, deleted: true })
+    expect(await store.skills.get(row.id, ownerId('alice'))).toBeUndefined()
+    await expect(readFile(join(skillDir(root, row), 'SKILL.md'))).rejects.toThrow()
+  })
+
+  it('moves a skill to the library: scope library, no agent, folder moved, gone from the agent list', async () => {
+    const { call, stage, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'shared-idea', 'active')
+    const res = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/move-to-library`)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ id: row.id, object: 'agent.skill', scope: 'library', agent_id: null, status: 'active', name: 'shared-idea' })
+    expect(await readFile(join(skillDir(root, { ...row, scope: 'library', agent_id: null }), 'SKILL.md'), 'utf8')).toContain('Do the thing.')
+    await expect(readFile(join(skillDir(root, row), 'SKILL.md'))).rejects.toThrow()
+    expect((await call('alice', 'GET', `/agents/${agent.id}/learning`)).body.skills).toEqual([])
+    expect((await call('alice', 'GET', '/agents/skills/installed')).body.data.map((s: { name: string }) => s.name)).toContain('shared-idea')
+  })
+
+  it('never lets another owner, or another agent of the same owner, approve, move or delete a skill (404)', async () => {
+    const { call, stage, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const other = await agentFor(call, 'alice', { enabled: true })
+    const bobsAgent = await agentFor(call, 'bob', { enabled: true })
+    const row = await stage('alice', agent.id, 'private-one')
+    const attempts: Array<[string, string, string, unknown?]> = [
+      ['bob', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/approve`, {}],
+      ['bob', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/move-to-library`],
+      ['bob', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}`],
+      ['bob', 'POST', `/agents/${bobsAgent.id}/learning/skills/${row.id}/approve`, {}],
+      ['bob', 'DELETE', `/agents/${bobsAgent.id}/learning/skills/${row.id}`],
+      ['alice', 'POST', `/agents/${other.id}/learning/skills/${row.id}/approve`, {}],
+      ['alice', 'DELETE', `/agents/${other.id}/learning/skills/${row.id}`],
+    ]
+    for (const [owner, method, path, body] of attempts) expect((await call(owner, method, path, body)).status).toBe(404)
+    expect(await store.skills.get(row.id, ownerId('alice'))).toMatchObject({ status: 'pending_review', scope: 'agent', agent_id: agent.id })
+  })
+})
+
+describe('DELETE /agents/{id}/learning', () => {
+  it('forgets every note and learned skill, keeps settings, and leaves other agents alone', async () => {
+    const { call, store, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    const other = await agentFor(call, 'alice', { enabled: true })
+    await addNote(store, 'alice', agent.id, 1)
+    await addNote(store, 'alice', agent.id, 2, { status: 'active' })
+    await stage('alice', agent.id, 'one')
+    await stage('alice', agent.id, 'two', 'active')
+    await addNote(store, 'alice', other.id, 3)
+    const res = await call('alice', 'DELETE', `/agents/${agent.id}/learning`)
+    expect(res.body).toEqual({ deleted: { notes: 2, skills: 2 } })
+    const after = (await call('alice', 'GET', `/agents/${agent.id}/learning`)).body
+    expect(after).toMatchObject({ notes: [], skills: [], settings: { enabled: true, memory: true } })
+    expect((await call('alice', 'GET', `/agents/${other.id}/learning`)).body.notes).toHaveLength(1)
+  })
+
+  it('deleting an agent deletes its notes', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true, memory: true })
+    await addNote(store, 'alice', agent.id, 1)
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}`)).status).toBe(200)
+    expect(await store.agentNotes.list(ownerId('alice') as OwnerId, agent.id)).toEqual([])
+  })
+})
