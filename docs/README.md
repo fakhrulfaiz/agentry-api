@@ -6,6 +6,7 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Page | Summary |
 | --- | --- |
+| [2026-11-29-self-learning.md](changes/2026-11-29-self-learning.md) | Native self-learning plugin: install/remove, env vars, filesystem layout with hashed principals, pending drafts only, rollback and the native DSH gate |
 | [2026-11-29-claude-code-helper.md](changes/2026-11-29-claude-code-helper.md) | Claude Code as a helper in sandbox chats: per-owner sign-in (sealed token), CLI install, per-run env, a synthetic subagent record, per-agent choice |
 | [2026-11-26-turn-changes.md](changes/2026-11-26-turn-changes.md) | Changed files per turn with diffs (`/changes`, `/turns/{id}/changes[/{index}]`): DSH recorder for local chats, a shadow git repository inside the sandbox for sandbox chats; memory only |
 | [2026-11-26-office-render.md](changes/2026-11-26-office-render.md) | `GET /agents/sessions/{id}/renders/pdf/{path}`: Office files converted to PDF by DSH's `officeToPdf` in the API process |

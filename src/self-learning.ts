@@ -44,6 +44,29 @@ function collectingLogger(warnings: string[]): ReviewLogger {
   }
 }
 
+/**
+ * Serialize one principal's bookkeeping. The hook is fire-and-forget, so several
+ * completions can arrive together; without this queue they all read the same
+ * counter snapshot and every one of them misses (or duplicates) a review.
+ */
+function lockMap(): <T>(key: string, work: () => Promise<T>) => Promise<T> {
+  const locks = new Map<string, Promise<void>>()
+  return async <T>(key: string, work: () => Promise<T>): Promise<T> => {
+    const previous = locks.get(key) ?? Promise.resolve()
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const chain = previous.then(() => gate)
+    locks.set(key, chain)
+    await previous
+    try {
+      return await work()
+    } finally {
+      release()
+      if (locks.get(key) === chain) locks.delete(key)
+    }
+  }
+}
+
 /** Keep the most recent transcript slices inside the reviewer's character budget. */
 function boundedTranscript(transcript: readonly TranscriptSlice[], maxChars: number): TranscriptSlice[] {
   const budget = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 0
@@ -69,6 +92,9 @@ class SelfLearning implements SelfLearningService {
 
   /** Associates one reviewed proposal with the unchanged Task 6 `proposeSkill` input. */
   private readonly reviewed = new WeakMap<ProposalInput, StageProposal>()
+
+  /** One queue per principal: read, review decision and counter write are one turn-sized step. */
+  private readonly turnLocks = lockMap()
 
   constructor(
     private readonly config: ResolvedConfig,
@@ -156,12 +182,20 @@ class SelfLearning implements SelfLearningService {
   }
 
   /**
-   * Persist the cadence from one counter snapshot, skip off-path turns, cap
-   * reviewer calls per hour and keep all reviewer work off the caller's result.
+   * Queue turn bookkeeping per principal: a burst of completions must not share
+   * one counter snapshot. Off-path turns and disabled principals stay no-ops.
    */
   async onTurnComplete(input: TurnCompleteInput): Promise<void> {
     const store = this.store
     if (!this.isEnabled(input.principal) || store === undefined) return
+    await this.turnLocks(`${input.principal.kind}:${input.principal.id}`, () => this.completeTurn(store, input))
+  }
+
+  /**
+   * Persist the cadence from one counter snapshot, skip off-path turns, cap
+   * reviewer calls per hour and keep all reviewer work off the caller's result.
+   */
+  private async completeTurn(store: LearningStore, input: TurnCompleteInput): Promise<void> {
     try {
       if (this.isOffPath(input)) return
 
