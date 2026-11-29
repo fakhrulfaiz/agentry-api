@@ -502,6 +502,80 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
         agent: notes.filter(note => note.kind === 'work' && note.status === STATUS_ACTIVE).map(note => paragraph(note.content)).join('\n'),
       }
     },
+
+    async approvePending(principal, id) {
+      if (id.startsWith('note:')) {
+        const noteId = id.slice('note:'.length)
+        return withLock(`notes:${principalKey(principal)}`, async () => {
+          const notes = await readNotes(principal)
+          const row = notes.find(note => note.id === noteId)
+          if (row === undefined) return false
+          if (row.status === 'pending_removal') {
+            await writeNotes(principal, notes.filter(note => note.id !== noteId))
+            return true
+          }
+          if (row.status !== STATUS_PENDING) return false
+          const replaced = row.replaces === undefined ? [] : [row.replaces]
+          row.status = STATUS_ACTIVE
+          row.updatedAt = new Date().toISOString()
+          await writeNotes(principal, notes.filter(note => !replaced.includes(note.id)))
+          return true
+        })
+      }
+      if (id.startsWith('skill:')) {
+        const name = id.slice('skill:'.length)
+        if (!SKILL_NAME.test(name)) return false
+        return withLock(`skill:${name}`, async () => {
+          const pending = parseSkill(await readText(pendingFile(principal, name)))
+          if (pending !== undefined) {
+            const meta = await readMeta(principal, name)
+            await writeAtomic(activeFile(name), skillText(pending))
+            await appendVersion(name, pending.body, pending.description, 'learned')
+            await writeAtomic(metaFile(name), `${JSON.stringify({ ...meta, status: STATUS_ACTIVE })}\n`)
+            await rm(dirname(pendingFile(principal, name)), { recursive: true, force: true })
+            await options.store.insertProposal(principal, { ...pending, provenance: { sessionId: '', model: '', at: new Date().toISOString(), trigger: 'user' } }, { status: 'applied', location: activeFile(name) })
+            return true
+          }
+          const current = await view(principal, name)
+          if (current?.pendingPatch === undefined) return false
+          await applyPatchUnlocked(principal, name, current.pendingPatch.body)
+          return true
+        })
+      }
+      return false
+    },
+
+    async rejectPending(principal, id) {
+      if (id.startsWith('note:')) {
+        const noteId = id.slice('note:'.length)
+        return withLock(`notes:${principalKey(principal)}`, async () => {
+          const notes = await readNotes(principal)
+          const row = notes.find(note => note.id === noteId)
+          if (row === undefined) return false
+          if (row.status === 'pending_removal') {
+            row.status = STATUS_ACTIVE
+            row.updatedAt = new Date().toISOString()
+            await writeNotes(principal, notes)
+            return true
+          }
+          if (row.status !== STATUS_PENDING) return false
+          await writeNotes(principal, notes.filter(note => note.id !== noteId))
+          return true
+        })
+      }
+      if (id.startsWith('skill:')) {
+        const name = id.slice('skill:'.length)
+        if (!SKILL_NAME.test(name)) return false
+        return withLock(`skill:${name}`, async () => {
+          const current = await view(principal, name)
+          if (current?.pendingPatch !== undefined) return backend.rejectPatch(principal, { agentId: principal.id, memory: false, autoApprove: false }, name)
+          if (current !== undefined && current.status !== STATUS_PENDING) return false
+          await rm(dirname(pendingFile(principal, name)), { recursive: true, force: true })
+          return true
+        })
+      }
+      return false
+    },
   }
   return backend
 }

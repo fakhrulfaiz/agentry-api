@@ -12,11 +12,12 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { ResolvedConfig } from './config.ts'
 import { HERMES_NOTE_LIMITS, memoryBlockText } from './backend.ts'
-import type { LearningBackend, LearningPrincipal, MemoryProposal } from './contract.ts'
+import { SELF_LEARNING_API_HOST, type LearningBackend, type LearningPrincipal, type MemoryProposal } from './contract.ts'
 import { principalRoot } from './store.ts'
 
 export const STANDALONE_MEMORY_TOOL = 'memory'
 export const STANDALONE_MEMORY_SECTION = 'self-learning:memory'
+export const STANDALONE_LEARNING_COMMAND = 'learning'
 
 /** After DSH's workspace guidance, matching the API's own learned-notes section. */
 const MEMORY_SECTION_ORDER = 12
@@ -51,6 +52,37 @@ function activeNotes(root: string, principal: LearningPrincipal): string[] {
   return notes
 }
 
+/** `/learning` review queue for a standalone profile configured with `review: true`. */
+async function learningCommand(
+  backend: LearningBackend,
+  principal: LearningPrincipal,
+  rawInput: string,
+): Promise<{ kind: 'success' | 'error'; text: string }> {
+  const parts = rawInput.trim().split(/\s+/u).filter(part => part !== '')
+  const verb = parts[0] ?? 'list'
+  if (verb !== 'list' && verb !== 'approve' && verb !== 'reject') {
+    return { kind: 'error', text: 'Use /learning, /learning approve <id> or /learning reject <id>.' }
+  }
+  if (verb === 'list') {
+    const notes = (await backend.listNotes(principal, undefined))
+      .filter(note => note.status === 'pending' || note.status === 'pending_removal')
+    const { skills } = await backend.list(principal, undefined)
+    const lines = [
+      ...skills.filter(skill => skill.status === 'pending').map(skill => `skill:${skill.name} - ${skill.description}`),
+      ...notes.map(note => `note:${note.id} (${note.status}) - ${note.content}`),
+    ]
+    return { kind: 'success', text: lines.length === 0 ? 'No pending learning proposals.' : `Pending:\n${lines.join('\n')}` }
+  }
+  const id = parts[1]
+  if (id === undefined) return { kind: 'error', text: `${verb} needs an id from /learning list.` }
+  const decide = verb === 'approve' ? backend.approvePending : backend.rejectPending
+  if (decide === undefined) return { kind: 'error', text: 'This profile does not keep a review queue.' }
+  const done = await decide.call(backend, principal, id)
+  return done
+    ? { kind: 'success', text: `${verb === 'approve' ? 'Approved' : 'Rejected'} ${id}.` }
+    : { kind: 'error', text: `No pending proposal with id ${id}.` }
+}
+
 /**
  * Register the standalone memory surfaces. The listener is synchronous: DSH
  * publishes `agent/created` without awaiting an async prompt installation.
@@ -65,6 +97,27 @@ export function registerStandalone(
 ): () => void {
   const disposers: Array<() => void> = []
   const installed = new WeakSet<object>()
+  let disposed = false
+
+  if (config.review && active()) {
+    const commands = (ctx as { commands?: { register(definition: {
+      name: string
+      description: string
+      input: { hint: string }
+      recordInput: boolean
+      handler(invocation: { rawInput: string }): Promise<{ kind: 'success' | 'error'; text: string }>
+    }): Disposer } }).commands
+    if (commands !== undefined) {
+      const offCommand = commands.register({
+        name: STANDALONE_LEARNING_COMMAND,
+        description: 'List, approve or reject pending self-learning proposals',
+        input: { hint: '<list|approve <id>|reject <id>>' },
+        recordInput: false,
+        handler: ({ rawInput }) => learningCommand(backend, principal, rawInput),
+      })
+      if (typeof offCommand === 'function') disposers.push(offCommand)
+    }
+  }
 
   async function run(args: Args): Promise<Record<string, unknown>> {
     if (!active()) return { ok: false, message: 'this profile is hosted by the Agentry API; notes live on the agent' }
@@ -105,7 +158,7 @@ export function registerStandalone(
   }
 
   function install(agent: unknown): void {
-    if (!active() || agent === null || typeof agent !== 'object' || installed.has(agent)) return
+    if (disposed || !active() || agent === null || typeof agent !== 'object' || installed.has(agent)) return
     const scope = (agent as { ctx?: Context }).ctx
     if (scope === undefined || scope === null) return
     installed.add(agent)
@@ -151,6 +204,10 @@ export function registerStandalone(
     'agent/created',
     ({ agent }) => { install(agent) },
   )
+  const offService = (ctx.on as (name: string, listener: (service: string) => void) => () => void)(
+    'internal/service',
+    (service) => { if (service === SELF_LEARNING_API_HOST) teardown() },
+  )
   try {
     const agents = (ctx as unknown as { agents?: { list?: () => readonly unknown[] } }).agents?.list?.() ?? []
     for (const agent of agents) install(agent)
@@ -158,8 +215,13 @@ export function registerStandalone(
     // A profile without an agent registry still gets the listener for new agents.
   }
 
-  return () => {
+  function teardown(): void {
+    if (disposed) return
+    disposed = true
     off()
-    for (const dispose of disposers) dispose()
+    offService()
+    for (const dispose of disposers.splice(0)) dispose()
   }
+
+  return teardown
 }

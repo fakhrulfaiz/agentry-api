@@ -128,9 +128,10 @@ describe('native DSH integration gate', () => {
       skillsDir,
     })
     expect(host.provides).toEqual(['selfLearning'])
-    expect(host.ctx.on).toHaveBeenCalledTimes(2)
+    expect(host.ctx.on).toHaveBeenCalledTimes(3)
     expect(host.ctx.on).toHaveBeenCalledWith('session/event', expect.any(Function))
     expect(host.ctx.on).toHaveBeenCalledWith('agent/created', expect.any(Function))
+    expect(host.ctx.on).toHaveBeenCalledWith('internal/service', expect.any(Function))
     // The API, its sink and its identity adapter are all absent from this profile.
     expect([...host.services.keys()]).toEqual(['llm', 'selfLearning'])
 

@@ -802,6 +802,19 @@ existing owner+agent scope, Postgres catalog, 404 on foreign ids, review before
 use unless `auto_approve`, and all routes and wire formats unchanged. Locked
 skills refuse patch proposals, patch approvals and rollbacks in both backends.
 
+### Task 2b review fixes (2026-11-29)
+
+Three fixes from controller review, in one commit: (1) in an API host the
+plugin checks the marker at write time, so a plugin fiber that starts before
+the API cannot stage through the standalone file sink into `skillsDir`; a
+marker published later also tears down the standalone `memory` tool, frozen
+notes section and `/learning` command. (2) "Loadable" is now proven with DSH's
+real `FileSystemSkillProvider`: a reviewed turn's skill is discovered by name,
+loaded with its body, and `.versions/` and `.meta.json` never appear as skills.
+(3) standalone `review: true` registers `/learning` (list, `approve <id>`,
+`reject <id>`), with ids `skill:<name>` and `note:<id>` for pending skills and
+notes, including pending replacements and removals.
+
 ### Verification (Task 2b)
 
 TDD RED: `tests/self-learning-standalone.spec.ts` failed before the backend

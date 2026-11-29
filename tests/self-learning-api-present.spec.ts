@@ -57,6 +57,7 @@ function apiContext(): {
     },
     provide: (name: string, value: unknown) => {
       services.set(name, value)
+      for (const listener of [...(listeners.get('internal/service') ?? [])]) (listener as (name: string, value: unknown) => void)(name, value)
       return () => { services.delete(name) }
     },
     on: (name: string, listener: Listener) => {

@@ -187,6 +187,9 @@ export interface LearningBackend {
   listNotes(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): Promise<LearningNoteRecord[]>
   recordUsage(principal: LearningPrincipal, entry: { name: string; at: string; proposalId?: string; success?: boolean }): Promise<void>
   memorySnapshot(principal: LearningPrincipal): Promise<MemorySnapshot>
+  /** Standalone review queue behind `/learning`; the file backend implements these. */
+  approvePending?(principal: LearningPrincipal, id: string): Promise<boolean>
+  rejectPending?(principal: LearningPrincipal, id: string): Promise<boolean>
 }
 
 export type Proposal =

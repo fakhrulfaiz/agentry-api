@@ -123,9 +123,10 @@ describe('self-learning native session hook', () => {
   it('registers one session/event handler and the standalone agent listener when enabled, none when disabled', () => {
     const enabled = harness()
     boot(enabled)
-    expect(enabled.ctx.on).toHaveBeenCalledTimes(2)
+    expect(enabled.ctx.on).toHaveBeenCalledTimes(3)
     expect(enabled.hooks('session/event')).toHaveLength(1)
     expect(enabled.hooks('agent/created')).toHaveLength(1)
+    expect(enabled.hooks('internal/service')).toHaveLength(1)
 
     const disabled = harness()
     plugin.apply(disabled.ctx as never, { enabled: false })

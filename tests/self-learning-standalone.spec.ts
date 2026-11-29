@@ -9,6 +9,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { FileSystemSkillProvider } from '@deepseek-ai/dsh-skill-filesystem'
+import { provideSelfLearningApiHost } from '../src/self-learning-adapter.ts'
 import { logEvent } from './support/fake-session-query.ts'
 import plugin from '../src/self-learning.ts'
 import { createFileLearningBackend, HERMES_NOTE_LIMITS } from '../src/self-learning/backend.ts'
@@ -17,6 +19,12 @@ import type { AgentLearningTarget } from '../src/self-learning/contract.ts'
 
 type Listener = (session: unknown, event: SessionEvent) => void
 type AgentListener = (payload: { agent: unknown; source: string }) => void
+type CommandDefinition = {
+  name: string
+  description: string
+  input: unknown
+  handler(invocation: { rawInput: string }): Promise<{ kind: 'success' | 'error'; text?: string }>
+}
 type ToolDefinition = {
   name: string
   description: string
@@ -49,10 +57,12 @@ const TARGET: AgentLearningTarget = { agentId: PROFILE_ID, memory: true, autoApp
 function standaloneContext() {
   const services = new Map<string, unknown>()
   const listeners = new Map<string, Array<Listener | AgentListener>>()
+  const commands = new Map<string, CommandDefinition>()
   const ctx = {
     get: vi.fn((name: string, _strict?: boolean) => services.get(name)),
     provide: vi.fn((name: string, value: unknown) => {
       services.set(name, value)
+      for (const listener of [...(listeners.get('internal/service') ?? [])]) (listener as (name: string, value: unknown) => void)(name, value)
       return () => { services.delete(name) }
     }),
     on: vi.fn((name: string, listener: Listener | AgentListener) => {
@@ -61,11 +71,18 @@ function standaloneContext() {
       listeners.set(name, current)
       return () => { listeners.set(name, current.filter(item => item !== listener)) }
     }),
+    commands: {
+      register(definition: CommandDefinition) {
+        commands.set(definition.name, definition)
+        return () => { commands.delete(definition.name) }
+      },
+    },
     logger: { warn: vi.fn() },
   }
   return {
     ctx,
     services,
+    commands,
     emitSession(session: unknown, event: SessionEvent): void {
       for (const listener of [...(listeners.get('session/event') ?? [])]) (listener as Listener)(session, event)
     },
@@ -80,11 +97,20 @@ function agentScope() {
   const tools = new Map<string, ToolDefinition>()
   const sections: PromptSection[] = []
   const toolSurface = {
-    register(definition: ToolDefinition) { tools.set(definition.name, definition) },
+    register(definition: ToolDefinition) {
+      tools.set(definition.name, definition)
+      return () => { tools.delete(definition.name) }
+    },
     get(name: string) { return tools.get(name) },
   }
   const promptSurface = {
-    section(section: PromptSection) { sections.push(section) },
+    section(section: PromptSection) {
+      sections.push(section)
+      return () => {
+        const index = sections.indexOf(section)
+        if (index >= 0) sections.splice(index, 1)
+      }
+    },
     getSectionOrder() { return 0 },
   }
   const scope: AgentScope = {
@@ -314,5 +340,98 @@ describe('standalone Hermes parity', () => {
     await expect(backend.approvePatch(principal, TARGET, SKILL_NAME, '# Locked\n\nDo not patch.'))
       .rejects.toThrow(/locked/u)
     expect((await backend.viewSkill(principal, TARGET, SKILL_NAME))?.locked).toBe(true)
+  })
+
+  it('produces a skill that DSH’s real filesystem provider discovers and loads', async () => {
+    const host = standaloneContext()
+    const llm = reviewLlm()
+    host.services.set('llm', llm)
+    const dispose = plugin.apply(host.ctx as never, { enabled: true, memoryDir: join(root, 'learning'), profileId: PROFILE_ID })
+
+    const current = session(1)
+    for (let turn = 1; turn <= 10; turn += 1) {
+      host.emitSession(current, logEvent('turn/start', { turn }, turn * 10))
+      host.emitSession(current, logEvent('turn/end', { turn, reason: { kind: 'completed' } }, turn * 10 + 1))
+    }
+    const skillFile = join(root, 'dsh', 'skills', SKILL_NAME, 'SKILL.md')
+    await vi.waitFor(() => expect(existsSync(skillFile)).toBe(true), { timeout: 5000 })
+    await settle()
+
+    const provider = new FileSystemSkillProvider(
+      { logger: { warn: vi.fn() }, get: () => undefined } as never,
+      { signal: new AbortController().signal, invalidate: vi.fn() },
+      { includeDefaultRoots: false, customSkillDirs: [join(root, 'dsh', 'skills')], watch: false },
+    )
+    const options = { cwd: root }
+    const candidates = await provider.list(options)
+    expect(Array.isArray(candidates) ? candidates.map(candidate => candidate.name) : candidates.candidates.map(candidate => candidate.name))
+      .toContain(SKILL_NAME)
+    const found = (Array.isArray(candidates) ? candidates : candidates.candidates).find(candidate => candidate.name === SKILL_NAME)
+    expect(found).toBeDefined()
+    const loaded = await provider.get(found!, options)
+    expect(loaded?.content).toContain(SKILL_BODY)
+    expect((Array.isArray(candidates) ? candidates : candidates.candidates).some(candidate => candidate.name.includes('versions') || candidate.name.includes('meta'))).toBe(false)
+    dispose()
+  })
+
+  it('lists and decides pending notes and skills through /learning in standalone review mode', async () => {
+    const host = standaloneContext()
+    const dispose = plugin.apply(host.ctx as never, { enabled: true, review: true, memoryDir: join(root, 'learning'), profileId: PROFILE_ID })
+    const backend = createFileLearningBackend({
+      store: openLearningStore(join(root, 'learning')),
+      skillsDir: join(root, 'dsh', 'skills'),
+      review: true,
+    })
+    const principal = { kind: 'profile' as const, id: PROFILE_ID }
+    const target = { ...TARGET, autoApprove: false }
+    const provenance = { sessionId: 'sess_standalone', model: 'test/model', at: new Date().toISOString(), trigger: 'user' } as const
+    await backend.stage(principal, {
+      name: SKILL_NAME, description: 'Prepare a release checklist', body: SKILL_BODY, provenance,
+    }, target)
+    await backend.stageNote(principal, { kind: 'user', content: 'The user prefers short answers.', provenance }, target)
+    await backend.stageNote(principal, { kind: 'work', content: 'The project pins its dependencies.', provenance }, target)
+
+    const command = host.commands.get('learning')
+    expect(command).toBeDefined()
+    const run = async (input: string) => command!.handler({ rawInput: input })
+    const list = await run('')
+    expect(list.kind).toBe('success')
+    expect(String(list.text)).toContain(SKILL_NAME)
+    expect(String(list.text)).toContain('prefers short answers')
+
+    const notes = await backend.listNotes(principal, undefined)
+    const noteId = notes[0]?.id ?? ''
+    expect(await run(`approve note:${noteId}`)).toMatchObject({ kind: 'success' })
+    expect((await backend.listNotes(principal, undefined)).find(note => note.id === noteId)?.status).toBe('active')
+    expect(await run(`reject skill:${SKILL_NAME}`)).toMatchObject({ kind: 'success' })
+    expect(await backend.viewSkill(principal, target, SKILL_NAME)).toBeUndefined()
+    expect((await run('nonsense')).kind).toBe('error')
+    dispose()
+  })
+
+  it('never leaves standalone surfaces or file writes when an API host appears late', async () => {
+    const host = standaloneContext()
+    const llm = reviewLlm()
+    host.services.set('llm', llm)
+    const dispose = plugin.apply(host.ctx as never, { enabled: true, memoryDir: join(root, 'learning'), profileId: PROFILE_ID })
+    const { agent, tools, sections } = agentScope()
+    host.emitAgent(agent)
+    expect(tools.get('memory')).toBeDefined()
+
+    provideSelfLearningApiHost(host.ctx as never)
+    expect(tools.get('memory')).toBeUndefined()
+    expect(sections.find(section => section.name === 'self-learning:memory')).toBeUndefined()
+
+    host.services.set('learningIdentity', { principalFor: () => ({ kind: 'owner', id: 'owner_a' }) })
+    host.services.set('learningAgents', { targetFor: async () => TARGET })
+    host.services.set('learningSkillSink', { stage: async () => ({ id: 'unused', location: 'unused' }) })
+    host.services.set('learningNoteSink', { stage: async () => undefined })
+    const current = session(1)
+    host.emitSession(current, logEvent('turn/start', { turn: 1 }, 1))
+    host.emitSession(current, logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+    await settle()
+    expect(existsSync(join(root, 'dsh', 'skills', SKILL_NAME))).toBe(false)
+    expect(llm.stream).not.toHaveBeenCalled()
+    dispose()
   })
 })

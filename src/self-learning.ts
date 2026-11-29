@@ -118,6 +118,7 @@ class SelfLearning implements SelfLearningService {
     private readonly runtime: SelfLearningRuntime = {},
     private readonly sink?: ReturnType<typeof createSkillSink>,
     private readonly backendFor: () => LearningBackend | undefined = () => undefined,
+    private readonly apiMode: () => boolean = () => false,
   ) {
     this.store = store
   }
@@ -145,12 +146,16 @@ class SelfLearning implements SelfLearningService {
   /** Every write goes through the host's backend; the older sink services remain a fallback. */
   private async stageSkill(principal: LearningPrincipal, proposal: StageProposal, target?: AgentLearningTarget): Promise<SkillSinkResult> {
     if (this.backend !== undefined) return this.backend.stage(principal, proposal, target)
+    // A plugin fiber can start before the API publishes its backend. Never fall
+    // back to the standalone file sink under an API host marker.
+    if (this.apiMode()) throw new Error('self-learning: API host backend is not available; refusing the standalone sink')
     if (this.sink === undefined) throw new Error('self-learning: no skill sink is available')
     return this.sink.stage(principal, proposal, target)
   }
 
   private async stageNote(principal: LearningPrincipal, note: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined> {
     if (this.backend !== undefined) return this.backend.stageNote(principal, note, target)
+    if (this.apiMode()) return { id: '', status: 'active', ok: false, message: 'API host backend is not available' }
     return this.sink?.stageNote(principal, note, target)
   }
 
@@ -493,18 +498,19 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
       }
     },
   }
-  const sink = store === undefined ? undefined : createSkillSink(ctx, store)
+  const apiMode = (): boolean => isApiHost(ctx)
+  const sink = store === undefined || apiMode() ? undefined : createSkillSink(ctx, store)
   const fileBackend = store === undefined
     ? undefined
     : createFileLearningBackend({ store, skillsDir: resolved.skillsDir, review: resolved.review })
   const backendFor = (): LearningBackend | undefined =>
-    hostedBackend(ctx) ?? (isApiHost(ctx) ? undefined : fileBackend)
-  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink, backendFor)
+    hostedBackend(ctx) ?? (apiMode() ? undefined : fileBackend)
+  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink, backendFor, apiMode)
   const disposeService = ctx.provide('selfLearning', service)
   const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
-  const disposeStandalone = fileBackend === undefined || isApiHost(ctx)
+  const disposeStandalone = fileBackend === undefined
     ? () => {}
-    : registerStandalone(ctx, resolved, fileBackend, { kind: 'profile', id: resolved.profileId }, () => !isApiHost(ctx) && hostedBackend(ctx) === undefined)
+    : registerStandalone(ctx, resolved, fileBackend, { kind: 'profile', id: resolved.profileId }, () => !apiMode() && hostedBackend(ctx) === undefined)
   return () => {
     disposeStandalone()
     disposeHook()
