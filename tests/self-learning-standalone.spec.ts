@@ -180,6 +180,7 @@ describe('standalone Hermes parity', () => {
     host.emitAgent(agent)
     const memory = tools.get('memory')
     expect(memory?.description).toContain('kind "user"')
+    expect(memory?.description).toContain('Never save a procedure, routine, format or steps')
 
     const encoded = createHash('sha256').update(PROFILE_ID, 'utf8').digest('hex')
     const userFile = join(root, 'learning', 'profile', encoded, 'USER.md')

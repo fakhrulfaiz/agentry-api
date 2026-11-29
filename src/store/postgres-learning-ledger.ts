@@ -64,6 +64,10 @@ export function learningLedgerCollection(pool: pg.Pool): LearningLedgerCollectio
         [owner, date(monthStart)])
       return result.rows.map(row => ({ agent_id: row.agent_id, reviews: Number(row.reviews), input_tokens: Number(row.input_tokens), output_tokens: Number(row.output_tokens) }))
     },
+    async listAudit(owner, agentId, action, limit) {
+      const result = await pool.query<{ at: Date; detail: unknown }>('select at, detail from learning_audit where owner_id = $1 and agent_id = $2 and action = $3 order by at desc limit $4', [owner, agentId, action, limit])
+      return result.rows.map(row => ({ at: Math.floor(row.at.getTime() / 1000), detail: row.detail }))
+    },
     async deleteAgent(owner, agentId) {
       for (const table of ['learning_state', 'learning_audit', 'learning_reviews']) await pool.query(`delete from ${table} where owner_id = $1 and agent_id = $2`, [owner, agentId])
     },

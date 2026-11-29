@@ -933,3 +933,7 @@ Plan (committed before the run): `self-learning-evidence/phase3b-measurement-pla
 | Tokens per review, mean (<= 15,000) | 10,111 | yes |
 
 **Go** on the pre-registered rule: every gate passes, 0 failed reviews, 0 quarantines. Caveats are those of Phase 3 (3 runs, one model, in-memory store for the API cases, standalone reviews called directly). The locked-correction case still shows the model trying `propose_skill_patch` on a locked skill each time; the tool refuses it, so nothing changes.
+
+## Notes versus skills, and review activity (2026-11-30)
+
+UAT: the live `remember` tool saved a weekly-report procedure as a `work` note, so the review at turn 10 proposed no skill (the lesson already existed, and "same lesson twice is one rule"). Hermes routes facts about the user or environment to memory and how to do a class of task to a skill. Now: the tool description says so (guidance only, no hard block); the review fork is told to turn a procedure that exists only as a note into a skill and remove or shorten the note in the same review; and `GET /agents/{agent_id}/learning/activity?limit=` reads the `review-decision` audit lines (now with `trigger`) so the web app can show what each review decided and why.

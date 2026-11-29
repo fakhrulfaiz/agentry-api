@@ -270,6 +270,11 @@ export class MemoryStore implements Store {
       }
       return [...by.values()].sort((a, b) => a.agent_id.localeCompare(b.agent_id))
     }),
+    listAudit: (owner, agentId, action, limit) => this.#async(() => this.#ledgerAudit
+      .filter(row => row.owner === owner && row.agent === agentId && row.action === action)
+      .sort((a, b) => b.at - a.at)
+      .slice(0, limit)
+      .map(row => ({ at: row.at, detail: row.detail }))),
     deleteAgent: (owner, agentId) => this.#async(() => {
       for (const id of [...this.#ledgerState.keys()]) if (id.startsWith(`${owner}\0${agentId}\0`)) this.#ledgerState.delete(id)
       for (const list of [this.#ledgerAudit, this.#ledgerReviews]) {

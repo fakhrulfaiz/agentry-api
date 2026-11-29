@@ -244,6 +244,7 @@ class SelfLearning implements SelfLearningService {
     // One line per review, including a run that learned nothing or hit a budget.
     await this.audit(store, input, 'review-decision', {
       sessionId: input.sessionId,
+      trigger: input.trigger,
       outcome,
       decision: stats.decision ?? { kind: 'none', reason: 'no decision recorded' },
       retried: stats.retries > 0,

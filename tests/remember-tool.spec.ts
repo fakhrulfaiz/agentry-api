@@ -96,3 +96,14 @@ describe('mountRememberTool', () => {
     expect(JSON.parse(await definition.execute({ action: 'add', kind: 'user', content: 'Likes tea.' }))).toMatchObject({ ok: true })
   })
 })
+
+describe('remember tool routing guidance', () => {
+  it('tells the agent notes are for facts and procedures become skills', async () => {
+    const { deps } = await setup(on())
+    const registered: Array<{ name: string; description: string }> = []
+    mountRememberTool({ tools: { register: (definition: { name: string; description: string }) => { registered.push(definition) } } } as unknown as Context, deps)
+    const description = registered.find(d => d.name === REMEMBER_TOOL)?.description ?? ''
+    expect(description).toContain('Never save a procedure, routine, format or steps')
+    expect(description).toContain('become skills')
+  })
+})

@@ -278,3 +278,24 @@ describe('same lesson twice is one rule', () => {
     expect(result?.proposals).toEqual([])
   })
 })
+
+describe('a procedure that exists only as a note', () => {
+  it('pins the note-to-skill rule, and a scripted review proposes the skill and removes the note', async () => {
+    expect(reviewAgentSystemPrompt()).toContain('exist only as a note')
+    expect(reviewAgentSystemPrompt()).toContain('remove or shorten that note with remember')
+    const read = reader({
+      async list() {
+        return { skills: [], notes: [{ id: 'note_7', kind: 'work', content: 'Weekly report: what shipped, blocked, 3 priorities, under 150 words.', status: 'active' }] }
+      },
+    })
+    const skill = { name: 'weekly-report', description: 'Write the Friday weekly report', body: '# Weekly report\n\n1. What shipped.\n2. What is blocked and who can unblock it.\n3. Three priorities.\n\nUnder 150 words.' }
+    const { llm } = scriptedLlm([
+      [toolCall('c1', 'learning_list', {}), finish],
+      [toolCall('c2', 'propose_skill', skill), toolCall('c3', 'remember', { action: 'remove', id: 'note_7' }), finish],
+      [{ type: 'text-delta', text: '{"kind":"none","reason":"done"}' }],
+    ])
+    const result = await reviewAgent(llm, turn(), config(), read)
+    expect(result?.proposals.map(p => p.kind)).toEqual(['skill', 'memory'])
+    expect(result?.proposals[1]).toMatchObject({ kind: 'memory', memory: { action: 'remove', id: 'note_7' } })
+  })
+})

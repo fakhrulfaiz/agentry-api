@@ -2640,6 +2640,83 @@ paths:
           $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/learning/activity:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Latest learning reviews of an agent
+      description: >-
+        Extension. The agent's most recent background reviews, newest first (default 20, at most 100): when, what the review
+        decided and why, how many proposals it made, the tools it called, tokens and duration. 404 for an unknown agent and
+        another owner's agent.
+      tags:
+        - Learning
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: agent.learning.activity
+                  agent_id:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at:
+                          type: string
+                        session_id:
+                          type: string
+                        trigger:
+                          type: string
+                          enum: [user, scheduled, delegated]
+                        outcome:
+                          type: string
+                          enum: [decision, failed]
+                        decision:
+                          type: object
+                          properties:
+                            kind:
+                              type: string
+                            reason:
+                              type: string
+                          required: [kind]
+                        proposals:
+                          type: integer
+                        tools:
+                          type: array
+                          items:
+                            type: string
+                        input_tokens:
+                          type: integer
+                        output_tokens:
+                          type: integer
+                        duration_ms:
+                          type: integer
+                      required: [at, session_id, outcome, decision, proposals, tools, input_tokens, output_tokens, duration_ms]
+                required:
+                  - object
+                  - agent_id
+                  - data
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/{agent_id}/learning/search:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

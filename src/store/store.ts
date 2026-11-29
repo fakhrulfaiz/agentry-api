@@ -471,6 +471,8 @@ export interface LearningLedgerCollection {
   /** Reviews since `dayStart` and since `monthStart` (unix seconds) and the month's tokens, all of the owner's agents. */
   reviewTotals(owner: OwnerId, dayStart: number, monthStart: number): Promise<{ day_reviews: number; month_reviews: number; month_tokens: number }>
   reviewsByAgent(owner: OwnerId, monthStart: number): Promise<Array<{ agent_id: string; reviews: number; input_tokens: number; output_tokens: number }>>
+  /** The newest audit lines of one action for one owner + agent, newest first. */
+  listAudit(owner: OwnerId, agentId: string, action: string, limit: number): Promise<Array<{ at: number; detail: unknown }>>
   deleteAgent(owner: OwnerId, agentId: string): Promise<void>
 }
 

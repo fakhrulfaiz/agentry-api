@@ -112,6 +112,7 @@ export class LearningApi {
     return [
       { method: 'GET', pattern: '/agents/learning', handler: (_req, res) => Promise.resolve(void json(res, 200, { available: this.deps.available() })) },
       { method: 'GET', pattern: '/agents/:agent_id/learning', handler: (_req, res, _url, params, p) => this.get(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/:agent_id/learning/activity', handler: (_req, res, url, params, p) => this.activity(res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/learning/usage', handler: (_req, res, _url, _params, p) => this.usage(res, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/learn', handler: (req, res, _url, params, p) => this.learn(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id/learning/search', handler: (_req, res, url, params, p) => this.search(res, url, params, p.owner) },
@@ -445,6 +446,35 @@ export class LearningApi {
   }
 
   /** `GET .../learning/search?q=`: the agent's own `session_search`, for clients (owner + agent only). */
+  /** `GET .../learning/activity?limit=`: the latest reviews of this agent from the audit ledger (owner + agent only). */
+  private async activity(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agent = await this.agentOf(res, params, owner)
+    if (agent === undefined) return
+    const asked = Number(url.searchParams.get('limit') ?? 20)
+    const limit = Number.isFinite(asked) ? Math.min(100, Math.max(1, Math.floor(asked))) : 20
+    const rows = await this.deps.store().learningLedger.listAudit(owner, agent.id, 'review-decision', limit)
+    const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+    const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) ? value : 0)
+    const data = rows.map(({ at, detail }) => {
+      const d = (detail ?? {}) as Record<string, unknown>
+      const decision = (d['decision'] ?? {}) as Record<string, unknown>
+      const reason = text(decision['reason'])
+      return {
+        at: new Date(at * 1000).toISOString(),
+        session_id: text(d['sessionId']) ?? '',
+        ...(text(d['trigger']) === undefined ? {} : { trigger: text(d['trigger']) }),
+        outcome: d['outcome'] === 'failed' ? 'failed' : 'decision',
+        decision: { kind: text(decision['kind']) ?? 'none', ...(reason === undefined ? {} : { reason }) },
+        proposals: count(d['proposals']),
+        tools: Array.isArray(d['tools']) ? d['tools'].filter((t): t is string => typeof t === 'string') : [],
+        input_tokens: count(d['inputTokens']),
+        output_tokens: count(d['outputTokens']),
+        duration_ms: count(d['durationMs']),
+      }
+    })
+    json(res, 200, { object: 'agent.learning.activity', agent_id: agent.id, data })
+  }
+
   /** This month's reviews and tokens per agent, and the owner's limits. */
   private async usage(res: ServerResponse, owner: OwnerId): Promise<void> {
     const at = new Date()

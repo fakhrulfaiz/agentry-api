@@ -540,6 +540,26 @@ describe('support files of a learned skill', () => {
   })
 })
 
+describe('GET /agents/{id}/learning/activity', () => {
+  it('lists the latest reviews of this agent, newest first, and is 404 for another owner', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const ledger = store.learningLedger
+    const detail = (sessionId: string, reason: string) => ({ sessionId, trigger: 'user', outcome: 'decision', decision: { kind: 'none', reason }, proposals: 0, tools: ['learning_list'], inputTokens: 100, outputTokens: 20, durationMs: 900 })
+    await ledger.appendAudit(ownerId('alice'), agent.id, { at: 1000, action: 'review-decision', detail: detail('sess_1', 'older') })
+    await ledger.appendAudit(ownerId('alice'), agent.id, { at: 2000, action: 'review-decision', detail: { ...detail('sess_2', 'newer'), proposals: 1, decision: { kind: 'skill' } } })
+    await ledger.appendAudit(ownerId('alice'), agent.id, { at: 3000, action: 'review-cap', detail: {} })
+    const res = await call('alice', 'GET', `/agents/${agent.id}/learning/activity?limit=5`)
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ object: 'agent.learning.activity', agent_id: agent.id })
+    const data = (res.body as { data: Array<Record<string, unknown>> }).data
+    expect(data.map(row => row['session_id'])).toEqual(['sess_2', 'sess_1'])
+    expect(data[0]).toMatchObject({ decision: { kind: 'skill' }, proposals: 1, tools: ['learning_list'], input_tokens: 100, duration_ms: 900 })
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning/activity', 200, res.body)).toEqual([])
+    expect((await call('bob', 'GET', `/agents/${agent.id}/learning/activity`)).status).toBe(404)
+  })
+})
+
 describe('GET /agents/learning/usage', () => {
   it('totals this month per agent for the caller only', async () => {
     const { call, store } = await start()
