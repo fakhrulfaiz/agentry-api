@@ -31,10 +31,10 @@ class SelfLearning implements SelfLearningService {
   }
 }
 
-export function apply(ctx: Context, config: SelfLearningConfig = {}): void {
+export function apply(ctx: Context, config: SelfLearningConfig = {}): () => void {
   const enabled = config.enabled === true
   const service: SelfLearningService = new SelfLearning(enabled)
-  ctx.provide('selfLearning', service)
+  return ctx.provide('selfLearning', service)
 }
 
 const plugin: typeof apply & { name: string; apply: typeof apply } = Object.assign(apply, { apply })

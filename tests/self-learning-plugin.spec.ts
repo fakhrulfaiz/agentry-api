@@ -30,9 +30,10 @@ describe('self-learning plugin', () => {
 
   it('with enabled: false, registers no hooks and provides a disabled service', async () => {
     const mod = await import('../src/self-learning.ts')
-    const { ctx, on } = fakeContext()
+    const { ctx, on, effect } = fakeContext()
     await mod.default.apply(ctx as never, { enabled: false } as never)
     expect(on).not.toHaveBeenCalled()
+    expect(effect).not.toHaveBeenCalled()
     const service = ctx.get('selfLearning') as { isEnabled(): boolean } | undefined
     expect(service).toBeDefined()
     expect(service!.isEnabled()).toBe(false)
