@@ -48,7 +48,7 @@ import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.t
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
-import { agentryPresetRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
@@ -497,6 +497,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     sandboxPresets = createSandboxPresets({
       presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
       rows: () => presetRows,
+      // SPIKE: Claude Code helper in sandbox chats, only with AGENTRY_CLAUDE_CODE=1.
+      ...(process.env['AGENTRY_CLAUDE_CODE'] === '1' ? { extraRows: claudeCodeRows } : {}),
     })
     ctx.effect(() => () => { void sandboxPresets?.dispose() })
   }
