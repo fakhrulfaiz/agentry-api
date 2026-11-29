@@ -81,6 +81,8 @@ const PRINCIPAL_KINDS = new Set<LearningPrincipal['kind']>(['owner', 'profile'])
 const RESERVED_IDS = new Set(['null', 'undefined', 'global'])
 const RECORD_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/u
 const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/u
+const COUNTER_NUMBER_FIELDS = ['userTurns', 'toolIterations', 'reviewCalls'] as const
+const COUNTER_TIMESTAMP_FIELDS = ['lastReviewAt', 'reviewWindowStart'] as const
 
 /** Validate before any path is built; hashes the id so no raw id reaches the filesystem. */
 function encodedPrincipal(principal: LearningPrincipal): { kind: LearningPrincipal['kind']; encoded: string } {
@@ -139,13 +141,17 @@ async function createIfMissing(file: string, content: string): Promise<void> {
   }
 }
 
-async function readJson<T>(file: string): Promise<T> {
-  let text: string
+/** All text reads report the same named prefix and full path on failure. */
+async function readText(file: string): Promise<string> {
   try {
-    text = await readFile(file, 'utf8')
+    return await readFile(file, 'utf8')
   } catch (error: unknown) {
     throw new Error(`self-learning: cannot read ${file}: ${(error as Error).message}`, { cause: error })
   }
+}
+
+async function readJson<T>(file: string): Promise<T> {
+  const text = await readText(file)
   try {
     return JSON.parse(text) as T
   } catch (error: unknown) {
@@ -215,22 +221,30 @@ export function openLearningStore(root: string): LearningStore {
   }
 
   async function bumpCounters(principal: LearningPrincipal, update: CounterUpdate): Promise<LearningCounters> {
-    for (const field of ['userTurns', 'toolIterations', 'reviewCalls'] as const) {
+    for (const field of COUNTER_NUMBER_FIELDS) {
       const value = update[field]
       if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
         throw new Error(`self-learning: counters.${field} must be a finite number`)
+      }
+    }
+    for (const field of COUNTER_TIMESTAMP_FIELDS) {
+      const value = update[field]
+      if (value !== undefined && value !== null && typeof value !== 'string') {
+        throw new Error(`self-learning: counters.${field} must be a string or null`)
       }
     }
     const dir = await ensurePrincipal(principal)
     const file = join(dir, 'counters.json')
     return withLock(file, async () => {
       const next = normalizeCounters(await readJson<unknown>(file))
-      for (const field of ['userTurns', 'toolIterations', 'reviewCalls'] as const) {
+      for (const field of COUNTER_NUMBER_FIELDS) {
         const value = update[field]
         if (value !== undefined) next[field] += value
       }
-      if (update.lastReviewAt !== undefined) next.lastReviewAt = update.lastReviewAt
-      if (update.reviewWindowStart !== undefined) next.reviewWindowStart = update.reviewWindowStart
+      for (const field of COUNTER_TIMESTAMP_FIELDS) {
+        const value = update[field]
+        if (value !== undefined) next[field] = value
+      }
       await writeAtomic(file, `${JSON.stringify(next)}\n`)
       return next
     })
@@ -296,8 +310,8 @@ export function openLearningStore(root: string): LearningStore {
   async function getMemory(principal: LearningPrincipal): Promise<MemorySnapshot> {
     const dir = await ensurePrincipal(principal)
     const [user, agent] = await Promise.all([
-      readFile(join(dir, 'USER.md'), 'utf8'),
-      readFile(join(dir, 'MEMORY.md'), 'utf8'),
+      readText(join(dir, 'USER.md')),
+      readText(join(dir, 'MEMORY.md')),
     ])
     // The version field is reserved for Phase 2; these files are plain text.
     return { version: 0, user, agent }
@@ -326,7 +340,7 @@ export function openLearningStore(root: string): LearningStore {
     const dir = await ensurePrincipal(principal)
     const file = join(dir, 'audit.jsonl')
     await withLock(file, async () => {
-      const previous = await readFile(file, 'utf8')
+      const previous = await readText(file)
       const line = `${JSON.stringify(entry)}\n`
       await writeAtomic(file, previous === '' || previous.endsWith('\n') ? previous + line : `${previous}\n${line}`)
     })

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -168,6 +168,35 @@ describe('openLearningStore', () => {
       caught = error
     }
     expect(caught).toBeInstanceOf(Error)
+    expect((caught as Error).message).toContain(file)
+  })
+
+  it('rejects non-string review timestamps at the persistence boundary', async () => {
+    const store = openLearningStore(root)
+    const before = await store.getCounters(alice)
+    for (const field of ['lastReviewAt', 'reviewWindowStart'] as const) {
+      await expect(store.bumpCounters(alice, { [field]: 42 } as never)).rejects.toThrow(
+        `self-learning: counters.${field} must be a string or null`,
+      )
+    }
+    expect(await store.getCounters(alice)).toEqual(before)
+  })
+
+  it('names the memory file when reading it fails', async () => {
+    const store = openLearningStore(root)
+    await store.getMemory(alice)
+    const file = join(principalRoot(root, alice), 'MEMORY.md')
+    // A directory at the file path survives `ensurePrincipal` (EEXIST) but cannot be read as text.
+    await rm(file)
+    await mkdir(file)
+
+    let caught: unknown
+    try {
+      await store.getMemory(alice)
+    } catch (error: unknown) {
+      caught = error
+    }
+    expect((caught as Error).message).toContain('self-learning: cannot read')
     expect((caught as Error).message).toContain(file)
   })
 
