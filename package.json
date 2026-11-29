@@ -26,6 +26,9 @@
     "./working-directory": {
       "default": "./lib/working-directory.js"
     },
+    "./self-learning": {
+      "default": "./lib/self-learning.js"
+    },
     "./claude-code-sandbox": {
       "default": "./lib/claude-code-sandbox.js"
     },

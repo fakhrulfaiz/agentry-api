@@ -73,6 +73,23 @@
     - id: agentry-working-directory
       name: '@agentry/api/working-directory'
 
+- insert:
+    - id: self-learning
+      name: '@agentry/api/self-learning'
+      config:
+        enabled: !!js process.env.AGENTRY_SELF_LEARNING_ENABLED === '1'
+        profileId: !!js process.env.AGENTRY_SELF_LEARNING_PROFILE_ID || 'local'
+        memoryDir: !!js process.env.AGENTRY_SELF_LEARNING_DIR ?? `${process.env.HOME}/.dsh/agentry-self-learning`
+        model: !!js process.env.AGENTRY_SELF_LEARNING_MODEL || undefined
+        cadence:
+          turns: 10
+          toolIterations: 10
+        limits:
+          maxCharsPerMemory: 2200
+          maxUserChars: 1375
+          maxReviewInputChars: 24000
+          maxReviewCallsPerHour: 30
+
 # ── Agentry identity ─────────────────────────────────────────────────────────
 # Agentry presents as a general-purpose agent: no DeepSeek Harness opener, no
 # DSH GUI developer context. The persona lives in the Agentry preset below
