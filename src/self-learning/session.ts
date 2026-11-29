@@ -67,6 +67,23 @@ function describes(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+type ServiceReflection = { _getImpl?: (name: string, strict?: boolean) => unknown }
+
+/**
+ * Ask Cordis's reflection layer whether a service is provided, without
+ * resolving it or requiring an active provider fiber. `undefined` means the
+ * context has no safe presence check, not that the service is absent.
+ */
+function isServiceProvided(ctx: Context, name: string): boolean | undefined {
+  try {
+    const reflect = (ctx as unknown as { reflect?: ServiceReflection }).reflect
+    if (typeof reflect?._getImpl !== 'function') return undefined
+    return reflect._getImpl(name, false) !== undefined
+  } catch {
+    return undefined
+  }
+}
+
 /** Register the plugin's only DSH event listener. The returned disposer unregisters it. */
 export function registerTurnHook(
   ctx: Context,
@@ -87,7 +104,10 @@ export function registerTurnHook(
   }
 
   async function resolvePrincipal(session: Session): Promise<LearningPrincipal> {
-    const provided = await (ctx.get as (name: string) => unknown)('learningIdentity')
+    // An unregistered service can make `ctx.get` throw, so decide absence first.
+    if (isServiceProvided(ctx, 'learningIdentity') === false) return defaultPrincipal
+    // Non-strict lookup: a present service must fail loudly, not be treated as absent.
+    const provided = await (ctx.get as (name: string, strict?: boolean) => unknown)('learningIdentity', false)
     if (provided === undefined || provided === null) return defaultPrincipal
     const identity = provided as LearningIdentity | Promise<LearningIdentity>
     const resolved = await identity

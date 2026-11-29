@@ -13,11 +13,23 @@ import plugin from '../src/self-learning.ts'
 
 type Listener = (session: unknown, event: SessionEvent) => void
 
-function harness() {
+function harness(options: { getThrowsWhenMissing?: boolean; getThrowsFor?: string[] } = {}) {
   const services = new Map<string, unknown>()
   const listeners = new Map<string, Listener[]>()
   const ctx = {
-    get: vi.fn((name: string) => services.get(name)),
+    // Cordis reflection can report a provision without resolving or injecting it.
+    reflect: {
+      _getImpl: vi.fn((name: string) => {
+        if (!services.has(name)) return undefined
+        return { name, value: services.get(name) }
+      }),
+    },
+    get: vi.fn((name: string) => {
+      if (options.getThrowsFor?.includes(name) || (options.getThrowsWhenMissing === true && !services.has(name))) {
+        throw new Error(`cannot get property "${name}" without inject`)
+      }
+      return services.get(name)
+    }),
     provide: vi.fn((name: string, value: unknown) => {
       services.set(name, value)
       return () => { services.delete(name) }
@@ -230,6 +242,37 @@ describe('self-learning native session hook', () => {
         detail: expect.objectContaining({ message: 'identity service down', sessionId: 'sess_1' }),
       }),
     ])
+  })
+
+  it('uses the default profile when an unregistered learningIdentity makes ctx.get throw', async () => {
+    const h = harness({ getThrowsWhenMissing: true })
+    boot(h, { profileId: 'alice' })
+    const onTurnComplete = vi.fn<(input: TurnCompleteInput) => Promise<void>>(async () => {})
+    h.service().onTurnComplete = onTurnComplete
+
+    h.emit(session('sess_1', {}, [assistantMessage('done')]), logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+    await vi.waitFor(() => expect(onTurnComplete).toHaveBeenCalledTimes(1))
+
+    // Absence is decided by Cordis reflection, not by catching a lookup error.
+    expect(h.ctx.get.mock.calls.filter(call => call[0] === 'learningIdentity')).toEqual([])
+    expect(onTurnComplete.mock.calls[0]?.[0].principal).toEqual({ kind: 'profile', id: 'alice' })
+  })
+
+  it('audits a throwing lookup for a present identity service instead of falling back', async () => {
+    const h = harness({ getThrowsFor: ['learningIdentity'] })
+    boot(h, { profileId: 'alice' })
+    h.provide('learningIdentity', { principalFor: () => ({ kind: 'owner', id: 'owner-9' }) })
+    const onTurnComplete = vi.fn<(input: TurnCompleteInput) => Promise<void>>(async () => {})
+    h.service().onTurnComplete = onTurnComplete
+
+    h.emit(session('sess_1', {}, [assistantMessage('done')]), logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
+    const audit = await waitForAudit(root, { kind: 'profile', id: 'alice' }, 'identity-error')
+
+    expect(onTurnComplete).not.toHaveBeenCalled()
+    expect(audit[0]?.detail).toEqual(expect.objectContaining({
+      message: 'cannot get property "learningIdentity" without inject',
+      sessionId: 'sess_1',
+    }))
   })
 
   it('rejects an invalid identity principal instead of using a global or null owner', async () => {
