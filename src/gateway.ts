@@ -254,6 +254,7 @@ export class AgentsGateway {
     this.startBrowserRelay = options.startBrowserRelay ?? startRelay
     this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub)
     const learningApi = new LearningApi({ store: () => this.store, installDeps: () => this.installDeps(), available: options.learningAvailable ?? (() => false),
+      ...(options.learningLimits === undefined ? {} : { limits: options.learningLimits }),
       startLearn: options.learningStart ?? (async (owner, agentId, prompt) => {
         const session = await this.createIdleSession(owner, { agent_id: agentId, metadata: { learn: 'true' } })
         armLearnSession(session.id)

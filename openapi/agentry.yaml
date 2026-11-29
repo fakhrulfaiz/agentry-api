@@ -2528,6 +2528,62 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/learning/usage:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Self-learning review usage
+      description: >-
+        Extension. This month's (UTC) review count and review tokens (input plus output) for the caller, in total and per
+        agent, the reviews started today, and the limits in force (`limits` is absent when self-learning is not loaded).
+        A review that would pass a limit is not started; the chat is unaffected.
+      tags:
+        - Learning
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: agent.learning.usage
+                  month:
+                    type: string
+                  reviews_today:
+                    type: integer
+                  reviews:
+                    type: integer
+                  tokens:
+                    type: integer
+                  limits:
+                    type: object
+                    properties:
+                      reviews_per_day:
+                        type: integer
+                      review_tokens_per_month:
+                        type: integer
+                  agents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        agent_id:
+                          type: string
+                        reviews:
+                          type: integer
+                        input_tokens:
+                          type: integer
+                        output_tokens:
+                          type: integer
+                required: [object, month, reviews_today, reviews, tokens, agents]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/{agent_id}/learning/learn:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

@@ -46,7 +46,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate admin_audit, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -531,19 +531,19 @@ describe.each(harnesses)('Projects store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql'])
     } finally {
       await client.end()
     }
@@ -557,7 +557,7 @@ describe('Postgres migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
       expect(tables.rows.map(row => row.table_name)).toEqual([
-        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'learning_curator', 'learning_session_docs', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skill_versions', 'skills',
+        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'learning_audit', 'learning_curator', 'learning_reviews', 'learning_session_docs', 'learning_state', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skill_versions', 'skills',
       ])
       const indexes = await client.query<{ indexdef: string }>(
         "select indexdef from pg_indexes where schemaname = 'public' and indexname like '%\\_idx' order by indexname",
@@ -571,6 +571,8 @@ describe('Postgres migrations', () => {
         '(session_id, created_at)',
         '(owner_id, session_id, attachment_id)',
         '(owner_id, status, created_at)',
+        '(owner_id, agent_id, at)',
+        '(owner_id, at)',
         '(owner_id, agent_id, session_id, seq)',
         'CREATE INDEX learning_session_docs_tsv_idx ON public.learning_session_docs USING gin (tsv)',
         '(owner_id, created_at DESC)',
@@ -859,5 +861,30 @@ describe.each(harnesses)('Learning recall and curator store (%s)', (_name, harne
     await store.skills.countUse(archived.id, A, 5_000)
     expect(await store.skills.get(stale.id, A)).toMatchObject({ lifecycle: 'active', last_used_at: 5_000, used_count: 1 })
     expect(await store.skills.get(archived.id, A)).toMatchObject({ lifecycle: 'archived', last_used_at: 5_000 })
+  })
+})
+
+describe.each(harnesses)('Learning ledger store (%s)', (_name, harness) => {
+  it('mutates a document in one step and never crosses owners or agents', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const ledger = store.learningLedger
+    expect(await ledger.getState(A, 'agent_1', 'counters', '')).toBeUndefined()
+    await Promise.all([1, 2, 3].map(() => ledger.mutateState(A, 'agent_1', 'counters', '', cur => ({ n: ((cur as { n?: number } | undefined)?.n ?? 0) + 1 }))))
+    expect(await ledger.getState(A, 'agent_1', 'counters', '')).toEqual({ n: 3 })
+    expect(await ledger.getState(A, 'agent_2', 'counters', '')).toBeUndefined()
+    expect(await ledger.getState(B, 'agent_1', 'counters', '')).toBeUndefined()
+    await ledger.mutateState(A, 'agent_1', 'proposal', 'p1', () => ({ id: 'p1' }))
+    expect(await ledger.listState(A, 'agent_1', 'proposal')).toEqual([{ id: 'p1' }])
+    expect(await ledger.listState(B, 'agent_1', 'proposal')).toEqual([])
+    const at = Math.floor(Date.now() / 1000)
+    await ledger.recordReview(A, 'agent_1', { at, input_tokens: 4, output_tokens: 6, outcome: 'decision' })
+    await ledger.appendAudit(A, 'agent_1', { at, action: 'x', detail: { a: 1 } })
+    expect(await ledger.reviewTotals(A, at - 10, at - 100)).toEqual({ day_reviews: 1, month_reviews: 1, month_tokens: 10 })
+    expect(await ledger.reviewTotals(B, at - 10, at - 100)).toEqual({ day_reviews: 0, month_reviews: 0, month_tokens: 0 })
+    await ledger.deleteAgent(A, 'agent_1')
+    expect(await ledger.getState(A, 'agent_1', 'counters', '')).toBeUndefined()
+    expect((await ledger.reviewTotals(A, at - 10, at - 100)).month_reviews).toBe(0)
   })
 })

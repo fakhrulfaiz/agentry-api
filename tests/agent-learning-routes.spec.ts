@@ -539,3 +539,16 @@ describe('support files of a learned skill', () => {
     expect(await readFile(join(dir, 'templates', 'report.txt'), 'utf8')).toBe('Report: {{x}}')
   })
 })
+
+describe('GET /agents/learning/usage', () => {
+  it('totals this month per agent for the caller only', async () => {
+    const { call, store } = await start()
+    const at = Math.floor(Date.now() / 1000)
+    await store.learningLedger.recordReview(ownerId('alice'), 'agent_a', { at, input_tokens: 10, output_tokens: 5, outcome: 'decision' })
+    await store.learningLedger.recordReview(ownerId('bob'), 'agent_a', { at, input_tokens: 99, output_tokens: 1, outcome: 'decision' })
+    const res = await call('alice', 'GET', '/agents/learning/usage')
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ reviews: 1, tokens: 15, reviews_today: 1, agents: [{ agent_id: 'agent_a', reviews: 1, input_tokens: 10, output_tokens: 5 }] })
+    expect(spec.response('get', '/v1/agents/learning/usage', 200, res.body)).toEqual([])
+  })
+})

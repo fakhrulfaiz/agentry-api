@@ -39,7 +39,7 @@ const HOUR_MS = 60 * 60 * 1000
 type ReviewOutcome = 'decision' | 'failed'
 
 /** The reviewer outcome plus how many correction retries it spent (each one counts in the hourly cap). */
-interface ReviewRun { outcome: ReviewOutcome; retries: number }
+interface ReviewRun { outcome: ReviewOutcome; retries: number; inputTokens: number; outputTokens: number }
 
 /** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
 export interface SelfLearningRuntime {
@@ -104,8 +104,13 @@ function boundedTranscript(transcript: readonly TranscriptSlice[], maxChars: num
 class SelfLearning implements SelfLearningService {
   readonly version = 1 as const
 
-  /** Undefined while disabled: no memory directory is created in that case. */
-  readonly store: LearningStore | undefined
+  /** The file store of a plain profile; undefined while disabled (no memory directory is created then). */
+  private readonly fileStore: LearningStore | undefined
+
+  /** The host's own store (Postgres in the API), once it is published; counters, audit and review log go there. */
+  get store(): LearningStore | undefined {
+    return this.hostedStore() ?? this.fileStore
+  }
 
   /** Associates one reviewed proposal with the unchanged Task 6 `proposeSkill` input. */
   private readonly reviewed = new WeakMap<ProposalInput, StageProposal>()
@@ -123,10 +128,11 @@ class SelfLearning implements SelfLearningService {
     private readonly sink?: ReturnType<typeof createSkillSink>,
     private readonly backendFor: () => LearningBackend | undefined = () => undefined,
     private readonly apiMode: () => boolean = () => false,
+    private readonly hostedStore: () => LearningStore | undefined = () => undefined,
     /** Injected so curator tests never sleep. */
     private readonly clock: () => Date = () => new Date(),
   ) {
-    this.store = store
+    this.fileStore = store
   }
 
   /**
@@ -196,10 +202,28 @@ class SelfLearning implements SelfLearningService {
     return this.sink?.stageNote(principal, note, target)
   }
 
+  /** The principal with its agent, so the API's ledger keys records by owner + agent. */
+  private scoped(principal: LearningPrincipal, agent: AgentLearningTarget | undefined): LearningPrincipal {
+    return agent === undefined ? principal : { ...principal, agentId: agent.agentId }
+  }
+
+  /** Per-owner limits; the owner's reviews today and tokens this month, or why a review must not start. */
+  private async limitReached(store: LearningStore, input: TurnCompleteInput): Promise<string | undefined> {
+    const usage = await store.reviewUsage(this.scoped(input.principal, input.agent), this.clock())
+    if (usage.reviewsToday >= this.config.limits.maxReviewsPerDay) return 'reviews-per-day'
+    if (usage.tokensThisMonth >= this.config.limits.maxReviewTokensPerMonth) return 'review-tokens-per-month'
+    return undefined
+  }
+
+  /** The configured per-owner limits, for the usage route. */
+  limits(): { reviewsPerDay: number; reviewTokensPerMonth: number } {
+    return { reviewsPerDay: this.config.limits.maxReviewsPerDay, reviewTokensPerMonth: this.config.limits.maxReviewTokensPerMonth }
+  }
+
   /** Audit is off the critical path: a broken file cannot break a turn or hide a reviewer error. */
   private async audit(store: LearningStore, input: TurnCompleteInput, action: string, detail: unknown): Promise<void> {
     try {
-      await store.appendAudit(input.principal, { action, at: new Date().toISOString(), detail })
+      await store.appendAudit(this.scoped(input.principal, input.agent), { action, at: new Date().toISOString(), detail })
     } catch {
       // The principal's audit file is best-effort only.
     }
@@ -237,7 +261,7 @@ class SelfLearning implements SelfLearningService {
       durationMs: stats.durationMs,
       overBudget: stats.overBudget,
     })
-    return { outcome, retries: stats.retries }
+    return { outcome, retries: stats.retries, inputTokens: stats.inputTokens, outputTokens: stats.outputTokens }
   }
 
   /** Stage one clean or refused result; the fork may return several from one turn. */
@@ -351,7 +375,8 @@ class SelfLearning implements SelfLearningService {
         await this.backend?.indexTurn?.(input.principal, input.agent, { sessionId: input.sessionId, user: lastUser, assistant: input.finalText }).catch(() => undefined)
       }
 
-      const before = await store.getCounters(input.principal, input.sessionId)
+      const scope = this.scoped(input.principal, input.agent)
+      const before = await store.getCounters(scope, input.sessionId)
       const now = new Date()
       const at = now.toISOString()
       const windowAge = before.reviewWindowStart === null
@@ -376,10 +401,16 @@ class SelfLearning implements SelfLearningService {
           toolIterations,
         })
       } else if (due) {
-        attempted = true
-        const run = await this.reviewTurn(store, input)
-        decision = run.outcome === 'decision'
-        retries = run.retries
+        const limit = await this.limitReached(store, input)
+        if (limit !== undefined) {
+          await this.audit(store, input, 'review-limit', { limit, sessionId: input.sessionId })
+        } else {
+          attempted = true
+          const run = await this.reviewTurn(store, input)
+          decision = run.outcome === 'decision'
+          retries = run.retries
+          await store.recordReview(scope, { at: new Date().toISOString(), inputTokens: run.inputTokens, outputTokens: run.outputTokens, outcome: run.outcome }).catch(() => undefined)
+        }
       }
 
       // One write from the single snapshot. A decision consumes the interval;
@@ -392,7 +423,7 @@ class SelfLearning implements SelfLearningService {
         ...(attempted ? { reviewCalls: callsThisHour + 1 + retries - before.reviewCalls } : {}),
         ...(attempted && !windowed ? { reviewWindowStart: at } : {}),
       }
-      await store.bumpCounters(input.principal, update, input.sessionId)
+      await store.bumpCounters(scope, update, input.sessionId)
     } catch (error) {
       await this.audit(store, input, 'turn-error', { message: describe(error), sessionId: input.sessionId })
     }
@@ -596,9 +627,17 @@ export function apply(ctx: Context, config: RawConfig = {}): () => void {
     : createFileLearningBackend({ store, skillsDir: resolved.skillsDir, review: resolved.review })
   const backendFor = (): LearningBackend | undefined =>
     hostedBackend(ctx) ?? (apiMode() ? undefined : fileBackend)
-  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink, backendFor, apiMode)
+  const hostedStore = (): LearningStore | undefined => {
+    try {
+      const value = (ctx.get as ((name: string, strict?: boolean) => unknown) | undefined)?.call(ctx, 'learningStore', false)
+      return value === null || value === undefined ? undefined : value as LearningStore
+    } catch {
+      return undefined
+    }
+  }
+  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink, backendFor, apiMode, hostedStore)
   const disposeService = ctx.provide('selfLearning', service)
-  const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
+  const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, () => hostedStore() ?? store)
   const disposeStandalone = fileBackend === undefined
     ? () => {}
     : registerStandalone(ctx, resolved, fileBackend, { kind: 'profile', id: resolved.profileId }, () => !apiMode() && hostedBackend(ctx) === undefined, input => service.learnSkill(input))

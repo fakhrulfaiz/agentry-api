@@ -80,6 +80,8 @@ export interface LearningDeps {
   /** Whether the self-learning plugin is loaded and switched on for this server. */
   available: () => boolean
   /** Start a chat of this agent that carries out a `/learn` request; resolves to its session id. */
+  /** The per-owner review limits in force, when the plugin is loaded. */
+  limits?: () => { reviewsPerDay: number; reviewTokensPerMonth: number } | undefined
   startLearn?: (owner: OwnerId, agentId: string, prompt: string) => Promise<string>
 }
 
@@ -110,6 +112,7 @@ export class LearningApi {
     return [
       { method: 'GET', pattern: '/agents/learning', handler: (_req, res) => Promise.resolve(void json(res, 200, { available: this.deps.available() })) },
       { method: 'GET', pattern: '/agents/:agent_id/learning', handler: (_req, res, _url, params, p) => this.get(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/learning/usage', handler: (_req, res, _url, _params, p) => this.usage(res, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/learn', handler: (req, res, _url, params, p) => this.learn(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id/learning/search', handler: (_req, res, url, params, p) => this.search(res, url, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/learning/skills/:skill_id/restore', handler: (_req, res, _url, params, p) => this.restoreSkill(res, params, p.owner) },
@@ -442,6 +445,25 @@ export class LearningApi {
   }
 
   /** `GET .../learning/search?q=`: the agent's own `session_search`, for clients (owner + agent only). */
+  /** This month's reviews and tokens per agent, and the owner's limits. */
+  private async usage(res: ServerResponse, owner: OwnerId): Promise<void> {
+    const at = new Date()
+    const dayStart = Math.floor(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), at.getUTCDate()) / 1000)
+    const monthStart = Math.floor(Date.UTC(at.getUTCFullYear(), at.getUTCMonth(), 1) / 1000)
+    const ledger = this.deps.store().learningLedger
+    const [totals, byAgent] = await Promise.all([ledger.reviewTotals(owner, dayStart, monthStart), ledger.reviewsByAgent(owner, monthStart)])
+    const limits = this.deps.limits?.()
+    json(res, 200, {
+      object: 'agent.learning.usage',
+      month: at.toISOString().slice(0, 7),
+      reviews_today: totals.day_reviews,
+      reviews: totals.month_reviews,
+      tokens: totals.month_tokens,
+      ...(limits === undefined ? {} : { limits: { reviews_per_day: limits.reviewsPerDay, review_tokens_per_month: limits.reviewTokensPerMonth } }),
+      agents: byAgent.map(row => ({ agent_id: row.agent_id, reviews: row.reviews, input_tokens: row.input_tokens, output_tokens: row.output_tokens })),
+    })
+  }
+
   /** `/learn`: start a chat of this agent that reads the source and saves one skill for review. */
   private async learn(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agent = await this.agentOf(res, params, owner)
@@ -480,6 +502,7 @@ export class LearningApi {
     if (agent === undefined) return
     const notes = await this.deps.store().agentNotes.deleteAll(owner, agent.id)
     await this.deps.store().learningData.deleteAgent(owner, agent.id)
+    await this.deps.store().learningLedger.deleteAgent(owner, agent.id)
     const skills = await this.learnedSkills(owner, agent.id)
     for (const row of skills) await deleteSkill(this.deps.installDeps(), owner, row.id)
     json(res, 200, { deleted: { notes, skills: skills.length } })

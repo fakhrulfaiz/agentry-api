@@ -11,6 +11,7 @@
 import { secretCollection } from './postgres-secrets.ts'
 import { agentNoteCollection } from './postgres-agent-notes.ts'
 import { learningDataCollection } from './postgres-learning-data.ts'
+import { learningLedgerCollection } from './postgres-learning-ledger.ts'
 import { skillCollection } from './postgres-skills.ts'
 import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
@@ -404,6 +405,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     skillVersions: skillVersionCollection(pool),
     agentNotes: agentNoteCollection(pool),
     learningData: learningDataCollection(pool),
+    learningLedger: learningLedgerCollection(pool),
     secrets: secretCollection(pool),
     externalRuns: externalRunCollection(pool),
     sessions: {

@@ -67,7 +67,7 @@ import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
-import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, watchSelfLearningAdapter } from './self-learning-adapter.ts'
+import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, selfLearningLimits, watchSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
@@ -545,6 +545,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
+    learningLimits: () => selfLearningLimits(ctx),
   })
 
   ctx.effect(() => () => {

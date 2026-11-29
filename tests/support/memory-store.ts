@@ -14,6 +14,7 @@ import {
   type AgentNoteCollection,
   type AgentNoteRow,
   type LearningDataCollection,
+  type LearningLedgerCollection,
   type RecallRow,
   type SkillCollection,
   type SkillVersionCollection,
@@ -234,6 +235,48 @@ export class MemoryStore implements Store {
 
   #docs: Array<RecallRow & { owner: string; agent: string }> = []
   readonly #curator = new Map<string, { last_run_at: number | null; proposals: number }>()
+
+  readonly #ledgerState = new Map<string, unknown>()
+  readonly #ledgerAudit: Array<{ owner: string; agent: string; action: string; at: number; detail?: unknown }> = []
+  readonly #ledgerReviews: Array<{ owner: string; agent: string; at: number; input_tokens: number; output_tokens: number }> = []
+  /** Test view of the audit lines of one owner and agent. */
+  ledgerAuditOf(owner: string, agent?: string): Array<{ action: string; detail?: unknown }> {
+    return this.#ledgerAudit.filter(row => row.owner === owner && (agent === undefined || row.agent === agent))
+  }
+
+  readonly learningLedger: LearningLedgerCollection = {
+    getState: (owner, agentId, kind, key) => this.#async(() => this.#ledgerState.get(`${owner}\0${agentId}\0${kind}\0${key}`)),
+    mutateState: (owner, agentId, kind, key, change) => this.#async(() => {
+      const id = `${owner}\0${agentId}\0${kind}\0${key}`
+      const next = change(this.#ledgerState.get(id))
+      this.#ledgerState.set(id, next)
+      return next
+    }),
+    listState: (owner, agentId, kind) => this.#async(() => [...this.#ledgerState].filter(([id]) => id.startsWith(`${owner}\0${agentId}\0${kind}\0`)).map(([, value]) => value)),
+    appendAudit: (owner, agentId, entry) => this.#async(() => { this.#ledgerAudit.push({ owner, agent: agentId, action: entry.action, at: entry.at, detail: entry.detail }) }),
+    recordReview: (owner, agentId, entry) => this.#async(() => { this.#ledgerReviews.push({ owner, agent: agentId, ...entry }) }),
+    reviewTotals: (owner, dayStart, monthStart) => this.#async(() => {
+      const rows = this.#ledgerReviews.filter(row => row.owner === owner && row.at >= monthStart)
+      return { day_reviews: rows.filter(row => row.at >= dayStart).length, month_reviews: rows.length, month_tokens: rows.reduce((sum, row) => sum + row.input_tokens + row.output_tokens, 0) }
+    }),
+    reviewsByAgent: (owner, monthStart) => this.#async(() => {
+      const by = new Map<string, { agent_id: string; reviews: number; input_tokens: number; output_tokens: number }>()
+      for (const row of this.#ledgerReviews.filter(r => r.owner === owner && r.at >= monthStart)) {
+        const entry = by.get(row.agent) ?? { agent_id: row.agent, reviews: 0, input_tokens: 0, output_tokens: 0 }
+        entry.reviews += 1
+        entry.input_tokens += row.input_tokens
+        entry.output_tokens += row.output_tokens
+        by.set(row.agent, entry)
+      }
+      return [...by.values()].sort((a, b) => a.agent_id.localeCompare(b.agent_id))
+    }),
+    deleteAgent: (owner, agentId) => this.#async(() => {
+      for (const id of [...this.#ledgerState.keys()]) if (id.startsWith(`${owner}\0${agentId}\0`)) this.#ledgerState.delete(id)
+      for (const list of [this.#ledgerAudit, this.#ledgerReviews]) {
+        for (let i = list.length - 1; i >= 0; i -= 1) if (list[i]?.owner === owner && list[i]?.agent === agentId) list.splice(i, 1)
+      }
+    }),
+  }
 
   readonly learningData: LearningDataCollection = {
     indexMessages: (owner, agentId, sessionId, messages) => this.#async(() => {

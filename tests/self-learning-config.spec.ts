@@ -27,6 +27,8 @@ const defaults = {
     maxUserChars: 1375,
     maxReviewInputChars: 24000,
     maxReviewCallsPerHour: 30,
+    maxReviewsPerDay: 200,
+    maxReviewTokensPerMonth: 5_000_000,
   },
 }
 
@@ -61,6 +63,8 @@ describe('resolveConfig', () => {
         maxUserChars: 900,
         maxReviewInputChars: 24000,
         maxReviewCallsPerHour: 30,
+        maxReviewsPerDay: 200,
+        maxReviewTokensPerMonth: 5_000_000,
       },
     })
   })
@@ -106,6 +110,8 @@ describe('resolveConfig', () => {
       maxUserChars: MAX_MEMORY_CHARS,
       maxReviewInputChars: MAX_REVIEW_INPUT_CHARS,
       maxReviewCallsPerHour: MAX_REVIEW_CALLS_PER_HOUR,
+      maxReviewsPerDay: 200,
+      maxReviewTokensPerMonth: 5_000_000,
     })
     expect([MAX_MEMORY_CHARS, MAX_REVIEW_INPUT_CHARS, MAX_REVIEW_CALLS_PER_HOUR]).toEqual([8000, 60000, 1000])
   })

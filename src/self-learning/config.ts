@@ -28,6 +28,10 @@ export interface RawConfig {
     maxUserChars?: number | undefined
     maxReviewInputChars?: number | undefined
     maxReviewCallsPerHour?: number | undefined
+    /** Per owner, all agents together: reviews started per UTC day. Env `AGENTRY_LEARNING_MAX_REVIEWS_PER_DAY`. */
+    maxReviewsPerDay?: number | undefined
+    /** Per owner, all agents together: review tokens (input + output) per UTC month. Env `AGENTRY_LEARNING_MAX_REVIEW_TOKENS_PER_MONTH`. */
+    maxReviewTokensPerMonth?: number | undefined
   } | undefined
 }
 
@@ -48,6 +52,8 @@ export interface ResolvedConfig {
     maxUserChars: number
     maxReviewInputChars: number
     maxReviewCallsPerHour: number
+    maxReviewsPerDay: number
+    maxReviewTokensPerMonth: number
   }
 }
 
@@ -58,6 +64,17 @@ const DEFAULT_LIMITS = {
   maxUserChars: 1375,
   maxReviewInputChars: 24000,
   maxReviewCallsPerHour: 30,
+  maxReviewsPerDay: 200,
+  maxReviewTokensPerMonth: 5_000_000,
+}
+
+/** A positive integer from the environment, or `undefined` when unset; anything else fails boot with a named error. */
+function envInteger(name: string): number | undefined {
+  const raw = process.env[name]
+  if (raw === undefined || raw.trim() === '') return undefined
+  const value = Number(raw)
+  if (!Number.isInteger(value) || value <= 0) throw new ConfigError(`${name} must be a positive integer`)
+  return value
 }
 
 /** DSH's own skill root; learned skills must land here to be discovered by the harness. */
@@ -111,6 +128,9 @@ export function resolveConfig(raw: RawConfig): ResolvedConfig {
       maxUserChars: limited(raw.limits?.maxUserChars, 'limits.maxUserChars', DEFAULT_LIMITS.maxUserChars, MAX_MEMORY_CHARS),
       maxReviewInputChars: limited(raw.limits?.maxReviewInputChars, 'limits.maxReviewInputChars', DEFAULT_LIMITS.maxReviewInputChars, MAX_REVIEW_INPUT_CHARS),
       maxReviewCallsPerHour: limited(raw.limits?.maxReviewCallsPerHour, 'limits.maxReviewCallsPerHour', DEFAULT_LIMITS.maxReviewCallsPerHour, MAX_REVIEW_CALLS_PER_HOUR),
+      // The environment wins over the file so an operator can change a limit without editing the patch file.
+      maxReviewsPerDay: positiveInteger(envInteger('AGENTRY_LEARNING_MAX_REVIEWS_PER_DAY') ?? raw.limits?.maxReviewsPerDay, 'limits.maxReviewsPerDay', DEFAULT_LIMITS.maxReviewsPerDay),
+      maxReviewTokensPerMonth: positiveInteger(envInteger('AGENTRY_LEARNING_MAX_REVIEW_TOKENS_PER_MONTH') ?? raw.limits?.maxReviewTokensPerMonth, 'limits.maxReviewTokensPerMonth', DEFAULT_LIMITS.maxReviewTokensPerMonth),
     },
   }
 }

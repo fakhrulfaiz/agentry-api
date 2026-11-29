@@ -13,6 +13,8 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
 import { strToU8 } from 'fflate'
+import { createLedgerLearningStore } from './self-learning-ledger.ts'
+import type { LearningStore } from './self-learning/store.ts'
 import { skillDir } from './skills/disk.ts'
 import { applyLearnedSkillBody } from './skills/learned.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
@@ -61,6 +63,8 @@ export interface SelfLearningAdapter {
   readonly reviewRead: LearningReviewRead
   /** The same host storage surface the standalone file backend implements, scoped to owner + agent. */
   readonly backend: LearningBackend
+  /** Counters, audit, refusals and the review log in Postgres, keyed by owner + agent. */
+  readonly ledgerStore: LearningStore
   readonly rejected: readonly RejectedProposal[]
 }
 
@@ -129,6 +133,11 @@ function pluginProvided(ctx: Context): boolean {
   }
 }
 
+/** The plugin's per-owner review limits, or undefined when it is not loaded. */
+export function selfLearningLimits(ctx: Context): { reviewsPerDay: number; reviewTokensPerMonth: number } | undefined {
+  return pluginService(ctx)?.limits()
+}
+
 /** Whether the plugin is loaded and switched on for this server (`AGENTRY_SELF_LEARNING_ENABLED`). */
 export function selfLearningAvailable(ctx: Context): boolean {
   if (!pluginProvided(ctx)) return false
@@ -168,12 +177,12 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
    * The plugin's own `recordRejected` now delegates to the backend's `reject`,
    * which records directly, so this call cannot recurse.
    */
-  async function refuse(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult> {
+  async function refuse(principal: LearningPrincipal, proposal: SkillProposal, reason: string, agentId?: string): Promise<SkillSinkResult> {
     let result: SkillSinkResult = { id: `rejected:${proposal.name}`, location: `rejected:${proposal.name}` }
     const service = pluginService(ctx)
     if (service !== undefined) {
       try {
-        result = await service.recordRejected(principal, proposal, reason)
+        result = await service.recordRejected(agentId === undefined ? principal : { ...principal, agentId }, proposal, reason)
       } catch (error: unknown) {
         deps.warn?.(`self-learning: could not record the rejected proposal for "${proposal.name}": ${String(error)}`)
       }
@@ -230,7 +239,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
         return { id: row.id, location: skillDir(install.root, row) }
       } catch (error: unknown) {
         // The API's duplicate-name error is a rejected proposal, not a turn failure.
-        if (error instanceof SkillNameTakenError) return refuse(principal, proposal, 'duplicate skill name')
+        if (error instanceof SkillNameTakenError) return refuse(principal, proposal, 'duplicate skill name', target.agentId)
         throw error
       }
     },
@@ -375,7 +384,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     async stage(principal, proposal, target) {
       const refusal = refusalOf(proposal)
       if (refusal !== undefined) {
-        return refuse(principal, refusal.proposal as SkillProposal, refusal.reasons.join('; '))
+        return refuse(principal, refusal.proposal as SkillProposal, refusal.reasons.join('; '), target?.agentId)
       }
       if (!('name' in proposal)) throw new Error('self-learning: no stageable skill proposal')
       return sink.stage(principal, proposal, target)
@@ -386,7 +395,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
 
     async reject(principal, proposal, reason) {
-      return refuse(principal, proposal, reason)
+      return refuse(principal, proposal, reason, principal.agentId)
     },
 
     async approvePatch(principal, agent, name, body) {
@@ -528,7 +537,8 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
-  return { identity, agents, sink, notes, reviewRead, backend, rejected }
+  const ledgerStore = createLedgerLearningStore(() => deps.installDeps().store)
+  return { identity, agents, sink, notes, reviewRead, backend, ledgerStore, rejected }
 }
 
 /**
@@ -556,6 +566,9 @@ export function installSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapt
   const disposeBackend = (ctx as unknown as {
     provide(name: 'learningBackend', value: LearningBackend): () => void
   }).provide('learningBackend', adapter.backend)
+  const disposeStore = (ctx as unknown as {
+    provide(name: 'learningStore', value: LearningStore): () => void
+  }).provide('learningStore', adapter.ledgerStore)
   return () => {
     disposeIdentity()
     disposeSink()
@@ -563,6 +576,7 @@ export function installSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapt
     disposeNotes()
     disposeReviewRead()
     disposeBackend()
+    disposeStore()
   }
 }
 

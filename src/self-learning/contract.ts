@@ -18,6 +18,11 @@ import type { SessionSearchSource } from './recall.ts'
 export interface LearningPrincipal {
   kind: 'owner' | 'profile'
   id: string
+  /**
+   * The saved agent a record belongs to. Only the Agentry host sets it (counters, audit and refusals are
+   * kept per owner and agent); a plain profile has no agents and leaves it out.
+   */
+  agentId?: string
 }
 
 export interface LearningIdentity {
@@ -293,6 +298,8 @@ export interface SelfLearningService {
   proposeMemory(input: ProposalInput): Promise<MemoryProposal | undefined>
   applyMemoryProposal(id: string, principal: LearningPrincipal): Promise<void>
   curate(principal: LearningPrincipal): Promise<CurationReport>
+  /** The per-owner review limits in force. */
+  limits(): { reviewsPerDay: number; reviewTokensPerMonth: number }
   /** `/learn`: validate, scan and stage one skill the agent wrote from a source; never active without the host's own rule. */
   learnSkill(input: LearnSkillInput): Promise<LearnSkillResult>
   /** Record a proposal a host sink refused (for example, a duplicate skill name). */

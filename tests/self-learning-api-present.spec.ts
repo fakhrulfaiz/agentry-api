@@ -153,7 +153,7 @@ describe('self-learning with the API present', () => {
         learningFor: id => learningTargetFor(store, id),
         installDeps: () => deps,
       })
-      expect([...host.services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'llm', 'selfLearning'])
+      expect([...host.services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore', 'llm', 'selfLearning'])
 
       const session = turnSession('sess_a')
       host.emits(session, logEvent('turn/start', { turn: 1 }, 1))

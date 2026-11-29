@@ -422,6 +422,8 @@ describe('self-learning native session hook', () => {
         maxUserChars: 1375,
         maxReviewInputChars: 24000,
         maxReviewCallsPerHour: 30,
+        maxReviewsPerDay: 200,
+        maxReviewTokensPerMonth: 5_000_000,
       },
     } }
     const dispose = registerTurnHook(h.ctx as never, service, configValue, store)

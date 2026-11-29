@@ -203,6 +203,17 @@ describe('self-learning cadence and off-path turn review', () => {
     expect(llm).toHaveBeenCalledTimes(2)
   })
 
+  it('does not start a review past the per-owner daily limit and records the ones it ran', async () => {
+    const h = boot({ cadence: { turns: 1, toolIterations: 1000 }, limits: { maxReviewsPerDay: 1 } })
+    const llm = vi.fn(() => { throw new Error('reviewer boom') })
+    h.setLlm(llm)
+    await h.service().onTurnComplete(turn())
+    await h.service().onTurnComplete(turn())
+    expect(llm).toHaveBeenCalledTimes(1)
+    expect(auditRows().filter(row => row.action === 'review-limit')).toHaveLength(1)
+    expect(h.service().limits()).toMatchObject({ reviewsPerDay: 1 })
+  })
+
   it('swallows a reviewer exception, audits it and resolves the caller', async () => {
     const h = boot({ cadence: { turns: 1, toolIterations: 1000 } })
     h.setLlm(vi.fn(() => { throw new Error('reviewer boom') }))

@@ -197,6 +197,7 @@ describe('native DSH integration gate', () => {
       // The curator's first sighting seeds its clock and does nothing else.
       `profile/${encoded}/curator.json`,
       `profile/${encoded}/proposals/${proposalFiles[0]}`,
+      `profile/${encoded}/reviews.jsonl`,
       `profile/${encoded}/usage.json`,
     ])
     expect(host.provides).toEqual(['selfLearning'])

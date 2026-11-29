@@ -460,6 +460,20 @@ export interface LearningDataCollection {
   putCurator(owner: OwnerId, agentId: string, state: { last_run_at: number; proposals: number }): Promise<void>
 }
 
+/** Self-learning counters, proposals, audit and review log, always scoped by owner and agent. */
+export interface LearningLedgerCollection {
+  getState(owner: OwnerId, agentId: string, kind: string, key: string): Promise<unknown>
+  /** Read, change and write one document in a single step (a row lock in Postgres). */
+  mutateState(owner: OwnerId, agentId: string, kind: string, key: string, change: (current: unknown) => unknown): Promise<unknown>
+  listState(owner: OwnerId, agentId: string, kind: string): Promise<unknown[]>
+  appendAudit(owner: OwnerId, agentId: string, entry: { at: number; action: string; actor?: string | undefined; proposal_id?: string | undefined; detail?: unknown }): Promise<void>
+  recordReview(owner: OwnerId, agentId: string, entry: { at: number; input_tokens: number; output_tokens: number; outcome: 'decision' | 'failed' }): Promise<void>
+  /** Reviews since `dayStart` and since `monthStart` (unix seconds) and the month's tokens, all of the owner's agents. */
+  reviewTotals(owner: OwnerId, dayStart: number, monthStart: number): Promise<{ day_reviews: number; month_reviews: number; month_tokens: number }>
+  reviewsByAgent(owner: OwnerId, monthStart: number): Promise<Array<{ agent_id: string; reviews: number; input_tokens: number; output_tokens: number }>>
+  deleteAgent(owner: OwnerId, agentId: string): Promise<void>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -477,6 +491,8 @@ export interface Store {
   agentNotes: AgentNoteCollection
   /** Recall index and curator state for agents that learn. */
   learningData: LearningDataCollection
+  /** Self-learning counters, proposals, audit and review log. */
+  learningLedger: LearningLedgerCollection
   secrets: SecretCollection
   librarySources: OwnedCollection<LibrarySource>
   /** The owner's stored app wrapper tools (`app-tools.ts`). */
@@ -733,6 +749,10 @@ export function guardStore(store: Store): Store {
       (Object.keys(store.learningData) as Array<keyof LearningDataCollection>)
         .map(key => [key, guard((store.learningData[key] as (...args: never[]) => Promise<unknown>).bind(store.learningData))]),
     ) as unknown as LearningDataCollection,
+    learningLedger: Object.fromEntries(
+      (Object.keys(store.learningLedger) as Array<keyof LearningLedgerCollection>)
+        .map(key => [key, guard((store.learningLedger[key] as (...args: never[]) => Promise<unknown>).bind(store.learningLedger))]),
+    ) as unknown as LearningLedgerCollection,
     secrets: {
       get: guard(store.secrets.get.bind(store.secrets)),
       put: guard(store.secrets.put.bind(store.secrets)),

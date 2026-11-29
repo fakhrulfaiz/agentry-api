@@ -315,7 +315,7 @@ describe('self-learning API adapter', () => {
     await expect(sink.stage(principal, proposal, target)).resolves.toEqual(expect.objectContaining({ id: expect.stringMatching(/^skill_/u) }))
     await expect(sink.stage(principal, proposal, target)).resolves.toEqual({ id: 'prop_rejected', location: `rejected:${proposal.name}` })
 
-    expect(recordRejected).toHaveBeenCalledWith(principal, proposal, 'duplicate skill name')
+    expect(recordRejected).toHaveBeenCalledWith({ ...principal, agentId: target.agentId }, proposal, 'duplicate skill name')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('duplicate'))
     expect(await store.skills.list(ownerA)).toHaveLength(1)
     dispose()
@@ -371,7 +371,7 @@ describe('self-learning API adapter', () => {
 
     const present = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     apply(present.ctx, config)
-    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink'])
+    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore'])
     expect(present.hooks).toEqual(absent.hooks)
     expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(2)
     expect(present.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
@@ -390,7 +390,7 @@ describe('self-learning API adapter', () => {
 
     provideSelfLearningApiHost(ctx)
     const disposePlugin = ctx.provide('selfLearning', { version: 1 })
-    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore', 'selfLearning'])
     expect(hooks.filter(name => name === 'session/event')).toEqual([])
 
     disposePlugin()
@@ -424,6 +424,6 @@ describe('self-learning API adapter', () => {
       installDeps: () => installDeps(new MemoryStore()).deps,
     })
     expect(hooks).toEqual([])
-    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore', 'selfLearning'])
   })
 })

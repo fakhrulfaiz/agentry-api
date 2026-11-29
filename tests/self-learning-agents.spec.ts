@@ -4,7 +4,7 @@
  * the proposal is clean; the chat is told with an ephemeral event.
  */
 
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -15,7 +15,6 @@ import type { OwnerId } from '../src/auth/authenticator.ts'
 import { type AgentLearning } from '../src/learning-settings.ts'
 import plugin from '../src/self-learning.ts'
 import { installSelfLearningAdapter, learningTargetFor, provideSelfLearningApiHost } from '../src/self-learning-adapter.ts'
-import { principalRoot } from '../src/self-learning/store.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
 import { logEvent } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -98,9 +97,8 @@ function setup(answer: unknown) {
     const record = await store.sessions.get(sessionId, 'any')
     const agent = record === undefined || record.agentId === null ? undefined : await store.agents.get(record.ownerId, record.agentId)
     if (record !== undefined && agent?.learning?.enabled === true) {
-      const audit = join(principalRoot(root, { kind: 'owner', id: record.ownerId }), 'audit.jsonl')
       await vi.waitFor(() => {
-        const text = readFileSync(audit, 'utf8')
+        const text = JSON.stringify(store.ledgerAuditOf(record.ownerId))
         expect(text).toContain('"action":"review-decision"')
       }, { timeout: 2_000 })
       return
@@ -253,7 +251,7 @@ describe('forked review agent on a turn', () => {
     expect(await h.store.skills.list(alice)).toEqual([expect.objectContaining({
       scope: 'agent', agent_id: 'agent_chat', status: 'pending_review', source: 'chat', name: TOOL_SKILL.name,
     })])
-    const audit = readFileSync(join(principalRoot(h.root, { kind: 'owner', id: alice }), 'audit.jsonl'), 'utf8')
+    const audit = JSON.stringify(h.store.ledgerAuditOf(alice))
     expect(audit).toContain('review-decision')
     expect(audit).toContain('"steps":2')
     expect(audit).toContain('propose_skill')
@@ -271,7 +269,7 @@ describe('forked review agent on a turn', () => {
     await h.session('chat', on())
     await h.turn('chat')
     expect(await h.store.skills.list(alice)).toEqual([])
-    const audit = readFileSync(join(principalRoot(h.root, { kind: 'owner', id: alice }), 'audit.jsonl'), 'utf8')
+    const audit = JSON.stringify(h.store.ledgerAuditOf(alice))
     expect(audit).toContain('requires learning_view_skill')
   })
 })

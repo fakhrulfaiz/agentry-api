@@ -169,15 +169,16 @@ export function registerTurnHook(
   ctx: Context,
   service: SelfLearningService,
   config: ResolvedConfig,
-  store: LearningStore,
+  storeOrGetter: LearningStore | (() => LearningStore),
 ): () => void {
+  const store = (): LearningStore => (typeof storeOrGetter === 'function' ? storeOrGetter() : storeOrGetter)
   const defaultPrincipal: LearningPrincipal = { kind: 'profile', id: config.profileId }
   const toolIterations = new Map<string, number>()
 
   /** Audit failures are logged but never rejected into DSH's event dispatch. */
   async function audit(principal: LearningPrincipal, action: string, detail: unknown): Promise<void> {
     try {
-      await store.appendAudit(principal, { action, at: new Date().toISOString(), detail })
+      await store().appendAudit(principal, { action, at: new Date().toISOString(), detail })
     } catch {
       // The hook is off the critical path; a broken audit file cannot break a turn.
     }

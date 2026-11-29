@@ -113,6 +113,8 @@ export interface GatewayOptions {
   jobs?: () => JobRegistryLike | undefined
   /** Whether the self-learning plugin is loaded and enabled (`GET /agents/learning`); absent means no. */
   learningAvailable?: () => boolean
+  /** The per-owner review limits the plugin enforces (shown by `GET /agents/learning/usage`). */
+  learningLimits?: () => { reviewsPerDay: number; reviewTokensPerMonth: number } | undefined
   /** Test seam: replaces the chat the `/learn` route starts. */
   learningStart?: (owner: OwnerId, agentId: string, prompt: string) => Promise<string>
 }
