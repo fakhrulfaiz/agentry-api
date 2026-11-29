@@ -24,7 +24,7 @@ export interface ReviewLimits {
 }
 
 export interface ReviewMessage {
-  role: 'system' | 'user' | 'assistant'
+  role: 'system' | 'user'
   content: string
 }
 
@@ -477,17 +477,18 @@ export async function review(
     let answer = await callLlm(llm, options)
     const missing = missingPart(answer)
     if (missing !== undefined) {
-      // One correction retry: show the model its own answer and name what was missing.
+      // One correction retry as a single fresh user message (the transcript prompt plus a
+      // line naming what was missing). Replaying the bad answer as an assistant turn made
+      // the DeepSeek route return nothing at all (Phase 1c: empty retries).
       stats.retries += 1
       stats.retryReason = missing
       const first = messages[0]?.content ?? ''
       answer = await callLlm(llm, {
         ...options,
-        messages: [
-          { role: 'user', content: first },
-          { role: 'assistant', content: answer.slice(0, 4000) },
-          { role: 'user', content: `Your answer was missing ${missing}. Reply with one JSON object matching the schema.` },
-        ],
+        messages: [{
+          role: 'user',
+          content: `${first}\n\nYour previous answer was missing ${missing}. Reply with one JSON object matching the schema.`,
+        }],
       })
     }
     const proposal = parseReviewerOutput(answer, config.limits, {

@@ -257,7 +257,10 @@ describe('self-learning reviewer call', () => {
     expect(stats).toEqual({ retries: 1, retryReason: '"skill.body"' })
     expect(result?.kind).toBe('skill')
     const second = llm.mock.calls[1]?.[0] as ReviewCallOptions
-    expect(second.messages.at(-1)?.content).toContain('missing "skill.body"')
+    // One fresh user message: the original prompt plus the correction line, no replayed assistant turn.
+    expect(second.messages).toHaveLength(1)
+    expect(second.messages[0]?.role).toBe('user')
+    expect(second.messages[0]?.content).toBe(`${(llm.mock.calls[0]?.[0] as ReviewCallOptions).messages[0]?.content}\n\nYour previous answer was missing "skill.body". Reply with one JSON object matching the schema.`)
   })
 
   it('retries for no JSON or no kind, and a failed retry is just none (no third call)', async () => {
