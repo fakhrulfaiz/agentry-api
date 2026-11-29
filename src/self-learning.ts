@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
-import { openLearningStore, type LearningStore } from './self-learning/store.ts'
+import { review, type ReviewLogger, type ReviewedProposal } from './self-learning/reviewer.ts'
+import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
 import { registerTurnHook } from './self-learning/session.ts'
 import type {
   CurationReport,
@@ -10,6 +11,7 @@ import type {
   ProposalInput,
   SelfLearningService,
   SkillProposal,
+  TranscriptSlice,
   TurnCompleteInput,
 } from './self-learning/contract.ts'
 
@@ -18,24 +20,169 @@ export const name = 'self-learning'
 /** Backwards-compatible name for the pre-resolution config shape from Task 1. */
 export type SelfLearningConfig = RawConfig
 
+const HOUR_MS = 60 * 60 * 1000
+
+/** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
+export interface SelfLearningRuntime {
+  resolveLlm?: () => unknown
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+/** Keep the most recent transcript slices inside the reviewer's character budget. */
+function boundedTranscript(transcript: readonly TranscriptSlice[], maxChars: number): TranscriptSlice[] {
+  const budget = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 0
+  const slices: TranscriptSlice[] = []
+  let used = 0
+  for (let index = transcript.length - 1; index >= 0 && used < budget; index -= 1) {
+    const slice = transcript[index]
+    if (slice === null || typeof slice !== 'object' || typeof slice.text !== 'string') continue
+    const room = budget - used
+    const text = slice.text.length > room ? slice.text.slice(slice.text.length - room) : slice.text
+    if (text === '') continue
+    slices.push({ role: slice.role, text })
+    used += text.length
+  }
+  return slices.reverse()
+}
+
 class SelfLearning implements SelfLearningService {
   readonly version = 1 as const
 
   /** Undefined while disabled: no memory directory is created in that case. */
   readonly store: LearningStore | undefined
 
-  constructor(private readonly config: ResolvedConfig, store?: LearningStore) {
+  constructor(
+    private readonly config: ResolvedConfig,
+    store?: LearningStore,
+    private readonly runtime: SelfLearningRuntime = {},
+  ) {
     this.store = store
   }
 
   isEnabled(_principal: LearningPrincipal): boolean {
-    return this.config.enabled
+    return this.config.enabled && this.store !== undefined
   }
 
-  /** Phase 1: the turn hook and reviewer are wired in later tasks; no work happens here yet. */
-  async onTurnComplete(_input: TurnCompleteInput): Promise<void> {}
+  /** Interrupted turns never reach this method from the hook; accept explicit markers too. */
+  private isOffPath(input: TurnCompleteInput): boolean {
+    if (input.trigger === 'scheduled' || input.trigger === 'delegated') return true
+    if (input.finalText.trim() === '') return true
+    const raw = input as TurnCompleteInput & { interrupted?: unknown; reason?: { kind?: unknown } }
+    return raw.interrupted === true || raw.reason?.kind === 'interrupted'
+  }
 
-  /** Phase 1: no reviewer call is made yet. */
+  /** Audit is off the critical path: a broken file cannot break a turn or hide a reviewer error. */
+  private async audit(store: LearningStore, input: TurnCompleteInput, action: string, detail: unknown): Promise<void> {
+    try {
+      await store.appendAudit(input.principal, { action, at: new Date().toISOString(), detail })
+    } catch {
+      // The principal's audit file is best-effort only.
+    }
+  }
+
+  /** One bounded reviewer pass; a failed or refused answer never yields a staged proposal. */
+  private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<void> {
+    const warnings: string[] = []
+    const logger: ReviewLogger = {
+      warn: (...args: unknown[]) => {
+        const message = args.map(part => (part instanceof Error ? part.message : String(part))).join(' ')
+        if (message !== '') warnings.push(message)
+      },
+    }
+    const transcript = boundedTranscript(input.transcript, this.config.limits.maxReviewInputChars)
+    let result: ReviewedProposal | undefined
+    try {
+      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, logger)
+    } catch (error) {
+      await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
+      return
+    }
+    if (result === undefined) {
+      await this.audit(store, input, 'review-error', {
+        message: warnings.at(-1) ?? 'reviewer returned no result',
+        sessionId: input.sessionId,
+      })
+      return
+    }
+    if (result.kind === 'none') {
+      if (result.quarantined !== undefined) {
+        await this.audit(store, input, 'review-quarantine', {
+          reasons: result.quarantined.reasons,
+          sessionId: input.sessionId,
+        })
+      }
+      return
+    }
+    if (result.kind === 'memory') {
+      // Phase 1 stages no memory; proposeMemory stays a no-op.
+      return
+    }
+    try {
+      // Task 7 fills this seam with the filesystem/API skill sink. Never stage a quarantine.
+      await this.proposeSkill({
+        principal: input.principal,
+        turns: transcript,
+        loadedSkillNames: input.loadedSkillNames,
+      })
+    } catch (error) {
+      await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+    }
+  }
+
+  /**
+   * Persist the cadence from one counter snapshot, skip off-path turns, cap
+   * reviewer calls per hour and keep all reviewer work off the caller's result.
+   */
+  async onTurnComplete(input: TurnCompleteInput): Promise<void> {
+    const store = this.store
+    if (!this.isEnabled(input.principal) || store === undefined) return
+    try {
+      if (this.isOffPath(input)) return
+
+      const before = await store.getCounters(input.principal)
+      const now = new Date()
+      const at = now.toISOString()
+      const windowAge = before.reviewWindowStart === null
+        ? Number.POSITIVE_INFINITY
+        : now.getTime() - Date.parse(before.reviewWindowStart)
+      const windowed = Number.isFinite(windowAge) && windowAge >= 0 && windowAge < HOUR_MS
+      const callsThisHour = windowed ? before.reviewCalls : 0
+      const iterations = Number.isFinite(input.toolIterations) && input.toolIterations > 0
+        ? Math.floor(input.toolIterations)
+        : 0
+      const userTurns = before.userTurns + 1
+      const toolIterations = before.toolIterations + iterations
+      const due = userTurns >= this.config.cadence.turns || toolIterations >= this.config.cadence.toolIterations
+
+      let reviewed = false
+      if (due && callsThisHour >= this.config.limits.maxReviewCallsPerHour) {
+        await this.audit(store, input, 'review-cap', {
+          sessionId: input.sessionId,
+          userTurns,
+          toolIterations,
+        })
+      } else if (due) {
+        reviewed = true
+        await this.reviewTurn(store, input)
+      }
+
+      // One write from the single snapshot: a consumed review starts a fresh interval.
+      const update: CounterUpdate = {
+        userTurns: reviewed ? 1 - userTurns : 1,
+        toolIterations: reviewed ? -toolIterations : iterations,
+        ...(reviewed ? { lastReviewAt: at, reviewCalls: callsThisHour + 1 - before.reviewCalls } : {}),
+        ...(reviewed && !windowed ? { reviewWindowStart: at } : {}),
+      }
+      await store.bumpCounters(input.principal, update)
+    } catch (error) {
+      await this.audit(store, input, 'turn-error', { message: describe(error), sessionId: input.sessionId })
+    }
+  }
+
+  /** Task 7 replaces this no-op with the optional skill sink; no skill is ever activated here. */
   async proposeSkill(_input: ProposalInput): Promise<SkillProposal | undefined> {
     return undefined
   }
@@ -63,7 +210,19 @@ class SelfLearning implements SelfLearningService {
 export function apply(ctx: Context, config: RawConfig = {}): () => void {
   const resolved = resolveConfig(config)
   const store = resolved.enabled ? openLearningStore(resolved.memoryDir) : undefined
-  const service: SelfLearningService = new SelfLearning(resolved, store)
+  const runtime: SelfLearningRuntime = {
+    resolveLlm: () => {
+      try {
+        const get = ctx.get as ((name: string, strict?: boolean) => unknown) | undefined
+        const provided = get?.call(ctx, 'llm', false)
+        if (provided !== undefined && provided !== null) return provided
+        return (ctx as { llm?: unknown }).llm
+      } catch {
+        return undefined
+      }
+    },
+  }
+  const service: SelfLearningService = new SelfLearning(resolved, store, runtime)
   const disposeService = ctx.provide('selfLearning', service)
   const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
   return () => {
