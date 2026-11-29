@@ -92,6 +92,30 @@ export interface LearningStore {
   recordUsage(principal: LearningPrincipal, entry: SkillUsageEntry): Promise<void>
   appendAudit(principal: LearningPrincipal, entry: AuditEntry): Promise<void>
   writePendingSkill(principal: LearningPrincipal, proposal: SkillProposal, id?: string): Promise<SkillSinkResult>
+  /** One review attempt and the tokens it used; the per-owner limits read these back. */
+  recordReview(principal: LearningPrincipal, entry: ReviewLogEntry): Promise<void>
+  /** Reviews today (UTC) and this month's reviews and tokens for the owner, all agents together. */
+  reviewUsage(principal: LearningPrincipal, now: Date): Promise<ReviewUsage>
+}
+
+export interface ReviewLogEntry {
+  at: string
+  inputTokens: number
+  outputTokens: number
+  outcome: 'decision' | 'failed'
+}
+
+export interface ReviewUsage {
+  reviewsToday: number
+  reviewsThisMonth: number
+  tokensThisMonth: number
+}
+
+/** Start of the UTC day and month of `now`, as ISO strings (string compare orders them). */
+export function usagePeriods(now: Date): { dayStart: string; monthStart: string } {
+  const y = now.getUTCFullYear()
+  const m = now.getUTCMonth()
+  return { dayStart: new Date(Date.UTC(y, m, now.getUTCDate())).toISOString(), monthStart: new Date(Date.UTC(y, m, 1)).toISOString() }
 }
 
 const PRINCIPAL_KINDS = new Set<LearningPrincipal['kind']>(['owner', 'profile'])
@@ -150,9 +174,9 @@ function normalizeCounters(value: unknown): LearningCounters {
   }
 }
 
-type CounterFile = LearningCounters & { sessions: Record<string, SessionCadence> }
+export type CounterFile = LearningCounters & { sessions: Record<string, SessionCadence> }
 
-function normalizeCounterFile(value: unknown): CounterFile {
+export function normalizeCounterFile(value: unknown): CounterFile {
   const raw = value !== null && typeof value === 'object' ? value as { sessions?: unknown } : {}
   const sessions: Record<string, SessionCadence> = {}
   if (raw.sessions !== null && typeof raw.sessions === 'object') {
@@ -170,8 +194,56 @@ function normalizeCounterFile(value: unknown): CounterFile {
   return { ...normalizeCounters(value), sessions }
 }
 
+
+/** Reject a counter update that is not finite numbers and strings. */
+export function validateCounterUpdate(update: CounterUpdate): void {
+  for (const field of COUNTER_NUMBER_FIELDS) {
+    const value = update[field]
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
+      throw new Error(`self-learning: counters.${field} must be a finite number`)
+    }
+  }
+  for (const field of COUNTER_TIMESTAMP_FIELDS) {
+    const value = update[field]
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      throw new Error(`self-learning: counters.${field} must be a string or null`)
+    }
+  }
+}
+
+/** Add an update to a counter document; session fields land in that session's entry. Shared by every store. */
+export function applyCounterUpdate(next: CounterFile, update: CounterUpdate, sessionId?: string): CounterFile {
+  const scoped = sessionId !== undefined && sessionId !== ''
+  const sessionOnly = new Set<string>(['userTurns', 'toolIterations', 'lastReviewAt'])
+  const entry: SessionCadence = scoped
+    ? { ...(Object.prototype.hasOwnProperty.call(next.sessions, sessionId) ? next.sessions[sessionId] as SessionCadence : { userTurns: 0, toolIterations: 0, lastReviewAt: null, updatedAt: '' }) }
+    : { userTurns: 0, toolIterations: 0, lastReviewAt: null, updatedAt: '' }
+  for (const field of COUNTER_NUMBER_FIELDS) {
+    const value = update[field]
+    if (value === undefined) continue
+    if (scoped && sessionOnly.has(field)) entry[field as 'userTurns' | 'toolIterations'] += value
+    else next[field] += value
+  }
+  for (const field of COUNTER_TIMESTAMP_FIELDS) {
+    const value = update[field]
+    if (value === undefined) continue
+    if (scoped && sessionOnly.has(field)) entry.lastReviewAt = value
+    else next[field] = value
+  }
+  if (scoped) {
+    entry.updatedAt = new Date().toISOString()
+    next.sessions[sessionId] = entry
+    const keys = Object.keys(next.sessions)
+    if (keys.length > MAX_TRACKED_SESSIONS) {
+      keys.sort((a, b) => (next.sessions[a]?.updatedAt ?? '').localeCompare(next.sessions[b]?.updatedAt ?? ''))
+      for (const key of keys.slice(0, keys.length - MAX_TRACKED_SESSIONS)) delete next.sessions[key]
+    }
+  }
+  return next
+}
+
 /** The caller's view: session fields replace the principal-wide ones when a session is named. */
-function viewCounters(file: CounterFile, sessionId: string | undefined): LearningCounters {
+export function viewCounters(file: CounterFile, sessionId: string | undefined): LearningCounters {
   const { sessions, ...top } = file
   if (sessionId === undefined || sessionId === '') return top
   const own = Object.prototype.hasOwnProperty.call(sessions, sessionId) ? sessions[sessionId] : undefined
@@ -259,6 +331,7 @@ export function openLearningStore(root: string): LearningStore {
       createIfMissing(join(dir, 'counters.json'), `${JSON.stringify(blankCounters())}\n`),
       createIfMissing(join(dir, 'usage.json'), '[]\n'),
       createIfMissing(join(dir, 'audit.jsonl'), ''),
+      createIfMissing(join(dir, 'reviews.jsonl'), ''),
     ])
     return dir
   }
@@ -271,48 +344,11 @@ export function openLearningStore(root: string): LearningStore {
   }
 
   async function bumpCounters(principal: LearningPrincipal, update: CounterUpdate, sessionId?: string): Promise<LearningCounters> {
-    for (const field of COUNTER_NUMBER_FIELDS) {
-      const value = update[field]
-      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
-        throw new Error(`self-learning: counters.${field} must be a finite number`)
-      }
-    }
-    for (const field of COUNTER_TIMESTAMP_FIELDS) {
-      const value = update[field]
-      if (value !== undefined && value !== null && typeof value !== 'string') {
-        throw new Error(`self-learning: counters.${field} must be a string or null`)
-      }
-    }
+    validateCounterUpdate(update)
     const dir = await ensurePrincipal(principal)
     const file = join(dir, 'counters.json')
     return withLock(file, async () => {
-      const next = normalizeCounterFile(await readJson<unknown>(file))
-      const scoped = sessionId !== undefined && sessionId !== ''
-      const sessionOnly = new Set<string>(['userTurns', 'toolIterations', 'lastReviewAt'])
-      const entry: SessionCadence = scoped
-        ? { ...(Object.prototype.hasOwnProperty.call(next.sessions, sessionId) ? next.sessions[sessionId] as SessionCadence : { userTurns: 0, toolIterations: 0, lastReviewAt: null, updatedAt: '' }) }
-        : { userTurns: 0, toolIterations: 0, lastReviewAt: null, updatedAt: '' }
-      for (const field of COUNTER_NUMBER_FIELDS) {
-        const value = update[field]
-        if (value === undefined) continue
-        if (scoped && sessionOnly.has(field)) entry[field as 'userTurns' | 'toolIterations'] += value
-        else next[field] += value
-      }
-      for (const field of COUNTER_TIMESTAMP_FIELDS) {
-        const value = update[field]
-        if (value === undefined) continue
-        if (scoped && sessionOnly.has(field)) entry.lastReviewAt = value
-        else next[field] = value
-      }
-      if (scoped) {
-        entry.updatedAt = new Date().toISOString()
-        next.sessions[sessionId] = entry
-        const keys = Object.keys(next.sessions)
-        if (keys.length > MAX_TRACKED_SESSIONS) {
-          keys.sort((a, b) => (next.sessions[a]?.updatedAt ?? '').localeCompare(next.sessions[b]?.updatedAt ?? ''))
-          for (const key of keys.slice(0, keys.length - MAX_TRACKED_SESSIONS)) delete next.sessions[key]
-        }
-      }
+      const next = applyCounterUpdate(normalizeCounterFile(await readJson<unknown>(file)), update, sessionId)
       await writeAtomic(file, `${JSON.stringify(next)}\n`)
       return viewCounters(next, sessionId)
     })
@@ -430,8 +466,36 @@ export function openLearningStore(root: string): LearningStore {
     return { id, location }
   }
 
+  async function recordReview(principal: LearningPrincipal, entry: ReviewLogEntry): Promise<void> {
+    const dir = await ensurePrincipal(principal)
+    const file = join(dir, 'reviews.jsonl')
+    await withLock(file, async () => {
+      const previous = await readText(file)
+      const line = `${JSON.stringify(entry)}\n`
+      await writeAtomic(file, previous === '' || previous.endsWith('\n') ? previous + line : `${previous}\n${line}`)
+    })
+  }
+
+  async function reviewUsage(principal: LearningPrincipal, now: Date): Promise<ReviewUsage> {
+    const dir = await ensurePrincipal(principal)
+    const { dayStart, monthStart } = usagePeriods(now)
+    const usage: ReviewUsage = { reviewsToday: 0, reviewsThisMonth: 0, tokensThisMonth: 0 }
+    for (const line of (await readText(join(dir, 'reviews.jsonl'))).split('\n')) {
+      if (line.trim() === '') continue
+      let row: Partial<ReviewLogEntry>
+      try { row = JSON.parse(line) as Partial<ReviewLogEntry> } catch { continue }
+      if (typeof row.at !== 'string' || row.at < monthStart) continue
+      usage.reviewsThisMonth += 1
+      usage.tokensThisMonth += (Number(row.inputTokens) || 0) + (Number(row.outputTokens) || 0)
+      if (row.at >= dayStart) usage.reviewsToday += 1
+    }
+    return usage
+  }
+
   return {
     root: base,
+    recordReview,
+    reviewUsage,
     getCounters,
     bumpCounters,
     insertProposal,

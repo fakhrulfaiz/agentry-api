@@ -46,7 +46,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate admin_audit, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -531,19 +531,19 @@ describe.each(harnesses)('Projects store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql'])
     } finally {
       await client.end()
     }
@@ -557,7 +557,7 @@ describe('Postgres migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' order by table_name",
       )
       expect(tables.rows.map(row => row.table_name)).toEqual([
-        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skills',
+        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'environment_templates', 'environments', 'external_runs', 'files', 'learning_audit', 'learning_curator', 'learning_reviews', 'learning_session_docs', 'learning_state', 'library_sources', 'owner_secrets', 'owners', 'projects', 'schema_migrations', 'sessions', 'skill_versions', 'skills',
       ])
       const indexes = await client.query<{ indexdef: string }>(
         "select indexdef from pg_indexes where schemaname = 'public' and indexname like '%\\_idx' order by indexname",
@@ -571,12 +571,17 @@ describe('Postgres migrations', () => {
         '(session_id, created_at)',
         '(owner_id, session_id, attachment_id)',
         '(owner_id, status, created_at)',
+        '(owner_id, agent_id, at)',
+        '(owner_id, at)',
+        '(owner_id, agent_id, session_id, seq)',
+        'CREATE INDEX learning_session_docs_tsv_idx ON public.learning_session_docs USING gin (tsv)',
         '(owner_id, created_at DESC)',
         '(owner_id, created_at DESC)',
         '(owner_id, status, pinned, created_at DESC)',
         '(owner_id, created_at DESC)',
         '(owner_id, project_id, created_at DESC)',
         '(status)',
+        '(owner_id, skill_id, version)',
         '(owner_id, scope, agent_id)',
         '(status, updated_at)',
       ])
@@ -607,7 +612,7 @@ function skillRow(owner: OwnerId, name: string, extra: Partial<SkillRow> = {}): 
   return {
     id: `skill_${name.replaceAll('-', '').padEnd(32, '0').slice(0, 32)}`,
     owner, scope: 'library', agent_id: null, name, description: `${name} skill`, source: 'upload', origin: null,
-    content_hash: 'h', has_scripts: false, status: 'active', source_session_id: null, used_count: 0, created_at: 1_000, updated_at: 1_000, ...extra,
+    content_hash: 'h', has_scripts: false, status: 'active', source_session_id: null, used_count: 0, locked: false, pinned: false, lifecycle: 'active', last_used_at: null, created_at: 1_000, updated_at: 1_000, ...extra,
   }
 }
 
@@ -710,6 +715,24 @@ describe.each(harnesses)('Skill store (%s)', (_name, harness) => {
     expect(removed.map(r => r.name).sort()).toEqual(['learned-ancient', 'old-upload'])
     expect((await store.skills.list(A)).map(r => r.name)).toEqual(['learned-recent'])
   })
+
+  it('keeps append-only skill versions, scoped to the owner and removed with the skill', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const skill = skillRow(A, 'versioned', { source: 'chat', status: 'active' })
+    await store.skills.insert(skill)
+    const first = { id: 'ver_1', owner: A, skill_id: skill.id, version: 1, body: '# First\n\n- Step one', description: 'first', source: 'learned' as const, created_at: 1_100 }
+    const second = { id: 'ver_2', owner: A, skill_id: skill.id, version: 2, body: '# Second\n\n- Step one', description: 'second', source: 'edited' as const, created_at: 1_200 }
+    await store.skillVersions.insert(first)
+    await store.skillVersions.insert(second)
+    expect(await store.skillVersions.get(A, skill.id, 1)).toEqual(first)
+    expect(await store.skillVersions.get(B, skill.id, 1)).toBeUndefined()
+    expect(await store.skillVersions.list(A, skill.id)).toEqual([first, second])
+    expect(await store.skillVersions.list(B, skill.id)).toEqual([])
+    expect(await store.skills.delete(skill.id, A)).toEqual(skill)
+    expect(await store.skillVersions.list(A, skill.id)).toEqual([])
+  })
 })
 
 /** A note row for owner `owner` on `agentId`. */
@@ -787,5 +810,81 @@ describe.each(harnesses)('Agent note store (%s)', (_name, harness) => {
     expect(await store.skills.countUse(row.id, A)).toBe(true)
     expect((await store.skills.get(row.id, A))?.used_count).toBe(1)
     expect(await store.skills.countUse(row.id, B)).toBe(false)
+  })
+})
+
+describe.each(harnesses)('Learning recall and curator store (%s)', (_name, harness) => {
+  it('searches one best message per chat, ranked, and never across owners or agents', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const data = store.learningData
+    await data.indexMessages(A, 'agent_1', 'sess_1', [{ role: 'user', text: 'How do I deploy the staging server with docker compose?' }, { role: 'assistant', text: 'Run docker compose up on the staging host.' }])
+    await data.indexMessages(A, 'agent_1', 'sess_2', [{ role: 'user', text: 'Plan my garden for spring' }, { role: 'assistant', text: 'Deploy tomatoes in April.' }])
+    await data.indexMessages(A, 'agent_2', 'sess_3', [{ role: 'user', text: 'docker compose deploy for another agent' }])
+    await data.indexMessages(B, 'agent_1', 'sess_4', [{ role: 'user', text: 'docker compose deploy for another owner' }])
+
+    // All words first; only when nothing matches, any word.
+    expect((await data.searchSessions(A, 'agent_1', 'deploy docker compose', 5)).map(row => row.session_id)).toEqual(['sess_1'])
+    expect((await data.searchSessions(A, 'agent_1', 'zebra deploy', 5)).map(row => row.session_id).sort()).toEqual(['sess_1', 'sess_2'])
+    expect(await data.searchSessions(A, 'agent_1', 'docker compose', 5, 'sess_1')).toEqual([])
+    expect(await data.searchSessions(B, 'agent_2', 'docker', 5)).toEqual([])
+    expect(await data.searchWithin(B, 'agent_1', 'sess_1', 'docker', 5)).toEqual([])
+    expect(await data.window(B, 'agent_1', 'sess_1', 1, 2)).toEqual([])
+    expect((await data.edge(A, 'agent_1', 'sess_1', 'tail', 1)).rows.map(row => row.role)).toEqual(['assistant'])
+    expect((await data.headers(A, 'agent_1', ['sess_1'])).get('sess_1')?.title).toContain('deploy the staging server')
+  })
+
+  it('keeps curator state per agent and drops the index with the agent or the chat', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.learningData.putCurator(A, 'agent_1', { last_run_at: 1_700_000_000, proposals: 2 })
+    expect(await store.learningData.getCurator(A, 'agent_1')).toEqual({ last_run_at: 1_700_000_000, proposals: 2 })
+    expect(await store.learningData.getCurator(A, 'agent_2')).toEqual({ last_run_at: null, proposals: 0 })
+    await store.learningData.indexMessages(A, 'agent_1', 'sess_1', [{ role: 'user', text: 'remember the staging deploy' }])
+    await store.learningData.deleteSession(A, 'sess_1')
+    expect(await store.learningData.searchSessions(A, 'agent_1', 'staging', 5)).toEqual([])
+    await store.learningData.indexMessages(A, 'agent_1', 'sess_2', [{ role: 'user', text: 'remember the staging deploy' }])
+    await store.learningData.deleteAgent(A, 'agent_1')
+    expect(await store.learningData.searchSessions(A, 'agent_1', 'staging', 5)).toEqual([])
+    expect(await store.learningData.getCurator(A, 'agent_1')).toEqual({ last_run_at: null, proposals: 0 })
+  })
+
+  it('stamps last_used_at on use, wakes a stale skill and leaves an archived one archived', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    const stale = skillRow(A, 'stale-one', { lifecycle: 'stale' })
+    const archived = skillRow(A, 'old-one', { lifecycle: 'archived' })
+    await store.skills.insert(stale)
+    await store.skills.insert(archived)
+    await store.skills.countUse(stale.id, A, 5_000)
+    await store.skills.countUse(archived.id, A, 5_000)
+    expect(await store.skills.get(stale.id, A)).toMatchObject({ lifecycle: 'active', last_used_at: 5_000, used_count: 1 })
+    expect(await store.skills.get(archived.id, A)).toMatchObject({ lifecycle: 'archived', last_used_at: 5_000 })
+  })
+})
+
+describe.each(harnesses)('Learning ledger store (%s)', (_name, harness) => {
+  it('mutates a document in one step and never crosses owners or agents', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const ledger = store.learningLedger
+    expect(await ledger.getState(A, 'agent_1', 'counters', '')).toBeUndefined()
+    await Promise.all([1, 2, 3].map(() => ledger.mutateState(A, 'agent_1', 'counters', '', cur => ({ n: ((cur as { n?: number } | undefined)?.n ?? 0) + 1 }))))
+    expect(await ledger.getState(A, 'agent_1', 'counters', '')).toEqual({ n: 3 })
+    expect(await ledger.getState(A, 'agent_2', 'counters', '')).toBeUndefined()
+    expect(await ledger.getState(B, 'agent_1', 'counters', '')).toBeUndefined()
+    await ledger.mutateState(A, 'agent_1', 'proposal', 'p1', () => ({ id: 'p1' }))
+    expect(await ledger.listState(A, 'agent_1', 'proposal')).toEqual([{ id: 'p1' }])
+    expect(await ledger.listState(B, 'agent_1', 'proposal')).toEqual([])
+    const at = Math.floor(Date.now() / 1000)
+    await ledger.recordReview(A, 'agent_1', { at, input_tokens: 4, output_tokens: 6, outcome: 'decision' })
+    await ledger.appendAudit(A, 'agent_1', { at, action: 'x', detail: { a: 1 } })
+    expect(await ledger.reviewTotals(A, at - 10, at - 100)).toEqual({ day_reviews: 1, month_reviews: 1, month_tokens: 10 })
+    expect(await ledger.reviewTotals(B, at - 10, at - 100)).toEqual({ day_reviews: 0, month_reviews: 0, month_tokens: 0 })
+    await ledger.deleteAgent(A, 'agent_1')
+    expect(await ledger.getState(A, 'agent_1', 'counters', '')).toBeUndefined()
+    expect((await ledger.reviewTotals(A, at - 10, at - 100)).month_reviews).toBe(0)
   })
 })

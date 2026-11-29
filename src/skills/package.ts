@@ -223,12 +223,13 @@ function frontmatter(text: string): { name: string; description: string } {
  * Build a one-file package from the web editor or the `skill_create` tool.
  * @param input - name, description, and Markdown body.
  * @param reserved - built-in names.
+ * @param extra - support files kept beside `SKILL.md` (a learned skill's `references/` and `templates/`).
  * @returns the validated package.
  */
-export function packageFromEditor(input: { name: string; description: string; body: string }, reserved: ReadonlySet<string>): SkillPackage {
+export function packageFromEditor(input: { name: string; description: string; body: string }, reserved: ReadonlySet<string>, extra: SkillFile[] = []): SkillPackage {
   const head = stringify({ name: input.name.trim(), description: input.description.trim() }).trimEnd()
   const text = `---\n${head}\n---\n\n${input.body.trim()}\n`
-  return packageFromFiles([{ path: 'SKILL.md', bytes: strToU8(text) }], reserved)
+  return packageFromFiles([{ path: 'SKILL.md', bytes: strToU8(text) }, ...extra], reserved)
 }
 
 /**

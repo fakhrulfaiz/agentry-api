@@ -60,7 +60,7 @@ async function flush(): Promise<void> {
 }
 
 function config(root: string, extra: Partial<RawConfig> = {}): RawConfig {
-  return { enabled: true, memoryDir: root, profileId: 'local', ...extra }
+  return { enabled: true, memoryDir: root, profileId: 'local', skillsDir: join(root, 'skills'), ...extra }
 }
 
 function session(id = 'sess_1', header: Record<string, unknown> = {}, messages?: readonly unknown[]): unknown {
@@ -120,16 +120,19 @@ describe('self-learning native session hook', () => {
     disposers.push(plugin.apply(h.ctx as never, config(root, extra)))
   }
 
-  it('registers exactly one session/event handler when enabled and none when disabled', () => {
+  it('registers one session/event handler and the standalone agent listener when enabled, none when disabled', () => {
     const enabled = harness()
     boot(enabled)
-    expect(enabled.ctx.on).toHaveBeenCalledTimes(1)
+    expect(enabled.ctx.on).toHaveBeenCalledTimes(3)
     expect(enabled.hooks('session/event')).toHaveLength(1)
+    expect(enabled.hooks('agent/created')).toHaveLength(1)
+    expect(enabled.hooks('internal/service')).toHaveLength(1)
 
     const disabled = harness()
     plugin.apply(disabled.ctx as never, { enabled: false })
     expect(disabled.ctx.on).not.toHaveBeenCalled()
     expect(disabled.hooks('session/event')).toHaveLength(0)
+    expect(disabled.hooks('agent/created')).toHaveLength(0)
   })
 
   it('disposing apply unregisters the hook as well as the provided service', () => {
@@ -409,13 +412,18 @@ describe('self-learning native session hook', () => {
       enabled: true,
       profileId: 'local',
       memoryDir: root,
+      review: false,
+      skillsDir: join(root, 'skills'),
       model: undefined,
+      curator: { consolidate: false },
       cadence: { turns: 10, toolIterations: 10 },
       limits: {
         maxCharsPerMemory: 2200,
         maxUserChars: 1375,
         maxReviewInputChars: 24000,
         maxReviewCallsPerHour: 30,
+        maxReviewsPerDay: 200,
+        maxReviewTokensPerMonth: 5_000_000,
       },
     } }
     const dispose = registerTurnHook(h.ctx as never, service, configValue, store)

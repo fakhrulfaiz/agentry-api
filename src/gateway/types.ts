@@ -7,6 +7,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import type { OwnerId } from '../auth/authenticator.ts'
 import type { ApprovalBridge } from '../approvals/approval-bridge.ts'
 import { type SandboxPresets } from '../sandbox/presets.ts'
 import { type EnvdClient } from '@agentry/sandbox/client'
@@ -112,6 +113,10 @@ export interface GatewayOptions {
   jobs?: () => JobRegistryLike | undefined
   /** Whether the self-learning plugin is loaded and enabled (`GET /agents/learning`); absent means no. */
   learningAvailable?: () => boolean
+  /** The per-owner review limits the plugin enforces (shown by `GET /agents/learning/usage`). */
+  learningLimits?: () => { reviewsPerDay: number; reviewTokensPerMonth: number } | undefined
+  /** Test seam: replaces the chat the `/learn` route starts. */
+  learningStart?: (owner: OwnerId, agentId: string, prompt: string) => Promise<string>
 }
 
 /** A session created by `provisionSession`: projector registered, agent live, index row written, no turn started. */

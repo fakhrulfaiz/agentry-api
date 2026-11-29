@@ -250,6 +250,14 @@ export interface SkillOrigin {
   commit: string
 }
 
+/** A reviewed correction waiting beside a learned skill's applied body. */
+export interface SkillPatch {
+  body: string
+  reason: string
+  /** Epoch seconds. */
+  created_at: number
+}
+
 /** One installed skill; its files live on disk under the plugin's `skills.dir`. */
 export interface SkillRow {
   /** `skill_` plus 32 hex characters. */
@@ -269,11 +277,26 @@ export interface SkillRow {
   source_session_id?: string | null
   /** How many sessions loaded the skill. Postgres always returns it; tests may omit it. */
   used_count?: number
+  /** Phase 3: a reviewed correction waits here next to the applied body. Tests may omit it. */
+  pending_patch?: SkillPatch
+  /** Phase 3: a locked skill gets no patch proposals and accepts no patch or rollback. Tests may omit it. */
+  locked?: boolean
+  /** Phase 3: the curator never archives a pinned skill. Tests may omit it. */
+  pinned?: boolean
+  /** Phase 3: `stale` after 30 days unused, `archived` after 90 (never loaded). Tests may omit it (active). */
+  lifecycle?: SkillLifecycle
+  /** Epoch seconds of the last load of a learned skill; null when never loaded. Tests may omit it. */
+  last_used_at?: number | null
+  /** Phase 3: names of learned skills that approving this merge proposal archives. */
+  merge_sources?: string[] | null
   /** Epoch seconds. */
   created_at: number
   /** Epoch seconds. */
   updated_at: number
 }
+
+/** Learned-skill lifecycle (the curator moves a skill along it). */
+export type SkillLifecycle = 'active' | 'stale' | 'archived'
 
 /** A second skill with the same (owner, name). */
 export class SkillNameTakenError extends Error {
@@ -291,9 +314,12 @@ export interface SkillCollection {
   /** @returns the owner's rows matching every given filter, oldest first. */
   list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
-  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id'>>): Promise<SkillRow | undefined>
-  /** Add one to the skill's `used_count`. @returns false when the skill is missing or foreign. */
-  countUse(id: string, owner: OwnerId): Promise<boolean>
+  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id' | 'locked' | 'pinned' | 'lifecycle' | 'last_used_at'>> & { pending_patch?: SkillPatch | null; merge_sources?: string[] | null }): Promise<SkillRow | undefined>
+  /**
+   * Add one to the skill's `used_count` and set `last_used_at` to `at` (epoch seconds, default now); a stale
+   * skill becomes active again, an archived one stays archived. @returns false when the skill is missing or foreign.
+   */
+  countUse(id: string, owner: OwnerId, at?: number): Promise<boolean>
   /** @returns the removed row, or `undefined` when missing or foreign. */
   delete(id: string, owner: OwnerId): Promise<SkillRow | undefined>
   /**
@@ -301,6 +327,32 @@ export interface SkillCollection {
    * Rows with `source = 'chat'` (self-learning proposals) wait for `chatCutoff` instead.
    */
   deleteStagedBefore(cutoff: number, chatCutoff?: number): Promise<SkillRow[]>
+}
+
+/** How a learned skill version reached the agent. */
+export type SkillVersionSource = 'learned' | 'edited' | 'rollback'
+
+/** One applied version of a learned skill; history is append-only. */
+export interface SkillVersionRow {
+  id: string
+  owner: OwnerId
+  skill_id: string
+  version: number
+  body: string
+  description: string
+  source: SkillVersionSource
+  /** Epoch seconds. */
+  created_at: number
+}
+
+/** Applied versions of learned skills, owner-scoped; deleting a skill deletes its history. */
+export interface SkillVersionCollection {
+  insert(row: SkillVersionRow): Promise<void>
+  get(owner: OwnerId, skillId: string, version: number): Promise<SkillVersionRow | undefined>
+  /** @returns the versions of the owner's skill, oldest first. */
+  list(owner: OwnerId, skillId: string): Promise<SkillVersionRow[]>
+  /** @returns how many versions were removed. */
+  deleteForSkill(owner: OwnerId, skillId: string): Promise<number>
 }
 
 /** What a learning agent keeps: a fact about the user (`user`) or about their work (`work`). */
@@ -378,6 +430,50 @@ export interface ExternalRunCollection {
   list(owner: OwnerId, sessionId: string): Promise<ExternalRun[]>
 }
 
+/** One stored chat message of an agent that learns. */
+export interface RecallRow {
+  session_id: string
+  seq: number
+  role: 'user' | 'assistant'
+  text: string
+  /** Epoch seconds. */
+  created_at: number
+}
+
+/** Recall index and curator bookkeeping, always scoped by owner and agent. */
+export interface LearningDataCollection {
+  /** Append messages to the chat's index. */
+  indexMessages(owner: OwnerId, agentId: string, sessionId: string, messages: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>): Promise<void>
+  /** Best matching message per chat, ranked, at most `limit` chats. */
+  searchSessions(owner: OwnerId, agentId: string, query: string, limit: number, excludeSessionId?: string): Promise<RecallRow[]>
+  /** Matching messages of one chat, best first. */
+  searchWithin(owner: OwnerId, agentId: string, sessionId: string, query: string, limit: number): Promise<RecallRow[]>
+  /** Messages with `seq` within `radius` of `seq`, in order. */
+  window(owner: OwnerId, agentId: string, sessionId: string, seq: number, radius: number): Promise<RecallRow[]>
+  /** The first or last `count` messages of a chat, in order, and how many it has. */
+  edge(owner: OwnerId, agentId: string, sessionId: string, which: 'head' | 'tail', count: number): Promise<{ rows: RecallRow[]; total: number }>
+  /** First user message of each chat (its title) and its first timestamp. */
+  headers(owner: OwnerId, agentId: string, sessionIds: readonly string[]): Promise<Map<string, { title: string; at: number }>>
+  deleteSession(owner: OwnerId, sessionId: string): Promise<void>
+  deleteAgent(owner: OwnerId, agentId: string): Promise<void>
+  getCurator(owner: OwnerId, agentId: string): Promise<{ last_run_at: number | null; proposals: number }>
+  putCurator(owner: OwnerId, agentId: string, state: { last_run_at: number; proposals: number }): Promise<void>
+}
+
+/** Self-learning counters, proposals, audit and review log, always scoped by owner and agent. */
+export interface LearningLedgerCollection {
+  getState(owner: OwnerId, agentId: string, kind: string, key: string): Promise<unknown>
+  /** Read, change and write one document in a single step (a row lock in Postgres). */
+  mutateState(owner: OwnerId, agentId: string, kind: string, key: string, change: (current: unknown) => unknown): Promise<unknown>
+  listState(owner: OwnerId, agentId: string, kind: string): Promise<unknown[]>
+  appendAudit(owner: OwnerId, agentId: string, entry: { at: number; action: string; actor?: string | undefined; proposal_id?: string | undefined; detail?: unknown }): Promise<void>
+  recordReview(owner: OwnerId, agentId: string, entry: { at: number; input_tokens: number; output_tokens: number; outcome: 'decision' | 'failed' }): Promise<void>
+  /** Reviews since `dayStart` and since `monthStart` (unix seconds) and the month's tokens, all of the owner's agents. */
+  reviewTotals(owner: OwnerId, dayStart: number, monthStart: number): Promise<{ day_reviews: number; month_reviews: number; month_tokens: number }>
+  reviewsByAgent(owner: OwnerId, monthStart: number): Promise<Array<{ agent_id: string; reviews: number; input_tokens: number; output_tokens: number }>>
+  deleteAgent(owner: OwnerId, agentId: string): Promise<void>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -390,7 +486,13 @@ export interface Store {
   projects: ProjectCollection
   files: FileCollection
   skills: SkillCollection
+  /** Append-only applied versions of learned skills. */
+  skillVersions: SkillVersionCollection
   agentNotes: AgentNoteCollection
+  /** Recall index and curator state for agents that learn. */
+  learningData: LearningDataCollection
+  /** Self-learning counters, proposals, audit and review log. */
+  learningLedger: LearningLedgerCollection
   secrets: SecretCollection
   librarySources: OwnedCollection<LibrarySource>
   /** The owner's stored app wrapper tools (`app-tools.ts`). */
@@ -590,6 +692,16 @@ function guardSkills(skills: SkillCollection): SkillCollection {
   }
 }
 
+/** Guard the skill-version collection the same way as skills. */
+function guardSkillVersions(versions: SkillVersionCollection): SkillVersionCollection {
+  return {
+    insert: guard(versions.insert.bind(versions)),
+    get: guard(versions.get.bind(versions)),
+    list: guard(versions.list.bind(versions)),
+    deleteForSkill: guard(versions.deleteForSkill.bind(versions)),
+  }
+}
+
 /**
  * View of `store` whose rejections are `StoreUnavailableError` (or
  * `InvalidCursorError`), so a route handler can answer 503 without knowing
@@ -623,6 +735,7 @@ export function guardStore(store: Store): Store {
     },
     files: guardFiles(store.files),
     skills: guardSkills(store.skills),
+    skillVersions: guardSkillVersions(store.skillVersions),
     agentNotes: {
       insert: guard(store.agentNotes.insert.bind(store.agentNotes)),
       get: guard(store.agentNotes.get.bind(store.agentNotes)),
@@ -632,6 +745,14 @@ export function guardStore(store: Store): Store {
       deleteAll: guard(store.agentNotes.deleteAll.bind(store.agentNotes)),
       pendingByAgent: guard(store.agentNotes.pendingByAgent.bind(store.agentNotes)),
     },
+    learningData: Object.fromEntries(
+      (Object.keys(store.learningData) as Array<keyof LearningDataCollection>)
+        .map(key => [key, guard((store.learningData[key] as (...args: never[]) => Promise<unknown>).bind(store.learningData))]),
+    ) as unknown as LearningDataCollection,
+    learningLedger: Object.fromEntries(
+      (Object.keys(store.learningLedger) as Array<keyof LearningLedgerCollection>)
+        .map(key => [key, guard((store.learningLedger[key] as (...args: never[]) => Promise<unknown>).bind(store.learningLedger))]),
+    ) as unknown as LearningLedgerCollection,
     secrets: {
       get: guard(store.secrets.get.bind(store.secrets)),
       put: guard(store.secrets.put.bind(store.secrets)),

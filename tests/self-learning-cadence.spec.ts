@@ -203,6 +203,17 @@ describe('self-learning cadence and off-path turn review', () => {
     expect(llm).toHaveBeenCalledTimes(2)
   })
 
+  it('does not start a review past the per-owner daily limit and records the ones it ran', async () => {
+    const h = boot({ cadence: { turns: 1, toolIterations: 1000 }, limits: { maxReviewsPerDay: 1 } })
+    const llm = vi.fn(() => { throw new Error('reviewer boom') })
+    h.setLlm(llm)
+    await h.service().onTurnComplete(turn())
+    await h.service().onTurnComplete(turn())
+    expect(llm).toHaveBeenCalledTimes(1)
+    expect(auditRows().filter(row => row.action === 'review-limit')).toHaveLength(1)
+    expect(h.service().limits()).toMatchObject({ reviewsPerDay: 1 })
+  })
+
   it('swallows a reviewer exception, audits it and resolves the caller', async () => {
     const h = boot({ cadence: { turns: 1, toolIterations: 1000 } })
     h.setLlm(vi.fn(() => { throw new Error('reviewer boom') }))
@@ -304,7 +315,8 @@ describe('self-learning cadence and off-path turn review', () => {
 
     const options = llm.mock.calls[0]?.[0] as { messages: Array<{ role: string; content: string }> } | undefined
     const userMessage = options?.messages.find(message => message.role === 'user')
-    expect(userMessage?.content.length).toBeLessThanOrEqual(400)
-    expect(userMessage?.content).toContain('truncated')
+    const text = typeof userMessage?.content === 'string' ? userMessage.content : (userMessage?.content as unknown as Array<{ text: string }>)[0]?.text ?? ''
+    expect(text.length).toBeLessThanOrEqual(400)
+    expect(text).toContain('truncated')
   })
 })

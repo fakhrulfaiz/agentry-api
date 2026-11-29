@@ -8,6 +8,7 @@
 import type { ResolvedConfig } from './config.ts'
 import type {
   MemoryProposal,
+  QuarantineRecord,
   SkillProposal,
   TurnCompleteInput,
 } from './contract.ts'
@@ -41,10 +42,7 @@ export interface ReviewCallOptions {
 
 export type ReviewLogger = { warn: (...args: unknown[]) => void }
 
-export interface QuarantineRecord {
-  proposal: SkillProposal | MemoryProposal
-  reasons: readonly string[]
-}
+export type { QuarantineRecord } from './contract.ts'
 
 /** A "none" proposal may carry the refused content for quarantine storage; never for staging. */
 export type ReviewedProposal =
@@ -358,7 +356,7 @@ export function parseReviewerOutput(
 }
 
 /** Text from common one-shot LLM response shapes, including DSH stream chunks. */
-async function responseText(value: unknown): Promise<string> {
+export async function responseText(value: unknown): Promise<string> {
   const resolved: unknown = await value
   if (typeof resolved === 'string') return resolved
   if (Array.isArray(resolved)) return resolved.map(item => asString(item) ?? '').join('')
@@ -431,7 +429,7 @@ function dshStreamOptions(options: ReviewCallOptions): Record<string, unknown> {
   }
 }
 
-async function callLlm(llm: unknown, options: ReviewCallOptions, seen?: Record<string, number>): Promise<string> {
+export async function callLlm(llm: unknown, options: ReviewCallOptions, seen?: Record<string, number>): Promise<string> {
   if (typeof llm === 'function') return responseText(await llm(options))
   if (llm !== null && typeof llm === 'object') {
     const call = llm as Record<string, unknown>

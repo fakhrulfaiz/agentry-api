@@ -10,7 +10,10 @@ import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
+import type { SelfLearningService } from './self-learning/contract.ts'
+import { mountLearnTool } from './mount-learn-tool.ts'
 import { mountRememberTool } from './mount-remember-tool.ts'
+import { mountSessionSearchTool } from './self-learning-recall.ts'
 import { learningOf } from './learning-settings.ts'
 import type { OAILearningProposedEvent } from './types.ts'
 import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
@@ -174,6 +177,11 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // A saved agent that keeps notes can save them while it talks (the review shares the same writes).
     if (agent.built_in !== true && learningOf(agent).memory) {
       mountRememberTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, emit: sessionId === undefined ? undefined : event => { host.emitLearning(sessionId, event) } })
+    }
+    // A saved agent that learns can look back through its own past chats (owner + agent only).
+    if (agent.built_in !== true && learningOf(agent).enabled) {
+      mountSessionSearchTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, autoApprove: learningOf(agent).auto_approve })
+      mountLearnTool(scopeCtx, { owner, agentId: agent.id, memory: learningOf(agent).memory, autoApprove: learningOf(agent).auto_approve, sessionId, service: () => { try { return (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get?.('selfLearning', false) as SelfLearningService | undefined } catch { return undefined } } })
     }
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
     // Projects, the Library and environments (before the mask, like the agent tools).

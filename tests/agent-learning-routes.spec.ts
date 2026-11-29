@@ -18,7 +18,7 @@ import { SessionRegistry } from '../src/session-registry.ts'
 import { skillDir } from '../src/skills/disk.ts'
 import { stageSkill } from '../src/skills/install.ts'
 import { packageFromEditor } from '../src/skills/package.ts'
-import type { AgentNoteRow } from '../src/store/store.ts'
+import type { AgentNoteRow, SkillRow } from '../src/store/store.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -44,12 +44,12 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-async function start(available = true) {
+async function start(available = true, learningStart?: (owner: OwnerId, agentId: string, prompt: string) => Promise<string>) {
   const root = mkdtempSync(join(tmpdir(), 'agentry-learning-skills-'))
   roots.push(root)
   const ctx = { llm: fakeLlm(), agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }, logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } } as unknown as Context
   const store = new MemoryStore()
-  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), skillsRoot: root, learningAvailable: () => available })
+  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), skillsRoot: root, learningAvailable: () => available, ...(learningStart === undefined ? {} : { learningStart }) })
   const server = createServer((req, res) => { void api.handle(req, res) })
   servers.push(server)
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
@@ -134,7 +134,7 @@ describe('GET /agents/{id}/learning', () => {
     expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false } })
     expect(res.body.notes.map((n: { content: string }) => n.content)).toEqual(['note 2', 'note 1'])
     expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', replaces: null, created_at: 1_002, updated_at: 1_002 })
-    expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, created_at: row.created_at, updated_at: row.updated_at }])
+    expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, locked: false, pinned: false, lifecycle: 'active', last_used_at: null, created_at: row.created_at, updated_at: row.updated_at }])
     expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, res.body)).toEqual([])
   })
 
@@ -299,6 +299,121 @@ describe('learned skills', () => {
   })
 })
 
+describe('learned skill patches, versions, lock and pin', () => {
+  const patchOf = (body: string, reason = 'the user corrected a step') => ({ body, reason, created_at: 1_700_000_000 })
+
+  async function activeWithVersion(call: Awaited<ReturnType<typeof start>>['call'], stage: Awaited<ReturnType<typeof start>>['stage'], agentId: string, root: string) {
+    const staged = await stage('alice', agentId, 'release-notes', 'pending_review', '# Release\n\n1. Gather.')
+    const approved = await call('alice', 'POST', `/agents/${agentId}/learning/skills/${staged.id}/approve`, {})
+    expect(approved.status).toBe(200)
+    expect(await readFile(join(skillDir(root, staged), 'SKILL.md'), 'utf8')).toContain('# Release')
+    return staged
+  }
+
+  it('shows a pending patch, its reason and time, next to the current body', async () => {
+    const { call, stage, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes', 'active', '# Release\n\n1. Gather.')
+    const pending = patchOf('# Release\n\n1. Collect.')
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: pending, locked: true, pinned: true })
+    const res = await call('alice', 'GET', `/agents/${agent.id}/learning`)
+    expect(res.body.skills[0]).toMatchObject({
+      id: row.id,
+      body: '# Release\n\n1. Gather.',
+      locked: true,
+      pinned: true,
+      pending_patch: pending,
+    })
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, res.body)).toEqual([])
+  })
+
+  it('approves a patch with an optional edited body, keeps the old version and clears the patch', async () => {
+    const { call, stage, store, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await activeWithVersion(call, stage, agent.id, root)
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.\n2. Verify.') })
+    const res = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, { body: '# Release\n\n1. Collect.\n2. Double-check.' })
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ id: row.id, status: 'active', body: '# Release\n\n1. Collect.\n2. Double-check.' })
+    expect(res.body.pending_patch).toBeUndefined()
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/skills/{skill_id}/patch/approve', 200, res.body)).toEqual([])
+    const versions = await call('alice', 'GET', `/agents/${agent.id}/learning/skills/${row.id}/versions`)
+    expect(versions.body.data.map((v: { source: string; version: number }) => [v.version, v.source])).toEqual([[1, 'learned'], [2, 'edited']])
+    expect(versions.body.data[1].body).toBe('# Release\n\n1. Collect.\n2. Double-check.')
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning/skills/{skill_id}/versions', 200, versions.body)).toEqual([])
+  })
+
+  it('rejects a pending patch without changing the skill, and answers 409 when none is pending', async () => {
+    const { call, stage, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes', 'active', '# Release\n\n1. Gather.')
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.') })
+    const rejected = await call('alice', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}/patch`)
+    expect(rejected.status).toBe(200)
+    expect(rejected.body).toEqual({ id: row.id, patch_rejected: true })
+    expect(spec.response('delete', '/v1/agents/{agent_id}/learning/skills/{skill_id}/patch', 200, rejected.body)).toEqual([])
+    expect((await store.skills.get(row.id, ownerId('alice')))?.pending_patch).toBeUndefined()
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}/patch`)).body.error.code).toBe('no_patch_pending')
+  })
+
+  it('rolls back to an earlier version as a new history entry', async () => {
+    const { call, stage, store, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await activeWithVersion(call, stage, agent.id, root)
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.') })
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, {})).status).toBe(200)
+    const rolled = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 1 })
+    expect(rolled.status).toBe(200)
+    expect(rolled.body).toMatchObject({ id: row.id, body: '# Release\n\n1. Gather.' })
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/skills/{skill_id}/rollback', 200, rolled.body)).toEqual([])
+    const versions = (await call('alice', 'GET', `/agents/${agent.id}/learning/skills/${row.id}/versions`)).body.data as Array<{ version: number; source: string; body: string }>
+    expect(versions.map(v => [v.version, v.source])).toEqual([[1, 'learned'], [2, 'edited'], [3, 'rollback']])
+    expect(versions[2]?.body).toBe('# Release\n\n1. Gather.')
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 99 })).status).toBe(404)
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 'one' })).status).toBe(400)
+  })
+
+  it('locks and pins a learned skill; a locked skill refuses approval and rollback with 409', async () => {
+    const { call, stage, store, root } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const row = await activeWithVersion(call, stage, agent.id, root)
+    expect((await call('alice', 'PATCH', `/agents/${agent.id}/learning/skills/${row.id}`, { nope: true })).status).toBe(400)
+    expect((await call('alice', 'PATCH', `/agents/${agent.id}/learning/skills/${row.id}`, {})).status).toBe(400)
+    const changed = await call('alice', 'PATCH', `/agents/${agent.id}/learning/skills/${row.id}`, { locked: true, pinned: true })
+    expect(changed.status).toBe(200)
+    expect(changed.body).toMatchObject({ locked: true, pinned: true })
+    expect(spec.response('patch', '/v1/agents/{agent_id}/learning/skills/{skill_id}', 200, changed.body)).toEqual([])
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: patchOf('# Release\n\n1. Collect.') })
+    const approve = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, {})
+    expect(approve.status).toBe(409)
+    expect(approve.body.error.code).toBe('skill_locked')
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/rollback`, { version: 1 })).body.error.code).toBe('skill_locked')
+    expect((await store.skills.get(row.id, ownerId('alice')) as SkillRow).pending_patch?.body).toBe('# Release\n\n1. Collect.')
+  })
+
+  it('never lets another owner or agent use patch, versions, rollback or lock routes (404)', async () => {
+    const { call, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const other = await agentFor(call, 'alice', { enabled: true })
+    const bobsAgent = await agentFor(call, 'bob', { enabled: true })
+    const row = await stage('alice', agent.id, 'release-notes', 'active', '# Release\n\n1. Gather.')
+    const paths = [
+      `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`,
+      `/agents/${agent.id}/learning/skills/${row.id}/versions`,
+      `/agents/${agent.id}/learning/skills/${row.id}/rollback`,
+      `/agents/${agent.id}/learning/skills/${row.id}`,
+    ]
+    for (const path of paths) {
+      const method = path.includes('/versions') ? 'GET' : path.endsWith(`/${row.id}`) ? 'PATCH' : 'POST'
+      const input = path.includes('/rollback') ? { version: 1 } : { pinned: true }
+      expect((await call('bob', method, path, method === 'GET' ? undefined : input)).status).toBe(404)
+      expect((await call('alice', method, path.replace(agent.id, other.id), method === 'GET' ? undefined : input)).status).toBe(404)
+    }
+    expect((await call('bob', 'DELETE', `/agents/${agent.id}/learning/skills/${row.id}/patch`)).status).toBe(404)
+    expect((await call('alice', 'GET', `/agents/${bobsAgent.id}/learning/skills/${row.id}/versions`)).status).toBe(404)
+  })
+})
+
 describe('DELETE /agents/{id}/learning', () => {
   it('forgets every note and learned skill, keeps settings, and leaves other agents alone', async () => {
     const { call, store, stage } = await start()
@@ -322,5 +437,118 @@ describe('DELETE /agents/{id}/learning', () => {
     await addNote(store, 'alice', agent.id, 1)
     expect((await call('alice', 'DELETE', `/agents/${agent.id}`)).status).toBe(200)
     expect(await store.agentNotes.list(ownerId('alice') as OwnerId, agent.id)).toEqual([])
+  })
+})
+
+describe('recall search and the curator routes', () => {
+  it('searches only this owner\'s agent chats and answers 404 for another owner', async () => {
+    const { call, store } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    await store.learningData.indexMessages(ownerId('alice'), agent.id, 'sess_1', [{ role: 'user', text: 'How do I deploy the staging server?' }, { role: 'assistant', text: 'Run docker compose up.' }])
+    const found = await call('alice', 'GET', `/agents/${agent.id}/learning/search?q=deploy+staging`)
+    expect(found.status).toBe(200)
+    expect(found.body).toMatchObject({ object: 'agent.learning.search', mode: 'discover', results: [{ session_id: 'sess_1' }] })
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning/search', 200, found.body)).toEqual([])
+    const read = await call('alice', 'GET', `/agents/${agent.id}/learning/search?session_id=sess_1&read=head`)
+    expect(read.body).toMatchObject({ mode: 'read', total_messages: 2 })
+    expect((await call('alice', 'GET', `/agents/${agent.id}/learning/search`)).status).toBe(400)
+    expect((await call('bob', 'GET', `/agents/${agent.id}/learning/search?q=deploy`)).status).toBe(404)
+    await call('bob', 'POST', '/agents', { model: 'm', name: 'Other', description: 'd', learning: { enabled: true } })
+  })
+
+  it('lists archived skills apart, restores one, and forgetting clears the index', async () => {
+    const { call, store, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const kept = await stage('alice', agent.id, 'kept-skill', 'active')
+    const old = await stage('alice', agent.id, 'old-skill', 'active')
+    await store.skills.update(old.id, ownerId('alice'), { lifecycle: 'archived' })
+    await store.learningData.putCurator(ownerId('alice'), agent.id, { last_run_at: 1_700_000_000, proposals: 1 })
+    const listed = await call('alice', 'GET', `/agents/${agent.id}/learning`)
+    expect(listed.body.skills.map((s: { id: string }) => s.id)).toEqual([kept.id])
+    expect(listed.body.archived.map((s: { id: string }) => s.id)).toEqual([old.id])
+    expect(listed.body.curator).toEqual({ last_run_at: 1_700_000_000, proposals: 1 })
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, listed.body)).toEqual([])
+
+    expect((await call('bob', 'POST', `/agents/${agent.id}/learning/skills/${old.id}/restore`)).status).toBe(404)
+    const restored = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${old.id}/restore`)
+    expect(restored.status).toBe(200)
+    expect(restored.body).toMatchObject({ lifecycle: 'active' })
+    expect(restored.body.last_used_at).toBeGreaterThan(1_700_000_000)
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/skills/{skill_id}/restore', 200, restored.body)).toEqual([])
+
+    await store.learningData.indexMessages(ownerId('alice'), agent.id, 'sess_1', [{ role: 'user', text: 'deploy staging' }])
+    expect((await call('alice', 'DELETE', `/agents/${agent.id}/learning`)).status).toBe(200)
+    expect(await store.learningData.searchSessions(ownerId('alice'), agent.id, 'deploy', 5)).toEqual([])
+  })
+
+  it('approving a merge proposal archives the skills it replaces, except a pinned one', async () => {
+    const { call, store, stage } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const a = await stage('alice', agent.id, 'deploy-a', 'active')
+    const b = await stage('alice', agent.id, 'deploy-b', 'active')
+    await store.skills.update(b.id, ownerId('alice'), { pinned: true })
+    const merged = await stage('alice', agent.id, 'deploy-merged', 'pending_review')
+    await store.skills.update(merged.id, ownerId('alice'), { merge_sources: ['deploy-a', 'deploy-b'] })
+    const approved = await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${merged.id}/approve`, {})
+    expect(approved.status).toBe(200)
+    expect((await store.skills.get(a.id, ownerId('alice')))?.lifecycle).toBe('archived')
+    expect((await store.skills.get(b.id, ownerId('alice')))?.lifecycle).not.toBe('archived')
+    expect((await store.skills.get(merged.id, ownerId('alice')))?.merge_sources).toBeNull()
+  })
+})
+
+describe('POST /agents/{id}/learning/learn', () => {
+  it('starts a chat of the agent and answers with its id; refuses an agent that does not learn', async () => {
+    const prompts: string[] = []
+    const { call } = await start(true, async (_owner, _agent, prompt) => { prompts.push(prompt); return 'sess_learn' })
+    const off = await agentFor(call, 'alice')
+    const refused = await call('alice', 'POST', `/agents/${off.id}/learning/learn`, { source: 'notes' })
+    expect(refused.status).toBe(409)
+    expect(refused.body.error.code).toBe('learning_disabled')
+    const on = await agentFor(call, 'alice', { enabled: true })
+    const started = await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'https://example.test/notes' })
+    expect(started.status).toBe(202)
+    expect(spec.response('post', '/v1/agents/{agent_id}/learning/learn', 202, started.body)).toEqual([])
+    expect(started.body.session_id).toBe('sess_learn')
+    expect(prompts[0]).toContain('https://example.test/notes')
+    expect((await call('bob', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x' })).status).toBe(404)
+    expect((await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x'.repeat(20_001) })).status).toBe(400)
+  })
+
+  it('says so when self-learning is off for the server', async () => {
+    const { call } = await start(false)
+    const on = await agentFor(call, 'alice', { enabled: true })
+    expect((await call('alice', 'POST', `/agents/${on.id}/learning/learn`, { source: 'x' })).body.error.code).toBe('learning_unavailable')
+  })
+})
+
+describe('support files of a learned skill', () => {
+  it('stay beside SKILL.md when a correction is approved', async () => {
+    const { call, store, root, api } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    const pkg = packageFromEditor({ name: 'handbook', description: 'A handbook skill', body: '# Handbook\n\n1. Read the index.' }, new Set(), [
+      { path: 'references/ch1.md', bytes: new TextEncoder().encode('# Chapter 1\n\n- rule') },
+      { path: 'templates/report.txt', bytes: new TextEncoder().encode('Report: {{x}}') },
+    ])
+    const row = await stageSkill(api.installDeps(), ownerId('alice'), pkg, { scope: 'agent', agentId: agent.id }, 'chat', null, 'active')
+    await store.skills.update(row.id, ownerId('alice'), { pending_patch: { body: '# Handbook\n\n1. Read the index.\n2. Check.', reason: 'fix', created_at: 1 } })
+    expect((await call('alice', 'POST', `/agents/${agent.id}/learning/skills/${row.id}/patch/approve`, {})).status).toBe(200)
+    const dir = skillDir(root, row)
+    expect(await readFile(join(dir, 'SKILL.md'), 'utf8')).toContain('2. Check.')
+    expect(await readFile(join(dir, 'references', 'ch1.md'), 'utf8')).toContain('Chapter 1')
+    expect(await readFile(join(dir, 'templates', 'report.txt'), 'utf8')).toBe('Report: {{x}}')
+  })
+})
+
+describe('GET /agents/learning/usage', () => {
+  it('totals this month per agent for the caller only', async () => {
+    const { call, store } = await start()
+    const at = Math.floor(Date.now() / 1000)
+    await store.learningLedger.recordReview(ownerId('alice'), 'agent_a', { at, input_tokens: 10, output_tokens: 5, outcome: 'decision' })
+    await store.learningLedger.recordReview(ownerId('bob'), 'agent_a', { at, input_tokens: 99, output_tokens: 1, outcome: 'decision' })
+    const res = await call('alice', 'GET', '/agents/learning/usage')
+    expect(res.status).toBe(200)
+    expect(res.body).toMatchObject({ reviews: 1, tokens: 15, reviews_today: 1, agents: [{ agent_id: 'agent_a', reviews: 1, input_tokens: 10, output_tokens: 5 }] })
+    expect(spec.response('get', '/v1/agents/learning/usage', 200, res.body)).toEqual([])
   })
 })

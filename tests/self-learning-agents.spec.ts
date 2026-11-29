@@ -55,9 +55,15 @@ function setup(answer: unknown) {
     logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
   } as unknown as Context
   const prompts: string[] = []
+  let streamCalls = 0
   const llm = {
     stream: vi.fn(async function* (options: { system?: string }) {
       prompts.push(options.system ?? '')
+      streamCalls += 1
+      if (Array.isArray(answer)) {
+        for (const chunk of answer[streamCalls - 1] ?? []) yield chunk
+        return
+      }
       yield { type: 'text-delta', text: typeof answer === 'string' ? answer : JSON.stringify(answer) }
     }),
   }
@@ -87,7 +93,16 @@ function setup(answer: unknown) {
       listener(session, logEvent('turn/start', { turn: 1 }, 1))
       listener(session, logEvent('turn/end', { turn: 1, reason: { kind: 'completed' } }, 2))
     }
-    await new Promise<void>(resolve => setTimeout(resolve, 60))
+    // The hook is fire-and-forget: wait for its audit record instead of guessing a delay.
+    const record = await store.sessions.get(sessionId, 'any')
+    const agent = record === undefined || record.agentId === null ? undefined : await store.agents.get(record.ownerId, record.agentId)
+    if (record !== undefined && agent?.learning?.enabled === true) {
+      await vi.waitFor(() => {
+        const text = JSON.stringify(store.ledgerAuditOf(record.ownerId))
+        expect(text).toContain('"action":"review-decision"')
+      }, { timeout: 2_000 })
+      return
+    }
     for (let i = 0; i < 4; i += 1) await new Promise<void>(resolve => setImmediate(resolve))
   }
   /** A session `sess` of `owner`, on a saved agent with `learning` (or on no agent when null). */
@@ -213,5 +228,48 @@ describe('notes', () => {
     await h.session('chat', on({ memory: true }))
     await h.turn('chat')
     expect(await h.store.agentNotes.list(alice, 'agent_chat')).toEqual([])
+  })
+})
+
+describe('forked review agent on a turn', () => {
+  const TOOL_SKILL = { name: 'release-checklist', description: 'Prepare a release checklist', body: '# Checklist\n\n1. Gather notes.\n2. List steps.' }
+
+  it('stages a tool-proposed skill through the adapter and audits steps, tools, tokens and duration', async () => {
+    const h = setup([
+      [
+        { type: 'tool-call-delta', index: 0, id: 'c1', name: 'propose_skill', argumentsDelta: JSON.stringify(TOOL_SKILL) },
+        { type: 'finish', reason: { kind: 'tool-calls' } },
+      ],
+      [
+        { type: 'usage', usage: { inputTokens: 500, outputTokens: 30 } },
+        { type: 'text-delta', text: '{"kind":"none","reason":"done"}' },
+      ],
+    ])
+    await h.session('chat', on())
+    await h.turn('chat')
+    expect(h.llm.stream).toHaveBeenCalledTimes(2)
+    expect(await h.store.skills.list(alice)).toEqual([expect.objectContaining({
+      scope: 'agent', agent_id: 'agent_chat', status: 'pending_review', source: 'chat', name: TOOL_SKILL.name,
+    })])
+    const audit = JSON.stringify(h.store.ledgerAuditOf(alice))
+    expect(audit).toContain('review-decision')
+    expect(audit).toContain('"steps":2')
+    expect(audit).toContain('propose_skill')
+    expect(audit).toContain('"durationMs"')
+  })
+
+  it('offers the API-scoped read tools and refuses a patch before a view', async () => {
+    const h = setup([
+      [
+        { type: 'tool-call-delta', index: 0, id: 'c1', name: 'propose_skill_patch', argumentsDelta: JSON.stringify({ name: TOOL_SKILL.name, body: '# New\n\n1. New step.', reason: 'corrected' }) },
+        { type: 'finish', reason: { kind: 'tool-calls' } },
+      ],
+      [{ type: 'text-delta', text: '{"kind":"none","reason":"done"}' }],
+    ])
+    await h.session('chat', on())
+    await h.turn('chat')
+    expect(await h.store.skills.list(alice)).toEqual([])
+    const audit = JSON.stringify(h.store.ledgerAuditOf(alice))
+    expect(audit).toContain('requires learning_view_skill')
   })
 })

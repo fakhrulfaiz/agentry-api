@@ -5,11 +5,11 @@
  */
 
 import { randomBytes } from 'node:crypto'
-import { mkdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { directorySegment } from '../environment/local.ts'
 import type { SkillRow } from '../store/store.ts'
-import type { SkillPackage } from './package.ts'
+import type { SkillFile, SkillPackage } from './package.ts'
 
 /**
  * @param root - the plugin's `skills.dir`.
@@ -50,4 +50,21 @@ export async function writeSkill(dir: string, pkg: SkillPackage): Promise<void> 
  */
 export async function removeSkill(dir: string): Promise<void> {
   await rm(dir, { recursive: true, force: true })
+}
+
+/**
+ * A learned skill's support files (`references/` and `templates/`, one level deep), so an edit of its
+ * `SKILL.md` keeps them. Missing folders give an empty list.
+ * @param dir - a skill folder from `skillDir`.
+ */
+export async function readSupportFiles(dir: string): Promise<SkillFile[]> {
+  const files: SkillFile[] = []
+  for (const folder of ['references', 'templates']) {
+    const names = await readdir(join(dir, folder)).catch(() => [] as string[])
+    for (const name of names) {
+      const bytes = await readFile(join(dir, folder, name)).catch(() => undefined)
+      if (bytes !== undefined) files.push({ path: `${folder}/${name}`, bytes: new Uint8Array(bytes) })
+    }
+  }
+  return files
 }

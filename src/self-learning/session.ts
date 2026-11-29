@@ -141,7 +141,7 @@ function serviceValue(ctx: Context, name: string): unknown {
 }
 
 /** True only for the marker the API publishes; a plain DSH profile has none. */
-function apiHostDetected(ctx: Context): boolean {
+export function isApiHost(ctx: Context): boolean {
   if (isServiceProvided(ctx, SELF_LEARNING_API_HOST) !== true) return false
   const value = serviceValue(ctx, SELF_LEARNING_API_HOST)
   if (value === null || typeof value !== 'object') return false
@@ -169,15 +169,16 @@ export function registerTurnHook(
   ctx: Context,
   service: SelfLearningService,
   config: ResolvedConfig,
-  store: LearningStore,
+  storeOrGetter: LearningStore | (() => LearningStore),
 ): () => void {
+  const store = (): LearningStore => (typeof storeOrGetter === 'function' ? storeOrGetter() : storeOrGetter)
   const defaultPrincipal: LearningPrincipal = { kind: 'profile', id: config.profileId }
   const toolIterations = new Map<string, number>()
 
   /** Audit failures are logged but never rejected into DSH's event dispatch. */
   async function audit(principal: LearningPrincipal, action: string, detail: unknown): Promise<void> {
     try {
-      await store.appendAudit(principal, { action, at: new Date().toISOString(), detail })
+      await store().appendAudit(principal, { action, at: new Date().toISOString(), detail })
     } catch {
       // The hook is off the critical path; a broken audit file cannot break a turn.
     }
@@ -189,7 +190,7 @@ export function registerTurnHook(
    * any store, sink or audit write can create a shared profile directory.
    */
   function missingAdapter(ctx: Context): boolean {
-    if (!apiHostDetected(ctx)) return false
+    if (!isApiHost(ctx)) return false
     const identity = isServiceProvided(ctx, 'learningIdentity')
     const sink = isServiceProvided(ctx, 'learningSkillSink')
     const agents = isServiceProvided(ctx, 'learningAgents')
@@ -201,7 +202,7 @@ export function registerTurnHook(
 
   /** Prefer the logger over the profile audit once an API host is detected. */
   async function auditFallback(action: string, detail: unknown): Promise<void> {
-    if (apiHostDetected(ctx)) {
+    if (isApiHost(ctx)) {
       const rendered = typeof detail === 'object' && detail !== null ? JSON.stringify(detail) : String(detail)
       warn(ctx, `self-learning: ${action}: ${rendered}`)
       return
@@ -215,7 +216,10 @@ export function registerTurnHook(
    * call, no counters. A plain DSH profile has no such lookup and reviews every turn as before.
    */
   async function resolveTarget(session: Session): Promise<{ skip: boolean; target?: AgentLearningTarget }> {
-    if (isServiceProvided(ctx, 'learningAgents') !== true) return { skip: false }
+    if (isServiceProvided(ctx, 'learningAgents') !== true) {
+      // Standalone DSH: one profile, learning enabled by plugin config, writes direct unless review is on.
+      return { skip: false, target: { agentId: config.profileId, memory: true, autoApprove: config.review !== true } }
+    }
     const provided = await (ctx.get as (name: string, strict?: boolean) => unknown)('learningAgents', false)
     const agents = (await provided) as LearningAgents | undefined
     const target = await agents?.targetFor(session)
@@ -263,12 +267,29 @@ export function registerTurnHook(
   ): TurnCompleteInput {
     const ceiling = Math.max(1, config.limits.maxReviewInputChars)
     const skillNames = new Set<string>()
+    const skillLoads: Record<string, number> = {}
     let finalText = ''
     let model = config.model ?? ''
 
     for (const message of messages) {
       const source = message.source
-      if (source?.kind === 'skill-invocation' && typeof source.name === 'string') skillNames.add(source.name)
+      if (source?.kind === 'skill-invocation' && typeof source.name === 'string') {
+        skillNames.add(source.name)
+        skillLoads[source.name] = (skillLoads[source.name] ?? 0) + 1
+      }
+      // The model loads a skill by calling DSH's `skill` tool with its name.
+      if (message.role === 'assistant' && Array.isArray(message.content)) {
+        for (const block of message.content as unknown[]) {
+          const call = block as { type?: unknown; name?: unknown; arguments?: unknown } | null
+          if (call === null || typeof call !== 'object' || call.type !== 'tool-call' || call.name !== 'skill') continue
+          try {
+            const args = (typeof call.arguments === 'string' ? JSON.parse(call.arguments) : call.arguments) as { name?: unknown } | null
+            if (typeof args?.name === 'string' && args.name !== '') skillLoads[args.name] = (skillLoads[args.name] ?? 0) + 1
+          } catch {
+            // An unreadable call is not a load.
+          }
+        }
+      }
       if (message.role !== 'assistant') continue
       const text = messageText(message)
       if (text !== '') finalText = text
@@ -304,6 +325,7 @@ export function registerTurnHook(
       userTurn: typeof turn === 'number' ? turn : 0,
       toolIterations: iterations,
       loadedSkillNames: [...skillNames],
+      skillLoads,
       model,
       trigger: triggerFor(header),
     }

@@ -1,4 +1,5 @@
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +7,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from '../src/auth/authenticator.ts'
 import type { InstallDeps } from '../src/skills/install.ts'
 import { skillDir } from '../src/skills/disk.ts'
+import { stageSkill } from '../src/skills/install.ts'
+import { packageFromEditor } from '../src/skills/package.ts'
 import type { LearningPrincipal, LearningSkillSink, SelfLearningService, SkillProposal } from '../src/self-learning/contract.ts'
 import { openLearningStore, principalRoot } from '../src/self-learning/store.ts'
 import plugin from '../src/self-learning.ts'
@@ -120,6 +123,107 @@ function ownerFor(store: MemoryStore): (id: string) => Promise<OwnerId | undefin
 }
 
 describe('self-learning API adapter', () => {
+  it('scopes review-fork reads to one owner and one agent', async () => {
+    const store = new MemoryStore()
+    await addAgent(store)
+    await addAgent(store, ownerA, 'agent_2')
+    const { deps } = installDeps(store)
+    const { ctx } = fakeContext()
+    const adapter = createSelfLearningAdapter(ctx, {
+      ownerFor: ownerFor(store),
+      ...noAgent,
+      installDeps: () => deps,
+    })
+    await adapter.sink.stage(principal, proposal, target)
+    await adapter.sink.stage(principal, { ...proposal, name: 'other-agent-skill' }, { agentId: 'agent_2', memory: false, autoApprove: false })
+    await adapter.notes.stage(principal, { kind: 'user', content: 'Likes short answers', provenance: proposal.provenance }, { ...target, memory: true })
+
+    const listed = await adapter.reviewRead.list(principal, target)
+    expect(listed.skills.map(skill => skill.name)).toEqual(['review-contracts'])
+    expect(listed.notes).toEqual([expect.objectContaining({ kind: 'user', content: 'Likes short answers' })])
+    const viewed = await adapter.reviewRead.viewSkill(principal, target, 'review-contracts')
+    expect(viewed?.body).toContain(proposal.body)
+    expect(await adapter.reviewRead.viewSkill(principal, target, 'other-agent-skill')).toBeUndefined()
+    expect((await adapter.reviewRead.list({ kind: 'owner', id: ownerB }, target)).skills).toEqual([])
+  })
+
+  it('stages a patch next to its learned skill and refuses one for a locked skill', async () => {
+    const store = new MemoryStore()
+    await addAgent(store)
+    const { deps } = installDeps(store)
+    const { ctx } = fakeContext()
+    const adapter = createSelfLearningAdapter(ctx, {
+      ownerFor: ownerFor(store),
+      ...noAgent,
+      installDeps: () => deps,
+    })
+    const staged = await stageSkill(deps, ownerA, packageFromEditor({ name: 'review-contracts', description: 'Review contracts before shipping', body: '# Old\n\n1. Old.' }, new Set()), { scope: 'agent', agentId: 'agent_1' }, 'chat', null, 'active')
+    const patch: SkillProposal = {
+      ...proposal,
+      name: staged.name,
+      body: '# New\n\n1. Gather.\n2. Verify.',
+      patch: { name: staged.name, reason: 'the user corrected a step' },
+    }
+    const result = await adapter.sink.stage(principal, patch, target)
+    expect(result.id).toBe(staged.id)
+    const rows = await store.skills.list(ownerA, { scope: 'agent', agentId: 'agent_1' })
+    expect(rows).toHaveLength(1)
+    expect(rows[0]?.pending_patch).toMatchObject({ body: patch.body, reason: 'the user corrected a step', created_at: expect.any(Number) })
+
+    await store.skills.update(staged.id, ownerA, { locked: true })
+    await expect(adapter.sink.stage(principal, patch, target)).rejects.toThrow(/locked/)
+  })
+
+  it('applies a patch at once when the agent auto-approves and records the version', async () => {
+    const store = new MemoryStore()
+    await addAgent(store)
+    const { deps, root } = installDeps(store)
+    const { ctx } = fakeContext()
+    const adapter = createSelfLearningAdapter(ctx, {
+      ownerFor: ownerFor(store),
+      ...noAgent,
+      installDeps: () => deps,
+    })
+    const staged = await stageSkill(deps, ownerA, packageFromEditor({ name: 'review-contracts', description: 'Review contracts before shipping', body: '# Old\n\n1. Old.' }, new Set()), { scope: 'agent', agentId: 'agent_1' }, 'chat', null, 'active')
+    const patch: SkillProposal = {
+      ...proposal,
+      name: staged.name,
+      body: '# New\n\n1. Gather.\n2. Verify.',
+      patch: { name: staged.name, reason: 'the user corrected a step' },
+    }
+    const result = await adapter.sink.stage(principal, patch, { ...target, autoApprove: true })
+    expect(result.id).toBe(staged.id)
+    expect((await store.skills.get(staged.id, ownerA))?.pending_patch).toBeUndefined()
+    expect(await readFile(join(skillDir(root, staged), 'SKILL.md'), 'utf8')).toContain('# New')
+    expect(await store.skillVersions.list(ownerA, staged.id)).toEqual([expect.objectContaining({ source: 'edited', body: patch.body, version: 1 })])
+  })
+
+  it('honours replace and remove actions from the review fork for one agent', async () => {
+    const store = new MemoryStore()
+    await addAgent(store)
+    const { deps } = installDeps(store)
+    const { ctx } = fakeContext()
+    const adapter = createSelfLearningAdapter(ctx, {
+      ownerFor: ownerFor(store),
+      ...noAgent,
+      installDeps: () => deps,
+    })
+    const notesTarget = { ...target, memory: true }
+    const added = await adapter.notes.stage(principal, { kind: 'user', content: 'Likes short answers', provenance: proposal.provenance }, notesTarget)
+    expect(added?.status).toBe('pending_review')
+    const noteId = added?.id ?? ''
+    expect(noteId).not.toBe('')
+
+    const replaced = await adapter.notes.stage(principal, { kind: 'user', content: 'Likes brief answers', action: 'replace', id: noteId, provenance: proposal.provenance }, notesTarget)
+    expect(replaced?.id).toBe(noteId)
+    expect((await store.agentNotes.get(ownerA, 'agent_1', noteId))?.content).toBe('Likes brief answers')
+
+    expect(await adapter.notes.stage(principal, { kind: 'user', content: '', action: 'remove', id: noteId, provenance: proposal.provenance }, notesTarget)).toEqual({ id: noteId, status: 'pending_review' })
+    expect(await store.agentNotes.get(ownerA, 'agent_1', noteId)).toBeUndefined()
+    // An unknown note id is a warning, not a turn failure.
+    expect(await adapter.notes.stage(principal, { kind: 'user', content: '', action: 'remove', id: 'note_missing', provenance: proposal.provenance }, notesTarget)).toBeUndefined()
+  })
+
   it('takes the owner only from the server-side session index row', async () => {
     const store = new MemoryStore()
     await addSession(store, 'sess_1', ownerA)
@@ -211,7 +315,7 @@ describe('self-learning API adapter', () => {
     await expect(sink.stage(principal, proposal, target)).resolves.toEqual(expect.objectContaining({ id: expect.stringMatching(/^skill_/u) }))
     await expect(sink.stage(principal, proposal, target)).resolves.toEqual({ id: 'prop_rejected', location: `rejected:${proposal.name}` })
 
-    expect(recordRejected).toHaveBeenCalledWith(principal, proposal, 'duplicate skill name')
+    expect(recordRejected).toHaveBeenCalledWith({ ...principal, agentId: target.agentId }, proposal, 'duplicate skill name')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('duplicate'))
     expect(await store.skills.list(ownerA)).toHaveLength(1)
     dispose()
@@ -267,7 +371,7 @@ describe('self-learning API adapter', () => {
 
     const present = fakeContext(new Map([['selfLearning', { version: 1 }]]))
     apply(present.ctx, config)
-    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink'])
+    expect([...present.provides].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore'])
     expect(present.hooks).toEqual(absent.hooks)
     expect(present.hooks.filter(name => name === 'session/event')).toHaveLength(2)
     expect(present.hooks.filter(name => name === 'internal/service')).toHaveLength(1)
@@ -286,7 +390,7 @@ describe('self-learning API adapter', () => {
 
     provideSelfLearningApiHost(ctx)
     const disposePlugin = ctx.provide('selfLearning', { version: 1 })
-    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['agentrySelfLearningApi', 'learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore', 'selfLearning'])
     expect(hooks.filter(name => name === 'session/event')).toEqual([])
 
     disposePlugin()
@@ -294,6 +398,7 @@ describe('self-learning API adapter', () => {
     expect(services.has('learningSkillSink')).toBe(false)
     expect(services.has('learningAgents')).toBe(false)
     expect(services.has('learningNoteSink')).toBe(false)
+    expect(services.has('learningBackend')).toBe(false)
     dispose()
   })
 
@@ -319,6 +424,6 @@ describe('self-learning API adapter', () => {
       installDeps: () => installDeps(new MemoryStore()).deps,
     })
     expect(hooks).toEqual([])
-    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningIdentity', 'learningNoteSink', 'learningSkillSink', 'selfLearning'])
+    expect([...services.keys()].sort()).toEqual(['learningAgents', 'learningBackend', 'learningIdentity', 'learningNoteSink', 'learningReviewRead', 'learningSkillSink', 'learningStore', 'selfLearning'])
   })
 })

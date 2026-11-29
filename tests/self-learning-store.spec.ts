@@ -34,7 +34,7 @@ describe('openLearningStore', () => {
     const dir = principalRoot(root, alice)
     expect(relative(root, dir)).toBe(join('owner', createHash('sha256').update(alice.id).digest('hex')))
     expect((await readdir(dir)).sort()).toEqual([
-      'MEMORY.md', 'USER.md', 'audit.jsonl', 'counters.json', 'proposals', 'skills', 'usage.json',
+      'MEMORY.md', 'USER.md', 'audit.jsonl', 'counters.json', 'proposals', 'reviews.jsonl', 'skills', 'usage.json',
     ])
     expect(await readFile(join(dir, 'USER.md'), 'utf8')).toBe('')
     expect(await readFile(join(dir, 'MEMORY.md'), 'utf8')).toBe('')

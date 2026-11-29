@@ -10,18 +10,25 @@ import {
 import { ConfigError, type LearningPrincipal, type Proposal, type SelfLearningService } from '../src/self-learning/contract.ts'
 
 const defaultMemoryDir = join(homedir(), '.dsh', 'agentry-self-learning')
+const configuredHome = process.env['DSH_HOME']?.trim()
+const defaultSkillsDir = join(configuredHome === undefined || configuredHome === '' ? join(homedir(), '.dsh') : configuredHome, 'skills')
 
 const defaults = {
   enabled: false,
   profileId: 'local',
   memoryDir: defaultMemoryDir,
+  review: false,
+  skillsDir: defaultSkillsDir,
   model: undefined,
+  curator: { consolidate: false },
   cadence: { turns: 10, toolIterations: 10 },
   limits: {
     maxCharsPerMemory: 2200,
     maxUserChars: 1375,
     maxReviewInputChars: 24000,
     maxReviewCallsPerHour: 30,
+    maxReviewsPerDay: 200,
+    maxReviewTokensPerMonth: 5_000_000,
   },
 }
 
@@ -36,20 +43,28 @@ describe('resolveConfig', () => {
       enabled: true,
       memoryDir: '/tmp/learning',
       profileId: 'tester',
+      review: true,
+      skillsDir: '/tmp/my-skills',
       model: 'small-model',
+      curator: { consolidate: true },
       cadence: { turns: 3 },
       limits: { maxUserChars: 900 },
     })).toEqual({
       enabled: true,
       profileId: 'tester',
       memoryDir: '/tmp/learning',
+      review: true,
+      skillsDir: '/tmp/my-skills',
       model: 'small-model',
+      curator: { consolidate: true },
       cadence: { turns: 3, toolIterations: 10 },
       limits: {
         maxCharsPerMemory: 2200,
         maxUserChars: 900,
         maxReviewInputChars: 24000,
         maxReviewCallsPerHour: 30,
+        maxReviewsPerDay: 200,
+        maxReviewTokensPerMonth: 5_000_000,
       },
     })
   })
@@ -95,6 +110,8 @@ describe('resolveConfig', () => {
       maxUserChars: MAX_MEMORY_CHARS,
       maxReviewInputChars: MAX_REVIEW_INPUT_CHARS,
       maxReviewCallsPerHour: MAX_REVIEW_CALLS_PER_HOUR,
+      maxReviewsPerDay: 200,
+      maxReviewTokensPerMonth: 5_000_000,
     })
     expect([MAX_MEMORY_CHARS, MAX_REVIEW_INPUT_CHARS, MAX_REVIEW_CALLS_PER_HOUR]).toEqual([8000, 60000, 1000])
   })

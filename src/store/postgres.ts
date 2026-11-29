@@ -10,7 +10,10 @@
 
 import { secretCollection } from './postgres-secrets.ts'
 import { agentNoteCollection } from './postgres-agent-notes.ts'
+import { learningDataCollection } from './postgres-learning-data.ts'
+import { learningLedgerCollection } from './postgres-learning-ledger.ts'
 import { skillCollection } from './postgres-skills.ts'
+import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
 import { externalRunCollection } from './postgres-external-runs.ts'
@@ -399,7 +402,10 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),
+    skillVersions: skillVersionCollection(pool),
     agentNotes: agentNoteCollection(pool),
+    learningData: learningDataCollection(pool),
+    learningLedger: learningLedgerCollection(pool),
     secrets: secretCollection(pool),
     externalRuns: externalRunCollection(pool),
     sessions: {
@@ -456,6 +462,8 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
           'delete from sessions where id = $1 and ($2::text is null or owner_id = $2)',
           [id, owner === 'any' ? null : owner],
         )
+        // A removed chat leaves no recall index behind.
+        await pool.query('delete from learning_session_docs where session_id = $1 and ($2::text is null or owner_id = $2)', [id, owner === 'any' ? null : owner])
         return (result.rowCount ?? 0) > 0
       },
       async list(q: SessionListQuery) {
