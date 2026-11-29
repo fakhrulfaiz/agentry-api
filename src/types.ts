@@ -755,6 +755,20 @@ export interface PostSessionEventsBody {
 }
 
 /** Output event written on the session SSE stream. */
+/** Ephemeral: a review of this chat proposed a skill or note for its agent (`status: 'active'` when the agent auto-approves). */
+export interface OAILearningProposedEvent {
+  type: 'agent.session.learning.proposed'
+  event_id: string
+  session_id: string
+  agent_id: string
+  kind: 'skill' | 'note'
+  /** The skill's name; skills only. */
+  name?: string
+  /** At most 120 characters. */
+  preview: string
+  status: 'pending_review' | 'active'
+}
+
 export type OAISessionEvent =
   | { type: 'agent.session.created'; event_id: string; session: OAIAgentSession }
   | { type: 'agent.session.idle'; event_id: string; session: OAIAgentSession }
@@ -778,6 +792,7 @@ export type OAISessionEvent =
   | { type: 'agent.session.subagent.item.added'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
   | { type: 'agent.session.subagent.item.done'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
   | { type: 'agent.session.job.updated'; event_id: string; session_id: string; job: OAIJob }
+  | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }
 
 /** Output retained for one background job (`output` on `agent.session.job`). */

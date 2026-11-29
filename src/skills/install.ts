@@ -71,6 +71,7 @@ export async function stageSkill(
   source: SkillSource,
   origin: SkillOrigin | null = null,
   status: SkillRow['status'] = 'pending_review',
+  sourceSessionId: string | null = null,
 ): Promise<SkillRow> {
   if (target.scope === 'agent' && (target.agentId === undefined || await deps.store.agents.get(owner, target.agentId) === undefined)) {
     throw new SkillTargetNotFoundError(target.agentId ?? '')
@@ -88,6 +89,8 @@ export async function stageSkill(
     content_hash: pkg.contentHash,
     has_scripts: pkg.hasScripts,
     status,
+    source_session_id: sourceSessionId,
+    used_count: 0,
     created_at: at,
     updated_at: at,
   }

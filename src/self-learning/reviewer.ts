@@ -12,8 +12,8 @@ import type {
   TurnCompleteInput,
 } from './contract.ts'
 import {
-  REVIEW_OUTPUT_SCHEMA,
-  REVIEW_SYSTEM_PROMPT,
+  reviewOutputSchema,
+  reviewPrompt,
   REVIEW_TRANSCRIPT_INSTRUCTION,
 } from './prompts.ts'
 
@@ -129,8 +129,8 @@ export function buildReviewMessages(
 }
 
 /** The system prompt, sent once through the call's `system` field, never as a message. */
-export function reviewSystemPrompt(): string {
-  return `${REVIEW_SYSTEM_PROMPT}\n\nJSON schema: ${JSON.stringify(REVIEW_OUTPUT_SCHEMA)}`
+export function reviewSystemPrompt(options: { memory?: boolean } = {}): string {
+  return `${reviewPrompt(options)}\n\nJSON schema: ${JSON.stringify(reviewOutputSchema(options))}`
 }
 
 /** Validate a proposed skill package with the same grammar the catalog uses. */
@@ -288,6 +288,17 @@ function quarantine(proposal: SkillProposal | MemoryProposal, reasons: readonly 
   return none(`quarantined: ${reasons.join('; ')}`, { proposal, reasons })
 }
 
+/** Default longest note, matching the API's per-note limit. */
+const DEFAULT_NOTE_MAX = 2200
+
+function memoryFrom(value: unknown, provenance: SkillProposal['provenance']): MemoryProposal | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const candidate = value as { kind?: unknown; content?: unknown }
+  const content = asString(candidate.content)?.trim() ?? ''
+  if ((candidate.kind !== 'user' && candidate.kind !== 'work') || content === '') return undefined
+  return { kind: candidate.kind, content, provenance }
+}
+
 function skillFrom(value: unknown, provenance: SkillProposal['provenance']): SkillProposal | undefined {
   if (value === null || typeof value !== 'object') return undefined
   const candidate = value as Partial<SkillProposal>
@@ -307,6 +318,7 @@ export function parseReviewerOutput(
   text: string,
   limits: ReviewLimits,
   provenance: SkillProposal['provenance'] = blankProvenance(),
+  options: { memory?: boolean } = {},
 ): ReviewedProposal {
   const trimmed = asString(text)?.trim() ?? ''
   if (trimmed === '' || /^(?:no change|nothing to save)(?:\.|$)/iu.test(trimmed)) {
@@ -331,7 +343,16 @@ export function parseReviewerOutput(
     if (!scan.safe) return quarantine(skill, scan.reasons)
     return { kind: 'skill', skill }
   }
-  if (record.kind === 'memory') return none('memory is not enabled in Phase 1')
+  if (record.kind === 'memory') {
+    if (options.memory !== true) return none('notes are not enabled for this agent')
+    const memory = memoryFrom(record.memory, provenance)
+    if (memory === undefined) return none('reviewer returned an invalid note')
+    const max = cap(limits.maxCharsPerMemory ?? DEFAULT_NOTE_MAX)
+    if (memory.content.length > max) return none(`the note is longer than ${String(max)} characters`)
+    const scan = scanProposal(memory)
+    if (!scan.safe) return quarantine(memory, scan.reasons)
+    return { kind: 'memory', memory }
+  }
   return none(`unknown proposal kind: ${String(record.kind)}`)
 }
 
@@ -447,6 +468,11 @@ export function missingPart(text: string): string | undefined {
     if (skill === null || typeof skill !== 'object') return '"skill"'
     if (typeof skill.body !== 'string' || skill.body.trim() === '') return '"skill.body"'
   }
+  if (record.kind === 'memory') {
+    const memory = record.memory as { content?: unknown } | null | undefined
+    if (memory === null || typeof memory !== 'object') return '"memory"'
+    if (typeof memory.content !== 'string' || memory.content.trim() === '') return '"memory.content"'
+  }
   return undefined
 }
 
@@ -466,7 +492,7 @@ export async function review(
     const model = config.model ?? input.model
     const messages = buildReviewMessages(input, config.limits)
     const options: ReviewCallOptions = {
-      system: reviewSystemPrompt(),
+      system: reviewSystemPrompt({ memory: input.agent?.memory === true }),
       messages,
       model,
       maxIterations: 1,
@@ -496,7 +522,7 @@ export async function review(
       model,
       at: new Date().toISOString(),
       trigger: input.trigger,
-    })
+    }, { memory: input.agent?.memory === true })
     if (proposal.kind === 'none') {
       if (proposal.quarantined !== undefined) logger.warn(`self-learning: ${proposal.reason}`)
       return proposal

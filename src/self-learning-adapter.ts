@@ -8,20 +8,30 @@
  * itself. With the plugin absent, installation is a no-op.
  */
 
+import { randomUUID } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
 import { skillDir } from './skills/disk.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor } from './skills/package.ts'
-import { SELF_LEARNING_API_HOST, type LearningIdentity, type LearningPrincipal, type LearningSkillSink, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
-import { SkillNameTakenError } from './store/store.ts'
+import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningSkillSink, type MemoryProposal, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult } from './self-learning/contract.ts'
+import { learningOf, MEMORY_MAX_CHARS, NOTE_MAX_CHARS } from './learning-settings.ts'
+import { SkillNameTakenError, type AgentNoteRow, type Store } from './store/store.ts'
+import type { OAILearningProposedEvent } from './types.ts'
 
 /** What the adapter needs from its host: server-side session state and install deps. */
 export interface SelfLearningAdapterDeps {
   /** Owner of a session in the API's index. Must not read event data or request bodies. */
   ownerFor(sessionId: string): Promise<OwnerId | undefined>
+  /**
+   * The saved agent a session belongs to and what it may learn; `undefined` when the session has
+   * no saved agent, or the agent does not learn (the plugin then makes no reviewer call).
+   */
+  learningFor(sessionId: string): Promise<AgentLearningTarget | undefined>
   /** The gateway's skill install dependencies, read when a proposal is staged. */
   installDeps(): InstallDeps
+  /** Announce a stored proposal on its chat's live stream (ephemeral; nothing replays it). */
+  emit?(sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>): void
   /** Optional operational warning (a duplicate proposal is normal, not a chat error). */
   warn?(message: string): void
 }
@@ -38,8 +48,24 @@ export interface RejectedProposal {
 /** The services handed to the plugin, plus a diagnostic list of refusals. */
 export interface SelfLearningAdapter {
   readonly identity: LearningIdentity
+  readonly agents: LearningAgents
   readonly sink: LearningSkillSink
+  readonly notes: LearningNoteSink
   readonly rejected: readonly RejectedProposal[]
+}
+
+/**
+ * What a session may learn: its saved agent's settings, read from the API's own session index and agent
+ * records (never from an event). `undefined` for a session with no saved agent, an agent that was
+ * deleted or never turned learning on, or before the store is attached.
+ */
+export async function learningTargetFor(store: Store | undefined, sessionId: string): Promise<AgentLearningTarget | undefined> {
+  const row = await store?.sessions.get(sessionId, 'any')
+  if (store === undefined || row === undefined || row.agentId === null) return undefined
+  const agent = await store.agents.get(row.ownerId, row.agentId)
+  if (agent === undefined) return undefined
+  const learning = learningOf(agent)
+  return learning.enabled ? { agentId: agent.id, memory: learning.memory, autoApprove: learning.auto_approve } : undefined
 }
 
 const RESERVED_IDS = new Set(['null', 'undefined', 'global'])
@@ -107,6 +133,14 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
+  const agents: LearningAgents = {
+    async targetFor(session) {
+      const id = (session as { id?: unknown } | undefined)?.id
+      if (typeof id !== 'string' || id === '') return undefined
+      return deps.learningFor(id)
+    },
+  }
+
   /** Keep a refusal out of the chat flow and in the plugin's proposal history. */
   async function refuse(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult> {
     let result: SkillSinkResult = { id: `rejected:${proposal.name}`, location: `rejected:${proposal.name}` }
@@ -123,14 +157,24 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     return result
   }
 
+  const preview = (text: string): string => {
+    const line = text.replace(/\s+/gu, ' ').trim()
+    return line.length > 120 ? `${line.slice(0, 117)}...` : line
+  }
+
   const sink: LearningSkillSink = {
-    async stage(principal, proposal) {
+    async stage(principal, proposal, target) {
       const owner = principal.kind === 'owner' ? asOwner(principal.id, 'principal') : undefined
       if (owner === undefined) throw new Error('self-learning: the API sink needs an owner principal')
+      // Learned skills belong to one saved agent; a library skill is only made by the owner moving one.
+      if (target === undefined) throw new Error('self-learning: the API sink needs the agent a skill was learned for')
       const install = deps.installDeps()
       const pkg = packageFromEditor({ name: proposal.name, description: proposal.description, body: proposal.body }, install.reserved())
+      // A clean proposal is active only when the owner switched on auto-approval for this agent.
+      const status = target.autoApprove ? 'active' : 'pending_review'
       try {
-        const row = await stageSkill(install, owner, pkg, { scope: 'library' }, 'chat', null, 'pending_review')
+        const row = await stageSkill(install, owner, pkg, { scope: 'agent', agentId: target.agentId }, 'chat', null, status, proposal.provenance.sessionId === '' ? null : proposal.provenance.sessionId)
+        deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'skill', name: row.name, preview: preview(row.description), status })
         return { id: row.id, location: skillDir(install.root, row) }
       } catch (error: unknown) {
         // The API's duplicate-name error is a rejected proposal, not a turn failure.
@@ -140,7 +184,47 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
-  return { identity, sink, rejected }
+  /** Pending notes an agent may hold before new proposals are dropped (they would otherwise pile up unseen). */
+  const MAX_PENDING_NOTES = 50
+
+  const notes: LearningNoteSink = {
+    async stage(principal, proposal: MemoryProposal, target) {
+      const owner = principal.kind === 'owner' ? asOwner(principal.id, 'principal') : undefined
+      if (owner === undefined) throw new Error('self-learning: the API note sink needs an owner principal')
+      const store = deps.installDeps().store
+      const content = proposal.content.trim()
+      if (content === '' || content.length > NOTE_MAX_CHARS) return undefined
+      if (await store.agents.get(owner, target.agentId) === undefined) throw new Error(`self-learning: agent "${target.agentId}" not found for this owner`)
+      const existing = await store.agentNotes.list(owner, target.agentId)
+      const same = existing.find(note => note.content.trim().toLowerCase() === content.toLowerCase())
+      if (same !== undefined) return { id: same.id, status: same.status }
+      const pending = existing.filter(note => note.status === 'pending_review').length
+      if (pending >= MAX_PENDING_NOTES) {
+        deps.warn?.(`self-learning: agent "${target.agentId}" has ${String(pending)} notes waiting for review; a new note was not kept`)
+        return undefined
+      }
+      const used = existing.filter(note => note.status === 'active').reduce((sum, note) => sum + note.content.length, 0)
+      // Auto-approval never overflows the memory limit: a note that does not fit waits for the owner.
+      const status = target.autoApprove && used + content.length <= MEMORY_MAX_CHARS ? 'active' : 'pending_review'
+      const at = Math.floor(Date.now() / 1000)
+      const row: AgentNoteRow = {
+        id: `note_${randomUUID().replaceAll('-', '')}`,
+        owner,
+        agent_id: target.agentId,
+        kind: proposal.kind,
+        content,
+        status,
+        source_session_id: proposal.provenance.sessionId === '' ? null : proposal.provenance.sessionId,
+        created_at: at,
+        updated_at: at,
+      }
+      await store.agentNotes.insert(row)
+      deps.emit?.(proposal.provenance.sessionId, { type: 'agent.session.learning.proposed', session_id: proposal.provenance.sessionId, agent_id: target.agentId, kind: 'note', preview: preview(content), status })
+      return { id: row.id, status }
+    },
+  }
+
+  return { identity, agents, sink, notes, rejected }
 }
 
 /**
@@ -156,9 +240,17 @@ export function installSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapt
   const disposeSink = (ctx as unknown as {
     provide(name: 'learningSkillSink', value: LearningSkillSink): () => void
   }).provide('learningSkillSink', adapter.sink)
+  const disposeAgents = (ctx as unknown as {
+    provide(name: 'learningAgents', value: LearningAgents): () => void
+  }).provide('learningAgents', adapter.agents)
+  const disposeNotes = (ctx as unknown as {
+    provide(name: 'learningNoteSink', value: LearningNoteSink): () => void
+  }).provide('learningNoteSink', adapter.notes)
   return () => {
     disposeIdentity()
     disposeSink()
+    disposeAgents()
+    disposeNotes()
   }
 }
 
