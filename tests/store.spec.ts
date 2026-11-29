@@ -698,4 +698,15 @@ describe.each(harnesses)('Skill store (%s)', (_name, harness) => {
     expect(removed.map(r => r.name).sort()).toEqual(['old-pending', 'old-pending-b'])
     expect((await store.skills.list(A)).map(r => r.name).sort()).toEqual(['new-pending', 'old-active'])
   })
+
+  it('deleteStagedBefore gives chat-sourced pending rows their own, later cutoff', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.skills.insert(skillRow(A, 'old-upload', { status: 'pending_review', updated_at: 100 }))
+    await store.skills.insert(skillRow(A, 'learned-recent', { status: 'pending_review', source: 'chat', updated_at: 600 }))
+    await store.skills.insert(skillRow(A, 'learned-ancient', { status: 'pending_review', source: 'chat', updated_at: 100 }))
+    const removed = await store.skills.deleteStagedBefore(1_000, 500)
+    expect(removed.map(r => r.name).sort()).toEqual(['learned-ancient', 'old-upload'])
+    expect((await store.skills.list(A)).map(r => r.name)).toEqual(['learned-recent'])
+  })
 })

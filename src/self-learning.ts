@@ -1,0 +1,398 @@
+import type { Context } from '@deepseek-ai/cordis'
+import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
+import { review, type ReviewLogger, type ReviewStats, type ReviewedProposal } from './self-learning/reviewer.ts'
+import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
+import { registerTurnHook } from './self-learning/session.ts'
+import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
+import type {
+  CurationReport,
+  LearningPrincipal,
+  MemoryProposal,
+  MemorySnapshot,
+  ProposalInput,
+  SelfLearningService,
+  SkillProposal,
+  SkillSinkResult,
+  TranscriptSlice,
+  TurnCompleteInput,
+} from './self-learning/contract.ts'
+
+export const name = 'self-learning'
+
+/** Backwards-compatible name for the pre-resolution config shape from Task 1. */
+export type SelfLearningConfig = RawConfig
+
+const HOUR_MS = 60 * 60 * 1000
+
+/** A reviewer pass either produced a decision (including "none") or failed to produce one. */
+type ReviewOutcome = 'decision' | 'failed'
+
+/** The reviewer outcome plus how many correction retries it spent (each one counts in the hourly cap). */
+interface ReviewRun { outcome: ReviewOutcome; retries: number }
+
+/** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
+export interface SelfLearningRuntime {
+  resolveLlm?: () => unknown
+}
+
+function describe(error: unknown): string {
+  return error instanceof Error ? error.message : String(error)
+}
+
+function collectingLogger(warnings: string[]): ReviewLogger {
+  return {
+    warn: (...args: unknown[]) => {
+      const message = args.map(part => (part instanceof Error ? part.message : String(part))).join(' ')
+      if (message !== '') warnings.push(message)
+    },
+  }
+}
+
+/**
+ * Serialize one principal's bookkeeping. The hook is fire-and-forget, so several
+ * completions can arrive together; without this queue they all read the same
+ * counter snapshot and every one of them misses (or duplicates) a review.
+ */
+function lockMap(): <T>(key: string, work: () => Promise<T>) => Promise<T> {
+  const locks = new Map<string, Promise<void>>()
+  return async <T>(key: string, work: () => Promise<T>): Promise<T> => {
+    const previous = locks.get(key) ?? Promise.resolve()
+    let release: () => void = () => {}
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const chain = previous.then(() => gate)
+    locks.set(key, chain)
+    await previous
+    try {
+      return await work()
+    } finally {
+      release()
+      if (locks.get(key) === chain) locks.delete(key)
+    }
+  }
+}
+
+/** Keep the most recent transcript slices inside the reviewer's character budget. */
+function boundedTranscript(transcript: readonly TranscriptSlice[], maxChars: number): TranscriptSlice[] {
+  const budget = Number.isFinite(maxChars) && maxChars > 0 ? Math.floor(maxChars) : 0
+  const slices: TranscriptSlice[] = []
+  let used = 0
+  for (let index = transcript.length - 1; index >= 0 && used < budget; index -= 1) {
+    const slice = transcript[index]
+    if (slice === null || typeof slice !== 'object' || typeof slice.text !== 'string') continue
+    const room = budget - used
+    const text = slice.text.length > room ? slice.text.slice(slice.text.length - room) : slice.text
+    if (text === '') continue
+    slices.push({ role: slice.role, text })
+    used += text.length
+  }
+  return slices.reverse()
+}
+
+class SelfLearning implements SelfLearningService {
+  readonly version = 1 as const
+
+  /** Undefined while disabled: no memory directory is created in that case. */
+  readonly store: LearningStore | undefined
+
+  /** Associates one reviewed proposal with the unchanged Task 6 `proposeSkill` input. */
+  private readonly reviewed = new WeakMap<ProposalInput, StageProposal>()
+
+  /** One queue per principal: read, review decision and counter write are one turn-sized step. */
+  private readonly turnLocks = lockMap()
+
+  constructor(
+    private readonly config: ResolvedConfig,
+    store?: LearningStore,
+    private readonly runtime: SelfLearningRuntime = {},
+    private readonly sink?: ReturnType<typeof createSkillSink>,
+  ) {
+    this.store = store
+  }
+
+  isEnabled(_principal: LearningPrincipal): boolean {
+    return this.config.enabled && this.store !== undefined
+  }
+
+  /** Interrupted turns never reach this method from the hook; accept explicit markers too. */
+  private isOffPath(input: TurnCompleteInput): boolean {
+    if (input.trigger === 'scheduled' || input.trigger === 'delegated') return true
+    if (input.finalText.trim() === '') return true
+    const raw = input as TurnCompleteInput & { interrupted?: unknown; reason?: { kind?: unknown } }
+    return raw.interrupted === true || raw.reason?.kind === 'interrupted'
+  }
+
+  /** Audit is off the critical path: a broken file cannot break a turn or hide a reviewer error. */
+  private async audit(store: LearningStore, input: TurnCompleteInput, action: string, detail: unknown): Promise<void> {
+    try {
+      await store.appendAudit(input.principal, { action, at: new Date().toISOString(), detail })
+    } catch {
+      // The principal's audit file is best-effort only.
+    }
+  }
+
+  /** One bounded reviewer pass; a failed or refused answer never yields a staged proposal. */
+  private async reviewTurn(store: LearningStore, input: TurnCompleteInput): Promise<ReviewRun> {
+    const stats: ReviewStats = { retries: 0 }
+    const outcome = await this.reviewTurnInner(store, input, stats)
+    if (stats.retries > 0) {
+      await this.audit(store, input, 'review-retry', { missing: stats.retryReason, sessionId: input.sessionId, outcome })
+    }
+    return { outcome, retries: stats.retries }
+  }
+
+  private async reviewTurnInner(store: LearningStore, input: TurnCompleteInput, stats: ReviewStats): Promise<ReviewOutcome> {
+    const warnings: string[] = []
+    const transcript = boundedTranscript(input.transcript, this.config.limits.maxReviewInputChars)
+    let result: ReviewedProposal | undefined
+    try {
+      result = await review(this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, collectingLogger(warnings), stats)
+    } catch (error) {
+      await this.audit(store, input, 'review-error', { message: describe(error), sessionId: input.sessionId })
+      return 'failed'
+    }
+    if (result === undefined) {
+      await this.audit(store, input, 'review-error', {
+        message: warnings.at(-1) ?? 'reviewer returned no result',
+        sessionId: input.sessionId,
+      })
+      return 'failed'
+    }
+    if (result.kind === 'none') {
+      if (result.quarantined !== undefined) {
+        await this.audit(store, input, 'review-quarantine', {
+          reasons: result.quarantined.reasons,
+          sessionId: input.sessionId,
+        })
+        // A refusal is stored for review, never handed to a staging service.
+        if (this.sink !== undefined) {
+          try {
+            await this.sink.stage(input.principal, result.quarantined)
+          } catch (error) {
+            await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+          }
+        }
+      }
+      return 'decision'
+    }
+    if (result.kind === 'memory') {
+      // Phase 1 stages no memory; proposeMemory stays a no-op.
+      return 'decision'
+    }
+    const proposalInput: ProposalInput = {
+      principal: input.principal,
+      turns: transcript,
+      loadedSkillNames: input.loadedSkillNames,
+    }
+    this.reviewed.set(proposalInput, result.skill)
+    try {
+      await this.proposeSkill(proposalInput)
+    } catch (error) {
+      await this.audit(store, input, 'propose-error', { message: describe(error), sessionId: input.sessionId })
+    } finally {
+      this.reviewed.delete(proposalInput)
+    }
+    return 'decision'
+  }
+
+  /**
+   * Queue turn bookkeeping per principal: a burst of completions must not share
+   * one counter snapshot. Off-path turns and disabled principals stay no-ops.
+   */
+  async onTurnComplete(input: TurnCompleteInput): Promise<void> {
+    const store = this.store
+    if (!this.isEnabled(input.principal) || store === undefined) return
+    await this.turnLocks(`${input.principal.kind}:${input.principal.id}`, () => this.completeTurn(store, input))
+  }
+
+  /**
+   * Persist the cadence from one counter snapshot, skip off-path turns, cap
+   * reviewer calls per hour and keep all reviewer work off the caller's result.
+   */
+  private async completeTurn(store: LearningStore, input: TurnCompleteInput): Promise<void> {
+    try {
+      if (this.isOffPath(input)) return
+
+      const before = await store.getCounters(input.principal, input.sessionId)
+      const now = new Date()
+      const at = now.toISOString()
+      const windowAge = before.reviewWindowStart === null
+        ? Number.POSITIVE_INFINITY
+        : now.getTime() - Date.parse(before.reviewWindowStart)
+      const windowed = Number.isFinite(windowAge) && windowAge >= 0 && windowAge < HOUR_MS
+      const callsThisHour = windowed ? before.reviewCalls : 0
+      const iterations = Number.isFinite(input.toolIterations) && input.toolIterations > 0
+        ? Math.floor(input.toolIterations)
+        : 0
+      const userTurns = before.userTurns + 1
+      const toolIterations = before.toolIterations + iterations
+      const due = userTurns >= this.config.cadence.turns || toolIterations >= this.config.cadence.toolIterations
+
+      let attempted = false
+      let retries = 0
+      let decision = false
+      if (due && callsThisHour >= this.config.limits.maxReviewCallsPerHour) {
+        await this.audit(store, input, 'review-cap', {
+          sessionId: input.sessionId,
+          userTurns,
+          toolIterations,
+        })
+      } else if (due) {
+        attempted = true
+        const run = await this.reviewTurn(store, input)
+        decision = run.outcome === 'decision'
+        retries = run.retries
+      }
+
+      // One write from the single snapshot. A decision consumes the interval;
+      // a failed attempt keeps the turn counters so the next eligible turn retries,
+      // but still spends a slot in the hourly review budget.
+      const update: CounterUpdate = {
+        userTurns: decision ? -before.userTurns : 1,
+        toolIterations: decision ? -before.toolIterations : iterations,
+        ...(decision ? { lastReviewAt: at } : {}),
+        ...(attempted ? { reviewCalls: callsThisHour + 1 + retries - before.reviewCalls } : {}),
+        ...(attempted && !windowed ? { reviewWindowStart: at } : {}),
+      }
+      await store.bumpCounters(input.principal, update, input.sessionId)
+    } catch (error) {
+      await this.audit(store, input, 'turn-error', { message: describe(error), sessionId: input.sessionId })
+    }
+  }
+
+  /**
+   * Direct callers of the public `proposeSkill` contract have no turn result to
+   * hand us, so this synthesizes a bounded review input from the ProposalInput
+   * and runs exactly one reviewer pass. `sessionId` is deliberately blank: a
+   * ProposalInput carries no session and provenance may not be invented.
+   */
+  private directTurnInput(input: ProposalInput): TurnCompleteInput {
+    const transcript = boundedTranscript(input.turns, this.config.limits.maxReviewInputChars)
+    const lastAssistant = [...transcript].reverse().find(slice => slice.role === 'assistant')?.text ?? ''
+    return {
+      principal: input.principal,
+      sessionId: '',
+      finalText: lastAssistant,
+      transcript,
+      userTurn: 0,
+      toolIterations: 0,
+      loadedSkillNames: input.loadedSkillNames,
+      model: this.config.model ?? '',
+      trigger: 'user',
+    }
+  }
+
+  /** The public seam's standalone path: review, validate, stage, never activate. */
+  private async reviewAndPropose(input: ProposalInput): Promise<SkillProposal | undefined> {
+    const store = this.store
+    const sink = this.sink
+    if (store === undefined || sink === undefined || !this.isEnabled(input.principal)) return undefined
+    const turn = this.directTurnInput(input)
+    const warnings: string[] = []
+    let result: ReviewedProposal | undefined
+    try {
+      result = await review(this.runtime.resolveLlm?.(), turn, this.config, collectingLogger(warnings))
+    } catch (error) {
+      await this.audit(store, turn, 'review-error', { message: describe(error) })
+      return undefined
+    }
+    if (result === undefined) {
+      await this.audit(store, turn, 'review-error', { message: warnings.at(-1) ?? 'reviewer returned no result' })
+      return undefined
+    }
+    if (result.kind === 'none') {
+      if (result.quarantined !== undefined) {
+        await this.audit(store, turn, 'review-quarantine', { reasons: result.quarantined.reasons })
+        try {
+          await sink.stage(input.principal, result.quarantined)
+        } catch (error) {
+          await this.audit(store, turn, 'propose-error', { message: describe(error) })
+        }
+      }
+      return undefined
+    }
+    if (result.kind === 'memory') return undefined
+    try {
+      await sink.stage(input.principal, result.skill)
+      return result.skill
+    } catch (error) {
+      await this.audit(store, turn, 'propose-error', { message: describe(error) })
+      return undefined
+    }
+  }
+
+  /**
+   * Stage the reviewed skill through the optional sink; never activate it.
+   * The turn path supplies its already-reviewed proposal through `reviewed`
+   * (no second reviewer call); a direct public call gets a standalone review.
+   */
+  async proposeSkill(input: ProposalInput): Promise<SkillProposal | undefined> {
+    const staged = this.reviewed.get(input)
+    if (staged === undefined) return this.reviewAndPropose(input)
+    this.reviewed.delete(input)
+    if (this.sink === undefined) return 'name' in staged ? staged : undefined
+    await this.sink.stage(input.principal, staged)
+    return 'name' in staged ? staged : undefined
+  }
+
+  /** Phase 2 no-op: memory proposals are not generated yet; the contract is already fixed. */
+  async proposeMemory(_input: ProposalInput): Promise<MemoryProposal | undefined> {
+    return undefined
+  }
+
+  /** Phase 2 no-op: no memory proposal is ever applied yet. */
+  async applyMemoryProposal(_id: string, _principal: LearningPrincipal): Promise<void> {}
+
+  /**
+   * Record a host-sink refusal as a rejected proposal in the principal's store.
+   * The reason is audit context only; a broken audit file cannot fail the recording.
+   * @throws when the plugin is disabled and has no store.
+   */
+  async recordRejected(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult> {
+    const store = this.store
+    if (store === undefined) throw new Error('self-learning: cannot record a rejected proposal while disabled')
+    const location = `rejected:${proposal.name}`
+    const row = await store.insertProposal(principal, proposal, { status: 'rejected', location })
+    await store.appendAudit(principal, { action: 'proposal-rejected', at: new Date().toISOString(), detail: { proposalId: row.id, reason } }).catch(() => undefined)
+    return { id: row.id, location: row.location ?? location }
+  }
+
+  /** Phase 3 no-op: no curator pass runs yet; the caller still gets an empty, principal-scoped report. */
+  async curate(principal: LearningPrincipal): Promise<CurationReport> {
+    return { principalId: principal.id, stale: 0, archived: 0, quarantined: 0 }
+  }
+
+  /** Phase 2 no-op: no memory files are read yet; the snapshot is empty for every principal. */
+  async memorySnapshot(_principal: LearningPrincipal): Promise<MemorySnapshot> {
+    return { version: 0, user: '', agent: '' }
+  }
+}
+
+/** Resolve and validate configuration before providing the service: invalid config fails plugin apply. */
+export function apply(ctx: Context, config: RawConfig = {}): () => void {
+  const resolved = resolveConfig(config)
+  const store = resolved.enabled ? openLearningStore(resolved.memoryDir) : undefined
+  const runtime: SelfLearningRuntime = {
+    resolveLlm: () => {
+      try {
+        const get = ctx.get as ((name: string, strict?: boolean) => unknown) | undefined
+        const provided = get?.call(ctx, 'llm', false)
+        if (provided !== undefined && provided !== null) return provided
+        return (ctx as { llm?: unknown }).llm
+      } catch {
+        return undefined
+      }
+    },
+  }
+  const sink = store === undefined ? undefined : createSkillSink(ctx, store)
+  const service: SelfLearningService = new SelfLearning(resolved, store, runtime, sink)
+  const disposeService = ctx.provide('selfLearning', service)
+  const disposeHook = store === undefined ? () => {} : registerTurnHook(ctx, service, resolved, store)
+  return () => {
+    disposeHook()
+    disposeService()
+  }
+}
+
+const plugin: typeof apply & { name: string; apply: typeof apply } = Object.assign(apply, { apply })
+Object.defineProperty(plugin, 'name', { value: name, configurable: true })
+export default plugin

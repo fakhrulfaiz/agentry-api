@@ -1,0 +1,107 @@
+/**
+ * Shared vocabulary of the self-learning plugin. Deliberately free of `@agentry/api`
+ * types so the plugin also loads in a plain DSH profile.
+ */
+
+/** Service name an API host provides so a native plugin can tell it from a plain DSH profile. */
+export const SELF_LEARNING_API_HOST = 'agentrySelfLearningApi'
+
+/** Presence marker only: it carries no identity, sink, proposal data or activation path. */
+export interface SelfLearningApiHost {
+  readonly version: 1
+  /** In an API host, every proposal must come from the adapter's owner identity and sink. */
+  readonly requiresAdapter: true
+}
+
+export interface LearningPrincipal {
+  kind: 'owner' | 'profile'
+  id: string
+}
+
+export interface LearningIdentity {
+  principalFor(session: unknown): LearningPrincipal | Promise<LearningPrincipal>
+}
+
+export interface SkillSinkResult {
+  id: string
+  location: string
+}
+
+export interface LearningSkillSink {
+  stage(principal: LearningPrincipal, proposal: SkillProposal): Promise<SkillSinkResult>
+}
+
+export interface TranscriptSlice {
+  role: 'user' | 'assistant' | 'tool'
+  text: string
+}
+
+export interface TurnCompleteInput {
+  principal: LearningPrincipal
+  sessionId: string
+  finalText: string
+  transcript: readonly TranscriptSlice[]
+  userTurn: number
+  toolIterations: number
+  loadedSkillNames: readonly string[]
+  model: string
+  trigger: 'user' | 'scheduled' | 'delegated'
+}
+
+export interface SkillProposal {
+  name: string
+  description: string
+  body: string
+  provenance: { sessionId: string; model: string; at: string; trigger: TurnCompleteInput['trigger'] }
+}
+
+export interface MemoryProposal {
+  kind: 'user' | 'agent'
+  content: string
+  provenance: SkillProposal['provenance']
+}
+
+export type Proposal =
+  | { kind: 'skill'; skill: SkillProposal }
+  | { kind: 'memory'; memory: MemoryProposal }
+  | { kind: 'none'; reason: string }
+
+export interface MemorySnapshot {
+  version: number
+  user: string
+  agent: string
+}
+
+export interface CurationReport {
+  principalId: string
+  stale: number
+  archived: number
+  quarantined: number
+}
+
+export interface ProposalInput {
+  principal: LearningPrincipal
+  turns: readonly TranscriptSlice[]
+  loadedSkillNames: readonly string[]
+}
+
+export interface SelfLearningService {
+  readonly version: 1
+  isEnabled(principal: LearningPrincipal): boolean
+  onTurnComplete(input: TurnCompleteInput): Promise<void>
+  memorySnapshot(principal: LearningPrincipal): Promise<MemorySnapshot>
+  proposeSkill(input: ProposalInput): Promise<SkillProposal | undefined>
+  proposeMemory(input: ProposalInput): Promise<MemoryProposal | undefined>
+  applyMemoryProposal(id: string, principal: LearningPrincipal): Promise<void>
+  curate(principal: LearningPrincipal): Promise<CurationReport>
+  /** Record a proposal a host sink refused (for example, a duplicate skill name). */
+  recordRejected(principal: LearningPrincipal, proposal: SkillProposal, reason: string): Promise<SkillSinkResult>
+}
+
+/** Invalid plugin configuration; thrown from `apply` so boot fails loudly. */
+export class ConfigError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'ConfigError'
+  }
+}
