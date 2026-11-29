@@ -45,13 +45,30 @@ export function applyHostToolsRestrict(
   agentCtx: Context,
   hostTools: OAIHostToolsConfig | null | undefined,
   scopeNames: ReadonlySet<string> = new Set(),
+  /** Drop names this setup does not have instead of failing (built-in agents and delegated helpers, whose lists are ours). */
+  lenient = false,
 ): void {
-  const allow = hostTools?.allow?.filter(name => !scopeNames.has(name))
-  const deny = [...new Set([...(hostTools?.deny ?? []), ...ALWAYS_DENIED_HOST_TOOLS])].filter(name => !scopeNames.has(name))
-  agentCtx.tools.restrict({
-    ...(allow != null ? { allow } : {}),
-    deny,
-  })
+  let allow = hostTools?.allow?.filter(name => !scopeNames.has(name))
+  let deny = [...new Set([...(hostTools?.deny ?? []), ...ALWAYS_DENIED_HOST_TOOLS])].filter(name => !scopeNames.has(name))
+  try {
+    agentCtx.tools.restrict({ ...(allow != null ? { allow } : {}), deny })
+  } catch (error: unknown) {
+    // A setup without some of the listed tools (a delegated helper's preset has fewer) must still start: DSH refuses
+    // the whole mask when it names a tool it does not know, so drop exactly the names it reports and apply the rest.
+    const unknown = lenient ? unknownRestrictNames(error) : undefined
+    if (unknown === undefined) throw error
+    allow = allow?.filter(name => !unknown.has(name))
+    deny = deny.filter(name => !unknown.has(name))
+    agentCtx.tools.restrict({ ...(allow != null ? { allow } : {}), deny })
+  }
+}
+
+/** The tool names DSH's `tools.restrict()` refused as unknown, or `undefined` for any other error. */
+export function unknownRestrictNames(error: unknown): ReadonlySet<string> | undefined {
+  const message = error instanceof Error ? error.message : ''
+  const match = /names unknown global tools? (.*?); known global tools:/su.exec(message)
+  if (match === null) return undefined
+  return new Set([...match[1]!.matchAll(/"([^"]+)"/gu)].map(m => m[1]!))
 }
 
 /**

@@ -228,7 +228,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
     // Claude Code is a preset tool of the sandbox's group: an agent that does not hand tasks to it has it masked.
     const claudeMasked = claudeCodeHost() !== undefined && sandbox !== undefined && !(sessionId !== undefined && agentUsesClaudeCode(agent))
-    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames)
+    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames, agent.built_in === true || sessionId === undefined)
     // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
     // Loaded only with a Host schedule service: the schedule packages are optional peers.
     if (host.schedule?.() !== undefined) {
