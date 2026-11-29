@@ -183,6 +183,8 @@ interface ToolCallDraft {
 }
 
 interface Collected {
+  /** The provider's replay state of this answer (reasoning signatures), sent back with the assistant message. */
+  replayState?: unknown
   text: string
   calls: ToolCallDraft[]
   inputTokens: number
@@ -219,6 +221,7 @@ async function collect(chunks: AsyncIterable<unknown>, types: Record<string, num
   let inputTokens = 0
   let outputTokens = 0
   const drafts = new Map<string, ToolCallDraft>()
+  let replayState: unknown
   for await (const chunk of chunks) {
     if (signal?.aborted === true) break
     const type = chunk !== null && typeof chunk === 'object'
@@ -266,6 +269,7 @@ async function collect(chunks: AsyncIterable<unknown>, types: Record<string, num
       continue
     }
     if (type === 'finish') {
+      if (record.replayState !== undefined) replayState = record.replayState
       const reason = record.reason
       if (reason !== null && typeof reason === 'object' && (reason as { kind?: unknown }).kind === 'error') {
         throw new Error('self-learning: the reviewer model reported an error')
@@ -278,6 +282,7 @@ async function collect(chunks: AsyncIterable<unknown>, types: Record<string, num
     inputTokens,
     outputTokens,
     types,
+    ...(replayState === undefined ? {} : { replayState }),
   }
 }
 
@@ -337,6 +342,7 @@ function toolMessage(callId: string, result: ReviewToolResult): Record<string, u
     role: 'tool',
     content: [{ type: 'text', text: JSON.stringify(result) }],
     source: { kind: 'tool', callId },
+    toolCallId: callId,
   }
 }
 
@@ -515,7 +521,8 @@ export async function reviewAgent(
   const streamFor = (current: Array<Record<string, unknown>>) => openStream(llm, {
     ...(provider === undefined ? {} : { provider }),
     model: routedModel === '' ? model : routedModel,
-    messages: current,
+    // DSH messages carry content blocks; a plain string is the legacy reviewer shape.
+    messages: current.map(message => (typeof message['content'] === 'string' ? { ...message, content: [{ type: 'text', text: message['content'] }] } : message)),
     system: reviewAgentSystemPrompt({ memory: input.agent?.memory === true }),
     tools: REVIEW_TOOL_SCHEMAS,
     maxTokens: REVIEW_AGENT_LIMITS.maxOutputTokens,
@@ -595,6 +602,7 @@ export async function reviewAgent(
           role: 'assistant',
           content: response.calls.map(call => ({ type: 'tool-call', id: call.id, name: call.name, arguments: call.args })),
           source: { kind: 'model', provider: provider ?? '', model: routedModel },
+          ...(response.replayState === undefined ? {} : { replayState: response.replayState }),
         },
         ...toolMessages,
       ]

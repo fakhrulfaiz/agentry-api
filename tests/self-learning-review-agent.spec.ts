@@ -248,3 +248,19 @@ describe('self-learning review agent tool loop', () => {
     expect(result?.stats.steps).toBe(1)
   })
 })
+
+describe('self-learning review agent wire shape (found by the live Phase 3 run)', () => {
+  it('sends content blocks, answers each call with a toolCallId and replays the provider state', async () => {
+    const replayState = { response: { kind: 'deepseek-messages' }, blocks: [{ type: 'reasoning', signature: 's' }, { type: 'tool-call' }] }
+    const { llm, calls } = scriptedLlm([
+      [toolCall('c1', 'learning_list', {}), { type: 'finish', reason: { kind: 'tool-calls' }, replayState }],
+      [{ type: 'text-delta', text: '{"kind":"none","reason":"nothing"}' }],
+    ])
+    await reviewAgent(llm, turn(), config(), reader())
+    const first = calls[0]?.['messages'] as Array<{ content: unknown }>
+    expect(Array.isArray(first[0]?.content)).toBe(true)
+    const second = calls[1]?.['messages'] as Array<Record<string, unknown>>
+    expect(second[1]).toMatchObject({ role: 'assistant', replayState })
+    expect(second[2]).toMatchObject({ role: 'tool', toolCallId: 'c1', source: { kind: 'tool', callId: 'c1' } })
+  })
+})

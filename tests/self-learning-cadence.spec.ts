@@ -315,7 +315,8 @@ describe('self-learning cadence and off-path turn review', () => {
 
     const options = llm.mock.calls[0]?.[0] as { messages: Array<{ role: string; content: string }> } | undefined
     const userMessage = options?.messages.find(message => message.role === 'user')
-    expect(userMessage?.content.length).toBeLessThanOrEqual(400)
-    expect(userMessage?.content).toContain('truncated')
+    const text = typeof userMessage?.content === 'string' ? userMessage.content : (userMessage?.content as unknown as Array<{ text: string }>)[0]?.text ?? ''
+    expect(text.length).toBeLessThanOrEqual(400)
+    expect(text).toContain('truncated')
   })
 })
