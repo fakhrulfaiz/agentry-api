@@ -110,6 +110,8 @@ export interface SessionListQuery {
   to?: Date
   /** Keep only sessions whose metadata has every one of these keys with these values. */
   metadata?: Record<string, string>
+  /** Keep only sessions whose metadata does not have this key. */
+  withoutMetadataKey?: string
   cursor?: string
   limit: number
 }

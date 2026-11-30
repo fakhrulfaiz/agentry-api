@@ -482,6 +482,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
              and ($6::timestamptz is null or (created_at, id) < ($6, $7::text))
              and ($9::jsonb is null or body->'metadata' @> $9::jsonb)
              and (not $10::boolean or ($11::text is null and project_id is null or project_id = $11))
+             and ($12::text is null or not coalesce(body->'metadata' ? $12, false))
            order by created_at desc, id desc
            limit $8`,
           [
@@ -496,6 +497,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
             q.metadata === undefined || Object.keys(q.metadata).length === 0 ? null : JSON.stringify(q.metadata),
             q.projectId !== undefined,
             q.projectId ?? null,
+            q.withoutMetadataKey ?? null,
           ],
         )
         const data = result.rows.slice(0, q.limit).map(sessionFromDb)

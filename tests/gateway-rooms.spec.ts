@@ -123,6 +123,24 @@ describe('/v1/rooms', () => {
     expect((await drainRoomQueue(store, ownerId('alice'), roomId)).map(message => message.text)).toEqual(['after the turn'])
   })
 
+  it('keeps room sessions out of the plain session list but finds them by room or bot', async () => {
+    const { call, store } = await start()
+    const owner = ownerId('alice')
+    const add = (id: string, minute: number, metadata: Record<string, string>) => store.sessions.insert({
+      id, ownerId: owner, agentId: 'agent', status: 'idle', createdAt: new Date(Date.UTC(2026, 0, 1, 0, minute)),
+      updatedAt: new Date(Date.UTC(2026, 0, 1, 0, minute)), lastError: null, environmentId: null, dshSessionId: id, model: 'deepseek-chat',
+      body: { metadata, vault_ids: [], environment: { type: 'none' }, agent: { id: 'agent', tools: [], metadata: {} } }, projectId: null,
+    } as unknown as Parameters<typeof store.sessions.insert>[0])
+    await add('sess_chat', 1, {})
+    await add('sess_room', 2, { room_id: 'room_1', bot_id: 'bot_1' })
+
+    const ids = async (query: string) => ((await call('alice', 'GET', `/agents/sessions${query}`)).body.data as Array<{ id: string }>).map(row => row.id)
+    expect(await ids('')).toEqual(['sess_chat'])
+    expect(await ids('?limit=1')).toEqual(['sess_chat'])
+    expect(await ids('?metadata[room_id]=room_1')).toEqual(['sess_room'])
+    expect(await ids('?metadata[bot_id]=bot_1')).toEqual(['sess_room'])
+  })
+
   it('never exposes the internal owner id on room responses', async () => {
     const { call, bot } = await start()
     const ada = await bot('Ada', 'ada')

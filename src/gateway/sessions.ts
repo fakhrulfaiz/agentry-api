@@ -37,6 +37,8 @@ export class SessionRoutes {
       owner,
       limit: query.limit,
       ...(metadata === undefined ? {} : { metadata }),
+      // Bot conversations run in sessions of their own; they are listed only when asked for by room or bot.
+      ...(metadata?.['room_id'] === undefined && metadata?.['bot_id'] === undefined ? { withoutMetadataKey: 'room_id' } : {}),
       ...(projectId === undefined ? {} : { projectId }),
       ...(after === undefined ? {} : { cursor: encodeSessionCursor(after.createdAt, after.id) }),
     })

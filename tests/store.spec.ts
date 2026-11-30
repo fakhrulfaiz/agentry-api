@@ -46,7 +46,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate room_queue, room_messages, rooms, bot_profiles, admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -333,6 +333,17 @@ describe.each(harnesses)('Store contract (%s)', (_name, harness) => {
     const next: SessionConfig = { ...body, metadata: {} }
     expect((await store.sessions.update('sess_n', A, { body: next }))?.body).toEqual(next)
     expect((await store.sessions.update('sess_b', A, { status: 'failed' }))?.body).toEqual(body)
+  })
+
+  it('sessions.list can leave out sessions that carry a metadata key', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    const body = (metadata: Record<string, string>) => ({ metadata, vault_ids: [] }) as unknown as NonNullable<SessionIndexRow['body']>
+    await store.sessions.insert(sessionRow('sess_plain', A, { body: body({}) }))
+    await store.sessions.insert(sessionRow('sess_none', A, { body: null }))
+    await store.sessions.insert(sessionRow('sess_room', A, { body: body({ room_id: 'room_1' }) }))
+    const page = await store.sessions.list({ owner: A, withoutMetadataKey: 'room_id', limit: 10 })
+    expect(page.data.map(row => row.id).sort()).toEqual(['sess_none', 'sess_plain'])
   })
 
   it('sessions.mergeMetadata merges and deletes keys atomically, and sessions.list filters by metadata', async () => {

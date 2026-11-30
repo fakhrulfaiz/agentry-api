@@ -545,6 +545,7 @@ export class MemoryStore implements Store {
         .filter(row => q.from === undefined || row.createdAt.getTime() >= q.from.getTime())
         .filter(row => q.to === undefined || row.createdAt.getTime() < q.to.getTime())
         .filter(row => Object.entries(q.metadata ?? {}).every(([key, value]) => row.body?.metadata[key] === value))
+        .filter(row => q.withoutMetadataKey === undefined || row.body?.metadata[q.withoutMetadataKey] === undefined)
         .filter(row => after === undefined || newestFirst(row, { ...row, createdAt: after.createdAt, id: after.id }) > 0)
         .sort(newestFirst)
       const data = rows.slice(0, q.limit).map(cloneRow)
