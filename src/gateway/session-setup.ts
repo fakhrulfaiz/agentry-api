@@ -56,7 +56,7 @@ async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'connectWatcher' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -283,6 +283,7 @@ export class SessionSetup {
       composio: this.host.composio,
       ...(this.host.skillsGithub === undefined ? {} : { skillsGithub: this.host.skillsGithub }),
       schedule: this.host.schedule,
+      createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
       builtinSkills: this.host.builtinSkills,
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
       mountAgentrySkills: (agentCtx, agentId, owner) => this.mountAgentrySkills(agentCtx, agentId, owner),

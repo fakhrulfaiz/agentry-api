@@ -8,12 +8,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
-import { getBot, isBotAgent } from './bot-records.ts'
+import { BotInputError, getBot, isBotAgent } from './bot-records.ts'
+import { MAKER_AGENT_ID } from './builtin-agents.ts'
+import { BOT_TOOL_NAMES, mountBotTools, type RoomScheduleInput } from './mount-bot-tools.ts'
 import { mountBotSocialInstructions, mountRoomInstructions } from './mount-bot-social.ts'
 import { getRoom, listRoomMessages } from './room-routing.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
-import type { SelfLearningService } from './self-learning/contract.ts'
+import type { LearningBackend, SelfLearningService } from './self-learning/contract.ts'
 import { mountLearnTool } from './mount-learn-tool.ts'
 import { mountRememberTool } from './mount-remember-tool.ts'
 import { mountSessionSearchTool } from './self-learning-recall.ts'
@@ -59,7 +61,7 @@ import type {
 } from './types.ts'
 
 /** Every tool name the API may register on a session's own scope (never DSH globals). */
-const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, ...DELEGATE_TOOL_NAMES, ...SANDBOX_TOOL_NAMES]
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, ...DELEGATE_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -87,6 +89,8 @@ export interface AgentSetupHost {
   }
   skillsGithub?: GithubDeps | undefined
   schedule?: (() => ScheduleService | undefined) | undefined
+  /** Create a schedule whose run delivers its result into a bot room (maker tool only). */
+  createRoomSchedule?: ((owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>) | undefined
   builtinSkills: () => readonly { name: string }[]
   builtinAgentIds: () => readonly string[]
   mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId) => void
@@ -158,6 +162,39 @@ async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: stri
 }
 
 /**
+ * Copy the source agent's active learned notes into the bot. The maker never writes harness text:
+ * each note goes through the reviewed learning backend, scoped to the bot as its new owner.
+ */
+async function seedBotMemory(host: AgentSetupHost, owner: OwnerId, sourceAgentId: string, botId: string, sessionId: string | undefined, model: string): Promise<{ notes: number }> {
+  const source = await host.store.agents.get(owner, sourceAgentId)
+  const bot = await host.store.agents.get(owner, botId)
+  if (source === undefined) throw new BotInputError(`agent "${sourceAgentId}" not found`)
+  if (bot === undefined) throw new BotInputError(`bot "${botId}" not found`)
+  const sourceLearning = learningOf(source)
+  const botLearning = learningOf(bot)
+  if (!sourceLearning.enabled || !botLearning.enabled) return { notes: 0 }
+  const get = (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get
+  let backend: LearningBackend | undefined
+  if (get !== undefined) {
+    try { backend = get.call(host.ctx, 'learningBackend', false) as LearningBackend | undefined } catch { backend = undefined }
+  }
+  if (backend === undefined) throw new BotInputError('the learning service is not available')
+  const principal = { kind: 'owner' as const, id: owner as string, agentId: sourceAgentId }
+  const sourceTarget = { agentId: sourceAgentId, memory: sourceLearning.memory, autoApprove: sourceLearning.auto_approve }
+  const botTarget = { agentId: botId, memory: botLearning.memory, autoApprove: botLearning.auto_approve }
+  const rows = await backend.listNotes(principal, sourceTarget)
+  const active = rows.filter(row => row.status === 'active' && (row.kind === 'user' || row.kind === 'work'))
+  for (const row of active) {
+    await backend.stageNote(principal, {
+      kind: row.kind,
+      content: row.content,
+      provenance: { sessionId: sessionId ?? '', model, at: new Date().toISOString(), trigger: 'user' },
+    }, botTarget)
+  }
+  return { notes: active.length }
+}
+
+/**
  * Build the `agents.create` / `agents.resume` setup for one agent.
  * @param host - gateway-backed services.
  * @param options - agent, owner, workspace and delegation options.
@@ -210,6 +247,19 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       builtinSkills: () => new Set(host.builtinSkills().map(skill => skill.name)),
       checkModel: host.checkModel,
     })
+    // The internal maker is the only session that sees the evolution steps. Social text lands in a
+    // bot profile; copied notes go through the reviewed learning backend; schedules go through the host.
+    if (agent.id === MAKER_AGENT_ID) {
+      mountBotTools(scopeCtx, {
+        owner,
+        store: host.store,
+        seedMemory: async (sourceAgentId, botId) => await seedBotMemory(host, owner, sourceAgentId, botId, sessionId, agent.model),
+        createRoomSchedule: async (input) => {
+          if (host.createRoomSchedule === undefined) throw new BotInputError('the schedule service is not available')
+          return await host.createRoomSchedule(owner, input)
+        },
+      })
+    }
     // A saved agent that keeps notes can save them while it talks (the review shares the same writes).
     if (agent.built_in !== true && learningOf(agent).memory) {
       mountRememberTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, emit: sessionId === undefined ? undefined : event => { host.emitLearning(sessionId, event) } })

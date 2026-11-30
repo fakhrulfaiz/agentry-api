@@ -41,6 +41,7 @@ import type { EnvironmentRecord, EnvironmentTemplate, EnvironmentTemplateConfig 
 import { type SessionIndexRow, type Store } from '../store/store.ts'
 import type { OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIProject, SessionStatus, UpdateSessionParams } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
+import type { RoomScheduleInput } from '../mount-bot-tools.ts'
 import { type SetupJob } from './types.ts'
 import type { DelegateSandbox, DelegatePresetLease } from '../delegate/presets.ts'
 import type { SandboxPresetLease } from '../sandbox/presets.ts'
@@ -105,6 +106,8 @@ export interface GatewayHost {
   readonly sandboxPresets: { acquire(owner: string, sandboxId: string, workspace: string): Promise<SandboxPresetLease>; evict(sandboxId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
   readonly sandboxes: SandboxRegistry
   readonly schedule: () => ScheduleService | undefined
+  /** Create a room-delivery schedule for a maker bot (Task 12 refines the delivery). */
+  readonly createRoomSchedule: (owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>
   readonly sessionPayload: (session: OAIAgentSession, base: ProjectionBase, owner: OwnerId) => Promise<OAIAgentSession & { session: OAIAgentSession; items: unknown[]; turns: unknown[]; }>
   readonly sessionRegistry: SessionRegistry
   readonly setupFailures: Map<string, string>

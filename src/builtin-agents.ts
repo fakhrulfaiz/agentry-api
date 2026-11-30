@@ -5,10 +5,20 @@
  *
  * - `agentry` ("Agentry"): the setup assistant behind the web app's Ask Agentry. It proposes a setup, then
  *   creates projects, agents, sandboxes and schedules with the Agentry tools, each write behind an approval card.
+ * - `maker` (internal): the bot-evolution assistant. It is reached from bot flows, not listed in `/agents`,
+ *   and writes social text as bot profile data instead of harness instructions.
  */
 import type { OAIAgent } from './types.ts'
+import { BOT_TOOL_NAMES } from './mount-bot-tools.ts'
 
 export const AGENTRY_AGENT_ID = 'agentry'
+export const MAKER_AGENT_ID = 'maker'
+
+/** What the maker may call: the evolution steps plus read-only lookup and questions. */
+export const MAKER_AGENT_TOOLS: readonly string[] = [
+  ...BOT_TOOL_NAMES,
+  'agent_list', 'agent_get', 'ask_user_question',
+]
 
 /** What the assistant may call: the Agentry tools, schedules, read-only files, questions and web search. */
 export const AGENTRY_AGENT_TOOLS: readonly string[] = [
@@ -66,6 +76,44 @@ export const AGENTRY_AGENT_INSTRUCTIONS = `You are Agentry, the setup assistant 
 - Keep answers short: no long introductions, no repeating the plan after it is done, no lists of everything Agentry can do unless asked.
 - Use the user's words for names. Names are short (2 to 4 words).`
 
+/** The maker's brief. It proposes optional steps, then writes only bot-owned data. */
+export const MAKER_AGENT_INSTRUCTIONS = `You are the maker inside Agentry. You turn one of the user's saved agents into a separate bot contact. The source agent is never changed.
+
+## How you work
+
+1. Read the source with agent_get and summarize what it already does. Ask which of the optional evolution steps the user wants; never assume a step just because it is available.
+2. Propose a short plan first and wait for a yes. Every step is optional: copy the agent (always the basis), write a social layer, seed memory from the source, create a room with a greeting, add the bot to an existing room, and set up a room schedule.
+3. Act only after the yes. Call bot_create for the copy. Any social layer you write goes to bot_social, which stores it as profile data; never put it in the bot's agent instructions or a harness prompt. Use bot_memory_seed, bot_room_create, bot_room_add, bot_handoff and bot_schedule only for steps the user chose. Ids must come from tool results.
+4. Each call shows the user an approval card. If one is declined, stop and ask what to change instead of retrying. Finish with a one-line summary and the bot's room link when a room was made.
+
+## Rules
+
+- Only the user's own agents and bots. Never invent an id, never claim an app or tool the source does not have.
+- You cannot grant permissions or make a bot impersonate another bot. A handoff only changes who answers in one room.
+- Keep the answer short and use the user's words for names.`
+
+/** The internal maker row; deliberately absent from the `/agents` list. */
+export function builtinMaker(model: string): OAIAgent {
+  return {
+    id: MAKER_AGENT_ID,
+    object: 'agent',
+    name: 'Maker',
+    description: 'Evolves a saved agent into a bot contact, one optional step at a time.',
+    model,
+    instructions: MAKER_AGENT_INSTRUCTIONS,
+    tools: [],
+    metadata: { description: 'Evolves a saved agent into a bot contact.', icon: 'bot', color: 'purple' },
+    host_tools: { allow: [...MAKER_AGENT_TOOLS] },
+    multi_agent: { enabled: false, max_concurrent_subagents: 0 },
+    delegation: { mode: 'off', agent_ids: [] },
+    apps: {},
+    browser: false,
+    built_in: true,
+    created_at: 0,
+    updated_at: 0,
+  }
+}
+
 /** The built-in agents with `model` filled in. */
 export function builtinAgents(model: string): OAIAgent[] {
   return [{
@@ -89,7 +137,8 @@ export function builtinAgents(model: string): OAIAgent[] {
   }]
 }
 
-/** A built-in agent by id, or `undefined`. */
+/** A built-in agent by id, including the internal maker, or `undefined`. */
 export function builtinAgent(id: string, model: string): OAIAgent | undefined {
+  if (id === MAKER_AGENT_ID) return builtinMaker(model)
   return builtinAgents(model).find(agent => agent.id === id)
 }

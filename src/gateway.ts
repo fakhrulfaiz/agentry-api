@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentSetup } from '@deepseek-ai/dsh-agent'
-import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
+import type { ScheduleService, ScheduleTiming } from '@deepseek-ai/dsh-schedule'
 import type { SkillViewOptions } from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -11,6 +11,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { ApprovalBridge } from './approvals/approval-bridge.ts'
 import { errorMessage, json, matchRoute, normalizePath, notFound, routeParam } from './http.ts'
+import type { RoomScheduleInput } from './mount-bot-tools.ts'
 import { AGENTRY_PRESET_ID } from './preset.ts'
 import { providerRows, type AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { type SandboxPresets } from './sandbox/presets.ts'
@@ -562,6 +563,7 @@ export class AgentsGateway {
       get sandboxPresets() { return g.sandboxPresets },
       get sandboxes() { return g.sandboxes },
       get schedule() { return g.schedule },
+      createRoomSchedule: ((...args: unknown[]) => Reflect.apply(g.createRoomSchedule, g, args)) as GatewayHost['createRoomSchedule'],
       sessionPayload: ((...args: unknown[]) => Reflect.apply(g.sessionPayload, g, args)) as GatewayHost['sessionPayload'],
       get sessionRegistry() { return g.sessionRegistry },
       get setupFailures() { return g.setupFailures },
@@ -792,6 +794,26 @@ export class AgentsGateway {
   }
 
   async createIdleSession(owner: OwnerId, params: Omit<CreateSessionParams, 'input' | 'stream'>): Promise<OAIAgentSession> { return this.sessionCreate.createIdleSession(owner, params) }
+
+  /**
+   * Create a schedule for a bot room. The idle session carries the room metadata so a run knows which
+   * bot speaks; Task 12 refines the occurrence to post a result card back into the room transcript.
+   */
+  async createRoomSchedule(owner: OwnerId, input: RoomScheduleInput): Promise<{ id: string }> {
+    const service = this.schedule()
+    if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
+    const session = await this.createIdleSession(owner, {
+      agent_id: input.bot_id,
+      metadata: { room_id: input.room_id, bot_id: input.bot_id, kind: 'room', schedule: 'true' },
+    })
+    const entry = await service.create({
+      title: input.title,
+      prompt: input.prompt,
+      timing: input.timing as ScheduleTiming,
+      target: { kind: 'session', sessionId: SessionId(session.id) },
+    }, SessionId(session.id))
+    return { id: String(entry.id) }
+  }
 
   private async requireSession(res: ServerResponse, owner: OwnerId, sessionId: string): Promise<SessionIndexRow | undefined> { return this.sessionRoutes.requireSession(res, owner, sessionId) }
 
