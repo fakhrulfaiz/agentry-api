@@ -14,6 +14,7 @@ import type { GatewayHost } from './host.ts'
 function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
+  out.environment_id = bot.environment_id ?? null
   return out as Omit<BotProfile, 'owner_id'>
 }
 
@@ -61,6 +62,12 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
       throw new BotInputError('contact_scope must be null or an array of bot ids')
     }
     patch.contact_scope = body.contact_scope as string[] | null
+  }
+  if (body.environment_id !== undefined) {
+    if (body.environment_id !== null && typeof body.environment_id !== 'string') {
+      throw new BotInputError('environment_id must be a string or null')
+    }
+    patch.environment_id = body.environment_id
   }
   return patch
 }

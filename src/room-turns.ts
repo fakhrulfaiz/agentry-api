@@ -142,9 +142,12 @@ export class RoomTurns implements RoomTurnsLike {
       kind: 'room_chat',
       bot_agent_revision: String(agent?.updated_at ?? ''),
       bot_social_revision: socialRevision(profile?.social_prompt),
+      bot_environment_id: profile?.environment_id ?? '',
     }
     const page = await this.#deps.store.sessions.list({ owner, metadata: { room_id: roomId, bot_id: botId }, limit: 50 })
-    const existing = page.data.find(isRoomChatSession)
+    // A session cannot move between environments, so only one made for the bot's current choice is reused.
+    const existing = page.data.find(row => isRoomChatSession(row)
+      && (row.body?.metadata.bot_environment_id ?? '') === metadata.bot_environment_id)
     if (existing !== undefined) {
       if (existing.body?.metadata.bot_agent_revision !== metadata.bot_agent_revision
         || existing.body?.metadata.bot_social_revision !== metadata.bot_social_revision) {
@@ -156,7 +159,12 @@ export class RoomTurns implements RoomTurnsLike {
       }
       return { id: existing.id } as OAIAgentSession
     }
-    return this.#deps.createSession(owner, { agent_id: botId, metadata })
+    const environmentId = metadata.bot_environment_id
+    return this.#deps.createSession(owner, {
+      agent_id: botId,
+      metadata,
+      ...(environmentId === '' ? {} : { environment: { type: 'sandbox' as const, environment_id: environmentId } }),
+    })
   }
 
   /** Runs one turn, then lets the next queued line start. */
@@ -183,7 +191,7 @@ export class RoomTurns implements RoomTurnsLike {
     await setRoomBusy(this.#deps.store, owner, roomId, true)
     await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
 
-    const session = await this.#sessionFor(owner, roomId, botId)
+    let session: OAIAgentSession | undefined
     const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
     const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
 
@@ -193,6 +201,7 @@ export class RoomTurns implements RoomTurnsLike {
     let settled: TurnWait | undefined
     let failed = false
     try {
+      session = await this.#sessionFor(owner, roomId, botId)
       await this.#deps.ensureLive(session.id)
       // Stop may have arrived while the session was starting.
       if (this.#generation(roomId) !== generation) return
@@ -206,7 +215,18 @@ export class RoomTurns implements RoomTurnsLike {
         failed = true
         this.#deps.logger?.warn(`room ${roomId} turn failed: ${String(error)}`)
         const handle = this.#deps.cancelTurn
-        if (handle !== undefined) await handle(session.id)
+        if (session !== undefined) {
+          if (handle !== undefined) await handle(session.id)
+        } else {
+          // Nothing ran: say why in the chat (a removed sandbox, for example).
+          const name = (await getBot(this.#deps.store, owner, botId))?.name ?? 'the bot'
+          await appendRoomMessage(this.#deps.store, owner, roomId, {
+            author: { kind: 'bot', bot_id: botId },
+            role: 'activity',
+            text: `Could not start ${name}: ${error instanceof Error ? error.message : String(error)}`,
+            session_id: null,
+          })
+        }
       }
     } finally {
       settled?.dispose()

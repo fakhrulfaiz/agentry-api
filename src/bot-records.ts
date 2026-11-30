@@ -179,6 +179,9 @@ function validateBotPatch(patch: BotUpdate): void {
     && (!Array.isArray(patch.contact_scope) || !patch.contact_scope.every(value => typeof value === 'string'))) {
     throw new BotInputError('contact_scope must be null or an array of bot ids')
   }
+  if (patch.environment_id !== undefined && patch.environment_id !== null && typeof patch.environment_id !== 'string') {
+    throw new BotInputError('environment_id must be a string or null')
+  }
   validateAvatarPatch(patch)
 }
 
@@ -222,6 +225,15 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
       }
       next.contact_scope = [...patch.contact_scope]
     }
+  }
+  if (patch.environment_id !== undefined) {
+    if (patch.environment_id !== null) {
+      const environment = await store.environments.get(owner, patch.environment_id)
+      if (environment === undefined || environment.provider !== 'sandbox') {
+        throw new BotInputError('environment_id must be one of your sandbox environments')
+      }
+    }
+    next.environment_id = patch.environment_id
   }
   if (patch.icon !== undefined) next.icon = patch.icon
   if (patch.color !== undefined) next.color = patch.color

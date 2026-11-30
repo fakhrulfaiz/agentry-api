@@ -292,12 +292,15 @@ export interface BotProfile {
   presence: BotPresence
   /** `null` means every bot of this owner; otherwise an explicit allow-list. */
   contact_scope: string[] | null
+  /** Sandbox environment the bot works in; `null` or absent runs on this server. */
+  environment_id?: string | null
   created_at: number
   updated_at: number
 }
 
 /** Fields of `BotProfile` a caller may change. */
 export interface BotUpdate {
+  environment_id?: string | null
   name?: string
   handle?: string
   greeting?: string | null

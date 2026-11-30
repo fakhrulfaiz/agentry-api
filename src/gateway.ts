@@ -802,8 +802,10 @@ export class AgentsGateway {
   async createRoomSchedule(owner: OwnerId, input: RoomScheduleInput): Promise<{ id: string }> {
     const service = this.schedule()
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
+    const environmentId = (await this.store.bots.get(owner, input.delivery.bot_id))?.environment_id
     const session = await this.createIdleSession(owner, {
       agent_id: input.delivery.bot_id,
+      ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId } } : {}),
       metadata: { room_id: input.delivery.room_id, bot_id: input.delivery.bot_id, kind: 'room_schedule', schedule: 'true' },
     })
     const entry = await service.create({

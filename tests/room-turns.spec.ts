@@ -33,6 +33,7 @@ async function harness() {
     store,
     createSession: async (_owner, params) => {
       prompts.push({
+        ...(params.environment === undefined ? {} : { environment: params.environment }),
         ...(typeof params.agent_id === 'string' ? { agent_id: params.agent_id } : {}),
         metadata: params.metadata ?? {},
       })
@@ -434,5 +435,34 @@ describe('room turns', () => {
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     expect(messages.find(message => message.text === 'old stored reply')).toMatchObject({ role: 'assistant' })
     expect(messages.find(message => message.text === 'new stored reply')).toMatchObject({ role: 'assistant' })
+  })
+
+  it('creates sessions in the bot’s sandbox, a new one after it changes, and reports one that cannot start', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    await h.store.environments.create(h.owner, { id: 'env_a', object: 'environment', status: 'ready', provider: 'sandbox', provider_metadata: {}, created_at: 1 } as never)
+    await expect(updateBotProfile(h.store, h.owner, profile.id, { environment_id: 'env_missing' })).rejects.toThrow('sandbox environments')
+
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'on the server')).id)
+    await updateBotProfile(h.store, h.owner, profile.id, { environment_id: 'env_a' })
+    h.setReply('from the sandbox')
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'in the sandbox')).id)
+    expect(h.prompts).toHaveLength(2)
+    expect((h.prompts[1] as { environment?: unknown }).environment).toEqual({ type: 'sandbox', environment_id: 'env_a' })
+
+    h.setDuringEnsure(() => { throw new Error('Sandbox "env_a" was removed') })
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'again')).id)
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+  })
+
+  it('leaves the room idle and says why when a session cannot be created', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    h.store.sessions.insert = () => Promise.reject(new Error('Sandbox was removed'))
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'hello')).id)
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+    expect((await listRoomMessages(h.store, h.owner, room.id)).at(-1)).toMatchObject({ role: 'activity', text: 'Could not start Ada: Sandbox was removed' })
   })
 })

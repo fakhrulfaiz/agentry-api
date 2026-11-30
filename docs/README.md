@@ -6,6 +6,7 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Page | Summary |
 | --- | --- |
+| [2026-11-30-bot-sandbox.md](changes/2026-11-30-bot-sandbox.md) | A sandbox per bot; a session that cannot start no longer leaves the chat busy |
 | [2026-11-30-room-sessions-hidden.md](changes/2026-11-30-room-sessions-hidden.md) | Bot room sessions are left out of the plain session list |
 | [2026-11-29-self-learning.md](changes/2026-11-29-self-learning.md) | Native self-learning plugin: install/remove, env vars, filesystem layout with hashed principals, pending drafts only, rollback and the native DSH gate |
 | [2026-11-29-claude-code-helper.md](changes/2026-11-29-claude-code-helper.md) | Claude Code as a helper in sandbox chats: per-owner sign-in (sealed token), CLI install, per-run env, a synthetic subagent record, per-agent choice |
