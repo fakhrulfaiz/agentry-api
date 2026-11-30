@@ -84,10 +84,15 @@ describe('/v1/bots', () => {
     expect(get.status).toBe(200)
     expect(get.body.bot_id).toBe(bot.id)
 
-    const update = await call('alice', 'POST', `/bots/${bot.id}/update`, { greeting: 'Hi there', social_prompt: 'Be warm' })
+    const update = await call('alice', 'POST', `/bots/${bot.id}/update`, { greeting: 'Hi there', social_prompt: 'Be warm', icon: 'mail', color: 'teal' })
     expect(update.status).toBe(200)
     expect(update.body.greeting).toBe('Hi there')
     expect(update.body.social_prompt).toBe('Be warm')
+    expect(update.body.icon).toBe('mail')
+    expect(update.body.color).toBe('teal')
+
+    const invalid = await call('alice', 'POST', `/bots/${bot.id}/update`, { icon: 'nope' })
+    expect(invalid.status).toBe(400)
 
     expect((await call('bob', 'GET', `/bots/${bot.id}`)).status).toBe(404)
     expect((await call('bob', 'POST', `/bots/${bot.id}/update`, { greeting: 'stolen' })).status).toBe(404)

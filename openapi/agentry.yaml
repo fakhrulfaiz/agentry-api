@@ -6645,6 +6645,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        icon:
+          description: Avatar icon name from the saved-agent allow-list.
+          type: string
+        color:
+          description: Avatar colour name from the saved-agent allow-list.
+          type: string
         presence:
           type: string
           enum: [available, working, needs_you, paused]
@@ -6704,6 +6710,12 @@ components:
             - type: string
               maxLength: 2000
             - type: "null"
+        icon:
+          description: Avatar icon name from the saved-agent allow-list.
+          type: string
+        color:
+          description: Avatar colour name from the saved-agent allow-list.
+          type: string
         presence:
           type: string
           enum: [available, working, needs_you, paused]

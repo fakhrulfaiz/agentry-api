@@ -285,6 +285,10 @@ export interface BotProfile {
   handle: string
   greeting: string | null
   social_prompt: string | null
+  /** Avatar icon name from `AGENT_ICON_NAMES`, copied from the source agent. */
+  icon?: string
+  /** Avatar colour name from `AGENT_COLOR_NAMES`. */
+  color?: string
   presence: BotPresence
   /** `null` means every bot of this owner; otherwise an explicit allow-list. */
   contact_scope: string[] | null
@@ -298,6 +302,8 @@ export interface BotUpdate {
   handle?: string
   greeting?: string | null
   social_prompt?: string | null
+  icon?: string
+  color?: string
   presence?: BotPresence
   contact_scope?: string[] | null
 }

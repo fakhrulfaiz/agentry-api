@@ -7,6 +7,7 @@
  */
 
 import type { OwnerId } from './auth/authenticator.ts'
+import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { createSavedAgent } from './agent-service.ts'
 import type { Store } from './store/store.ts'
 import type { BotPresence, BotProfile, BotUpdate } from './types.ts'
@@ -65,6 +66,7 @@ export async function getBot(store: Store, owner: OwnerId, id: string): Promise<
 function profile(input: {
   id: string; owner: OwnerId; sourceId: string | null; name: string; description: string | null
   handle: string; greeting: string | null; socialPrompt: string | null
+  icon?: string; color?: string
 }): BotProfile {
   const at = now()
   return {
@@ -78,6 +80,8 @@ function profile(input: {
     handle: input.handle,
     greeting: input.greeting,
     social_prompt: input.socialPrompt,
+    ...(input.icon !== undefined ? { icon: input.icon } : {}),
+    ...(input.color !== undefined ? { color: input.color } : {}),
     presence: 'available',
     contact_scope: null,
     created_at: at,
@@ -132,6 +136,8 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     ...(source.service_tier !== undefined ? { service_tier: source.service_tier } : {}),
     ...(source.text !== undefined ? { text: source.text } : {}),
   })
+  const sourceIcon = source.metadata?.icon
+  const sourceColor = source.metadata?.color
   const row = profile({
     id: agent.id,
     owner,
@@ -141,12 +147,25 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     handle,
     greeting: input.greeting ?? null,
     socialPrompt: input.social_prompt ?? null,
+    ...(sourceIcon !== undefined ? { icon: sourceIcon } : {}),
+    ...(sourceColor !== undefined ? { color: sourceColor } : {}),
   })
   return store.bots.create(owner, row)
 }
 
+/** @throws BotInputError when a supplied avatar value is outside the shared agent allow-list. */
+function validateAvatarPatch(patch: BotUpdate): void {
+  if (patch.icon !== undefined && !AGENT_ICON_NAMES.includes(patch.icon)) {
+    throw new BotInputError(`icon must be one of: ${AGENT_ICON_NAMES.join(', ')}`)
+  }
+  if (patch.color !== undefined && !AGENT_COLOR_NAMES.includes(patch.color)) {
+    throw new BotInputError(`color must be one of: ${AGENT_COLOR_NAMES.join(', ')}`)
+  }
+}
+
 /** @returns the updated profile, or `undefined` for a missing or foreign id. */
 export async function updateBotProfile(store: Store, owner: OwnerId, id: string, patch: BotUpdate): Promise<BotProfile | undefined> {
+  validateAvatarPatch(patch)
   const existing = await store.bots.get(owner, id)
   if (existing === undefined) return undefined
   const next: BotProfile = { ...existing, updated_at: now() }
@@ -173,6 +192,16 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     next.presence = patch.presence
   }
   if (patch.contact_scope !== undefined) next.contact_scope = patch.contact_scope
+  if (patch.icon !== undefined) next.icon = patch.icon
+  if (patch.color !== undefined) next.color = patch.color
+  if (patch.icon !== undefined || patch.color !== undefined) {
+    const agent = await store.agents.get(owner, id)
+    if (agent === undefined) return undefined
+    const metadata = { ...agent.metadata }
+    if (patch.icon !== undefined) metadata.icon = patch.icon
+    if (patch.color !== undefined) metadata.color = patch.color
+    await store.agents.update(owner, id, { ...agent, metadata })
+  }
   return store.bots.update(owner, id, next)
 }
 
