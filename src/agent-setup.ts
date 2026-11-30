@@ -8,6 +8,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
+import { getBot, isBotAgent } from './bot-records.ts'
+import { mountBotSocialInstructions } from './mount-bot-social.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
 import type { SelfLearningService } from './self-learning/contract.ts'
@@ -147,6 +149,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       : { ...inheritedSandbox }
     host.mountAgentrySkills(agentCtx, agent.id, owner)
     mountAgentInstructions(agentCtx, agent.instructions, agent.name)
+    if (isBotAgent(agent)) {
+      const bot = await getBot(host.store, owner, agent.id)
+      mountBotSocialInstructions(agentCtx, bot?.social_prompt)
+    }
     await mountAgentNotes(agentCtx, host.store, owner, agent)
     // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them
     // here, and a built-in agent's `allow` keeps only the ones it lists (saved agents keep them all).
