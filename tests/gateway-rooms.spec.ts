@@ -12,6 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createSavedAgent } from '../src/agent-service.ts'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { evolveAgentToBot, updateBotProfile } from '../src/bot-records.ts'
+import { handoffRoom as storeHandoff } from '../src/room-routing.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { drainRoomQueue } from '../src/room-queue.ts'
@@ -41,7 +42,18 @@ async function start() {
   const ctx = { llm: fakeLlm(), logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) } } as unknown as Context
   const store = new MemoryStore()
   await store.ensureOwner(ownerId('alice'))
-  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), testGatewayOptions(environments, new FakeSessionQuery()))
+  const options = testGatewayOptions(environments, new FakeSessionQuery())
+  options.roomTurns = {
+    run: vi.fn(async () => {}),
+    handoff: async (_owner, roomId, _from, target, note) => {
+      const room = await storeHandoff(store, ownerId('alice'), roomId, target, note)
+      if (room === undefined) throw new Error(`room ${roomId} not found`)
+      return room
+    },
+    replay: vi.fn(async () => {}),
+    cancel: vi.fn(async () => {}),
+  }
+  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), options)
   const server = createServer((req, res) => { void api.handle(req, res) })
   servers.push(server)
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
@@ -58,12 +70,12 @@ async function start() {
     const source = await createSavedAgent(store, ownerId('alice'), { model: 'deepseek-chat', name: `${name} source`, description: 'Helper' })
     return evolveAgentToBot(store, ownerId('alice'), { source_agent_id: source.id, name, handle })
   }
-  return { call, store, bot }
+  return { call, store, bot, turns: options.roomTurns! }
 }
 
 describe('/v1/rooms', () => {
   it('creates a room, routes mentions, hands off within scope and keeps queued lines on Stop', async () => {
-    const { call, store, bot } = await start()
+    const { call, store, bot, turns } = await start()
     const ada = await bot('Ada', 'ada')
     const bob = await bot('Bob', 'bob')
     const eve = await bot('Eve', 'eve')
@@ -82,6 +94,7 @@ describe('/v1/rooms', () => {
     const mentioned = await call('alice', 'POST', `/rooms/${roomId}/messages`, { text: '@Ada status please' })
     expect(mentioned.body.responders).toEqual([ada.id])
     expect(mentioned.body.queued).toBe(false)
+    expect(turns.run).toHaveBeenCalledWith(ownerId('alice'), roomId, ada.id, mentioned.body.message.id)
     const quiet = await call('alice', 'POST', `/rooms/${roomId}/messages`, { text: 'just thinking out loud' })
     expect(quiet.body.responders).toEqual([])
 

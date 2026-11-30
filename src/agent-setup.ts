@@ -9,7 +9,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { getBot, isBotAgent } from './bot-records.ts'
-import { mountBotSocialInstructions } from './mount-bot-social.ts'
+import { mountBotSocialInstructions, mountRoomInstructions } from './mount-bot-social.ts'
+import { getRoom, listRoomMessages } from './room-routing.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
 import type { SelfLearningService } from './self-learning/contract.ts'
@@ -119,6 +120,8 @@ export interface AgentSetupHost {
 export interface AgentSetupOptions {
   /** Omitted for a delegated child: no chat-move tool and no session-bound browser relay. */
   sessionId?: string | undefined
+  /** Room context is data-only prompt context for a bot turn, never a tool or authority. */
+  roomContext?: { roomId: string; botId: string } | undefined
   agent: OAIAgent
   owner: OwnerId
   cwd: string
@@ -129,6 +132,29 @@ export interface AgentSetupOptions {
   inheritedSandbox?: InheritedSandbox | undefined
   /** Extra tools registered on the filtered scope, before `host_tools` restrictions. */
   extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context) => void | Promise<void>) | undefined
+}
+
+/**
+ * Read the room context a bot turn sees. `mountRoomInstructions` bounds the
+ * transcript itself; the text is maker-independent room data, not harness text.
+ */
+async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: string, botId: string): Promise<Parameters<typeof mountRoomInstructions>[1] | undefined> {
+  const room = await getRoom(host.store, owner, roomId)
+  if (room === undefined) return undefined
+  const messages = await listRoomMessages(host.store, owner, roomId)
+  const bots = await Promise.all(room.member_bot_ids.map(async id => await getBot(host.store, owner, id)))
+  const byId = new Map(bots.filter((bot): bot is NonNullable<typeof bot> => bot !== undefined).map(bot => [bot.id, bot]))
+  const nameOf = (id: string): string => byId.get(id)?.name ?? id
+  const transcript = messages.map(message => message.author.kind === 'you'
+    ? `You: ${message.text}`
+    : `${nameOf(message.author.bot_id)}: ${message.text}`)
+  const active = byId.get(room.active_bot_id ?? botId)
+  return {
+    roomName: room.name ?? (room.kind === 'dm' ? 'Direct message' : 'Group room'),
+    roster: [...byId.values()].map(bot => `@${bot.name} (handle @${bot.handle})`),
+    transcript,
+    activeBotHandle: active?.handle ?? botId,
+  }
 }
 
 /**
@@ -152,6 +178,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     if (isBotAgent(agent)) {
       const bot = await getBot(host.store, owner, agent.id)
       mountBotSocialInstructions(agentCtx, bot?.social_prompt)
+      if (options.roomContext !== undefined) {
+        const context = await roomContextFor(host, owner, options.roomContext.roomId, options.roomContext.botId)
+        if (context !== undefined) mountRoomInstructions(agentCtx, context)
+      }
     }
     await mountAgentNotes(agentCtx, host.store, owner, agent)
     // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them

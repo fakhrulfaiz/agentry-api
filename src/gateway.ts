@@ -77,6 +77,7 @@ import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { BotRoutes } from './gateway/bots.ts'
 import { RoomRoutes } from './gateway/rooms.ts'
+import { RoomTurns, type RoomTurnsLike } from './room-turns.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
@@ -169,6 +170,7 @@ export class AgentsGateway {
   private readonly agentRoutes: AgentRoutes
   private readonly botRoutes: BotRoutes
   private readonly roomRoutes: RoomRoutes
+  private readonly roomTurns: RoomTurnsLike
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly sessionCreate: SessionCreate
@@ -206,10 +208,29 @@ export class AgentsGateway {
     private readonly sessionRegistry: SessionRegistry,
     options: GatewayOptions,
   ) {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const g = this
     const host = this.makeHost()
+    this.roomTurns = options.roomTurns ?? new RoomTurns({
+      get store() { return g.store },
+      createSession: (owner, params) => g.createIdleSession(owner, params),
+      ensureLive: async (sessionId) => {
+        const row = await g.store.sessions.get(sessionId, 'any')
+        if (row === undefined) throw new Error(`session ${sessionId} not found`)
+        await g.sessionCreate.ensureLive(row)
+      },
+      triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
+      cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
+      refreshSession: async (_owner, sessionId) => {
+        await g.sessionRoutes.stopLiveAgent(sessionId)
+        g.sessionRegistry.delete(sessionId)
+      },
+      subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
+      logger: g.ctx.logger,
+    })
     this.agentRoutes = new AgentRoutes(host)
     this.botRoutes = new BotRoutes(host)
-    this.roomRoutes = new RoomRoutes(host)
+    this.roomRoutes = new RoomRoutes(host, this.roomTurns)
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.sessionCreate = new SessionCreate(host)
@@ -802,7 +823,7 @@ export class AgentsGateway {
 
   async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined): Promise<void> { return this.sessionSetup.mountBrowser(agentCtx, resolved, sandbox) }
 
-  private buildAgentSetup(sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig): AgentSetup { return this.sessionSetup.buildAgentSetup(sessionId, resolved, pending, cwd, owner, environment) }
+  private buildAgentSetup(sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig, metadata?: Record<string, string>): AgentSetup { return this.sessionSetup.buildAgentSetup(sessionId, resolved, pending, cwd, owner, environment, metadata) }
 
   private async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> { return this.sessionSetup.applyDelegateSetup(agentCtx, config) }
 

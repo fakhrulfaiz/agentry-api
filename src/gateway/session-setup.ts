@@ -197,7 +197,9 @@ export class SessionSetup {
    * @param cwd - session working directory.
    * @returns the `agents.create` / `agents.resume` setup callback.
    */
-  buildAgentSetup(sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig): AgentSetup {
+  buildAgentSetup(sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig, metadata?: Record<string, string>): AgentSetup {
+    const roomId = metadata?.room_id
+    const botId = metadata?.bot_id
     return buildAgentSetup(this.setupHost(resolved, owner), {
       sessionId,
       agent: resolved,
@@ -205,6 +207,7 @@ export class SessionSetup {
       cwd,
       environment,
       pending,
+      ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
       functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
       extraTools: async (scopeCtx, sandbox, agentCtx) => {
         if (this.host.delegatePresets === undefined || resolved.multi_agent?.enabled !== true) return

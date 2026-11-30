@@ -12,12 +12,12 @@ import {
   appendRoomMessage,
   createRoom,
   getRoom,
-  handoffRoom,
   listRoomMessages,
   listRooms,
   respondersFor,
   stopRoom,
 } from '../room-routing.ts'
+import type { RoomTurnsLike } from '../room-turns.ts'
 import type { BotProfile, Room } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
@@ -30,7 +30,20 @@ function rejectInput(res: ServerResponse, error: unknown): boolean {
 
 /** Rooms and room turns. */
 export class RoomRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx'>, private readonly turns: RoomTurnsLike) {}
+
+  /** Starts responders in order; `@everyone` is never run in parallel. */
+  #startTurns(owner: OwnerId, roomId: string, botIds: string[], messageId: string): void {
+    void (async () => {
+      for (const botId of botIds) {
+        try {
+          await this.turns.run(owner, roomId, botId, messageId)
+        } catch (error) {
+          this.host.ctx.logger.warn(`room ${roomId} turn failed: ${String(error)}`)
+        }
+      }
+    })()
+  }
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
@@ -104,6 +117,7 @@ export class RoomRoutes {
         .filter((bot): bot is BotProfile => bot !== undefined)
       const route = respondersFor(room, body.text, members)
       json(res, 200, { responders: route.botIds, queued: false, ambiguous: route.ambiguous, message })
+      if (!route.ambiguous && route.botIds.length > 0) this.#startTurns(owner, id, route.botIds, message.id)
     } catch (error) {
       rejectInput(res, error)
     }
@@ -117,11 +131,18 @@ export class RoomRoutes {
       return
     }
     try {
-      const room = await handoffRoom(this.host.store, owner, id, body.target_bot_id, typeof body.note === 'string' ? body.note : undefined)
-      if (room === undefined) {
+      const current = await getRoom(this.host.store, owner, id)
+      if (current === undefined) {
         notFound(res, 'Room not found')
         return
       }
+      const room = await this.turns.handoff(
+        owner,
+        id,
+        current.active_bot_id ?? current.lead_bot_id ?? '',
+        body.target_bot_id,
+        typeof body.note === 'string' ? body.note : '',
+      )
       json(res, 200, room)
     } catch (error) {
       rejectInput(res, error)
@@ -129,12 +150,17 @@ export class RoomRoutes {
   }
 
   async stop(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
-    const result = await stopRoom(this.host.store, owner, routeParam(params, 'room_id'))
+    const id = routeParam(params, 'room_id')
+    const result = await stopRoom(this.host.store, owner, id)
     if (result === undefined) {
       notFound(res, 'Room not found')
       return
     }
+    await this.turns.cancel(owner, id)
     json(res, 200, { id: result.room.id, object: 'room.stopped', stopped: true, queued: result.queued, room: result.room })
+    void this.turns.replay(owner, id).catch((error: unknown) => {
+      this.host.ctx.logger.warn(`room ${id} queued replay failed: ${String(error)}`)
+    })
   }
 }
 

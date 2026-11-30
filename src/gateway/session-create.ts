@@ -268,7 +268,7 @@ export class SessionCreate {
         sessionId,
         meta: { cwd },
         agentOptions,
-        setup: this.host.buildAgentSetup(sessionId, resolved, pending, cwd, owner, environment),
+        setup: this.host.buildAgentSetup(sessionId, resolved, pending, cwd, owner, environment, config.metadata),
       })
       this.host.handles.set(sessionId, handle)
       // Sandbox sessions start in full access: the container is the boundary (the agent has sudo there), and
@@ -453,7 +453,7 @@ export class SessionCreate {
       const handle = await this.host.ctx.agents.resume({
         resumeSessionId: SessionId(row.id),
         agentOptions: await this.agentOptionsFor(config.agent),
-        setup: this.host.buildAgentSetup(row.id, config.agent, pending, cwd, row.ownerId, config.environment),
+        setup: this.host.buildAgentSetup(row.id, config.agent, pending, cwd, row.ownerId, config.environment, config.metadata),
       })
       if (await this.host.store.sessions.get(row.id, 'any') === undefined) {
         // Deleted while the resume was in flight: undo it.

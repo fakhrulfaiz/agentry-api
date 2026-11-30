@@ -29,6 +29,7 @@ import { type OfficeToPdfLike } from '../render/office-api.ts'
 import type { SandboxRegistry } from '../sandbox/registry.ts'
 import type { OAIAgent } from '../types.ts'
 import type { Principal } from '../auth/authenticator.ts'
+import type { RoomTurnsLike } from '../room-turns.ts'
 
 export interface Route {
   method: string
@@ -58,6 +59,8 @@ export interface GatewayOptions {
   history: SessionHistory
   /** Pending approvals and questions; the gateway answers, cancels, and deletes through it. */
   approvals: ApprovalBridge
+  /** Room turn engine; tests inject a stub so route tests need no live model. */
+  roomTurns?: RoomTurnsLike | undefined
   /** The Host schedule service when the profile provides one, read at call time. */
   schedule: () => ScheduleService | undefined
   /** The Host skill registry when the profile provides one, read at call time. */

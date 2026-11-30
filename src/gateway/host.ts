@@ -58,7 +58,7 @@ export interface GatewayHost {
   readonly browserLive: BrowserLiveHub
   readonly browserProbes: Map<string, Promise<boolean>>
   readonly browserRecorder: BrowserRecorder
-  readonly buildAgentSetup: (sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig) => AgentSetup
+  readonly buildAgentSetup: (sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig, metadata?: Record<string, string>) => AgentSetup
   readonly builtinLibraryApi: BuiltinLibraryApi
   readonly builtinSkills: () => readonly BuiltinSkill[]
   readonly changeSettings: (row: SessionIndexRow, owner: OwnerId, body: UpdateSessionParams) => Promise<OAIAgentSession | undefined>
