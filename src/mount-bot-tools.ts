@@ -18,13 +18,19 @@ export const BOT_TOOL_NAMES = [
 ] as const
 const BOT_TOOL_SET: ReadonlySet<string> = new Set<string>(BOT_TOOL_NAMES)
 
-/** A schedule whose run delivers one result into a room; the host owns the real session and service. */
-export interface RoomScheduleInput {
+/** The room a scheduled run speaks into; the host turns it into session metadata and a transcript post. */
+export interface RoomScheduleDeliveryTarget {
+  kind: 'room'
   room_id: string
   bot_id: string
+}
+
+/** A schedule whose run delivers one result into a room; the host owns the real session and service. */
+export interface RoomScheduleInput {
   title: string
   prompt: string
   timing: Record<string, unknown>
+  delivery: RoomScheduleDeliveryTarget
 }
 
 export interface BotToolsDeps {
@@ -266,7 +272,12 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
         const room = await getRoom(store, owner, roomId)
         if (room === undefined) throw new RoomInputError(`room "${roomId}" not found`)
         if (!room.member_bot_ids.includes(botId)) throw new RoomInputError('bot must be a member of the room')
-        return await deps.createRoomSchedule({ room_id: roomId, bot_id: botId, title, prompt, timing: timing as Record<string, unknown> })
+        return await deps.createRoomSchedule({
+          title,
+          prompt,
+          timing: timing as Record<string, unknown>,
+          delivery: { kind: 'room', room_id: roomId, bot_id: botId },
+        })
       },
     ),
   ]

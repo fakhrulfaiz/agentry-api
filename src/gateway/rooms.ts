@@ -6,6 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { getBot } from '../bot-records.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import type { WireProjector } from '../history/projector.ts'
 import { RoomQueueError, queueRoomLine } from '../room-queue.ts'
 import {
   RoomInputError,
@@ -18,7 +19,8 @@ import {
   stopRoom,
 } from '../room-routing.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
-import type { BotProfile, Room } from '../types.ts'
+import type { Store } from '../store/store.ts'
+import type { BotProfile, OAISessionItem, Room, RoomMessage } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** @returns a 400 for room input errors, else false. */
@@ -162,6 +164,55 @@ export class RoomRoutes {
       this.host.ctx.logger.warn(`room ${id} queued replay failed: ${String(error)}`)
     })
   }
+}
+
+/**
+ * Pick the final answer of a completed scheduled turn only when its prompt came from a schedule.
+ * @param projector - live projection of the schedule's idle session.
+ * @param turnId - turn that just ended, captured before the projector clears it.
+ * @returns trimmed answer text, or `undefined` for a quiet or non-scheduled turn.
+ */
+export function roomScheduleResultOf(
+  projector: Pick<WireProjector, 'items' | 'turns'>,
+  turnId: string | undefined,
+): string | undefined {
+  if (turnId === undefined) return undefined
+  if (projector.turns.find(turn => turn.id === turnId)?.status !== 'completed') return undefined
+  const messages = projector.items.filter(
+    (item): item is Extract<OAISessionItem, { type: 'message' }> => item.type === 'message' && item.turn_id === turnId,
+  )
+  if (!messages.some(item => item.role === 'user' && item.source === 'schedule')) return undefined
+  return messages
+    .filter(item => item.role === 'assistant')
+    .flatMap(item => item.content.flatMap(part => part.type === 'output_text' ? [part.text] : []))
+    .map(text => text.trim())
+    .filter(text => text.length > 0)
+    .at(-1)
+}
+
+/**
+ * Post one scheduled answer into its room. Quiet runs and rooms that no longer include the bot stay silent.
+ * @param store - owner-scoped store.
+ * @param owner - room owner.
+ * @param input - delivery target already stored on the schedule's session.
+ * @returns the transcript line, or `undefined` when nothing was posted.
+ */
+export async function deliverRoomScheduleResult(store: Store, owner: OwnerId, input: {
+  room_id: string
+  bot_id: string
+  session_id: string
+  text: string
+}): Promise<RoomMessage | undefined> {
+  const text = input.text.trim()
+  if (text === '') return undefined
+  const room = await getRoom(store, owner, input.room_id)
+  if (room === undefined || !room.member_bot_ids.includes(input.bot_id)) return undefined
+  return await appendRoomMessage(store, owner, input.room_id, {
+    author: { kind: 'bot', bot_id: input.bot_id },
+    role: 'assistant',
+    text,
+    session_id: input.session_id,
+  })
 }
 
 /** @returns the room record for callers that need its resolved type. */

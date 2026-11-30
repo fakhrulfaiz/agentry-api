@@ -796,15 +796,15 @@ export class AgentsGateway {
   async createIdleSession(owner: OwnerId, params: Omit<CreateSessionParams, 'input' | 'stream'>): Promise<OAIAgentSession> { return this.sessionCreate.createIdleSession(owner, params) }
 
   /**
-   * Create a schedule for a bot room. The idle session carries the room metadata so a run knows which
-   * bot speaks; Task 12 refines the occurrence to post a result card back into the room transcript.
+   * Create a schedule for a bot room. The idle session carries the room delivery target as metadata so
+   * the turn-end hook can post one result back into that room's transcript.
    */
   async createRoomSchedule(owner: OwnerId, input: RoomScheduleInput): Promise<{ id: string }> {
     const service = this.schedule()
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
     const session = await this.createIdleSession(owner, {
-      agent_id: input.bot_id,
-      metadata: { room_id: input.room_id, bot_id: input.bot_id, kind: 'room', schedule: 'true' },
+      agent_id: input.delivery.bot_id,
+      metadata: { room_id: input.delivery.room_id, bot_id: input.delivery.bot_id, kind: 'room', schedule: 'true' },
     })
     const entry = await service.create({
       title: input.title,

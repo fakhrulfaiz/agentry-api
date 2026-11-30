@@ -19,6 +19,7 @@ import { encodeSessionCursor, type SessionIndexRow } from '../store/store.ts'
 import type { OAIAgent, OAIAgentSession, OAIRequiredAction, SessionStatus, UpdateSessionParams } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+import { deliverRoomScheduleResult, roomScheduleResultOf } from './rooms.ts'
 import { sessionProjectId, lookUpModel } from './util.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
@@ -311,6 +312,8 @@ export class SessionRoutes {
    * @param event - committed Session event.
    */
   applySessionEvent(sessionId: string, event: SessionEvent): void {
+    // The projector clears its open turn on `turn/end`; capture it for the schedule hook first.
+    const turnId = event.type === 'turn/end' ? this.host.sessionRegistry.getCurrentTurnId(sessionId) : undefined
     if ((event.type as string) === 'agent-preset/selected') this.host.commandsApi.invalidate()
     if (event.type === 'turn/start') this.host.sandboxChanges.start(sessionId, `turn_${String(event.seq)}`)
     else if (event.type === 'turn/end') {
@@ -325,6 +328,34 @@ export class SessionRoutes {
     if (step !== undefined && event.type === 'turn/end') {
       const pending = this.host.approvals.pending(sessionId)
       if (pending.length > 0) this.setInteractionActions(sessionId, pending)
+      void this.#postScheduleResult(sessionId, turnId).catch((error: unknown) => {
+        this.host.ctx.logger.warn(`room schedule delivery failed for session ${sessionId}: ${String(error)}`)
+      })
     }
+  }
+
+  /**
+   * Deliver a completed scheduled turn into the room named on its session metadata. Run-now and timed
+   * occurrences both end here; the DSH delivery receipt alone carries no answer.
+   * @param sessionId - session the scheduled prompt was delivered to.
+   * @param turnId - turn captured before `turn/end` cleared it.
+   */
+  async #postScheduleResult(sessionId: string, turnId: string | undefined): Promise<void> {
+    const state = this.host.sessionRegistry.get(sessionId)
+    if (state === undefined || turnId === undefined) return
+    const metadata = state.projector.base.metadata
+    const roomId = metadata['room_id']
+    const botId = metadata['bot_id']
+    if (metadata['schedule'] !== 'true' || roomId === undefined || botId === undefined) return
+    const text = roomScheduleResultOf(state.projector, turnId)
+    if (text === undefined) return
+    const row = await this.host.store.sessions.get(sessionId, 'any')
+    if (row === undefined) return
+    await deliverRoomScheduleResult(this.host.store, row.ownerId, {
+      room_id: roomId,
+      bot_id: botId,
+      session_id: sessionId,
+      text,
+    })
   }
 }
