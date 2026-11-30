@@ -30,6 +30,7 @@ import { getBot } from './bot-records.ts'
 export interface RoomTurnEvent {
   type: string
   item?: {
+    id?: string
     type?: string
     role?: string
     content?: unknown
@@ -74,6 +75,7 @@ export interface RoomTurnsLike {
 
 interface Settled {
   text: string
+  itemId?: string
   approvals: Array<{ id: string; prompt: string }>
 }
 
@@ -84,10 +86,14 @@ interface TurnWait {
   readonly needsYou: boolean
 }
 
-/** @returns the text carried by an assistant message item. */
-function assistantText(event: RoomTurnEvent): string | undefined {
+/** @returns the text and stable item id carried by an assistant message item. */
+function assistantItem(event: RoomTurnEvent): { text: string; itemId?: string } | undefined {
   if (event.item?.type !== 'message' || event.item.role !== 'assistant') return undefined
-  return textFromContent(event.item.content).trim()
+  const text = textFromContent(event.item.content).trim()
+  return {
+    text,
+    ...(typeof event.item.id === 'string' && event.item.id !== '' ? { itemId: event.item.id } : {}),
+  }
 }
 
 /**
@@ -240,8 +246,11 @@ export class RoomTurns implements RoomTurnsLike {
     }, this.#deps.timeoutMs ?? 300_000)
     const onEvent = (event: RoomTurnEvent): void => {
       if (event.type === 'agent.session.item.done' || event.type === 'agent.session.turn.item.done') {
-        const text = assistantText(event)
-        if (text !== undefined && text.length > 0) result.text = text
+        const item = assistantItem(event)
+        if (item !== undefined && item.text.length > 0) {
+          result.text = item.text
+          if (item.itemId !== undefined) result.itemId = item.itemId
+        }
       }
       if (event.type === 'agent.session.requires_action') {
         for (const action of event.session?.required_actions ?? []) {
@@ -271,6 +280,7 @@ export class RoomTurns implements RoomTurnsLike {
         role: 'assistant',
         text: result.text,
         session_id: sessionId,
+        ...(result.itemId !== undefined ? { item_id: result.itemId } : {}),
       })
     }
     for (const approval of result.approvals) {

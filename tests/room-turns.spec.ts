@@ -68,7 +68,7 @@ async function harness() {
       sent.push(text)
       listener?.({
         type: 'agent.session.item.done',
-        item: { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] },
+        item: { id: 'item_reply_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] },
       })
       if (approval) {
         listener?.({
@@ -180,6 +180,7 @@ describe('room turns', () => {
         role: 'assistant',
         text: 'A reply from the bot',
         session_id: 'sess_1',
+        item_id: 'item_reply_1',
       }),
     ]))
   })

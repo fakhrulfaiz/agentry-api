@@ -341,6 +341,8 @@ export interface RoomMessage {
   role: RoomMessageRole
   text: string
   session_id: string | null
+  /** Source item id in the room session, used to reconcile a stored reply with a live stream. */
+  item_id?: string
   created_at: string
 }
 

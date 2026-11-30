@@ -201,6 +201,7 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
   text: string
   role?: RoomMessageRole
   session_id?: string | null
+  item_id?: string
 }): Promise<RoomMessage | undefined> {
   if (await getRoom(store, owner, roomId) === undefined) return undefined
   const text = boundBytes(input.text, MESSAGE_MAX_BYTES)
@@ -214,6 +215,7 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
     role,
     text,
     session_id: input.session_id ?? null,
+    ...(input.item_id !== undefined ? { item_id: input.item_id } : {}),
     created_at: now(),
   }
   return store.roomMessages.create(owner, message)
