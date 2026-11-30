@@ -77,6 +77,13 @@ interface Settled {
   approvals: Array<{ id: string; prompt: string }>
 }
 
+/** The live frames for one turn, disposed when it settles or fails. */
+interface TurnWait {
+  promise: Promise<Settled>
+  dispose: () => void
+  readonly needsYou: boolean
+}
+
 /** @returns the text carried by an assistant message item. */
 function assistantText(event: RoomTurnEvent): string | undefined {
   if (event.item?.type !== 'message' || event.item.role !== 'assistant') return undefined
@@ -158,11 +165,15 @@ export class RoomTurns implements RoomTurnsLike {
     const session = await this.#sessionFor(owner, roomId, botId)
     const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
     const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
-    const settled = this.#waitForTurn(session.id, prompt)
 
+    // A new session's setup emits an idle frame before `ensureLive` resolves.
+    // Subscribing after it keeps that frame from settling the turn before the
+    // user's line has been sent.
+    let settled: TurnWait | undefined
     let failed = false
     try {
       await this.#deps.ensureLive(session.id)
+      settled = this.#waitForTurn(session.id, prompt)
       await this.#deps.triggerTurn(session.id, prompt)
       const result = await settled.promise
       await this.#storeTurn(owner, roomId, botId, session.id, result)
@@ -172,8 +183,8 @@ export class RoomTurns implements RoomTurnsLike {
       const handle = this.#deps.cancelTurn
       if (handle !== undefined) await handle(session.id)
     } finally {
-      settled.dispose()
-      await updateBotProfile(this.#deps.store, owner, botId, { presence: failed ? 'available' : (settled.needsYou ? 'needs_you' : 'available') })
+      settled?.dispose()
+      await updateBotProfile(this.#deps.store, owner, botId, { presence: failed || settled?.needsYou !== true ? 'available' : 'needs_you' })
       await setRoomBusy(this.#deps.store, owner, roomId, false)
       // Do not await: the next turn is chained on this one's lock.
       void this.replay(owner, roomId).catch((error: unknown) => {
@@ -196,7 +207,7 @@ export class RoomTurns implements RoomTurnsLike {
   }
 
   /** Captures assistant text and approval cards from a turn's live frames. */
-  #waitForTurn(sessionId: string, prompt: string): { promise: Promise<Settled>; dispose: () => void; needsYou: boolean } {
+  #waitForTurn(sessionId: string, prompt: string): TurnWait {
     const result: Settled = { text: '', approvals: [] }
     let done!: (value: Settled) => void
     let fail!: (error: unknown) => void

@@ -27,6 +27,7 @@ async function harness() {
   let reply = 'A reply from the bot'
   let approval = false
   let duringTurn: (() => void | Promise<void>) | undefined
+  let duringEnsure: (() => void | Promise<void>) | undefined
 
   const deps: RoomTurnDeps = {
     store,
@@ -58,7 +59,11 @@ async function harness() {
       })
       return { id } as OAIAgentSession
     },
-    ensureLive: () => Promise.resolve(),
+    ensureLive: async () => {
+      const pending = duringEnsure
+      duringEnsure = undefined
+      if (pending !== undefined) await pending()
+    },
     triggerTurn: async (_sessionId, text) => {
       sent.push(text)
       listener?.({
@@ -113,6 +118,8 @@ async function harness() {
     setReply: (text: string) => { reply = text },
     setApproval: (value: boolean) => { approval = value },
     setDuringTurn: (fn: (() => void | Promise<void>) | undefined) => { duringTurn = fn },
+    setDuringEnsure: (fn: (() => void | Promise<void>) | undefined) => { duringEnsure = fn },
+    emit: (event: RoomTurnEvent) => { listener?.(event) },
     /** The fake session setup reads the current profile, just like `buildAgentSetup` does. */
     noteSocial: async (botId: string) => {
       socialAtCreate.push((await getBot(store, owner, botId))?.social_prompt)
@@ -150,6 +157,22 @@ describe('room turns', () => {
         session_id: 'sess_1',
       }),
     ]))
+  })
+
+  it('ignores the setup idle frame before the first turn is triggered', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const first = await line(h.store, h.owner, room.id, 'first message')
+    // A new session's setup emits idle before ensureLive resolves; that frame
+    // must not settle the turn before the user's line is even sent.
+    h.setDuringEnsure(() => h.emit({ type: 'agent.session.idle' }))
+
+    await h.turns.run(h.owner, room.id, profile.id, first.id)
+
+    expect(h.sent).toEqual(['first message'])
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.find(message => message.role === 'assistant')?.text).toBe('A reply from the bot')
   })
 
   it('bounds a coalesced prompt and leaves the rest of the backlog for later turns', async () => {

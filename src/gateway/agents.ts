@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { AgentInputError, createSavedAgent, updateSavedAgent, validateAgentParams } from '../agent-service.ts'
-import { listSavedAgents } from '../agent-kind.ts'
+import { getSavedAgent, isBotAgent, listSavedAgents } from '../agent-kind.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { validateHostTools } from '../host-tools.ts'
@@ -114,6 +114,14 @@ export class AgentRoutes {
     return true
   }
 
+  /** @returns true when `agentId` is a bot, which is never reachable through the saved-agent routes. */
+  async refuseBot(res: ServerResponse, owner: OwnerId, agentId: string): Promise<boolean> {
+    const agent = await this.host.store.agents.get(owner, agentId)
+    if (agent === undefined || !isBotAgent(agent)) return false
+    notFound(res, `Agent "${agentId}" not found`)
+    return true
+  }
+
   async listHostTools(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const sessionId = url.searchParams.get('session_id')
     const schemas = await this.host.hostToolSchemas()
@@ -138,7 +146,7 @@ export class AgentRoutes {
       json(res, 200, builtin)
       return
     }
-    const agent = await this.host.store.agents.get(owner, agentId)
+    const agent = await getSavedAgent(this.host.store, owner, agentId)
     if (!agent) {
       notFound(res, `Agent "${agentId}" not found`)
       return
@@ -157,7 +165,7 @@ export class AgentRoutes {
 
   async updateAgent(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    if (this.refuseBuiltin(res, agentId)) return
+    if (this.refuseBuiltin(res, agentId) || await this.refuseBot(res, owner, agentId)) return
     const body = await readBody(req) as unknown as UpdateAgentParams
     if (body.tools !== undefined && body.tools !== null) {
       const toolError = validateMountableTools(body.tools)
@@ -204,7 +212,7 @@ export class AgentRoutes {
 
   async deleteAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    if (this.refuseBuiltin(res, agentId)) return
+    if (this.refuseBuiltin(res, agentId) || await this.refuseBot(res, owner, agentId)) return
     if (!await this.host.store.agents.delete(owner, agentId)) {
       notFound(res, `Agent "${agentId}" not found`)
       return

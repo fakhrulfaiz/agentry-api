@@ -65,6 +65,20 @@ describe('/agents listing with bots', () => {
     const list = await call('alice', 'GET', '/agents')
     expect(list.body.data.filter((agent: { built_in?: boolean }) => !agent.built_in).map((agent: { id: string }) => agent.id)).toEqual([source.id])
   })
+
+  it('refuses to read, edit or delete a bot through the saved-agent routes', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    await store.ensureOwner(alice)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+    const bot = await evolveAgentToBot(store, alice, { source_agent_id: source.id })
+
+    expect((await call('alice', 'GET', `/agents/${bot.id}`)).status).toBe(404)
+    expect((await call('alice', 'POST', `/agents/${bot.id}`, { name: 'Stolen' })).status).toBe(404)
+    expect((await call('alice', 'DELETE', `/agents/${bot.id}`)).status).toBe(404)
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).status).toBe(200)
+    expect((await call('alice', 'GET', `/agents/${source.id}`)).status).toBe(200)
+  })
 })
 
 describe('/v1/bots', () => {
