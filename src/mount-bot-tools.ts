@@ -6,14 +6,14 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
-import { BotInputError, evolveAgentToBot, getBot, updateBotProfile } from './bot-records.ts'
+import { BotInputError, getBot, updateBotProfile } from './bot-records.ts'
 import { appendRoomMessage, createRoom, getRoom, handoffRoom, RoomInputError } from './room-routing.ts'
 import type { Store } from './store/store.ts'
 import type { BotPresence, BotProfile } from './types.ts'
 
-/** The eight optional evolution steps the maker may offer. */
+/** The optional evolution steps the maker may offer after the dialog has made the bot. */
 export const BOT_TOOL_NAMES = [
-  'bot_create', 'bot_update', 'bot_social', 'bot_memory_seed',
+  'bot_update', 'bot_social', 'bot_memory_seed',
   'bot_room_create', 'bot_room_add', 'bot_handoff', 'bot_schedule',
 ] as const
 const BOT_TOOL_SET: ReadonlySet<string> = new Set<string>(BOT_TOOL_NAMES)
@@ -107,32 +107,6 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
 
   const tools: ToolDefinition[] = [
     tool(
-      'bot_create',
-      'Evolve one of the user\'s saved agents into a separate bot. The source is never changed. Only ids from agent_list.',
-      object({
-        source_agent_id: { type: 'string', description: 'Id of the saved agent to copy.' },
-        name: { type: 'string', minLength: 1, maxLength: 80 },
-        handle: { type: 'string', description: 'Lowercase mention handle, 1 to 32 letters, digits, _ or -.' },
-        greeting: { type: 'string' },
-        social_prompt: { type: 'string', maxLength: 2_000, description: 'Social layer text. Stored as profile data, never in the harness prompt.' },
-      }, ['source_agent_id']),
-      async (args) => {
-        const sourceId = str(args.source_agent_id)
-        if (sourceId === undefined) throw new BotInputError('source_agent_id must be a non-empty string')
-        const input: { source_agent_id: string; name?: string; handle?: string; greeting?: string; social_prompt?: string } = { source_agent_id: sourceId }
-        const name = str(args.name)
-        const handle = str(args.handle)
-        const greeting = str(args.greeting)
-        const social = str(args.social_prompt)
-        if (name !== undefined) input.name = name
-        if (handle !== undefined) input.handle = handle
-        if (greeting !== undefined) input.greeting = greeting
-        if (social !== undefined) input.social_prompt = social
-        const bot = await evolveAgentToBot(store, owner, input)
-        return { id: bot.id, bot_id: bot.id, name: bot.name, handle: bot.handle, source_agent_id: bot.source_agent_id, greeting: bot.greeting }
-      },
-    ),
-    tool(
       'bot_update',
       'Update a bot\'s contact-card fields. Social text, agent instructions and tools are not changed here.',
       object({
@@ -172,7 +146,9 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
     tool(
       'bot_social',
       'Write the social layer for a bot: how it speaks in rooms. Stored as profile data and mounted as one extra prompt section; the copied agent prompt is untouched.',
-      object({ bot_id: { type: 'string' }, social_prompt: { type: 'string', maxLength: 2_000 } }, ['bot_id', 'social_prompt']),
+      // 600 UTF-16 units stay under the service's 2,000-byte bound even for
+      // three-byte BMP characters; the byte check remains authoritative.
+      object({ bot_id: { type: 'string' }, social_prompt: { type: 'string', maxLength: 600 } }, ['bot_id', 'social_prompt']),
       async (args) => {
         const id = idOf(args)
         if (id === '') throw new BotInputError('bot_id must be a non-empty string')

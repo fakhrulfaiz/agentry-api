@@ -214,6 +214,8 @@ export async function deliverRoomScheduleResult(store: Store, owner: OwnerId, in
   if (text === '') return undefined
   const room = await getRoom(store, owner, input.room_id)
   if (room === undefined || !room.member_bot_ids.includes(input.bot_id)) return undefined
+  // A deleted bot's schedule may still fire; it must never post into a room.
+  if (await getBot(store, owner, input.bot_id) === undefined) return undefined
   return await appendRoomMessage(store, owner, input.room_id, {
     author: { kind: 'bot', bot_id: input.bot_id },
     role: 'assistant',

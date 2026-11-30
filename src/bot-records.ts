@@ -17,7 +17,10 @@ export { BOT_KIND, isBotAgent } from './agent-kind.ts'
 
 const HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const SOCIAL_PROMPT_MAX = 2_000
+const NAME_MAX_BYTES = 120
+const GREETING_MAX_BYTES = 500
 const BOT_LIMIT = 100
+const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'working', 'needs_you', 'paused'])
 
 /** Invalid bot input, with a message the caller can act on. */
 export class BotInputError extends Error {
@@ -159,14 +162,35 @@ function validateAvatarPatch(patch: BotUpdate): void {
   }
 }
 
+/** Validates every writable field again for callers that bypass the HTTP body parser. */
+function validateBotPatch(patch: BotUpdate): void {
+  for (const field of ['name', 'handle', 'icon', 'color'] as const) {
+    const value: unknown = patch[field]
+    if (value !== undefined && typeof value !== 'string') throw new BotInputError(`${field} must be a string`)
+  }
+  for (const field of ['greeting', 'social_prompt'] as const) {
+    const value: unknown = patch[field]
+    if (value !== undefined && value !== null && typeof value !== 'string') throw new BotInputError(`${field} must be a string or null`)
+  }
+  if (patch.presence !== undefined && !PRESENCES.has(patch.presence)) {
+    throw new BotInputError('presence must be available, working, needs_you or paused')
+  }
+  if (patch.contact_scope !== undefined && patch.contact_scope !== null
+    && (!Array.isArray(patch.contact_scope) || !patch.contact_scope.every(value => typeof value === 'string'))) {
+    throw new BotInputError('contact_scope must be null or an array of bot ids')
+  }
+  validateAvatarPatch(patch)
+}
+
 /** @returns the updated profile, or `undefined` for a missing or foreign id. */
 export async function updateBotProfile(store: Store, owner: OwnerId, id: string, patch: BotUpdate): Promise<BotProfile | undefined> {
-  validateAvatarPatch(patch)
+  validateBotPatch(patch)
   const existing = await store.bots.get(owner, id)
   if (existing === undefined) return undefined
   const next: BotProfile = { ...existing, updated_at: now() }
   if (patch.name !== undefined) {
     if (patch.name.trim() === '') throw new BotInputError('name must not be empty')
+    if (Buffer.byteLength(patch.name, 'utf8') > NAME_MAX_BYTES) throw new BotInputError(`name must be at most ${String(NAME_MAX_BYTES)} bytes`)
     next.name = patch.name
   }
   if (patch.handle !== undefined) {
@@ -175,19 +199,30 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     if (used.includes(patch.handle)) throw new BotInputError(`handle "${patch.handle}" is already used by one of your bots`)
     next.handle = patch.handle
   }
-  if (patch.greeting !== undefined) next.greeting = patch.greeting
+  if (patch.greeting !== undefined) {
+    if (patch.greeting !== null && Buffer.byteLength(patch.greeting, 'utf8') > GREETING_MAX_BYTES) {
+      throw new BotInputError(`greeting must be at most ${String(GREETING_MAX_BYTES)} bytes`)
+    }
+    next.greeting = patch.greeting
+  }
   if (patch.social_prompt !== undefined) {
     if (Buffer.byteLength(patch.social_prompt ?? '', 'utf8') > SOCIAL_PROMPT_MAX) {
       throw new BotInputError(`social_prompt must be at most ${String(SOCIAL_PROMPT_MAX)} bytes`)
     }
     next.social_prompt = patch.social_prompt
   }
-  if (patch.presence !== undefined) {
-    const allowed: BotPresence[] = ['available', 'working', 'needs_you', 'paused']
-    if (!allowed.includes(patch.presence)) throw new BotInputError('presence must be available, working, needs_you or paused')
-    next.presence = patch.presence
+  if (patch.presence !== undefined) next.presence = patch.presence
+  if (patch.contact_scope !== undefined) {
+    if (patch.contact_scope === null) {
+      next.contact_scope = null
+    } else {
+      const known = new Set((await listBots(store, owner)).map(row => row.id))
+      if (patch.contact_scope.some(botId => !known.has(botId) || botId === id)) {
+        throw new BotInputError('contact_scope must name other bots you own')
+      }
+      next.contact_scope = [...patch.contact_scope]
+    }
   }
-  if (patch.contact_scope !== undefined) next.contact_scope = patch.contact_scope
   if (patch.icon !== undefined) next.icon = patch.icon
   if (patch.color !== undefined) next.color = patch.color
   if (patch.icon !== undefined || patch.color !== undefined) {

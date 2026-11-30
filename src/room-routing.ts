@@ -259,6 +259,29 @@ export async function handoffRoom(store: Store, owner: OwnerId, id: string, targ
 }
 
 /**
+ * End a deleted bot's room membership. An empty room is removed; otherwise a
+ * deleted lead falls back to the first remaining member and a deleted active
+ * responder is cleared.
+ * @returns the rooms that still exist after the cleanup.
+ */
+export async function removeBotFromRooms(store: Store, owner: OwnerId, botId: string): Promise<Room[]> {
+  const changed: Room[] = []
+  for (const room of await listRooms(store, owner)) {
+    if (!room.member_bot_ids.includes(botId)) continue
+    const members = room.member_bot_ids.filter(id => id !== botId)
+    if (members.length === 0) {
+      await store.rooms.delete(owner, room.id)
+      continue
+    }
+    const lead = room.lead_bot_id === botId || !members.includes(room.lead_bot_id ?? '') ? members[0]! : room.lead_bot_id
+    const active = room.active_bot_id !== null && members.includes(room.active_bot_id) ? room.active_bot_id : null
+    const saved = await store.rooms.update(owner, room.id, { ...room, member_bot_ids: members, lead_bot_id: lead, active_bot_id: active, updated_at: now() })
+    if (saved !== undefined) changed.push(saved)
+  }
+  return changed
+}
+
+/**
  * Cancel the in-flight turn only. Queued lines stay in the room queue and are
  * fed to the next turn; the turn engine cancels its DSH handle separately.
  */

@@ -10,9 +10,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { createSavedAgent } from '../src/agent-service.ts'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
-import { evolveAgentToBot } from '../src/bot-records.ts'
+import { evolveAgentToBot, getBot } from '../src/bot-records.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
+import { createRoom, getRoom } from '../src/room-routing.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
@@ -64,6 +65,40 @@ describe('/agents listing with bots', () => {
 
     const list = await call('alice', 'GET', '/agents')
     expect(list.body.data.filter((agent: { built_in?: boolean }) => !agent.built_in).map((agent: { id: string }) => agent.id)).toEqual([source.id])
+  })
+
+  it('removes a deleted bot from its rooms', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    await store.ensureOwner(alice)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+    const ada = await evolveAgentToBot(store, alice, { source_agent_id: source.id, handle: 'ada' })
+    const bob = await evolveAgentToBot(store, alice, { source_agent_id: source.id, handle: 'bob', name: 'Bob' })
+    const room = await createRoom(store, alice, { kind: 'group', member_bot_ids: [ada.id, bob.id], lead_bot_id: ada.id })
+
+    expect((await call('alice', 'DELETE', `/bots/${ada.id}`)).status).toBe(200)
+    const after = await getRoom(store, alice, room.id)
+    expect(after?.member_bot_ids).toEqual([bob.id])
+    expect(after?.lead_bot_id).toBe(bob.id)
+    expect(after?.active_bot_id).toBeNull()
+  })
+
+  it('rejects malformed bot updates with a 400', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    await store.ensureOwner(alice)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+    const bot = await evolveAgentToBot(store, alice, { source_agent_id: source.id })
+
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { name: 42 })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { greeting: 42 })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { greeting: 'x'.repeat(600) })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { social_prompt: 'x'.repeat(2_001) })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { presence: 'bogus' })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { contact_scope: 'bot_bob' })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { contact_scope: ['bot_missing'] })).status).toBe(400)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { icon: 'not-an-icon' })).status).toBe(400)
+    expect((await getBot(store, alice, bot.id))?.name).toBe('Ada')
   })
 
   it('refuses to read, edit or delete a bot through the saved-agent routes', async () => {

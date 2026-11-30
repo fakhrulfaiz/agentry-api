@@ -804,7 +804,7 @@ export class AgentsGateway {
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
     const session = await this.createIdleSession(owner, {
       agent_id: input.delivery.bot_id,
-      metadata: { room_id: input.delivery.room_id, bot_id: input.delivery.bot_id, kind: 'room', schedule: 'true' },
+      metadata: { room_id: input.delivery.room_id, bot_id: input.delivery.bot_id, kind: 'room_schedule', schedule: 'true' },
     })
     const entry = await service.create({
       title: input.title,

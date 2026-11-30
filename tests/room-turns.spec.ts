@@ -8,7 +8,7 @@ import { createSavedAgent } from '../src/agent-service.ts'
 import { ownerId, type OwnerId } from '../src/auth/authenticator.ts'
 import { evolveAgentToBot, getBot, updateBotProfile } from '../src/bot-records.ts'
 import { queueRoomLine } from '../src/room-queue.ts'
-import { appendRoomMessage, createRoom, listRoomMessages } from '../src/room-routing.ts'
+import { appendRoomMessage, createRoom, getRoom, listRoomMessages } from '../src/room-routing.ts'
 import { RoomTurns, type RoomTurnDeps, type RoomTurnEvent } from '../src/room-turns.ts'
 import type { OAIAgentSession } from '../src/types.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -120,6 +120,31 @@ async function harness() {
     setDuringTurn: (fn: (() => void | Promise<void>) | undefined) => { duringTurn = fn },
     setDuringEnsure: (fn: (() => void | Promise<void>) | undefined) => { duringEnsure = fn },
     emit: (event: RoomTurnEvent) => { listener?.(event) },
+    cancelTurn: deps.cancelTurn,
+    addRoomSession: async (roomId: string, botId: string, extra: Record<string, string>) => {
+      const id = `sched_${String(extra.schedule === 'true' ? 1 : 0)}`
+      await store.sessions.insert({
+        id,
+        ownerId: owner,
+        agentId: botId,
+        environmentId: null,
+        projectId: null,
+        dshSessionId: id,
+        status: 'idle',
+        lastError: null,
+        model: 'deepseek-chat',
+        reasoningEffort: null,
+        body: {
+          agent: {} as never,
+          environment: { type: 'local' } as never,
+          metadata: { room_id: roomId, bot_id: botId, kind: 'room_schedule', ...extra },
+          vault_ids: [],
+        },
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      })
+      return id
+    },
     /** The fake session setup reads the current profile, just like `buildAgentSetup` does. */
     noteSocial: async (botId: string) => {
       socialAtCreate.push((await getBot(store, owner, botId))?.social_prompt)
@@ -173,6 +198,118 @@ describe('room turns', () => {
     expect(h.sent).toEqual(['first message'])
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     expect(messages.find(message => message.role === 'assistant')?.text).toBe('A reply from the bot')
+  })
+
+  it('keeps a queued line when its dispatch fails', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const message = await line(h.store, h.owner, room.id, 'queued line')
+    await queueRoomLine(h.store, h.owner, room.id, message.id)
+    const run = vi.spyOn(h.turns, 'run').mockRejectedValueOnce(new Error('dispatch failed'))
+
+    await h.turns.replay(h.owner, room.id)
+
+    const pending = (await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)
+    expect(pending.map(entry => entry.message_id)).toEqual([message.id])
+    run.mockRestore()
+    await h.turns.replay(h.owner, room.id)
+    expect(h.sent).toEqual(['queued line'])
+    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
+  })
+
+  it('shows a visible refusal instead of silently dropping an ambiguous queued line', async () => {
+    const h = await harness()
+    const { profile: ada } = await h.bot('Ada', 'ada')
+    const { profile: adrian } = await h.bot('Adrian', 'adrian')
+    const room = await createRoom(h.store, h.owner, { kind: 'group', responder_mode: 'mentions', member_bot_ids: [ada.id, adrian.id], lead_bot_id: ada.id })
+    const message = await line(h.store, h.owner, room.id, '@Ad please help')
+    await queueRoomLine(h.store, h.owner, room.id, message.id)
+
+    await h.turns.replay(h.owner, room.id)
+
+    expect(h.sent).toEqual([])
+    expect((await listRoomMessages(h.store, h.owner, room.id)).some(item => item.role === 'activity' && item.text.includes('ambiguous'))).toBe(true)
+    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
+  })
+
+  it('shows a visible refusal instead of silently dropping an unaddressed queued line', async () => {
+    const h = await harness()
+    const { profile: ada } = await h.bot('Ada', 'ada')
+    const { profile: bob } = await h.bot('Bob', 'bob')
+    const room = await createRoom(h.store, h.owner, { kind: 'group', responder_mode: 'mentions', member_bot_ids: [ada.id, bob.id], lead_bot_id: ada.id })
+    const message = await line(h.store, h.owner, room.id, 'no one named here')
+    await queueRoomLine(h.store, h.owner, room.id, message.id)
+
+    await h.turns.replay(h.owner, room.id)
+
+    expect(h.sent).toEqual([])
+    expect((await listRoomMessages(h.store, h.owner, room.id)).some(item => item.role === 'activity' && item.text.includes('mention'))).toBe(true)
+    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
+  })
+
+  it('does not start a turn that was stopped while the session was still starting', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const first = await line(h.store, h.owner, room.id, 'first message')
+    h.setDuringEnsure(() => h.turns.cancel(h.owner, room.id))
+
+    await h.turns.run(h.owner, room.id, profile.id, first.id)
+
+    expect(h.sent).toEqual([])
+    expect(h.cancelTurn).toHaveBeenCalledWith('sess_1')
+    expect((await listRoomMessages(h.store, h.owner, room.id)).some(message => message.role === 'assistant')).toBe(false)
+  })
+
+  it('does not store a reply after the turn was stopped mid-flight', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const first = await line(h.store, h.owner, room.id, 'first message')
+    h.setDuringTurn(() => h.turns.cancel(h.owner, room.id))
+
+    await h.turns.run(h.owner, room.id, profile.id, first.id)
+
+    expect(h.sent).toEqual(['first message'])
+    expect((await listRoomMessages(h.store, h.owner, room.id)).some(message => message.role === 'assistant')).toBe(false)
+  })
+
+  it('keeps a room busy through a handoff until the active turn ends', async () => {
+    const h = await harness()
+    const { profile: ada } = await h.bot('Ada', 'ada')
+    const { profile: bob } = await h.bot('Bob', 'bob')
+    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id, bob.id] })
+    const first = await line(h.store, h.owner, room.id, 'first message')
+    let busyDuringHandoff: boolean | undefined
+    h.setDuringTurn(async () => {
+      await h.turns.handoff(h.owner, room.id, ada.id, bob.id, '')
+      busyDuringHandoff = (await getRoom(h.store, h.owner, room.id))?.busy
+    })
+
+    await h.turns.run(h.owner, room.id, ada.id, first.id)
+
+    expect(busyDuringHandoff).toBe(true)
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+  })
+
+  it('keeps room-chat and room-schedule sessions separate', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const scheduleSession = await h.addRoomSession(room.id, profile.id, { schedule: 'true' })
+    const first = await line(h.store, h.owner, room.id, 'first message')
+
+    await h.turns.run(h.owner, room.id, profile.id, first.id)
+
+    expect(h.prompts).toHaveLength(1)
+    expect(h.prompts[0]?.metadata.kind).toBe('room_chat')
+    expect(h.prompts[0]?.metadata.schedule).toBeUndefined()
+    expect(h.refresh).not.toHaveBeenCalled()
+
+    await h.turns.cancel(h.owner, room.id)
+    expect(h.cancelTurn).toHaveBeenCalledWith('sess_1')
+    expect(h.cancelTurn).not.toHaveBeenCalledWith(scheduleSession)
   })
 
   it('bounds a coalesced prompt and leaves the rest of the backlog for later turns', async () => {

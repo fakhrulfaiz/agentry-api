@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { updateBotProfile } from './bot-records.ts'
 import { textFromContent } from './input.ts'
-import { drainRoomQueue } from './room-queue.ts'
+import { drainRoomQueue, queueRoomLine } from './room-queue.ts'
 import {
   appendRoomMessage,
   getRoom,
@@ -90,6 +90,16 @@ function assistantText(event: RoomTurnEvent): string | undefined {
   return textFromContent(event.item.content).trim()
 }
 
+/**
+ * @returns whether a session is an interactive room chat, not a schedule's
+ * delivery session. Legacy `kind: 'room'` rows without `schedule` stay usable.
+ */
+function isRoomChatSession(row: { body: { metadata: Record<string, string> } | null }): boolean {
+  const metadata = row.body?.metadata
+  if (metadata === undefined) return false
+  return metadata.schedule !== 'true' && (metadata.kind === undefined || metadata.kind === 'room' || metadata.kind === 'room_chat')
+}
+
 /** @returns a short revision of the maker-written social text, unaffected by presence changes. */
 function socialRevision(text: string | null | undefined): string {
   return createHash('sha256').update(text ?? '').digest('hex').slice(0, 16)
@@ -110,6 +120,7 @@ const TURN_LINE_LIMIT = 20
 export class RoomTurns implements RoomTurnsLike {
   readonly #deps: RoomTurnDeps
   readonly #locks = new Map<string, Promise<void>>()
+  readonly #generations = new Map<string, number>()
 
   constructor(deps: RoomTurnDeps) {
     this.#deps = deps
@@ -122,12 +133,12 @@ export class RoomTurns implements RoomTurnsLike {
     const metadata = {
       room_id: roomId,
       bot_id: botId,
-      kind: 'room',
+      kind: 'room_chat',
       bot_agent_revision: String(agent?.updated_at ?? ''),
       bot_social_revision: socialRevision(profile?.social_prompt),
     }
     const page = await this.#deps.store.sessions.list({ owner, metadata: { room_id: roomId, bot_id: botId }, limit: 50 })
-    const existing = page.data.find(row => row.body !== null)
+    const existing = page.data.find(isRoomChatSession)
     if (existing !== undefined) {
       if (existing.body?.metadata.bot_agent_revision !== metadata.bot_agent_revision
         || existing.body?.metadata.bot_social_revision !== metadata.bot_social_revision) {
@@ -156,9 +167,13 @@ export class RoomTurns implements RoomTurnsLike {
     return tracked
   }
 
+  /** @returns the current Stop generation; a canceled turn's generation no longer matches. */
+  #generation(roomId: string): number { return this.#generations.get(roomId) ?? 0 }
+
   async #runNow(owner: OwnerId, roomId: string, botId: string, triggerMessageId: string): Promise<void> {
     const room = await getRoom(this.#deps.store, owner, roomId)
     if (room === undefined) return
+    const generation = this.#generation(roomId)
     await setRoomBusy(this.#deps.store, owner, roomId, true)
     await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
 
@@ -173,23 +188,30 @@ export class RoomTurns implements RoomTurnsLike {
     let failed = false
     try {
       await this.#deps.ensureLive(session.id)
+      // Stop may have arrived while the session was starting.
+      if (this.#generation(roomId) !== generation) return
       settled = this.#waitForTurn(session.id, prompt)
       await this.#deps.triggerTurn(session.id, prompt)
       const result = await settled.promise
+      if (this.#generation(roomId) !== generation) return
       await this.#storeTurn(owner, roomId, botId, session.id, result)
     } catch (error: unknown) {
-      failed = true
-      this.#deps.logger?.warn(`room ${roomId} turn failed: ${String(error)}`)
-      const handle = this.#deps.cancelTurn
-      if (handle !== undefined) await handle(session.id)
+      if (this.#generation(roomId) === generation) {
+        failed = true
+        this.#deps.logger?.warn(`room ${roomId} turn failed: ${String(error)}`)
+        const handle = this.#deps.cancelTurn
+        if (handle !== undefined) await handle(session.id)
+      }
     } finally {
       settled?.dispose()
-      await updateBotProfile(this.#deps.store, owner, botId, { presence: failed || settled?.needsYou !== true ? 'available' : 'needs_you' })
-      await setRoomBusy(this.#deps.store, owner, roomId, false)
-      // Do not await: the next turn is chained on this one's lock.
-      void this.replay(owner, roomId).catch((error: unknown) => {
-        this.#deps.logger?.warn(`room ${roomId} queued replay failed: ${String(error)}`)
-      })
+      if (this.#generation(roomId) === generation) {
+        await updateBotProfile(this.#deps.store, owner, botId, { presence: failed || settled?.needsYou !== true ? 'available' : 'needs_you' })
+        await setRoomBusy(this.#deps.store, owner, roomId, false)
+        // Do not await: the next turn is chained on this one's lock.
+        void this.replay(owner, roomId).catch((error: unknown) => {
+          this.#deps.logger?.warn(`room ${roomId} queued replay failed: ${String(error)}`)
+        })
+      }
     }
   }
 
@@ -263,8 +285,11 @@ export class RoomTurns implements RoomTurnsLike {
 
   /** Transfers the room to another member and records a visible activity line. */
   async handoff(owner: OwnerId, roomId: string, _fromBotId: string, toBotId: string, note: string): Promise<Room> {
+    const wasBusy = (await getRoom(this.#deps.store, owner, roomId))?.busy === true
     const room = await setRoomHandoff(this.#deps.store, owner, roomId, toBotId, note)
     if (room === undefined) throw new Error(`room ${roomId} not found`)
+    // Handoff changes the next responder, not the turn already in flight.
+    if (wasBusy) await setRoomBusy(this.#deps.store, owner, roomId, true)
     return room
   }
 
@@ -280,18 +305,39 @@ export class RoomTurns implements RoomTurnsLike {
     for (const message of queued) {
       if (message.role !== 'user') continue
       const { botIds, ambiguous } = respondersFor(room, message.text, roster)
-      if (ambiguous || botIds.length === 0) continue
-      for (const botId of botIds) await this.run(owner, roomId, botId, message.id)
+      if (ambiguous || botIds.length === 0) {
+        const authorId = room.lead_bot_id ?? roster[0]?.id
+        if (authorId !== null && authorId !== undefined) {
+          await appendRoomMessage(this.#deps.store, owner, roomId, {
+            author: { kind: 'bot', bot_id: authorId },
+            role: 'activity',
+            text: ambiguous
+              ? 'A queued line was skipped: the mention is ambiguous; name one bot.'
+              : 'A queued line was skipped: mention a bot or use @everyone.',
+          })
+        }
+        continue
+      }
+      try {
+        for (const botId of botIds) await this.run(owner, roomId, botId, message.id)
+      } catch (error: unknown) {
+        // The transcript line is durable; keep its follow-up entry until a turn starts.
+        await queueRoomLine(this.#deps.store, owner, roomId, message.id)
+        this.#deps.logger?.warn(`room ${roomId} queued line dispatch failed: ${String(error)}`)
+      }
     }
   }
 
   /** Cancels the in-flight DSH turn; queued lines survive for the next turn. */
   async cancel(owner: OwnerId, roomId: string): Promise<void> {
     const room = await getRoom(this.#deps.store, owner, roomId)
-    if (room === undefined || this.#deps.cancelTurn === undefined) return
+    if (room === undefined) return
+    // Invalidate any starting or in-flight turn before cancelling its DSH handle.
+    this.#generations.set(room.id, this.#generation(room.id) + 1)
+    if (this.#deps.cancelTurn === undefined) return
     const page = await this.#deps.store.sessions.list({ owner, metadata: { room_id: roomId }, limit: 50 })
     for (const row of page.data) {
-      if (row.body === null) continue
+      if (!isRoomChatSession(row)) continue
       try {
         await this.#deps.cancelTurn(row.id)
       } catch {

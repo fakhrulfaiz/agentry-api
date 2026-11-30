@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSavedAgent } from '../src/agent-service.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { builtinAgent } from '../src/builtin-agents.ts'
-import { evolveAgentToBot, getBot } from '../src/bot-records.ts'
+import { deleteBot, evolveAgentToBot, getBot } from '../src/bot-records.ts'
 import { deliverRoomScheduleResult, roomScheduleResultOf } from '../src/gateway/rooms.ts'
 import type { WireProjector } from '../src/history/projector.ts'
 import { BOT_TOOL_NAMES, mountBotTools, type BotToolsDeps } from '../src/mount-bot-tools.ts'
@@ -76,19 +76,20 @@ describe('maker bot tools', () => {
     expect(maker?.host_tools?.allow).not.toContain('web_search')
   })
 
-  it('evolves the caller\'s own agent and refuses another owner\'s source', async () => {
-    const h = await harness('alice')
-    const source = await sourceAgent(h.store)
-    await h.store.ensureOwner(ownerId('bob'))
-    const foreign = await createSavedAgent(h.store, ownerId('bob'), { model: 'deepseek-chat', name: 'Bob', description: 'Foreign' })
+  it('uses a byte-safe social_prompt length in the tool schema', async () => {
+    const h = await harness()
+    const schema = h.registered.get('bot_social')?.parameters as {
+      properties?: Record<string, { maxLength?: number }>
+    } | undefined
+    const maxLength = schema?.properties?.social_prompt?.maxLength
+    expect(maxLength).toBeGreaterThan(0)
+    expect(maxLength!).toBeLessThanOrEqual(600)
+  })
 
-    const created = await h.call('bot_create', { source_agent_id: source.id, greeting: 'Hi there' })
-    expect(created.source_agent_id).toBe(source.id)
-    expect(created.id).not.toBe(source.id)
-    expect((await h.store.agents.get(h.owner, created.id as string))?.metadata.kind).toBe('bot')
-    expect((await getBot(h.store, h.owner, created.id as string))?.greeting).toBe('Hi there')
-    expect((await h.call('bot_create', { source_agent_id: foreign.id })).error).toMatch(/not found/)
-    expect((await h.store.agents.get(h.owner, foreign.id))).toBeUndefined()
+  it('does not offer bot_create: the dialog has already made the separate bot copy', async () => {
+    const h = await harness()
+    expect(h.registered.has('bot_create')).toBe(false)
+    expect(BOT_TOOL_NAMES).not.toContain('bot_create')
   })
 
   it('bot_social writes only the social prompt, not the profile or agent prompt', async () => {
@@ -195,6 +196,19 @@ describe('maker bot tools', () => {
       session_id: 'sess_schedule_1',
     })
     expect((await listRoomMessages(h.store, h.owner, room.id)).map(message => message.text)).toEqual(['Daily summary'])
+  })
+
+  it('does not post a deleted bot\'s scheduled result into a room', async () => {
+    const h = await harness()
+    const source = await sourceAgent(h.store)
+    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada' })
+    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
+    await deleteBot(h.store, h.owner, ada.id)
+
+    expect(await deliverRoomScheduleResult(h.store, h.owner, {
+      room_id: room.id, bot_id: ada.id, session_id: 'sess_schedule_1', text: 'Daily summary',
+    })).toBeUndefined()
+    expect(await listRoomMessages(h.store, h.owner, room.id)).toHaveLength(0)
   })
 
   it('leaves a quiet scheduled turn out of the room transcript', async () => {
