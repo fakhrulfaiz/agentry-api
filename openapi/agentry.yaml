@@ -6621,8 +6621,6 @@ components:
           type: string
         object:
           const: bot
-        owner_id:
-          type: string
         source_agent_id:
           oneOf:
             - type: string
@@ -6669,7 +6667,6 @@ components:
         - id
         - bot_id
         - object
-        - owner_id
         - name
         - handle
         - presence
@@ -6733,8 +6730,6 @@ components:
           type: string
         object:
           const: room
-        owner_id:
-          type: string
         kind:
           type: string
           enum: [dm, group]
@@ -6764,7 +6759,6 @@ components:
       required:
         - id
         - object
-        - owner_id
         - kind
         - name
         - responder_mode

@@ -17,6 +17,7 @@ import { softLimits } from './sandbox-limits.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { AgentInputError, createSavedAgent } from './agent-service.ts'
+import { getSavedAgent, listSavedAgents } from './agent-kind.ts'
 import type { ImportCandidate } from './agent-import/fetch.ts'
 import type { BuiltinLibraryItem } from './agent-import/builtin-library.ts'
 import { nameForAdd, refOf } from './agent-import/builtin-library.ts'
@@ -141,7 +142,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
 
   async function checkAgent(id: string): Promise<void> {
     if (deps.builtinAgentIds?.has(id)) return
-    if (!await store.agents.get(owner, id)) throw new ToolRefusal(`no agent "${id}"; call agent_list for the user's agents`)
+    if (!await getSavedAgent(store, owner, id)) throw new ToolRefusal(`no agent "${id}"; call agent_list for the user's agents`)
   }
 
   async function project(id: unknown): Promise<OAIProject> {
@@ -186,7 +187,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
   }
 
   async function savedNames(): Promise<string[]> {
-    return (await store.agents.list(owner, { limit: 100 })).data.map(a => a.name ?? '')
+    return (await listSavedAgents(store, owner, { limit: 100 })).data.map(a => a.name ?? '')
   }
 
   const projectFields = {
@@ -262,7 +263,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
       object({ query: { type: 'string', description: 'Words to match in the name or description, such as "frontend" or "review".' } }),
       async (args) => {
         const query = str(args.query) ?? ''
-        const added = new Set((await store.agents.list(owner, { limit: 100 })).data.map(a => a.metadata?.['library_ref']).filter(Boolean))
+        const added = new Set((await listSavedAgents(store, owner, { limit: 100 })).data.map(a => a.metadata?.['library_ref']).filter(Boolean))
         const builtin = (await deps.library.builtin()).map(i => ({ ref: i.ref, name: i.name, source: i.source, description: i.description, slug: i.slug }))
         const sources = await deps.library.sources(owner)
         const remote = sources.flatMap(({ source, candidates }) => candidates.map(c => ({ ref: refOf(source.label, c.url), name: titleFromSlug(c.name), source: source.label, description: c.description, slug: c.name })))

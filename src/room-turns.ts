@@ -96,6 +96,9 @@ function settles(event: RoomTurnEvent): boolean {
     || event.type === 'agent.session.turn.cancelled'
 }
 
+/** Most queued lines one turn folds into a single prompt; the rest wait for later turns. */
+const TURN_LINE_LIMIT = 20
+
 /** One serialized room runner. */
 export class RoomTurns implements RoomTurnsLike {
   readonly #deps: RoomTurnDeps
@@ -153,7 +156,7 @@ export class RoomTurns implements RoomTurnsLike {
     await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
 
     const session = await this.#sessionFor(owner, roomId, botId)
-    const queued = await drainRoomQueue(this.#deps.store, owner, roomId)
+    const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
     const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
     const settled = this.#waitForTurn(session.id, prompt)
 

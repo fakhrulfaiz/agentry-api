@@ -6,6 +6,7 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { listSavedAgents } from '../agent-kind.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { SkillOrigin, SkillRow, SkillScope, SkillSource, Store } from '../store/store.ts'
 import { readSupportFiles, removeSkill, skillDir, writeSkill } from './disk.ts'
@@ -183,7 +184,7 @@ export function toWireInstalled(row: SkillRow, usedBy: string[]): WireInstalledS
  */
 export async function usedBy(store: Store, owner: OwnerId, row: SkillRow): Promise<string[]> {
   if (row.scope === 'agent') return row.agent_id === null ? [] : [row.agent_id]
-  const agents = await store.agents.list(owner, { limit: 100 })
+  const agents = await listSavedAgents(store, owner, { limit: 100 })
   return agents.data.filter(a => a.skills?.library.includes(row.id) === true).map(a => a.id)
 }
 

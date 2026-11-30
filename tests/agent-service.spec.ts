@@ -87,6 +87,11 @@ describe('validateAgentParams', () => {
     rows.set('b', [{ id: 'agent_1' } as OAIAgent])
     await expect(validateAgentParams({ model: 'm', description: 'Reviews code', delegation: { mode: 'choose', agent_ids: ['agent_1'] } }, owner('a'), store)).rejects.toThrow(/agent_1/)
   })
+  it('rejects a bot as a Choose delegation target', async () => {
+    const { store, rows } = fakeStore()
+    rows.set('a', [{ id: 'bot_1', metadata: { kind: 'bot' } } as unknown as OAIAgent])
+    await expect(validateAgentParams({ model: 'm', description: 'Reviews code', delegation: { mode: 'choose', agent_ids: ['bot_1'] } }, owner('a'), store)).rejects.toThrow(/bot_1/)
+  })
 })
 
 describe('toAgentParams', () => {
@@ -121,5 +126,13 @@ describe('createSavedAgent / updateSavedAgent', () => {
     rows.set('a', Array.from({ length: AGENT_LIMIT }, (_, i) => ({ id: `agent_${i}` }) as OAIAgent))
     await expect(createSavedAgent(store, owner('a'), toAgentParams({ name: 'R', description: 'Reviews code', model: 'm' }))).rejects.toThrow(AgentInputError)
     await expect(createSavedAgent(store, owner('b'), toAgentParams({ name: 'R', description: 'Reviews code', model: 'm' }))).resolves.toBeDefined()
+  })
+  it('does not count bots towards the saved-agent limit', async () => {
+    const { store, rows } = fakeStore()
+    rows.set('a', [
+      ...Array.from({ length: AGENT_LIMIT - 1 }, (_, i) => ({ id: `agent_${i}` }) as OAIAgent),
+      ...Array.from({ length: 3 }, (_, i) => ({ id: `bot_${i}`, metadata: { kind: 'bot' } }) as unknown as OAIAgent),
+    ])
+    await expect(createSavedAgent(store, owner('a'), toAgentParams({ name: 'R', description: 'Reviews code', model: 'm' }))).resolves.toBeDefined()
   })
 })

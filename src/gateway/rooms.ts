@@ -30,6 +30,13 @@ function rejectInput(res: ServerResponse, error: unknown): boolean {
   return true
 }
 
+/** @returns the public room shape, without the internal owner id. */
+function roomWire(room: Room): Omit<Room, 'owner_id'> {
+  const out: Record<string, unknown> = { ...room }
+  delete out.owner_id
+  return out as Omit<Room, 'owner_id'>
+}
+
 /** Rooms and room turns. */
 export class RoomRoutes {
   constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx'>, private readonly turns: RoomTurnsLike) {}
@@ -49,7 +56,7 @@ export class RoomRoutes {
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
-    json(res, 200, { object: 'list', data: await listRooms(this.host.store, owner) })
+    json(res, 200, { object: 'list', data: (await listRooms(this.host.store, owner)).map(roomWire) })
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -58,7 +65,7 @@ export class RoomRoutes {
       notFound(res, 'Room not found')
       return
     }
-    json(res, 200, room)
+    json(res, 200, roomWire(room))
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
@@ -77,7 +84,7 @@ export class RoomRoutes {
         ...(typeof body.lead_bot_id === 'string' ? { lead_bot_id: body.lead_bot_id } : {}),
         member_bot_ids: members,
       })
-      json(res, 200, room)
+      json(res, 200, roomWire(room))
     } catch (error) {
       rejectInput(res, error)
     }
@@ -145,7 +152,7 @@ export class RoomRoutes {
         body.target_bot_id,
         typeof body.note === 'string' ? body.note : '',
       )
-      json(res, 200, room)
+      json(res, 200, roomWire(room))
     } catch (error) {
       rejectInput(res, error)
     }
@@ -159,7 +166,7 @@ export class RoomRoutes {
       return
     }
     await this.turns.cancel(owner, id)
-    json(res, 200, { id: result.room.id, object: 'room.stopped', stopped: true, queued: result.queued, room: result.room })
+    json(res, 200, { id: result.room.id, object: 'room.stopped', stopped: true, queued: result.queued, room: roomWire(result.room) })
     void this.turns.replay(owner, id).catch((error: unknown) => {
       this.host.ctx.logger.warn(`room ${id} queued replay failed: ${String(error)}`)
     })

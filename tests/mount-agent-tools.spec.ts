@@ -138,6 +138,16 @@ describe('agent tools', () => {
     expect((await h.call('agent_update', { id: 'agent_other', name: 'X' })).error).toMatch(/no agent/)
     expect((await h.call('agent_list', { limit: 5000 })).agents).toHaveLength(1)
   })
+  it('hides bots from agent_list', async () => {
+    const h = harness(['read_file'])
+    h.rows.set('a', [
+      { id: 'agent_saved', object: 'agent', created_at: 1, updated_at: 1, name: 'Saved', description: 'A saved agent', model: 'm1', instructions: 'Help.', metadata: {}, tools: [] } as OAIAgent,
+      { id: 'bot_1', object: 'agent', created_at: 2, updated_at: 2, name: 'Ada', description: 'A bot', model: 'm1', instructions: 'Help.', metadata: { kind: 'bot' }, tools: [] } as OAIAgent,
+    ])
+    expect((await h.call('agent_list', {})).agents.map((row: { id: string }) => row.id)).toEqual(['agent_saved'])
+    expect((await h.call('agent_get', { id: 'bot_1' })).error).toMatch(/no agent/)
+    expect((await h.call('agent_update', { id: 'bot_1', name: 'X' })).error).toMatch(/no agent/)
+  })
   it('asks before writes and allows reads', async () => {
     const { ask } = harness([])
     expect(await ask('agent_create', { name: 'R', description: 'd', instructions: 'a   b' })).toMatchObject({ kind: 'ask', reason: 'Create agent "R": a b' })

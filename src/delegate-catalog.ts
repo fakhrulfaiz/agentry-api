@@ -4,6 +4,7 @@
  * owner's agent store; unsaved Library entries are not direct targets.
  */
 import { descriptionOf } from './agent-description.ts'
+import { getSavedAgent, listSavedAgents } from './agent-kind.ts'
 import { AGENTRY_AGENT_ID, builtinAgent } from './builtin-agents.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import type { Store } from './store/store.ts'
@@ -51,8 +52,8 @@ export async function resolveDelegateTargets(deps: DelegateCatalogDeps): Promise
   if (!multiAgentEnabled || delegation?.mode === 'off') return []
   const chosen = delegation?.mode === 'choose' ? [...new Set(delegation.agent_ids)] : undefined
   const rows: OAIAgent[] = chosen === undefined
-    ? (await store.agents.list(owner, { limit: 100 })).data
-    : (await Promise.all(chosen.map(id => store.agents.get(owner, id)))).filter((a): a is OAIAgent => a !== undefined)
+    ? (await listSavedAgents(store, owner, { limit: 100 })).data
+    : (await Promise.all(chosen.map(id => getSavedAgent(store, owner, id)))).filter((a): a is OAIAgent => a !== undefined)
 
   const visible = rows.filter(row => row.id !== selfId)
   const names = new Map<string, number>()

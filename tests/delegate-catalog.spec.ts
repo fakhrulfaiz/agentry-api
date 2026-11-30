@@ -46,6 +46,18 @@ describe('delegate target catalog', () => {
     ])
   })
 
+  it('never offers a bot as a delegate target', async () => {
+    const bot: OAIAgent = { ...agent('bot_1', 'Ada', 'Chats in rooms'), metadata: { kind: 'bot' } }
+    const store = fakeStore([agent('agent_1', 'Reviewer', 'Reviews code'), bot])
+    const anyTargets = await resolveDelegateTargets({ owner, selfId: 'x', store: store as never, defaultModel: 'm1', delegation: any, multiAgentEnabled: true })
+    expect(anyTargets.map(t => t.id)).toEqual(['agent_1', 'agentry'])
+    const chosenTargets = await resolveDelegateTargets({
+      owner, selfId: 'x', store: store as never, defaultModel: 'm1',
+      delegation: { mode: 'choose', agent_ids: ['bot_1'] }, multiAgentEnabled: true,
+    })
+    expect(chosenTargets.map(t => t.id)).toEqual(['agentry'])
+  })
+
   it('returns no targets when delegation is off or the subagent switch is off', async () => {
     const store = fakeStore([agent('agent_1', 'Reviewer', 'Reviews code')])
     const args = { owner, selfId: 'x', store: store as never, defaultModel: 'm1', delegation: any }

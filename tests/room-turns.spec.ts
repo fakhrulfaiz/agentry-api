@@ -152,6 +152,33 @@ describe('room turns', () => {
     ]))
   })
 
+  it('bounds a coalesced prompt and leaves the rest of the backlog for later turns', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+
+    const texts = Array.from({ length: 30 }, (_, i) => `line ${String(i).padStart(3, '0')}`)
+    for (const text of texts) {
+      const message = await line(h.store, h.owner, room.id, text)
+      await queueRoomLine(h.store, h.owner, room.id, message.id)
+    }
+    const trigger = await line(h.store, h.owner, room.id, 'wake up')
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    // One turn coalesces a bounded prefix, not the whole backlog.
+    const firstLines = h.sent[0]?.split('\n') ?? []
+    expect(firstLines.length).toBeLessThan(texts.length)
+    expect(firstLines).toContain('line 000')
+    expect(firstLines).not.toContain('line 029')
+    expect(firstLines).toContain('wake up')
+
+    // Nothing is lost: the remaining lines are answered by later turns.
+    await vi.waitFor(() => {
+      expect(h.sent.flatMap(prompt => prompt.split('\n'))).toEqual(expect.arrayContaining(texts))
+    })
+  })
+
   it('replays a line that arrived while the room was busy', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada')

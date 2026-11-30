@@ -123,6 +123,35 @@ describe('/v1/rooms', () => {
     expect((await drainRoomQueue(store, ownerId('alice'), roomId)).map(message => message.text)).toEqual(['after the turn'])
   })
 
+  it('never exposes the internal owner id on room responses', async () => {
+    const { call, bot } = await start()
+    const ada = await bot('Ada', 'ada')
+    const bob = await bot('Bob', 'bob')
+
+    const created = await call('alice', 'POST', '/rooms', {
+      kind: 'group',
+      name: 'Ops',
+      responder_mode: 'mentions',
+      member_bot_ids: [ada.id, bob.id],
+      lead_bot_id: ada.id,
+    })
+    expect(created.status).toBe(200)
+    expect(created.body).not.toHaveProperty('owner_id')
+    const id = created.body.id as string
+
+    expect((await call('alice', 'GET', `/rooms/${id}`)).body).not.toHaveProperty('owner_id')
+    const listed = await call('alice', 'GET', '/rooms')
+    expect(listed.body.data).toHaveLength(1)
+    expect(listed.body.data[0]).not.toHaveProperty('owner_id')
+    const handed = await call('alice', 'POST', `/rooms/${id}/handoff`, { target_bot_id: bob.id, note: 'your turn' })
+    expect(handed.status).toBe(200)
+    expect(handed.body).not.toHaveProperty('owner_id')
+    const stopped = await call('alice', 'POST', `/rooms/${id}/stop`)
+    expect(stopped.status).toBe(200)
+    expect(stopped.body).not.toHaveProperty('owner_id')
+    expect(stopped.body.room).not.toHaveProperty('owner_id')
+  })
+
   it('answers 404 for every item route of another owner', async () => {
     const { call, bot } = await start()
     const ada = await bot('Ada', 'ada')

@@ -122,6 +122,15 @@ describe('skill install routes', () => {
     expect((await get(`/${row.id}`)).status).toBe(404)
   })
 
+  it('does not name bots in a skill’s used_by list', async () => {
+    const { post, get, store } = await start()
+    const row = await (await post('', { name: 'shared', description: 'd', body: 'b', scope: 'library' })).json() as Wire
+    const user = await store.agents.create(ownerId('test'), materializeAgent({ model: 'm', name: 'user', skills: { builtin: [], library: [row.id] } }))
+    const bot = materializeAgent({ model: 'm', name: 'Ada', skills: { builtin: [], library: [row.id] } })
+    await store.agents.create(ownerId('test'), { ...bot, metadata: { ...bot.metadata, kind: 'bot' } })
+    expect((await (await get(`/${row.id}`)).json() as { skill: Wire }).skill.used_by).toEqual([user.id])
+  })
+
   it('sweepStaged removes skills pending for more than 24 hours, with their folders', async () => {
     const { upload, store, root } = await start()
     const old = await (await upload(skillZip('old-one'))).json() as Wire

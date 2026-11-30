@@ -8,20 +8,16 @@
 
 import type { OwnerId } from './auth/authenticator.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
+import { BOT_KIND, isBotAgent } from './agent-kind.ts'
 import { createSavedAgent } from './agent-service.ts'
 import type { Store } from './store/store.ts'
 import type { BotPresence, BotProfile, BotUpdate } from './types.ts'
 
-/** Marker on an agent row that was evolved into a bot. */
-export const BOT_KIND = 'bot'
+export { BOT_KIND, isBotAgent } from './agent-kind.ts'
+
 const HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const SOCIAL_PROMPT_MAX = 2_000
 const BOT_LIMIT = 100
-
-/** @returns whether an agent row is a bot; the shared listing filter. */
-export function isBotAgent(agent: { metadata?: Record<string, string> | null }): boolean {
-  return agent.metadata?.kind === BOT_KIND
-}
 
 /** Invalid bot input, with a message the caller can act on. */
 export class BotInputError extends Error {

@@ -103,4 +103,23 @@ describe('/v1/bots', () => {
     expect((await call('alice', 'DELETE', `/bots/${bot.id}`)).status).toBe(200)
     expect((await call('alice', 'GET', `/bots/${bot.id}`)).status).toBe(404)
   })
+
+  it('never exposes the internal owner id on bot responses', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    await store.ensureOwner(alice)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+
+    const created = await call('alice', 'POST', '/bots', { source_agent_id: source.id, handle: 'ada' })
+    expect(created.status).toBe(200)
+    expect(created.body).not.toHaveProperty('owner_id')
+    const id = created.body.id as string
+
+    const list = await call('alice', 'GET', '/bots')
+    expect(list.body.data).toHaveLength(1)
+    expect(list.body.data[0]).not.toHaveProperty('owner_id')
+    expect((await call('alice', 'GET', `/bots/${id}`)).body).not.toHaveProperty('owner_id')
+    const updated = await call('alice', 'POST', `/bots/${id}/update`, { greeting: 'Hello' })
+    expect(updated.body).not.toHaveProperty('owner_id')
+  })
 })

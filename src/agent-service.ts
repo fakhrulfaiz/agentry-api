@@ -7,6 +7,7 @@
 import { CLAUDE_CODE_DELEGATE_ID } from './claude-code/host.ts'
 import { descriptionOf, DESCRIPTION_MAX } from './agent-description.ts'
 import { materializeAgent, updatedAgent } from './agent-records.ts'
+import { getSavedAgent, listSavedAgents } from './agent-kind.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { validateAppGrants } from './composio-grants.ts'
@@ -146,7 +147,7 @@ export async function validateAgentParams(params: CreateAgentParams | UpdateAgen
   for (const id of params.delegation.agent_ids) {
     // Claude Code is not a saved agent: it stands in the list by its fixed id.
     if (id === CLAUDE_CODE_DELEGATE_ID) continue
-    if (await store.agents.get(owner, id) === undefined) throw new AgentInputError(`delegation.agent_ids: agent "${id}" is not one of your saved agents`)
+    if (await getSavedAgent(store, owner, id) === undefined) throw new AgentInputError(`delegation.agent_ids: agent "${id}" is not one of your saved agents`)
   }
 }
 
@@ -165,7 +166,7 @@ export async function createSavedAgent(store: Store, owner: OwnerId, params: Cre
   await validateAgentParams(params, owner, store)
   // Like update: an omitted description falls back to metadata.description or the first instruction line.
   if (descriptionOf({ description: params.description, metadata: params.metadata ?? {}, instructions: params.instructions ?? null }) === '') throw new AgentInputError('description must not be empty')
-  const page = await store.agents.list(owner, { limit: AGENT_LIMIT })
+  const page = await listSavedAgents(store, owner, { limit: AGENT_LIMIT })
   if (page.data.length >= AGENT_LIMIT || page.has_more) throw new AgentInputError(`agent limit reached (${AGENT_LIMIT}); delete one on the Agents page first`)
   return store.agents.create(owner, materializeAgent(params))
 }

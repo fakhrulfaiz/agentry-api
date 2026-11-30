@@ -4,6 +4,7 @@ import type { BuiltinLibraryItem } from '../src/agent-import/builtin-library.ts'
 import type { EnvironmentRecord } from '../src/environment-types.ts'
 import { mountAgentryTools, type AgentryToolsDeps } from '../src/mount-agentry-tools.ts'
 import type { LibrarySource } from '../src/store/store.ts'
+import type { OAIAgent } from '../src/types.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
 const alice = ownerId('alice')
@@ -108,6 +109,18 @@ describe('agentry tools: Library', () => {
     expect(saved).toMatchObject({ model: 'm1', instructions: 'Plan it.', metadata: { library_source: 'Agentry', library_ref: 'Agentry:planner.md' } })
     expect(await b.call('library_add', { ref: 'Mine:https://github.com/b/r/blob/main/agents/writer.md' })).toMatchObject({ name: 'Writer' })
     expect((await store.agents.list(bob, { limit: 10 })).data).toHaveLength(1)
+  })
+})
+
+describe('agentry tools: bots are not saved agents', () => {
+  it('refuses a bot as a project agent and ignores bot names when naming Library additions', async () => {
+    const { store, a } = await setup()
+    await store.agents.create(alice, {
+      id: 'bot_planner', object: 'agent', created_at: 1, updated_at: 1, name: 'Planner', description: 'Plans in rooms',
+      model: 'm1', instructions: 'Help in rooms.', metadata: { kind: 'bot' }, tools: [],
+    } as OAIAgent)
+    expect((await a.call('project_create', { name: 'Recipes', agent_id: 'bot_planner' })).error).toMatch(/no agent/)
+    expect(await a.call('library_add', { ref: 'Agentry:planner.md' })).toMatchObject({ name: 'Planner' })
   })
 })
 

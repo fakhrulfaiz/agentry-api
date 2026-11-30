@@ -51,10 +51,13 @@ export async function queueRoomLine(store: Store, owner: OwnerId, roomId: string
   }
 }
 
-/** @returns the queued messages in order and removes their queue entries. */
-export async function drainRoomQueue(store: Store, owner: OwnerId, roomId: string): Promise<RoomMessage[]> {
+/**
+ * @param limit - at most this many oldest entries are taken; the rest stay queued.
+ * @returns the queued messages in order and removes their queue entries.
+ */
+export async function drainRoomQueue(store: Store, owner: OwnerId, roomId: string, limit: number = QUEUE_LIMIT): Promise<RoomMessage[]> {
   const messages: RoomMessage[] = []
-  for (const entry of await entriesFor(store, owner, roomId)) {
+  for (const entry of (await entriesFor(store, owner, roomId)).slice(0, Math.max(0, limit))) {
     const message = await store.roomMessages.get(owner, entry.message_id)
     if (message !== undefined) messages.push(message)
     await store.roomQueue.delete(owner, entry.id)

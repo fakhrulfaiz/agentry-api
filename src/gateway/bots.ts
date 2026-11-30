@@ -6,8 +6,15 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { BotInputError, deleteBot, evolveAgentToBot, getBot, listBots, updateBotProfile } from '../bot-records.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
-import type { BotUpdate } from '../types.ts'
+import type { BotProfile, BotUpdate } from '../types.ts'
 import type { GatewayHost } from './host.ts'
+
+/** @returns the public bot shape, without the internal owner id. */
+function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
+  const out: Record<string, unknown> = { ...bot }
+  delete out.owner_id
+  return out as Omit<BotProfile, 'owner_id'>
+}
 
 /** `@returns` a 400 for invalid bot input, else false. */
 function rejectInput(res: ServerResponse, error: unknown): boolean {
@@ -22,7 +29,7 @@ export class BotRoutes {
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
-    json(res, 200, { object: 'list', data: await listBots(this.host.store, owner) })
+    json(res, 200, { object: 'list', data: (await listBots(this.host.store, owner)).map(botWire) })
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -32,7 +39,7 @@ export class BotRoutes {
       notFound(res, `Bot "${id}" not found`)
       return
     }
-    json(res, 200, bot)
+    json(res, 200, botWire(bot))
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
@@ -49,7 +56,7 @@ export class BotRoutes {
         ...(typeof body.greeting === 'string' ? { greeting: body.greeting } : {}),
         ...(typeof body.social_prompt === 'string' ? { social_prompt: body.social_prompt } : {}),
       })
-      json(res, 200, bot)
+      json(res, 200, botWire(bot))
     } catch (error) {
       rejectInput(res, error)
     }
@@ -64,7 +71,7 @@ export class BotRoutes {
         notFound(res, `Bot "${id}" not found`)
         return
       }
-      json(res, 200, bot)
+      json(res, 200, botWire(bot))
     } catch (error) {
       rejectInput(res, error)
     }
