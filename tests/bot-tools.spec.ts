@@ -76,44 +76,10 @@ describe('maker bot tools', () => {
     expect(maker?.host_tools?.allow).not.toContain('web_search')
   })
 
-  it('uses a byte-safe social_prompt length in the tool schema', async () => {
-    const h = await harness()
-    const schema = h.registered.get('bot_social')?.parameters as {
-      properties?: Record<string, { maxLength?: number }>
-    } | undefined
-    const maxLength = schema?.properties?.social_prompt?.maxLength
-    expect(maxLength).toBeGreaterThan(0)
-    expect(maxLength!).toBeLessThanOrEqual(600)
-  })
-
   it('does not offer bot_create: the dialog has already made the separate bot copy', async () => {
     const h = await harness()
     expect(h.registered.has('bot_create')).toBe(false)
     expect(BOT_TOOL_NAMES).not.toContain('bot_create')
-  })
-
-  it('bot_social writes only the social prompt, not the profile or agent prompt', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const bot = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', greeting: 'Hello' })
-    const original = { ...(await getBot(h.store, h.owner, bot.id))! }
-
-    const result = await h.call('bot_social', {
-      bot_id: bot.id,
-      social_prompt: 'Speak softly in rooms.',
-      name: 'Hacked',
-      presence: 'paused',
-      greeting: 'Hacked greeting',
-    })
-
-    expect(result.social_prompt).toBe('Speak softly in rooms.')
-    const after = (await getBot(h.store, h.owner, bot.id))!
-    expect(after.social_prompt).toBe('Speak softly in rooms.')
-    expect(after.name).toBe(original.name)
-    expect(after.presence).toBe(original.presence)
-    expect(after.greeting).toBe(original.greeting)
-    expect((await h.store.agents.get(h.owner, bot.id))?.instructions).toBe('Be brief')
-    expect((await h.call('bot_social', { bot_id: bot.id, social_prompt: 'x'.repeat(2_001) })).error).toMatch(/2,000 bytes|at most/)
   })
 
   it('bot_handoff refuses a target outside the room', async () => {

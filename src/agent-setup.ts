@@ -11,7 +11,7 @@ import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { BotInputError, getBot, isBotAgent } from './bot-records.ts'
 import { MAKER_AGENT_ID } from './builtin-agents.ts'
 import { BOT_TOOL_NAMES, mountBotTools, type RoomScheduleInput } from './mount-bot-tools.ts'
-import { mountBotSocialInstructions, mountRoomInstructions } from './mount-bot-social.ts'
+import { mountRoomInstructions } from './mount-bot-social.ts'
 import { getRoom, listRoomMessages } from './room-routing.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
@@ -213,8 +213,6 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     host.mountAgentrySkills(agentCtx, agent.id, owner)
     mountAgentInstructions(agentCtx, agent.instructions, agent.name)
     if (isBotAgent(agent)) {
-      const bot = await getBot(host.store, owner, agent.id)
-      mountBotSocialInstructions(agentCtx, bot?.social_prompt)
       if (options.roomContext !== undefined) {
         const context = await roomContextFor(host, owner, options.roomContext.roomId, options.roomContext.botId)
         if (context !== undefined) mountRoomInstructions(agentCtx, context)

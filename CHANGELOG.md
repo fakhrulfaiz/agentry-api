@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-01: Every bot learns and remembers (`learningOf` treats an agent marked as a bot as `enabled` and `memory`; approval stays "ask first" unless automatic), including bots made earlier. The bot social prompt is retired: it is no longer mounted, and the maker tool `bot_social` is gone. The `social_prompt` profile field is still accepted and ignored. [Note](docs/changes/2026-12-01-bots-learn.md).
 - 2026-11-30: Each bot can work in a sandbox. `environment_id` on a bot (`POST /v1/bots/{id}/update`, `null` for this server) must be one of the owner's sandbox environments; its chat and routine sessions are created in it, and a change starts a new session. A session that cannot be created now leaves the chat idle with a line saying why, where it stayed busy before. [Note](docs/changes/2026-11-30-bot-sandbox.md).
 - 2026-11-30: `GET /v1/agents/sessions` leaves out bot room sessions unless the query filters on `metadata[room_id]` or `metadata[bot_id]`, so bot conversations no longer appear among ordinary chats. The filter runs before paging. [Note](docs/changes/2026-11-30-room-sessions-hidden.md).
 - 2026-11-30: A stored room reply now carries the source stream item id (`item_id`) with its session id, so a client reconciling a reused room session's live view with its saved transcript can show one answer instead of two. No migration.

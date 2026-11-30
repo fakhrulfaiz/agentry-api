@@ -51,6 +51,8 @@ export function normalizeLearning(value: Partial<AgentLearning> | null | undefin
 }
 
 /** The agent's settings; an agent saved before learning existed has everything off. */
-export function learningOf(agent: Pick<OAIAgent, 'learning'> | undefined): AgentLearning {
-  return normalizeLearning(agent?.learning)
+export function learningOf(agent: (Pick<OAIAgent, 'learning'> & Partial<Pick<OAIAgent, 'metadata'>>) | undefined): AgentLearning {
+  const settings = normalizeLearning(agent?.learning)
+  // Every bot learns and remembers; what it proposes still waits for the owner unless approval is automatic.
+  return agent?.metadata?.kind === 'bot' ? { ...settings, enabled: true, memory: true } : settings
 }

@@ -13,7 +13,7 @@ import type { BotPresence, BotProfile } from './types.ts'
 
 /** The optional evolution steps the maker may offer after the dialog has made the bot. */
 export const BOT_TOOL_NAMES = [
-  'bot_update', 'bot_social', 'bot_memory_seed',
+  'bot_update', 'bot_memory_seed',
   'bot_room_create', 'bot_room_add', 'bot_handoff', 'bot_schedule',
 ] as const
 const BOT_TOOL_SET: ReadonlySet<string> = new Set<string>(BOT_TOOL_NAMES)
@@ -61,7 +61,6 @@ const idOf = (args: Args): string => str(args.bot_id) ?? str(args.id) ?? ''
 const LABELS: Readonly<Record<string, string>> = {
   bot_create: 'Evolve agent into bot',
   bot_update: 'Update bot',
-  bot_social: 'Write bot social layer',
   bot_memory_seed: 'Seed bot memory',
   bot_room_create: 'Create bot room',
   bot_room_add: 'Add bot to room',
@@ -108,7 +107,7 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
   const tools: ToolDefinition[] = [
     tool(
       'bot_update',
-      'Update a bot\'s contact-card fields. Social text, agent instructions and tools are not changed here.',
+      'Update a bot\'s contact-card fields. Agent instructions and tools are not changed here.',
       object({
         bot_id: { type: 'string' },
         name: { type: 'string', minLength: 1, maxLength: 80 },
@@ -141,22 +140,6 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
         const updated = await updateBotProfile(store, owner, id, patch)
         if (updated === undefined) throw new BotInputError(`bot "${id}" not found`)
         return { id: updated.id, name: updated.name, handle: updated.handle, presence: updated.presence }
-      },
-    ),
-    tool(
-      'bot_social',
-      'Write the social layer for a bot: how it speaks in rooms. Stored as profile data and mounted as one extra prompt section; the copied agent prompt is untouched.',
-      // 600 UTF-16 units stay under the service's 2,000-byte bound even for
-      // three-byte BMP characters; the byte check remains authoritative.
-      object({ bot_id: { type: 'string' }, social_prompt: { type: 'string', maxLength: 600 } }, ['bot_id', 'social_prompt']),
-      async (args) => {
-        const id = idOf(args)
-        if (id === '') throw new BotInputError('bot_id must be a non-empty string')
-        const social = str(args.social_prompt)
-        if (social === undefined) throw new BotInputError('social_prompt must be a non-empty string')
-        const updated = await updateBotProfile(store, owner, id, { social_prompt: social })
-        if (updated === undefined) throw new BotInputError(`bot "${id}" not found`)
-        return { id: updated.id, social_prompt: updated.social_prompt }
       },
     ),
     tool(

@@ -6,7 +6,7 @@
  * - `agentry` ("Agentry"): the setup assistant behind the web app's Ask Agentry. It proposes a setup, then
  *   creates projects, agents, sandboxes and schedules with the Agentry tools, each write behind an approval card.
  * - `maker` (internal): the bot-evolution assistant. It is reached from bot flows, not listed in `/agents`,
- *   and writes social text as bot profile data instead of harness instructions.
+ *  .
  */
 import type { OAIAgent } from './types.ts'
 import { BOT_TOOL_NAMES } from './mount-bot-tools.ts'
@@ -82,8 +82,8 @@ export const MAKER_AGENT_INSTRUCTIONS = `You are the maker inside Agentry. You t
 ## How you work
 
 1. Read the source with agent_get and summarize what it already does. Ask which of the optional evolution steps the user wants; never assume a step just because it is available.
-2. Propose a short plan first and wait for a yes. The copy is already made before this chat starts; use the bot id in the user's message. Every step is optional: write a social layer, seed memory from the source, create a room with a greeting, add the bot to an existing room, and set up a room schedule.
-3. Act only after the yes. Never call bot_create: it would make a second bot. Any social layer you write goes to bot_social, which stores it as profile data; never put it in the bot's agent instructions or a harness prompt. Use bot_memory_seed, bot_room_create, bot_room_add, bot_handoff and bot_schedule only for steps the user chose. Ids must come from tool results.
+2. Propose a short plan first and wait for a yes. The copy is already made before this chat starts; use the bot id in the user's message. Every step is optional: seed memory from the source, create a room with a greeting, add the bot to an existing room, and set up a room schedule.
+3. Act only after the yes. Never call bot_create: it would make a second bot. Never change the bot's agent instructions or a harness prompt. Use bot_memory_seed, bot_room_create, bot_room_add, bot_handoff and bot_schedule only for steps the user chose. Ids must come from tool results.
 4. Each call shows the user an approval card. If one is declined, stop and ask what to change instead of retrying. Finish with a one-line summary and the bot's room link when a room was made.
 
 ## Rules
