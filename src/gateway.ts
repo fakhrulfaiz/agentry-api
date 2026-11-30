@@ -76,6 +76,7 @@ import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authe
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { BotRoutes } from './gateway/bots.ts'
+import { RoomRoutes } from './gateway/rooms.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
@@ -167,6 +168,7 @@ export class AgentsGateway {
   private readonly commandsRunning = new Set<string>()
   private readonly agentRoutes: AgentRoutes
   private readonly botRoutes: BotRoutes
+  private readonly roomRoutes: RoomRoutes
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly sessionCreate: SessionCreate
@@ -207,6 +209,7 @@ export class AgentsGateway {
     const host = this.makeHost()
     this.agentRoutes = new AgentRoutes(host)
     this.botRoutes = new BotRoutes(host)
+    this.roomRoutes = new RoomRoutes(host)
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.sessionCreate = new SessionCreate(host)
@@ -375,6 +378,13 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/bots/:bot_id/update', handler: (req, res, _url, params, p) => this.botRoutes.update(req, res, params, p.owner) },
       { method: 'GET', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => this.botRoutes.get(res, params, p.owner) },
       { method: 'DELETE', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => this.botRoutes.delete(res, params, p.owner) },
+      { method: 'GET', pattern: '/rooms', handler: (_req, res, url, _params, p) => this.roomRoutes.list(res, url, p.owner) },
+      { method: 'POST', pattern: '/rooms', handler: (req, res, _url, _params, p) => this.roomRoutes.create(req, res, p.owner) },
+      { method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => this.roomRoutes.get(res, params, p.owner) },
+      { method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => this.roomRoutes.listMessages(res, params, p.owner) },
+      { method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => this.roomRoutes.postMessage(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/rooms/:room_id/handoff', handler: (req, res, _url, params, p) => this.roomRoutes.handoff(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => this.roomRoutes.stop(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/tools', handler: (_req, res, url, _params, p) => this.agentRoutes.listHostTools(res, url, p.owner) },

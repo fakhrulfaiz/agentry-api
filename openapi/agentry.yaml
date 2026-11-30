@@ -26,6 +26,7 @@ tags:
   - name: Apps
   - name: Learning
   - name: Bots
+  - name: Rooms
   - name: Health
 paths:
   /v1/bots:
@@ -159,6 +160,201 @@ paths:
                 $ref: "#/components/schemas/Bot"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List rooms
+      tags:
+        - Rooms
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/Room"
+                required:
+                  - object
+                  - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Create a room over the owner's bots
+      tags:
+        - Rooms
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRoomRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms/{room_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      summary: Get a room
+      tags:
+        - Rooms
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms/{room_id}/messages:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      summary: List a room's newest transcript lines
+      tags:
+        - Rooms
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/RoomMessage"
+                required:
+                  - object
+                  - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Write a room line and resolve its responders
+      description: A busy room queues the line for the next turn; Stop never discards queued lines.
+      tags:
+        - Rooms
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PostRoomMessageRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomMessageResponse"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms/{room_id}/handoff:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+    post:
+      summary: Transfer the room's active responder
+      description: The target must be a room member within the acting bot's contact scope.
+      tags:
+        - Rooms
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RoomHandoffRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Room"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms/{room_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+    post:
+      summary: Stop the room's in-flight turn
+      description: Queued lines remain waiting for the next turn.
+      tags:
+        - Rooms
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RoomStopResponse"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -5516,6 +5712,12 @@ components:
       required: true
       schema:
         type: string
+    RoomId:
+      name: room_id
+      in: path
+      required: true
+      schema:
+        type: string
     ProjectId:
       name: project_id
       in: path
@@ -6511,6 +6713,171 @@ components:
               items:
                 type: string
             - type: "null"
+    Room:
+      type: object
+      description: A 1:1 conversation or a group room shared by the human owner and bots.
+      properties:
+        id:
+          type: string
+        object:
+          const: room
+        owner_id:
+          type: string
+        kind:
+          type: string
+          enum: [dm, group]
+        name:
+          type: [string, "null"]
+        responder_mode:
+          type: string
+          enum: [mentions, lead, everyone]
+        lead_bot_id:
+          type: [string, "null"]
+        member_bot_ids:
+          type: array
+          items:
+            type: string
+        active_bot_id:
+          description: Null uses the room's responder mode; a handoff sets this to the active responder.
+          type: [string, "null"]
+        busy:
+          description: While true, new lines are queued instead of answered in parallel.
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - object
+        - owner_id
+        - kind
+        - name
+        - responder_mode
+        - lead_bot_id
+        - member_bot_ids
+        - active_bot_id
+        - busy
+        - created_at
+        - updated_at
+    RoomMessage:
+      type: object
+      properties:
+        id:
+          type: string
+        object:
+          const: room.message
+        room_id:
+          type: string
+        author:
+          type: object
+          description: "`you` is the human owner; `bot` names the bot that wrote the line."
+          properties:
+            kind:
+              type: string
+              enum: [you, bot]
+            bot_id:
+              type: [string, "null"]
+          required:
+            - kind
+        role:
+          type: string
+          enum: [user, assistant, system, activity, approval]
+        text:
+          type: string
+        session_id:
+          type: [string, "null"]
+        created_at:
+          type: string
+          format: date-time
+      required:
+        - id
+        - object
+        - room_id
+        - author
+        - role
+        - text
+        - session_id
+        - created_at
+    CreateRoomRequest:
+      type: object
+      properties:
+        kind:
+          type: string
+          enum: [dm, group]
+        name:
+          type: [string, "null"]
+        responder_mode:
+          type: string
+          enum: [mentions, lead, everyone]
+        member_bot_ids:
+          description: A DM needs exactly one member; groups may have several.
+          type: array
+          minItems: 1
+          items:
+            type: string
+        lead_bot_id:
+          description: Defaults to the first member. It must be one of `member_bot_ids`.
+          type: string
+      required:
+        - member_bot_ids
+    PostRoomMessageRequest:
+      type: object
+      properties:
+        text:
+          type: string
+          minLength: 1
+      required:
+        - text
+    RoomMessageResponse:
+      type: object
+      properties:
+        responders:
+          description: Bots chosen for this line, in turn order; empty when it was queued or ambiguous.
+          type: array
+          items:
+            type: string
+        queued:
+          type: boolean
+        ambiguous:
+          type: boolean
+        message:
+          $ref: "#/components/schemas/RoomMessage"
+      required:
+        - responders
+        - queued
+        - ambiguous
+        - message
+    RoomHandoffRequest:
+      type: object
+      properties:
+        target_bot_id:
+          type: string
+        note:
+          type: string
+      required:
+        - target_bot_id
+    RoomStopResponse:
+      type: object
+      properties:
+        id:
+          type: string
+        object:
+          const: room.stopped
+        stopped:
+          const: true
+        queued:
+          type: integer
+        room:
+          $ref: "#/components/schemas/Room"
+      required:
+        - id
+        - object
+        - stopped
+        - queued
+        - room
     AgentFields:
       type: object
       properties:

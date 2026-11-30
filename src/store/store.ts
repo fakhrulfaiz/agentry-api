@@ -13,7 +13,7 @@ import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, SessionConfig, SessionStatus } from '../types.ts'
+import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
 
 /** One row of the session index. Model-visible history stays in the DSH Session log. */
 export interface SessionIndexRow {
@@ -485,6 +485,10 @@ export interface Store {
   agents: OwnedCollection<OAIAgent>
   /** Social layer of bots; the bot's setup itself lives in `agents`. */
   bots: OwnedCollection<BotProfile>
+  /** Rooms, their durable transcript, and the follow-up queue. */
+  rooms: OwnedCollection<Room>
+  roomMessages: OwnedCollection<RoomMessage>
+  roomQueue: OwnedCollection<RoomQueueEntry>
   templates: OwnedCollection<EnvironmentTemplate>
   environments: OwnedCollection<EnvironmentRecord>
   projects: ProjectCollection
@@ -719,6 +723,9 @@ export function guardStore(store: Store): Store {
     ensureOwner: guard(store.ensureOwner.bind(store)),
     agents: guardCollection(store.agents),
     bots: guardCollection(store.bots),
+    rooms: guardCollection(store.rooms),
+    roomMessages: guardCollection(store.roomMessages),
+    roomQueue: guardCollection(store.roomQueue),
     templates: guardCollection(store.templates),
     environments: guardCollection(store.environments),
     librarySources: guardCollection(store.librarySources),

@@ -302,6 +302,52 @@ export interface BotUpdate {
   contact_scope?: string[] | null
 }
 
+/** A 1:1 conversation or a group room shared by the human owner and bots. */
+export interface Room {
+  id: string
+  object: 'room'
+  owner_id: string
+  kind: 'dm' | 'group'
+  name: string | null
+  responder_mode: 'mentions' | 'lead' | 'everyone'
+  lead_bot_id: string | null
+  member_bot_ids: string[]
+  /** The bot answering ordinary lines after a handoff; `null` uses the room mode. */
+  active_bot_id: string | null
+  /** True while one bot turn owns the room; new lines are queued, not answered in parallel. */
+  busy: boolean
+  created_at: string
+  updated_at: string
+}
+
+/** Who wrote a room line. The human owner is not a member row. */
+export type RoomMessageAuthor = { kind: 'you' } | { kind: 'bot'; bot_id: string }
+
+/** Kinds of line kept in a room transcript. */
+export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval'
+
+/** One durable line in a room transcript. */
+export interface RoomMessage {
+  id: string
+  object: 'room.message'
+  room_id: string
+  author: RoomMessageAuthor
+  role: RoomMessageRole
+  text: string
+  session_id: string | null
+  created_at: string
+}
+
+/** One follow-up line waiting for the room's next turn. */
+export interface RoomQueueEntry {
+  id: string
+  room_id: string
+  message_id: string
+  /** Transcript position of the message, so same-millisecond lines keep their order. */
+  position: number
+  created_at: string
+}
+
 /** Body for `POST /v1/agents`. */
 export interface CreateAgentParams {
   model: string

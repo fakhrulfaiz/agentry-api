@@ -1,0 +1,142 @@
+/**
+ * Owner-scoped HTTP routes for rooms, their transcript and room controls.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { OwnerId } from '../auth/authenticator.ts'
+import { getBot } from '../bot-records.ts'
+import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import { RoomQueueError, queueRoomLine } from '../room-queue.ts'
+import {
+  RoomInputError,
+  appendRoomMessage,
+  createRoom,
+  getRoom,
+  handoffRoom,
+  listRoomMessages,
+  listRooms,
+  respondersFor,
+  stopRoom,
+} from '../room-routing.ts'
+import type { BotProfile, Room } from '../types.ts'
+import type { GatewayHost } from './host.ts'
+
+/** @returns a 400 for room input errors, else false. */
+function rejectInput(res: ServerResponse, error: unknown): boolean {
+  if (!(error instanceof RoomInputError) && !(error instanceof RoomQueueError)) throw error
+  badRequest(res, error.message)
+  return true
+}
+
+/** Rooms and room turns. */
+export class RoomRoutes {
+  constructor(private readonly host: Pick<GatewayHost, 'store'>) {}
+
+  async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
+    listQuery(url)
+    json(res, 200, { object: 'list', data: await listRooms(this.host.store, owner) })
+  }
+
+  async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const room = await getRoom(this.host.store, owner, routeParam(params, 'room_id'))
+    if (room === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    json(res, 200, room)
+  }
+
+  async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const members = body.member_bot_ids
+    if (!Array.isArray(members) || !members.every(id => typeof id === 'string')) {
+      badRequest(res, 'Field "member_bot_ids" must be an array of bot ids')
+      return
+    }
+    try {
+      const room = await createRoom(this.host.store, owner, {
+        ...(body.kind === 'dm' || body.kind === 'group' ? { kind: body.kind } : {}),
+        ...(typeof body.name === 'string' || body.name === null ? { name: body.name } : {}),
+        ...(body.responder_mode === 'mentions' || body.responder_mode === 'lead' || body.responder_mode === 'everyone'
+          ? { responder_mode: body.responder_mode } : {}),
+        ...(typeof body.lead_bot_id === 'string' ? { lead_bot_id: body.lead_bot_id } : {}),
+        member_bot_ids: members,
+      })
+      json(res, 200, room)
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  async listMessages(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    if (await getRoom(this.host.store, owner, id) === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    json(res, 200, { object: 'list', data: await listRoomMessages(this.host.store, owner, id) })
+  }
+
+  async postMessage(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    const room = await getRoom(this.host.store, owner, id)
+    if (room === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    const body = await readBody(req)
+    if (typeof body.text !== 'string') {
+      badRequest(res, 'Field "text" is required')
+      return
+    }
+    try {
+      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text })
+      if (message === undefined) {
+        notFound(res, 'Room not found')
+        return
+      }
+      if (room.busy) {
+        await queueRoomLine(this.host.store, owner, id, message.id)
+        json(res, 200, { responders: [], queued: true, ambiguous: false, message })
+        return
+      }
+      const members = (await Promise.all(room.member_bot_ids.map(botId => getBot(this.host.store, owner, botId))))
+        .filter((bot): bot is BotProfile => bot !== undefined)
+      const route = respondersFor(room, body.text, members)
+      json(res, 200, { responders: route.botIds, queued: false, ambiguous: route.ambiguous, message })
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  async handoff(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    const body = await readBody(req)
+    if (typeof body.target_bot_id !== 'string' || body.target_bot_id === '') {
+      badRequest(res, 'Field "target_bot_id" is required')
+      return
+    }
+    try {
+      const room = await handoffRoom(this.host.store, owner, id, body.target_bot_id, typeof body.note === 'string' ? body.note : undefined)
+      if (room === undefined) {
+        notFound(res, 'Room not found')
+        return
+      }
+      json(res, 200, room)
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  async stop(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const result = await stopRoom(this.host.store, owner, routeParam(params, 'room_id'))
+    if (result === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    json(res, 200, { id: result.room.id, object: 'room.stopped', stopped: true, queued: result.queued, room: result.room })
+  }
+}
+
+/** @returns the room record for callers that need its resolved type. */
+export type ResolvedRoom = Room

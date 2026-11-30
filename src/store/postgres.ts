@@ -20,7 +20,7 @@ import { externalRunCollection } from './postgres-external-runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, SessionConfig } from '../types.ts'
+import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig } from '../types.ts'
 import {
   RESUMABLE_STATUSES,
   type FileAttachmentSnapshot,
@@ -39,7 +39,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'rooms' | 'room_messages' | 'room_queue'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -48,7 +48,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -396,6 +396,9 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     },
     agents: ownedCollection(pool, plainTable<OAIAgent>('agents')),
     bots: ownedCollection(pool, plainTable<BotProfile>('bot_profiles')),
+    rooms: ownedCollection(pool, plainTable<Room>('rooms')),
+    roomMessages: ownedCollection(pool, plainTable<RoomMessage>('room_messages')),
+    roomQueue: ownedCollection(pool, plainTable<RoomQueueEntry>('room_queue')),
     templates: ownedCollection(pool, plainTable<EnvironmentTemplate>('environment_templates')),
     environments: ownedCollection(pool, ENVIRONMENTS),
     librarySources: ownedCollection(pool, plainTable<LibrarySource>('library_sources')),
