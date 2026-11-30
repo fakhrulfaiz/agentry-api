@@ -75,6 +75,7 @@ import { requireAnyRole } from './auth/authenticator.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
+import { BotRoutes } from './gateway/bots.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
@@ -165,6 +166,7 @@ export class AgentsGateway {
   /** Sessions with a command executing, so a second one is refused instead of interleaving. */
   private readonly commandsRunning = new Set<string>()
   private readonly agentRoutes: AgentRoutes
+  private readonly botRoutes: BotRoutes
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly sessionCreate: SessionCreate
@@ -204,6 +206,7 @@ export class AgentsGateway {
   ) {
     const host = this.makeHost()
     this.agentRoutes = new AgentRoutes(host)
+    this.botRoutes = new BotRoutes(host)
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.sessionCreate = new SessionCreate(host)
@@ -367,6 +370,11 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.routes = [
+      { method: 'GET', pattern: '/bots', handler: (_req, res, url, _params, p) => this.botRoutes.list(res, url, p.owner) },
+      { method: 'POST', pattern: '/bots', handler: (req, res, _url, _params, p) => this.botRoutes.create(req, res, p.owner) },
+      { method: 'POST', pattern: '/bots/:bot_id/update', handler: (req, res, _url, params, p) => this.botRoutes.update(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => this.botRoutes.get(res, params, p.owner) },
+      { method: 'DELETE', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => this.botRoutes.delete(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/tools', handler: (_req, res, url, _params, p) => this.agentRoutes.listHostTools(res, url, p.owner) },

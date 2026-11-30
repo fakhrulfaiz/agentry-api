@@ -13,7 +13,7 @@ import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, SessionConfig, SessionStatus } from '../types.ts'
+import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, SessionConfig, SessionStatus } from '../types.ts'
 
 /** One row of the session index. Model-visible history stays in the DSH Session log. */
 export interface SessionIndexRow {
@@ -483,6 +483,8 @@ export interface Store {
    */
   ensureOwner(owner: OwnerId): Promise<void>
   agents: OwnedCollection<OAIAgent>
+  /** Social layer of bots; the bot's setup itself lives in `agents`. */
+  bots: OwnedCollection<BotProfile>
   templates: OwnedCollection<EnvironmentTemplate>
   environments: OwnedCollection<EnvironmentRecord>
   projects: ProjectCollection
@@ -716,6 +718,7 @@ export function guardStore(store: Store): Store {
   return {
     ensureOwner: guard(store.ensureOwner.bind(store)),
     agents: guardCollection(store.agents),
+    bots: guardCollection(store.bots),
     templates: guardCollection(store.templates),
     environments: guardCollection(store.environments),
     librarySources: guardCollection(store.librarySources),

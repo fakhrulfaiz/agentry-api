@@ -9,6 +9,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { AgentInputError, createSavedAgent, updateSavedAgent, validateAgentParams } from '../agent-service.ts'
+import { isBotAgent } from '../bot-records.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { validateHostTools } from '../host-tools.ts'
@@ -92,7 +93,8 @@ export class AgentRoutes {
     // Built-in agents lead the first page (they have no cursor position).
     const builtins = query.after === undefined ? builtinAgents(this.defaultModelName()) : []
     const pending = await this.learningPending(owner)
-    json(res, 200, { ...page, data: [...builtins, ...page.data.map(agent => withPending(redactAgentSecrets(agent), pending))] })
+    const saved = page.data.filter(agent => !isBotAgent(agent)).map(agent => withPending(redactAgentSecrets(agent), pending))
+    json(res, 200, { ...page, data: [...builtins, ...saved] })
   }
 
   /** The deployment's default model name (built-in agents use it). */

@@ -1,0 +1,184 @@
+/**
+ * Bot profiles and the one predicate that marks an agent row as a bot.
+ *
+ * A bot is a separate agent row copied from a saved agent, not an alias of it.
+ * The source is never changed. `metadata.kind = 'bot'` is the single marker;
+ * every agent listing and picker must filter with `isBotAgent`.
+ */
+
+import type { OwnerId } from './auth/authenticator.ts'
+import { createSavedAgent } from './agent-service.ts'
+import type { Store } from './store/store.ts'
+import type { BotPresence, BotProfile, BotUpdate } from './types.ts'
+
+/** Marker on an agent row that was evolved into a bot. */
+export const BOT_KIND = 'bot'
+const HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const SOCIAL_PROMPT_MAX = 2_000
+const BOT_LIMIT = 100
+
+/** @returns whether an agent row is a bot; the shared listing filter. */
+export function isBotAgent(agent: { metadata?: Record<string, string> | null }): boolean {
+  return agent.metadata?.kind === BOT_KIND
+}
+
+/** Invalid bot input, with a message the caller can act on. */
+export class BotInputError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'BotInputError'
+  }
+}
+
+/** @returns a stable handle derived from a display name. */
+function handleFrom(name: string): string {
+  const base = name.toLowerCase().normalize('NFKD').replaceAll(/[^a-z0-9]+/gu, '-').replaceAll(/^-+|-+$/gu, '').slice(0, 24)
+  return HANDLE.test(base) ? base : 'bot'
+}
+
+/** @returns the handle made unique among the owner's bots. */
+function uniqueHandle(base: string, used: ReadonlySet<string>): string {
+  if (!used.has(base)) return base
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${base.slice(0, 28)}-${String(n)}`
+    if (!used.has(candidate)) return candidate
+  }
+  throw new BotInputError('no free handle for this bot name')
+}
+
+function now(): number {
+  return Math.floor(Date.now() / 1000)
+}
+
+/** @returns the owner's bots, newest first. */
+export async function listBots(store: Store, owner: OwnerId): Promise<BotProfile[]> {
+  const page = await store.bots.list(owner, { limit: BOT_LIMIT })
+  return page.data
+}
+
+/** @returns the owner's bot, or `undefined` for a missing or foreign id. */
+export async function getBot(store: Store, owner: OwnerId, id: string): Promise<BotProfile | undefined> {
+  return store.bots.get(owner, id)
+}
+
+/** @returns a bot profile built from a copied agent id. */
+function profile(input: {
+  id: string; owner: OwnerId; sourceId: string | null; name: string; description: string | null
+  handle: string; greeting: string | null; socialPrompt: string | null
+}): BotProfile {
+  const at = now()
+  return {
+    id: input.id,
+    bot_id: input.id,
+    object: 'bot',
+    owner_id: input.owner,
+    source_agent_id: input.sourceId,
+    name: input.name,
+    description: input.description,
+    handle: input.handle,
+    greeting: input.greeting,
+    social_prompt: input.socialPrompt,
+    presence: 'available',
+    contact_scope: null,
+    created_at: at,
+    updated_at: at,
+  }
+}
+
+/**
+ * Copy a saved agent into a new bot with its own id and profile.
+ * @throws BotInputError when the source is not the owner's, the handle is used,
+ * or the owner is at the bot limit.
+ */
+export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
+  source_agent_id: string
+  handle?: string
+  name?: string
+  greeting?: string
+  social_prompt?: string
+}): Promise<BotProfile> {
+  const source = await store.agents.get(owner, input.source_agent_id)
+  if (source === undefined) throw new BotInputError(`agent "${input.source_agent_id}" not found`)
+  if (isBotAgent(source)) throw new BotInputError('a bot cannot be evolved from another bot')
+
+  const existing = await listBots(store, owner)
+  if (existing.length >= BOT_LIMIT) throw new BotInputError(`bot limit reached (${String(BOT_LIMIT)})`)
+  const used = new Set(existing.map(row => row.handle))
+  const handle = input.handle ?? uniqueHandle(handleFrom(input.name ?? source.name ?? 'bot'), used)
+  if (!HANDLE.test(handle)) throw new BotInputError('handle must be 1 to 32 lowercase letters, digits, _ or -')
+  if (used.has(handle)) throw new BotInputError(`handle "${handle}" is already used by one of your bots`)
+  if (input.social_prompt !== undefined && Buffer.byteLength(input.social_prompt, 'utf8') > SOCIAL_PROMPT_MAX) {
+    throw new BotInputError(`social_prompt must be at most ${String(SOCIAL_PROMPT_MAX)} bytes`)
+  }
+
+  const agent = await createSavedAgent(store, owner, {
+    model: source.model,
+    name: input.name ?? source.name,
+    instructions: source.instructions,
+    metadata: { ...source.metadata, kind: BOT_KIND },
+    tools: source.tools,
+    // Optional fields are spread only when present: CreateAgentParams uses
+    // exactOptionalPropertyTypes, so an explicit `undefined` is not "absent".
+    ...(source.description !== undefined ? { description: source.description } : {}),
+    ...(source.apps !== undefined ? { apps: source.apps } : {}),
+    ...(source.send_policy !== undefined ? { send_policy: source.send_policy } : {}),
+    ...(source.skills !== undefined ? { skills: source.skills } : {}),
+    ...(source.browser !== undefined ? { browser: source.browser } : {}),
+    ...(source.learning !== undefined ? { learning: source.learning } : {}),
+    ...(source.host_tools !== undefined ? { host_tools: source.host_tools } : {}),
+    ...(source.multi_agent !== undefined ? { multi_agent: source.multi_agent } : {}),
+    ...(source.delegation !== undefined ? { delegation: source.delegation } : {}),
+    ...(source.reasoning !== undefined ? { reasoning: source.reasoning } : {}),
+    ...(source.service_tier !== undefined ? { service_tier: source.service_tier } : {}),
+    ...(source.text !== undefined ? { text: source.text } : {}),
+  })
+  const row = profile({
+    id: agent.id,
+    owner,
+    sourceId: source.id,
+    name: agent.name ?? 'Bot',
+    description: agent.description ?? null,
+    handle,
+    greeting: input.greeting ?? null,
+    socialPrompt: input.social_prompt ?? null,
+  })
+  return store.bots.create(owner, row)
+}
+
+/** @returns the updated profile, or `undefined` for a missing or foreign id. */
+export async function updateBotProfile(store: Store, owner: OwnerId, id: string, patch: BotUpdate): Promise<BotProfile | undefined> {
+  const existing = await store.bots.get(owner, id)
+  if (existing === undefined) return undefined
+  const next: BotProfile = { ...existing, updated_at: now() }
+  if (patch.name !== undefined) {
+    if (patch.name.trim() === '') throw new BotInputError('name must not be empty')
+    next.name = patch.name
+  }
+  if (patch.handle !== undefined) {
+    if (!HANDLE.test(patch.handle)) throw new BotInputError('handle must be 1 to 32 lowercase letters, digits, _ or -')
+    const used = (await listBots(store, owner)).filter(row => row.id !== id).map(row => row.handle)
+    if (used.includes(patch.handle)) throw new BotInputError(`handle "${patch.handle}" is already used by one of your bots`)
+    next.handle = patch.handle
+  }
+  if (patch.greeting !== undefined) next.greeting = patch.greeting
+  if (patch.social_prompt !== undefined) {
+    if (Buffer.byteLength(patch.social_prompt ?? '', 'utf8') > SOCIAL_PROMPT_MAX) {
+      throw new BotInputError(`social_prompt must be at most ${String(SOCIAL_PROMPT_MAX)} bytes`)
+    }
+    next.social_prompt = patch.social_prompt
+  }
+  if (patch.presence !== undefined) {
+    const allowed: BotPresence[] = ['available', 'working', 'needs_you', 'paused']
+    if (!allowed.includes(patch.presence)) throw new BotInputError('presence must be available, working, needs_you or paused')
+    next.presence = patch.presence
+  }
+  if (patch.contact_scope !== undefined) next.contact_scope = patch.contact_scope
+  return store.bots.update(owner, id, next)
+}
+
+/** Delete a bot's profile and its copied agent row. @returns whether it existed. */
+export async function deleteBot(store: Store, owner: OwnerId, id: string): Promise<boolean> {
+  const deleted = await store.bots.delete(owner, id)
+  if (deleted) await store.agents.delete(owner, id)
+  return deleted
+}

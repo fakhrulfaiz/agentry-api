@@ -266,6 +266,42 @@ export interface OAIAgent {
   built_in?: boolean
 }
 
+/** Presence shown on a bot's contact card. */
+export type BotPresence = 'available' | 'working' | 'needs_you' | 'paused'
+
+/**
+ * A bot's social layer. The bot itself is an agent row marked `metadata.kind =
+ * 'bot'`; this record holds the room-facing details that are not part of the
+ * saved agent. `id` and `bot_id` are the same value (the agent id).
+ */
+export interface BotProfile {
+  id: string
+  bot_id: string
+  object: 'bot'
+  owner_id: string
+  source_agent_id: string | null
+  name: string
+  description: string | null
+  handle: string
+  greeting: string | null
+  social_prompt: string | null
+  presence: BotPresence
+  /** `null` means every bot of this owner; otherwise an explicit allow-list. */
+  contact_scope: string[] | null
+  created_at: number
+  updated_at: number
+}
+
+/** Fields of `BotProfile` a caller may change. */
+export interface BotUpdate {
+  name?: string
+  handle?: string
+  greeting?: string | null
+  social_prompt?: string | null
+  presence?: BotPresence
+  contact_scope?: string[] | null
+}
+
 /** Body for `POST /v1/agents`. */
 export interface CreateAgentParams {
   model: string

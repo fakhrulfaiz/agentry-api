@@ -35,7 +35,7 @@ import {
   type SessionListQuery,
   type Store,
 } from '../../src/store/store.ts'
-import type { OAIAgent, OAIListResponse, OAIProject, ProjectListQuery } from '../../src/types.ts'
+import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery } from '../../src/types.ts'
 
 interface Entry<T> {
   owner: OwnerId
@@ -79,6 +79,7 @@ export class MemoryStore implements Store {
       return removed
     },
   }
+  readonly bots: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
   readonly templates: OwnedCollection<EnvironmentTemplate> = this.#collection<EnvironmentTemplate>()
   readonly environments: OwnedCollection<EnvironmentRecord> = this.#collection<EnvironmentRecord>()
   readonly librarySources: OwnedCollection<LibrarySource> = this.#collection<LibrarySource>()

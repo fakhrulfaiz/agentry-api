@@ -1,0 +1,101 @@
+/**
+ * `/v1/bots`: profile CRUD, owner isolation, and bots hidden from `/agents`.
+ */
+
+import { createServer, type Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { Context } from '@deepseek-ai/cordis'
+import { createSavedAgent } from '../src/agent-service.ts'
+import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
+import { evolveAgentToBot } from '../src/bot-records.ts'
+import { createLocalProvider } from '../src/environment/local.ts'
+import { AgentsGateway } from '../src/gateway.ts'
+import { SessionRegistry } from '../src/session-registry.ts'
+import { fakeLlm } from './support/fake-model.ts'
+import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
+import { MemoryStore } from './support/memory-store.ts'
+
+const environments = createLocalProvider(join(tmpdir(), 'agentry-bots-spec'))
+const servers: Server[] = []
+
+const ownerHeader: Authenticator = {
+  authenticate: req => Promise.resolve({
+    ok: true as const,
+    principal: { owner: ownerId(String(req.headers['x-owner'] ?? 'alice')), roles: new Set(['agentry-user' as const]) },
+  }),
+}
+
+afterEach(async () => {
+  await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => {
+    server.closeAllConnections()
+    server.close(() => resolve())
+  })))
+})
+
+async function start() {
+  const ctx = { llm: fakeLlm(), logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) } } as unknown as Context
+  const store = new MemoryStore()
+  const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), testGatewayOptions(environments, new FakeSessionQuery()))
+  const server = createServer((req, res) => { void api.handle(req, res) })
+  servers.push(server)
+  await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+  const origin = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
+  const call = async (owner: string, method: string, path: string, body?: unknown) => {
+    const res = await fetch(`${origin}/v1${path}`, {
+      method,
+      headers: { 'x-owner': owner, ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    return { status: res.status, body: await res.json() as any }
+  }
+  return { call, store }
+}
+
+describe('/agents listing with bots', () => {
+  it('omits bot-kind rows from the agent list', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    await store.ensureOwner(alice)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+    await evolveAgentToBot(store, alice, { source_agent_id: source.id })
+
+    const list = await call('alice', 'GET', '/agents')
+    expect(list.body.data.filter((agent: { built_in?: boolean }) => !agent.built_in).map((agent: { id: string }) => agent.id)).toEqual([source.id])
+  })
+})
+
+describe('/v1/bots', () => {
+  it('lists and reads the owner\'s bots, edits a profile and refuses a foreign owner with 404', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    const bob = ownerId('bob')
+    await store.ensureOwner(alice)
+    await store.ensureOwner(bob)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+    const bot = await evolveAgentToBot(store, alice, { source_agent_id: source.id })
+
+    const list = await call('alice', 'GET', '/bots')
+    expect(list.status).toBe(200)
+    expect(list.body.data.map((row: { id: string }) => row.id)).toEqual([bot.id])
+    const get = await call('alice', 'GET', `/bots/${bot.id}`)
+    expect(get.status).toBe(200)
+    expect(get.body.bot_id).toBe(bot.id)
+
+    const update = await call('alice', 'POST', `/bots/${bot.id}/update`, { greeting: 'Hi there', social_prompt: 'Be warm' })
+    expect(update.status).toBe(200)
+    expect(update.body.greeting).toBe('Hi there')
+    expect(update.body.social_prompt).toBe('Be warm')
+
+    expect((await call('bob', 'GET', `/bots/${bot.id}`)).status).toBe(404)
+    expect((await call('bob', 'POST', `/bots/${bot.id}/update`, { greeting: 'stolen' })).status).toBe(404)
+    expect((await call('bob', 'DELETE', `/bots/${bot.id}`)).status).toBe(404)
+    expect((await call('bob', 'GET', '/bots')).body.data).toEqual([])
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.greeting).toBe('Hi there')
+
+    expect((await call('alice', 'DELETE', `/bots/${bot.id}`)).status).toBe(200)
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).status).toBe(404)
+  })
+})
