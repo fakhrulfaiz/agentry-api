@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { setClaudeCodeHost, CLAUDE_CODE_SECRET } from '../src/claude-code/host.ts'
-import { settleClaudeCodeCalls, type ExternalRun } from '../src/claude-code/runs.ts'
+import { settleClaudeCodeCalls, type ClaudeCodeStep, type ExternalRun } from '../src/claude-code/runs.ts'
 import { agentUsesClaudeCode, ExternalRunRecorder } from '../src/claude-code/service.ts'
 import { cleanCode, ClaudeSignIn, findCliError, findSignInLink, findToken, redactedTail, SignInError } from '../src/claude-code/signin.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
@@ -164,6 +164,32 @@ describe('the helper as a synthetic subagent', () => {
     expect(items.data.map(i => i.content[0]!.text)).toEqual(['make HELLO2.md', 'Done: created HELLO2.md'])
   })
 
+  it('emits each saved item once as steps arrive', async () => {
+    const { call, store } = await gateway({ claudeCode: true, secretsKey: 'k'.repeat(48) })
+    const registry = new SessionRegistry()
+    const events: OAISessionEvent[] = []
+    registry.subscribe('sess_a', event => { events.push(event) })
+    const recorder = new ExternalRunRecorder({ store: () => store, registry, agentId: () => 'agent_x' })
+    const steps: ClaudeCodeStep[] = [
+      { id: 'item_run-1_step_1', kind: 'tool_call', call_id: 'item_run-1_step_1', name: 'Bash', arguments: '{"command":"ls"}', at: 101 },
+      { id: 'item_run-1_step_2', kind: 'tool_output', call_id: 'item_run-1_step_1', output: 'a.txt\n', at: 102 },
+      { id: 'item_run-1_step_3', kind: 'message', text: 'working', at: 103 },
+    ]
+    await recorder.record(ownerId('test'), run())
+    await recorder.record(ownerId('test'), run({ steps: steps.slice(0, 2) }))
+    await recorder.record(ownerId('test'), run({ status: 'completed', closed_at: 110, answer: 'All done', steps }))
+    const itemIds = events.flatMap(event => event.type === 'agent.session.subagent.item.done' ? [event.item.id] : [])
+    expect(itemIds).toEqual(['item_run-1_user', 'item_run-1_step_1', 'item_run-1_step_2', 'item_run-1_step_3', 'item_run-1_answer'])
+    expect(events.filter(event => event.type === 'agent.session.subagent.created')).toHaveLength(1)
+    expect(events.map(event => event.type)).toEqual([
+      'agent.session.subagent.created', 'agent.session.subagent.updated',
+      'agent.session.subagent.item.done', 'agent.session.subagent.item.done', 'agent.session.subagent.item.done', 'agent.session.subagent.item.done', 'agent.session.subagent.item.done',
+      'agent.session.subagent.updated', 'agent.session.subagent.closed',
+    ])
+    const items = JSON.parse((await call('GET', '/sessions/sess_a/subagents/run-1/items')).text) as { data: Array<{ id: string }> }
+    expect(items.data.map(item => item.id)).toEqual(itemIds)
+  })
+
   it('completes the call that started it once the call was answered', () => {
     const items = [
       { type: 'function_call', name: 'subagent_claude_code', call_id: 'c1', status: 'in_progress' },
@@ -191,17 +217,39 @@ describe('choosing it per agent', () => {
 describe('the sandbox wrapper', () => {
   beforeEach(() => { vi.resetModules() })
 
+  /** A class instance like the SSH sandbox handle: prototype methods must survive the stdout tap. */
+  class FakeHandle {
+    terminate = vi.fn()
+    waitForExit = vi.fn(async () => true)
+    constructor(
+      readonly stdout: NodeJS.ReadableStream,
+      readonly stderr: NodeJS.ReadableStream,
+      readonly done: Promise<{ exitCode: number | null }>,
+    ) {}
+  }
+
+  const STEP_STDOUT = [
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } }] } }),
+    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a.txt\n', is_error: false }] } }),
+    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Final answer' }] } }),
+  ].join('\n') + '\n'
+
   /** Loads the wrapper with DSH's provider replaced by one that spawns `claude` once and answers. */
-  async function wrapper(stopReason: string, diagnostic?: string) {
+  async function wrapper(stopReason: string, diagnostic?: string, opts: { stdout?: string; answer?: string; preflightFail?: boolean; classHandle?: boolean } = {}) {
     const spawns: Array<{ argv: readonly string[]; env?: NodeJS.ProcessEnv; cwd: string }> = []
+    const out: Array<NodeJS.ReadableStream | undefined> = []
+    const handles: unknown[] = []
+    const warn = vi.fn()
     let provider: { start(request: unknown): Promise<{ id: string; result: Promise<unknown> }> } | undefined
     vi.doMock('@deepseek-ai/dsh-subagent-claude-code', () => ({
       apply: (shim: { subprocess: { spawn(spec: unknown): unknown }; subagents: { registerProvider(p: unknown): void } }) => {
         shim.subagents.registerProvider({
           name: 'p',
           start: (request: { cwd: string }) => {
-            shim.subprocess.spawn({ argv: ['/host/claude', '--print'], cwd: request.cwd, env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' } })
-            return Promise.resolve({ id: 'run-9', result: Promise.resolve({ output: [{ type: 'text', text: 'All done' }], stopReason, ...(diagnostic === undefined ? {} : { diagnostic }) }) })
+            const child = shim.subprocess.spawn({ argv: ['/host/claude', '--no-session-persistence', '--print'], cwd: request.cwd, env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' } }) as { stdout?: NodeJS.ReadableStream } | undefined
+            handles.push(child)
+            out.push(child?.stdout)
+            return Promise.resolve({ id: 'run-9', result: Promise.resolve({ output: [{ type: 'text', text: opts.answer ?? 'All done' }], stopReason, ...(diagnostic === undefined ? {} : { diagnostic }) }) })
           },
         })
       },
@@ -214,22 +262,30 @@ describe('the sandbox wrapper', () => {
       record: (_owner, r) => { recorded.push(structuredClone(r)); return Promise.resolve() },
     })
     const ctx = {
-      logger: { warn: vi.fn() },
+      logger: { warn },
       subagents: { registerProvider: (p: typeof provider) => { provider = p; return () => undefined } },
       subprocess: {
         spawn: (spec: { argv: readonly string[]; env?: NodeJS.ProcessEnv; cwd: string }) => {
           spawns.push(spec)
-          return { stdout: Readable.from([]), stderr: Readable.from([]), done: Promise.resolve({ exitCode: 0 }) }
+          if (opts.preflightFail === true && spec.argv[0] === 'bash' && spec.argv[1] === '-lc') {
+            return { stdout: Readable.from([]), stderr: Readable.from([]), done: Promise.resolve({ exitCode: 1 }) }
+          }
+          const stdout = opts.stdout === undefined ? Readable.from([]) : Readable.from([Buffer.from(opts.stdout, 'utf8')])
+          const stderr = Readable.from([])
+          const done = Promise.resolve({ exitCode: 0 })
+          return opts.classHandle === true ? new FakeHandle(stdout, stderr, done) : { stdout, stderr, done }
         },
       },
     }
-    return { apply: (owner: string) => { apply(ctx as unknown as Context, { providerName: 'p', owner }); return provider! }, spawns, recorded }
+    return { apply: (owner: string) => { apply(ctx as unknown as Context, { providerName: 'p', owner }); return provider! }, spawns, recorded, out, handles, warn }
   }
+
+  const request = { cwd: '/workspace', signal: new AbortController().signal, prompt: [{ type: 'text', text: 'make HELLO2.md' }], parent: { session: { id: 'sess_a' } } }
 
   it('gives the token to the Claude process only, and records running then completed', async () => {
     const w = await wrapper('completed')
     const provider = w.apply('o1')
-    const handle = await provider.start({ cwd: '/workspace', signal: new AbortController().signal, prompt: [{ type: 'text', text: 'make HELLO2.md' }], parent: { session: { id: 'sess_a' } } })
+    const handle = await provider.start(request)
     await handle.result
     await vi.waitFor(() => { expect(w.recorded.map(r => r.status)).toEqual(['running', 'completed']) })
     const claude = w.spawns.find(s => s.argv.join(' ').includes('exec claude'))!
@@ -239,6 +295,57 @@ describe('the sandbox wrapper', () => {
     expect(w.spawns.filter(s => s !== claude).every(s => s.env?.['CLAUDE_CODE_OAUTH_TOKEN'] === undefined)).toBe(true)
     expect(w.recorded[1]).toMatchObject({ id: 'run-9', session_id: 'sess_a', name: 'Claude Code', prompt: 'make HELLO2.md', answer: 'All done' })
     expect(JSON.stringify(w.recorded)).not.toContain(TOKEN)
+  })
+
+  it('taps stdout steps, removes persistence suppression, and records a resumable session id', async () => {
+    const w = await wrapper('completed', undefined, { stdout: STEP_STDOUT, answer: 'Final answer' })
+    const handle = await w.apply('o1').start(request)
+    let forwarded = ''
+    for await (const chunk of w.out[0]!) forwarded += String(chunk)
+    expect(forwarded).toBe(STEP_STDOUT)
+    await handle.result
+    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('completed') })
+    const claude = w.spawns.find(s => s.argv.join(' ').includes('exec claude'))!
+    const sessionArgs = claude.argv.filter(a => String(a).startsWith('--session-id='))
+    expect(claude.argv).not.toContain('--no-session-persistence')
+    expect(sessionArgs).toHaveLength(1)
+    const sessionArg = sessionArgs[0]!
+    expect(sessionArg).toMatch(/^--session-id=[0-9a-f-]{36}$/u)
+    const transcriptId = String(sessionArg).slice('--session-id='.length)
+    expect(w.recorded[0]!.transcript_id).toBe(transcriptId)
+    expect(w.recorded.at(-1)).toMatchObject({ transcript_id: transcriptId, status: 'completed' })
+    expect(w.recorded.at(-1)?.answer).toBeUndefined()
+    expect(w.recorded.at(-1)?.steps?.map(step => step.kind)).toEqual(['tool_call', 'tool_output', 'message'])
+    expect(w.recorded.at(-1)?.steps?.at(-1)).toMatchObject({ text: 'Final answer' })
+    expect(JSON.stringify(w.recorded)).not.toContain(TOKEN)
+  })
+
+  it('keeps the subprocess handle and its teardown methods when tapping stdout', async () => {
+    const w = await wrapper('completed', undefined, { stdout: STEP_STDOUT, answer: 'All done', classHandle: true })
+    const handle = await w.apply('o1').start(request)
+    const spawned = w.handles[0] as FakeHandle
+    expect(spawned).toBeInstanceOf(FakeHandle)
+    expect(spawned.terminate).toBeTypeOf('function')
+    expect(spawned.waitForExit).toBeTypeOf('function')
+    await handle.result
+    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('completed') })
+  })
+
+  it('logs malformed stdout and still completes the run', async () => {
+    const w = await wrapper('completed', undefined, { stdout: `not json\n${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } })}\n`, answer: 'ok' })
+    const handle = await w.apply('o1').start(request)
+    await expect(handle.result).resolves.toMatchObject({ stopReason: 'completed' })
+    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('completed') })
+    expect(w.warn.mock.calls.some(call => String(call[0]).includes('malformed stdout'))).toBe(true)
+    expect(w.warn.mock.calls.some(call => String(call[0]).includes('not json'))).toBe(false)
+    expect(w.recorded.at(-1)?.steps?.map(step => step.kind)).toEqual(['message'])
+  })
+
+  it('records nothing and exposes no transcript id when preflight fails', async () => {
+    const w = await wrapper('completed', undefined, { preflightFail: true })
+    await expect(w.apply('o1').start(request)).rejects.toThrow(/installing it failed/u)
+    expect(w.recorded).toEqual([])
+    expect(w.spawns.some(s => s.argv.join(' ').includes('exec claude'))).toBe(false)
   })
 
   it('records a readable reason when the run fails', async () => {

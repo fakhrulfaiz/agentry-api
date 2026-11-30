@@ -7,6 +7,12 @@
 import { CLAUDE_CODE_TOOL } from './host.ts'
 import type { OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
 
+/** A bounded step parsed from the Claude Code CLI's SDK stdout. */
+export type ClaudeCodeStep =
+  | { id: string; kind: 'tool_call'; call_id: string; name: string; arguments: string; at: number }
+  | { id: string; kind: 'tool_output'; call_id: string; output: string; failed?: boolean; at: number }
+  | { kind: 'message'; id: string; text: string; at: number }
+
 /** One delegated run. Times are epoch seconds. */
 export interface ExternalRun {
   /** The id DSH reports in `started subagent <id>`. */
@@ -24,6 +30,10 @@ export interface ExternalRun {
   answer?: string
   /** A readable reason when the run did not complete. */
   error?: string
+  /** Steps parsed from the CLI's stdout while the run was active. */
+  steps?: ClaudeCodeStep[]
+  /** CLI session id used by `claude --resume`; set only once the CLI was spawned. */
+  transcript_id?: string
 }
 
 /** Name shown on the helper card. */
@@ -42,6 +52,7 @@ export function runResource(run: ExternalRun): OAISubagent {
     model: null,
     name: run.name,
     provider: run.provider,
+    ...(run.transcript_id === undefined ? {} : { transcript_id: run.transcript_id }),
   }
 }
 
@@ -65,7 +76,36 @@ export function runTurn(run: ExternalRun, agentId: string): OAITurn {
   }
 }
 
-/** The run's items: the task, then the answer or the failure reason once it ended. */
+const NOTE_LIMIT = 8 * 1024
+const TRUNCATED = '… (truncated)'
+
+/** Byte-bounded, like the step caps, so a multibyte install note cannot exceed the advertised size. */
+const boundNote = (text: string): string => {
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.length <= NOTE_LIMIT) return text
+  const suffix = Buffer.from(TRUNCATED, 'utf8')
+  const head = bytes.subarray(0, NOTE_LIMIT - suffix.length).toString('utf8').replace(/\uFFFD$/u, '')
+  return `${head}${TRUNCATED}`
+}
+
+/**
+ * Absorb the CLI's final answer into the live steps when it was already shown as a message. An install note still
+ * needs its own message, because DSH did not see it before the result.
+ */
+export function finalizeClaudeRun(run: ExternalRun, answer: string, installNote?: string): ExternalRun {
+  const lastMessage = [...(run.steps ?? [])].reverse().find(step => step.kind === 'message')
+  if (lastMessage?.text !== answer) {
+    return { ...run, answer: installNote === undefined ? answer : `${installNote}\n\n${answer}` }
+  }
+  const steps = installNote === undefined
+    ? run.steps
+    : [...(run.steps ?? []), { id: `item_${run.id}_install_note`, kind: 'message' as const, text: boundNote(installNote), at: lastMessage.at }]
+  const base: ExternalRun = { ...run }
+  delete base.answer
+  return { ...base, ...(steps === undefined ? {} : { steps }) }
+}
+
+/** The run's items: the task, its bounded steps, then the answer or failure reason once it ended. */
 export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id: string }> {
   const turn = turnId(run)
   const items: Array<OAISessionItem & { subagent_id: string }> = [{
@@ -77,6 +117,42 @@ export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id
     turn_id: turn,
     subagent_id: run.id,
   } as OAISessionItem & { subagent_id: string }]
+  const steps = run.steps ?? []
+  const answered = new Set(steps.flatMap(step => step.kind === 'tool_output' ? [step.call_id] : []))
+  for (const step of steps) {
+    const item = step.kind === 'tool_call'
+      ? {
+          id: step.id,
+          type: 'function_call',
+          name: step.name,
+          call_id: step.call_id,
+          arguments: step.arguments,
+          status: answered.has(step.call_id) ? 'completed' : 'in_progress',
+          turn_id: turn,
+          subagent_id: run.id,
+        }
+      : step.kind === 'tool_output'
+        ? {
+            id: step.id,
+            type: 'function_call_output',
+            call_id: step.call_id,
+            output: step.output,
+            status: step.failed === true ? 'failed' : 'completed',
+            ...(step.failed === true ? { error: step.output } : {}),
+            turn_id: turn,
+            subagent_id: run.id,
+          }
+        : {
+            id: step.id,
+            type: 'message',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: step.text }],
+            status: 'completed',
+            turn_id: turn,
+            subagent_id: run.id,
+          }
+    items.push(item as OAISessionItem & { subagent_id: string })
+  }
   const text = run.status === 'completed' ? run.answer : run.status === 'running' ? undefined : run.error
   if (text !== undefined && text !== '') {
     items.push({

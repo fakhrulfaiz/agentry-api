@@ -77,7 +77,9 @@ export class ExternalRunRecorder {
   /** Save a run; its first save announces the helper, the last closes it. */
   async record(owner: OwnerId, run: ExternalRun): Promise<void> {
     const store = this.deps.store()
-    const known = (await store.externalRuns.list(owner, run.session_id)).some(row => row.id === run.id)
+    const previous = (await store.externalRuns.list(owner, run.session_id)).find(row => row.id === run.id)
+    const known = previous !== undefined
+    const knownIds = new Set(previous === undefined ? [] : runItems(previous).map(item => item.id))
     await store.externalRuns.put(owner, run)
     const { registry } = this.deps
     const parent = run.session_id
@@ -89,7 +91,7 @@ export class ExternalRunRecorder {
       registry.emitEphemeral(parent, { type: 'agent.session.subagent.updated', ...base, event_id: mintEventId(), subagent, turn })
     }
     for (const item of runItems(run)) {
-      if (known && item.type === 'message' && item.role === 'user') continue
+      if (knownIds.has(item.id)) continue
       registry.emitEphemeral(parent, { type: 'agent.session.subagent.item.done', ...base, event_id: mintEventId(), subagent_id: run.id, turn_id: turn.id, item })
     }
     if (run.status !== 'running') {

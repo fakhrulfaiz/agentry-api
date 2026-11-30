@@ -841,6 +841,8 @@ export interface OAISubagent {
   name?: string
   /** Agentry extension: the external provider behind the helper (`claude-code`). */
   provider?: string
+  /** Agentry extension: CLI session id used by `claude --resume`, when the CLI was spawned. */
+  transcript_id?: string
 }
 
 /** Local calendar time of an `at` timing. */

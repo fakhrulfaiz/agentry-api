@@ -1,0 +1,165 @@
+/**
+ * Bounded projection of the Claude Code CLI's SDK stdout into the item shapes the helper card already renders.
+ * The parser sees the same bytes DSH reads; it never changes or owns the run.
+ */
+import type { ClaudeCodeStep } from './runs.ts'
+
+export const MAX_CLAUDE_STEPS = 200
+export const MAX_CLAUDE_TEXT = 8 * 1024
+export const MAX_CLAUDE_TOTAL = 256 * 1024
+/** A partial line is bounded too: emitted steps are capped, but so is the JSON waiting for its newline. */
+export const MAX_CLAUDE_LINE = 64 * 1024
+
+const TRUNCATED = '… (truncated)'
+const TRUNCATED_BYTES = Buffer.from(TRUNCATED, 'utf8')
+
+/** Byte-bounded so multibyte output cannot be twice the advertised 8 KiB. */
+const bound = (text: string): string => {
+  const bytes = Buffer.from(text, 'utf8')
+  if (bytes.length <= MAX_CLAUDE_TEXT) return text
+  const head = bytes.subarray(0, MAX_CLAUDE_TEXT - TRUNCATED_BYTES.length).toString('utf8').replace(/\uFFFD$/u, '')
+  return `${head}${TRUNCATED}`
+}
+
+const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+
+const text = (value: unknown): string => typeof value === 'string' ? value : ''
+
+function contentText(value: unknown): string {
+  if (typeof value === 'string') return value
+  return Array.isArray(value) ? value.map(part => typeof part === 'string' ? part : text(object(part)?.['text'])).join('') : ''
+}
+
+/** Incremental NDJSON parser. `write` returns the steps added by that chunk; `onSteps` sees the same batches. */
+export class ClaudeCodeStdoutParser {
+  private readonly decoder = new TextDecoder()
+  private readonly collected: ClaudeCodeStep[] = []
+  private readonly calls = new Map<string, string>()
+  private buffer = ''
+  private skipLine = false
+  private bytes = 0
+
+  constructor(
+    private readonly runId: string,
+    private readonly onSteps?: (steps: ClaudeCodeStep[]) => void,
+    private readonly onError?: (error: unknown) => void,
+  ) {}
+
+  /** The steps emitted so far. */
+  get steps(): readonly ClaudeCodeStep[] {
+    return this.collected
+  }
+
+  /** Feed one stdout chunk. Malformed lines are ignored. */
+  write(chunk: string | Uint8Array): ClaudeCodeStep[] {
+    this.buffer += typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true })
+    return this.consume(false)
+  }
+
+  /** Flush a trailing unterminated line. */
+  end(): ClaudeCodeStep[] {
+    this.buffer += this.decoder.decode()
+    return this.consume(true)
+  }
+
+  private consume(final: boolean): ClaudeCodeStep[] {
+    const emitted: ClaudeCodeStep[] = []
+    const lines = this.buffer.split('\n')
+    this.buffer = final ? '' : lines.pop() ?? ''
+    for (const raw of lines) {
+      if (this.skipLine) {
+        this.skipLine = false
+        continue
+      }
+      const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+      if (line === '') continue
+      if (Buffer.byteLength(line, 'utf8') > MAX_CLAUDE_LINE) {
+        this.report(new Error('oversized stdout line'))
+        continue
+      }
+      try {
+        this.parseLine(JSON.parse(line) as unknown, emitted)
+      } catch (error) {
+        // A broken line is not worth failing the helper run; the caller may still want a diagnostic.
+        this.report(error)
+      }
+    }
+    // A line without a newline must not grow without bound; drop it and the rest of that line.
+    if (!final && Buffer.byteLength(this.buffer, 'utf8') > MAX_CLAUDE_LINE) {
+      this.buffer = ''
+      this.skipLine = true
+      this.report(new Error('oversized stdout line'))
+    }
+    if (emitted.length > 0) this.onSteps?.(emitted)
+    return emitted
+  }
+
+  private report(error: unknown): void {
+    try {
+      this.onError?.(error)
+    } catch {
+      // Logging must not change the parser's behaviour either.
+    }
+  }
+
+  private parseLine(frame: unknown, emitted: ClaudeCodeStep[]): void {
+    const row = object(frame)
+    if (row?.['type'] !== 'assistant' && row?.['type'] !== 'user') return
+    const content = object(row['message'])?.['content']
+    if (typeof content === 'string' && row['type'] === 'user') {
+      this.emit({ id: '', kind: 'tool_output', call_id: '', output: content, at: this.now() }, emitted)
+      return
+    }
+    if (!Array.isArray(content)) return
+    for (const part of content) {
+      const block = object(part)
+      if (block === undefined) continue
+      if (row['type'] === 'assistant') {
+        if (block['type'] === 'text') {
+          const value = text(block['text'])
+          if (value !== '') this.emit({ id: '', kind: 'message', text: value, at: this.now() }, emitted)
+        } else if (block['type'] === 'tool_use') {
+          const id = text(block['id'])
+          const name = text(block['name'])
+          if (id === '' || name === '') continue
+          const stepId = this.nextId()
+          this.calls.set(id, stepId)
+          this.emit({ id: stepId, kind: 'tool_call', call_id: stepId, name, arguments: JSON.stringify(block['input'] ?? {}), at: this.now() }, emitted)
+        }
+      } else if (block['type'] === 'tool_result') {
+        const useId = text(block['tool_use_id'])
+        if (useId === '') continue
+        this.emit({
+          id: '',
+          kind: 'tool_output',
+          call_id: this.calls.get(useId) ?? useId,
+          output: contentText(block['content']),
+          failed: block['is_error'] === true,
+          at: this.now(),
+        }, emitted)
+      }
+    }
+  }
+
+  private nextId(): string {
+    return `item_${this.runId}_step_${String(this.collected.length + 1)}`
+  }
+
+  private now(): number {
+    return Math.floor(Date.now() / 1000)
+  }
+
+  private emit(step: ClaudeCodeStep, emitted: ClaudeCodeStep[]): void {
+    if (this.collected.length >= MAX_CLAUDE_STEPS || this.bytes >= MAX_CLAUDE_TOTAL) return
+    const bounded: ClaudeCodeStep = step.kind === 'message'
+      ? { ...step, id: step.id || this.nextId(), text: bound(step.text) }
+      : step.kind === 'tool_output'
+        ? { ...step, id: step.id || this.nextId(), output: bound(step.output) }
+        : { ...step, arguments: bound(step.arguments) }
+    const size = Buffer.byteLength(bounded.kind === 'message' ? bounded.text : bounded.kind === 'tool_output' ? bounded.output : bounded.arguments, 'utf8')
+    if (this.bytes + size > MAX_CLAUDE_TOTAL) return
+    this.collected.push(bounded)
+    emitted.push(bounded)
+    this.bytes += size
+  }
+}

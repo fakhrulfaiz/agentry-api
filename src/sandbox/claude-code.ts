@@ -13,13 +13,15 @@
  *   else; without a token the sandbox user's own `claude` login is used;
  * - readable failures, a wall-clock timeout, and a record of each run (`claude-code/runs.ts`) so it shows as a helper.
  */
+import { randomUUID } from 'node:crypto'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { apply as applyClaudeCode } from '@deepseek-ai/dsh-subagent-claude-code'
 import { claudeCodeHost } from '../claude-code/host.ts'
-import { CLAUDE_CODE_NAME, type ExternalRun } from '../claude-code/runs.ts'
+import { CLAUDE_CODE_NAME, finalizeClaudeRun, type ClaudeCodeStep, type ExternalRun } from '../claude-code/runs.ts'
+import { ClaudeCodeStdoutParser } from '../claude-code/stdout-steps.ts'
 
 export const name = 'agentry-claude-code-sandbox'
 export const inject = ['subagents', 'subprocess']
@@ -39,6 +41,23 @@ interface SubprocessService { spawn(spec: SpawnSpec): unknown }
 interface RunHandle { id: string; result: Promise<{ output: ReadonlyArray<{ type: string; text?: string }>; stopReason: string; diagnostic?: string }> }
 interface StartRequest { cwd: string; signal: AbortSignal; prompt: ReadonlyArray<{ type: string; text?: string }>; parent?: { session?: { id?: unknown } }; [key: string]: unknown }
 interface Provider { name: string; start?: (request: StartRequest) => Promise<RunHandle>; [key: string]: unknown }
+interface RunInfo {
+  cwd: string
+  token: string | undefined
+  command: string
+  transcriptId: string
+  steps: ClaudeCodeStep[]
+  latest?: ExternalRun
+  chain: Promise<void>
+  stdoutDone: Promise<void>
+  record(next: ExternalRun): Promise<void>
+}
+
+/** Append a step batch to a run whose initial record already exists; pre-start steps are included in that record. */
+function flushSteps(info: RunInfo): void {
+  if (info.latest?.status !== 'running') return
+  void info.record({ ...info.latest, steps: [...info.steps] })
+}
 
 /** @returns the SDK's environment overlay without the entries that only repeat the API host's own values. */
 export function sandboxEnv(env: NodeJS.ProcessEnv | undefined, host: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv | undefined {
@@ -116,26 +135,67 @@ export async function preflight(subprocess: SubprocessService, opts: { command: 
 }
 
 export function apply(ctx: Context, config: Config): void {
-  /** Host placeholder folder → the real sandbox folder and the run's token, one per live run. */
-  const runs = new Map<string, { cwd: string; token: string | undefined; command: string }>()
+  /** Host placeholder folder → the real sandbox folder, token, resume id and live steps, one per run. */
+  const runs = new Map<string, RunInfo>()
   const subagents = (ctx as unknown as { subagents: { registerProvider(p: Provider): () => void } }).subagents
   const subprocess = (ctx as unknown as { subprocess: SubprocessService }).subprocess
   const shim = {
     logger: ctx.logger,
     subprocess: {
       spawn(spec: SpawnSpec) {
-        const [, ...args] = spec.argv
+        const [, ...rawArgs] = spec.argv
         const run = runs.get(spec.cwd)
         const env = sandboxEnv(spec.env)
         const command = run?.command ?? 'claude'
-        return subprocess.spawn({
+        const args: string[] = []
+        let supplied: string | undefined
+        for (let i = 0; i < rawArgs.length; i++) {
+          const arg = String(rawArgs[i])
+          if (arg === '--no-session-persistence') continue
+          if (arg === '--session-id') {
+            supplied = String(rawArgs[++i] ?? '')
+            continue
+          }
+          if (arg.startsWith('--session-id=')) {
+            supplied = arg.slice('--session-id='.length)
+            continue
+          }
+          args.push(arg)
+        }
+        if (run !== undefined) {
+          if (supplied !== undefined && supplied !== '') run.transcriptId = supplied
+          args.push(`--session-id=${run.transcriptId}`)
+        }
+        const child = subprocess.spawn({
           ...spec,
           // A login shell, so the sandbox user's PATH (~/.local/bin, where `claude` installs itself) applies.
           argv: ['bash', '-lc', `exec ${command} "$@"`, command, ...args],
           cwd: run?.cwd ?? spec.cwd,
           // The token reaches this one process only: not the sandbox's persistent environment, not a file.
           env: run?.token === undefined ? env : { ...env, CLAUDE_CODE_OAUTH_TOKEN: run.token },
-        })
+        }) as Handle
+        if (run === undefined || child.stdout === undefined) return child
+        const parser = new ClaudeCodeStdoutParser(
+          run.transcriptId,
+          (added) => { run.steps.push(...added); flushSteps(run) },
+          (error) => { ctx.logger.warn(`claude-code: malformed stdout line (${error instanceof Error ? error.name : 'unknown'})`) },
+        )
+        // DSH keeps reading the original stream; the parser is only an extra listener on it. The terminal record
+        // waits for the stream to finish so a final, buffered step cannot be lost.
+        let finished = false
+        let resolveDone: () => void = () => undefined
+        run.stdoutDone = new Promise<void>((resolve) => { resolveDone = resolve })
+        const finish = (): void => {
+          if (finished) return
+          finished = true
+          parser.end()
+          resolveDone()
+        }
+        child.stdout.on('data', (chunk: Buffer | string) => { if (!finished) parser.write(chunk) })
+        child.stdout.on('end', finish)
+        child.stdout.on('close', finish)
+        child.stdout.on('error', finish)
+        return child
       },
     },
     subagents: {
@@ -149,7 +209,27 @@ export function apply(ctx: Context, config: Config): void {
             const token = await host.token(config.owner)
             const note = await preflight(subprocess, { command, version, cwd: request.cwd, hasToken: token !== undefined })
             const placeholder = mkdtempSync(join(tmpdir(), 'agentry-claude-code-'))
-            runs.set(placeholder, { cwd: request.cwd, token, command })
+            const info: RunInfo = {
+              cwd: request.cwd,
+              token,
+              command,
+              transcriptId: randomUUID(),
+              steps: [],
+              chain: Promise.resolve(),
+              stdoutDone: Promise.resolve(),
+              record(next) {
+                this.latest = next
+                this.chain = this.chain.then(async () => {
+                  try {
+                    await host.record(config.owner, next)
+                  } catch (error) {
+                    ctx.logger.warn(`claude-code: could not record run ${next.id}: ${String(error)}`)
+                  }
+                })
+                return this.chain
+              },
+            }
+            runs.set(placeholder, info)
             const abort = new AbortController()
             const stop = (): void => { abort.abort() }
             if (request.signal.aborted) stop()
@@ -178,24 +258,33 @@ export function apply(ctx: Context, config: Config): void {
               prompt: textOf(request.prompt),
               status: 'running',
               created_at: Math.floor(Date.now() / 1000),
+              transcript_id: info.transcriptId,
+              steps: [...info.steps],
             }
-            const record = (next: ExternalRun): Promise<void> => host.record(config.owner, next).catch((error: unknown) => { ctx.logger.warn(`claude-code: could not record run ${next.id}: ${String(error)}`) })
-            const recorded = record(run)
+            void info.record(run)
             void handle.result.then(
               async (result) => {
-                await recorded
+                await Promise.all([info.chain, info.stdoutDone])
                 const answer = textOf(result.output)
                 const ok = result.stopReason === 'completed'
-                await record({
-                  ...run,
+                const terminal: ExternalRun = {
+                  ...(info.latest ?? run),
                   status: ok ? 'completed' : result.stopReason === 'aborted' && !timedOut ? 'cancelled' : 'failed',
                   closed_at: Math.floor(Date.now() / 1000),
-                  ...(ok ? { answer: note === undefined ? answer : `${note}\n\n${answer}` } : { error: explainFailure(result.stopReason, result.diagnostic, { signedIn: token !== undefined, timedOut, timeoutMs }) }),
-                })
+                  steps: [...info.steps],
+                  ...(ok ? {} : { error: explainFailure(result.stopReason, result.diagnostic, { signedIn: token !== undefined, timedOut, timeoutMs }) }),
+                }
+                await info.record(ok ? finalizeClaudeRun(terminal, answer, note) : terminal)
               },
               async (error: unknown) => {
-                await recorded
-                await record({ ...run, status: 'failed', closed_at: Math.floor(Date.now() / 1000), error: explainFailure('error', error instanceof Error ? error.message : undefined, { signedIn: token !== undefined, timedOut, timeoutMs }) })
+                await Promise.all([info.chain, info.stdoutDone])
+                await info.record({
+                  ...(info.latest ?? run),
+                  status: 'failed',
+                  closed_at: Math.floor(Date.now() / 1000),
+                  steps: [...info.steps],
+                  error: explainFailure('error', error instanceof Error ? error.message : undefined, { signedIn: token !== undefined, timedOut, timeoutMs }),
+                })
               },
             ).finally(cleanup)
             return handle
