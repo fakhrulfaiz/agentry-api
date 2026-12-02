@@ -11,6 +11,15 @@ import type { OAIAgent, OAIListResponse } from './types.ts'
 /** Marker on an agent row that was evolved into a bot. */
 export const BOT_KIND = 'bot'
 
+/** Fixed id of every owner's crowned Agentry bot, and its reserved handle. */
+export const AGENTRY_BOT_ID = 'agentry_bot'
+export const AGENTRY_BOT_HANDLE = 'agentry'
+
+/** @returns whether an agent row is the crowned Agentry bot. */
+export function isCrownedAgent(agent: { id?: string; metadata?: Record<string, string> | null }): boolean {
+  return agent.id === AGENTRY_BOT_ID || agent.metadata?.agentry_bot === '1'
+}
+
 /** @returns whether an agent row is a bot; the shared listing filter. */
 export function isBotAgent(agent: { metadata?: Record<string, string> | null }): boolean {
   return agent.metadata?.kind === BOT_KIND

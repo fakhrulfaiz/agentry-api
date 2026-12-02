@@ -18,6 +18,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { AgentInputError, createSavedAgent } from './agent-service.ts'
 import { getSavedAgent, listSavedAgents } from './agent-kind.ts'
+import { createBlankBot, listBots, updateBotProfile } from './bot-records.ts'
+import { createDepartment, deleteDepartment, listDepartments, renameDepartment } from './bot-departments.ts'
 import type { ImportCandidate } from './agent-import/fetch.ts'
 import type { BuiltinLibraryItem } from './agent-import/builtin-library.ts'
 import { nameForAdd, refOf } from './agent-import/builtin-library.ts'
@@ -69,8 +71,8 @@ export interface AgentryToolsDeps {
   askSchedules?: boolean
 }
 
-export const AGENTRY_TOOL_NAMES = ['project_list', 'project_create', 'project_update', 'chat_move_to_project', 'library_search', 'library_add', 'environment_list'] as const
-const ASK_TOOLS = new Set<string>(['project_create', 'project_update', 'chat_move_to_project', 'library_add'])
+export const AGENTRY_TOOL_NAMES = ['project_list', 'project_create', 'project_update', 'chat_move_to_project', 'library_search', 'library_add', 'environment_list', 'bot_new', 'bot_list', 'bot_department_list', 'bot_department_create', 'bot_department_rename', 'bot_department_delete', 'bot_move', 'bot_set_presence'] as const
+const ASK_TOOLS = new Set<string>(['project_create', 'project_update', 'chat_move_to_project', 'library_add', 'bot_new', 'bot_department_create', 'bot_department_rename', 'bot_department_delete', 'bot_move', 'bot_set_presence'])
 const SCHEDULE_ASK_TOOLS = new Set<string>(['schedule_create', 'schedule_edit'])
 const SEARCH_MAX = 30
 
@@ -278,6 +280,55 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         }
       }),
 
+    tool('bot_new', 'Create a bot: a contact the user chats with in Bot mode. Without instructions it asks the user what it should do and sets itself up. The user is asked to approve it.',
+      object({
+        name: { type: 'string', minLength: 1, maxLength: 80, description: 'Omit to pick one.' },
+        description: { type: 'string', maxLength: 200, description: 'One line on its job.' },
+        instructions: { type: 'string', description: 'How it does its job. Omit to let it set itself up in its own chat.' },
+      }),
+      async (args) => {
+        const name = str(args.name); const description = str(args.description); const instructions = str(args.instructions)
+        const bot = await createBlankBot(store, owner, {
+          model: deps.defaultModel,
+          ...(name ? { name } : {}), ...(description ? { description } : {}), ...(instructions ? { instructions } : {}),
+        })
+        return { id: bot.id, name: bot.name, link: `/bots/${bot.id}` }
+      }),
+    tool('bot_list', 'List the user\'s bots with their department and presence. Agentry is the crowned bot. Bots are not shown by agent_list.', object({}), async () => {
+      const departments = new Map((await listDepartments(store, owner)).map(row => [row.id, row.name]))
+      return { bots: (await listBots(store, owner)).map(bot => ({ id: bot.id, name: bot.name, handle: bot.handle, department_id: bot.department_id ?? null, department: departments.get(bot.department_id ?? '') ?? null, presence: bot.presence, crowned: bot.id === 'agentry_bot' })) }
+    }),
+    tool('bot_department_list', 'List the user\'s bot departments (folders, not walls).', object({}), async () => ({
+      departments: (await listDepartments(store, owner)).map(row => ({ id: row.id, name: row.name })),
+    })),
+    tool('bot_department_create', 'Create a bot department. The user is asked to approve it.', object({ name: { type: 'string', minLength: 1, maxLength: 60 } }, ['name']),
+      async (args) => { const row = await createDepartment(store, owner, args.name); return { id: row.id, name: row.name } }),
+    tool('bot_department_rename', 'Rename a bot department. The user is asked to approve it.', object({ id: { type: 'string' }, name: { type: 'string', minLength: 1, maxLength: 60 } }, ['id', 'name']),
+      async (args) => {
+        const row = await renameDepartment(store, owner, str(args.id) ?? '', args.name)
+        if (row === undefined) throw new ToolRefusal('no such department; call bot_department_list')
+        return { id: row.id, name: row.name }
+      }),
+    tool('bot_department_delete', 'Delete a bot department. Its bots move to the Bots section; no bot or chat is deleted. The user is asked to approve it.', object({ id: { type: 'string' } }, ['id']),
+      async (args) => {
+        const result = await deleteDepartment(store, owner, str(args.id) ?? '')
+        if (result === undefined) throw new ToolRefusal('no such department; call bot_department_list')
+        return { deleted: true, bots_moved: result.moved }
+      }),
+    tool('bot_move', 'File a bot in a department, or in none (department_id null). Moving never changes who the bot can ask. The user is asked to approve it.',
+      object({ bot_id: { type: 'string' }, department_id: { type: ['string', 'null'] } }, ['bot_id', 'department_id']),
+      async (args) => {
+        const bot = await updateBotProfile(store, owner, str(args.bot_id) ?? '', { department_id: args.department_id === null ? null : str(args.department_id) ?? null })
+        if (bot === undefined) throw new ToolRefusal('no such bot; call bot_list')
+        return { id: bot.id, department_id: bot.department_id ?? null }
+      }),
+    tool('bot_set_presence', 'Pause or resume a bot (presence paused or available). The user is asked to approve it.',
+      object({ bot_id: { type: 'string' }, presence: { type: 'string', enum: ['available', 'paused'] } }, ['bot_id', 'presence']),
+      async (args) => {
+        const bot = await updateBotProfile(store, owner, str(args.bot_id) ?? '', { presence: args.presence === 'paused' ? 'paused' : 'available' })
+        if (bot === undefined) throw new ToolRefusal('no such bot; call bot_list')
+        return { id: bot.id, presence: bot.presence }
+      }),
     tool('library_add', 'Save an agent from a Library entry (a ref from library_search) to the user\'s agents. The user is asked to approve it. If the name is taken the agent is named "Name (Source)". Returns the new agent\'s id for project_create.',
       object({
         ref: { type: 'string', description: 'The entry\'s ref from library_search.' },
@@ -388,6 +439,12 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
       const prompt = (str(args.prompt) ?? '').replace(/\s+/gu, ' ').slice(0, 160)
       return `Create schedule "${str(args.title) ?? 'Scheduled task'}"${when ? ` (${when})` : ''}${prompt ? `: ${prompt}` : ''}`
     }
+    if (name === 'bot_new') return `Create bot ${str(args.name) ? `"${String(str(args.name))}"` : '(new)'}${str(args.description) ? `: ${String(str(args.description))}` : ''}`
+    if (name === 'bot_department_create') return `Create bot department "${str(args.name) ?? ''}"`
+    if (name === 'bot_department_rename') return `Rename bot department ${str(args.id) ?? ''} to "${str(args.name) ?? ''}"`
+    if (name === 'bot_department_delete') return `Delete bot department ${str(args.id) ?? ''}`
+    if (name === 'bot_move') return `Move bot ${str(args.bot_id) ?? ''} to ${args.department_id === null ? 'no department' : `department ${str(args.department_id) ?? ''}`}`
+    if (name === 'bot_set_presence') return `Set bot ${str(args.bot_id) ?? ''} to ${str(args.presence) ?? ''}`
     if (name === 'schedule_edit') return `Change schedule ${str(args.id) ?? ''}`
     const ref = str(args.ref) ?? ''
     return `Add agent ${str(args.name) ? `"${String(str(args.name))}" ` : ''}from the Library (${ref})`

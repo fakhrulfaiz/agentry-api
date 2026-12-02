@@ -27,8 +27,259 @@ tags:
   - name: Learning
   - name: Bots
   - name: Rooms
+  - name: Channels
   - name: Health
 paths:
+  /v1/agents/channels/catalog:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List supported Chat SDK adapters and safe status
+      tags: [Channels]
+      responses:
+        "200":
+          description: Adapter capability catalog; contains no credentials.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, name, category, can_receive_messages, can_reply, setup_url, configured, enabled]
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        category: { type: string, enum: [messaging, source, web] }
+                        can_receive_messages: { type: boolean }
+                        can_reply: { type: boolean }
+                        setup_url: { type: string, format: uri }
+                        configured: { type: boolean }
+                        enabled: { type: boolean }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/channels/config:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List safe status for dashboard-managed channel configs
+      tags: [Channels]
+      responses:
+        "200": { description: Configured flags and secret suffixes only; never returns options. }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/channels/adapters/{provider}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      summary: Save encrypted adapter options and apply the adapter
+      description: Requires agentry-admin. Options are encrypted at rest and never returned.
+      tags: [Channels]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [options]
+              properties:
+                options: { type: object }
+      responses:
+        "200": { description: Adapter configured and applied. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "501": { description: Server-side credential encryption is not configured. }
+    delete:
+      summary: Remove dashboard-managed adapter credentials
+      description: Requires agentry-admin; the adapter is stopped unless deployment config also enables it.
+      tags: [Channels]
+      responses:
+        "200": { description: Adapter configuration removed and runtime refreshed. }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "501": { description: Server-side credential encryption is not configured. }
+  /v1/agents/channels:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List paired channel accounts
+      tags: [Channels]
+      responses:
+        "200":
+          description: Owner-scoped channel bindings.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, provider, platform_user_id, agent_id, session_id, created_at, updated_at]
+                      properties:
+                        id: { type: string }
+                        provider: { type: string }
+                        platform_user_id: { type: string }
+                        agent_id: { type: [string, "null"] }
+                        session_id: { type: [string, "null"] }
+                        created_at: { type: integer }
+                        updated_at: { type: integer }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/channels/pair-codes:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Create a one-time code to pair a platform user
+      tags: [Channels]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [provider]
+              properties:
+                provider: { type: string }
+                agent_id: { type: string }
+      responses:
+        "201":
+          description: Code shown once; valid for ten minutes.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, provider, expires_at]
+                properties:
+                  code: { type: string }
+                  provider: { type: string }
+                  expires_at: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/channels/{channel_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: channel_id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      summary: Unlink a paired platform account
+      tags: [Channels]
+      responses:
+        "200": { description: Binding removed from this owner. }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/bot-departments:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List bot departments
+      description: Departments are folders that group bots; they never limit who a bot can ask.
+      tags:
+        - Bots
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      type: object
+                required:
+                  - object
+                  - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      summary: Create a bot department
+      tags:
+        - Bots
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+              required:
+                - name
+      responses:
+        "200":
+          description: OK
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/bot-departments/{department_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: department_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Rename a bot department
+      tags:
+        - Bots
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+              required:
+                - name
+      responses:
+        "200":
+          description: OK
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      summary: Delete a bot department
+      description: Its bots move to no department; no bot or chat is deleted.
+      tags:
+        - Bots
+      responses:
+        "200":
+          description: OK
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/bots:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -60,7 +311,7 @@ paths:
         "503":
           $ref: "#/components/responses/StoreUnavailable"
     post:
-      summary: Evolve a saved agent into a bot
+      summary: Create a bot from a saved agent or start a blank bot
       tags:
         - Bots
       requestBody:
@@ -297,38 +548,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/RoomMessageResponse"
-        "400":
-          $ref: "#/components/responses/BadRequest"
-        "401":
-          $ref: "#/components/responses/Unauthenticated"
-        "403":
-          $ref: "#/components/responses/Forbidden"
-        "404":
-          $ref: "#/components/responses/NotFound"
-        "503":
-          $ref: "#/components/responses/StoreUnavailable"
-  /v1/rooms/{room_id}/handoff:
-    parameters:
-      - $ref: "#/components/parameters/OpenAIBeta"
-      - $ref: "#/components/parameters/RoomId"
-    post:
-      summary: Transfer the room's active responder
-      description: The target must be a room member within the acting bot's contact scope.
-      tags:
-        - Rooms
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/RoomHandoffRequest"
-      responses:
-        "200":
-          description: OK
-          content:
-            application/json:
-              schema:
-                $ref: "#/components/schemas/Room"
         "400":
           $ref: "#/components/responses/BadRequest"
         "401":
@@ -6649,6 +6868,14 @@ components:
         color:
           description: Avatar colour name from the saved-agent allow-list.
           type: string
+        mascot_body:
+          description: Agentry mascot body silhouette selected by the bot owner.
+          type: string
+          enum: [pointer, orb, tile, capsule, drop, prism, comet]
+        mascot_face:
+          description: Agentry mascot face style selected by the bot owner.
+          type: string
+          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful]
         presence:
           type: string
           enum: [available, working, needs_you, paused]
@@ -6676,7 +6903,7 @@ components:
       type: object
       properties:
         source_agent_id:
-          description: The saved agent to copy. It is not changed.
+          description: The saved agent to copy. Omit to create a blank bot that sets itself up in chat.
           type: string
         handle:
           type: string
@@ -6688,8 +6915,6 @@ components:
         social_prompt:
           type: string
           maxLength: 2000
-      required:
-        - source_agent_id
     UpdateBotRequest:
       type: object
       properties:
@@ -6713,6 +6938,12 @@ components:
         color:
           description: Avatar colour name from the saved-agent allow-list.
           type: string
+        mascot_body:
+          type: string
+          enum: [pointer, orb, tile, capsule, drop, prism, comet]
+        mascot_face:
+          type: string
+          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful]
         presence:
           type: string
           enum: [available, working, needs_you, paused]

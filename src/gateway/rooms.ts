@@ -20,7 +20,7 @@ import {
 } from '../room-routing.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { Store } from '../store/store.ts'
-import type { BotProfile, OAISessionItem, Room, RoomMessage } from '../types.ts'
+import type { OAISessionItem, Room, RoomMessage } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** @returns a 400 for room input errors, else false. */
@@ -77,11 +77,8 @@ export class RoomRoutes {
     }
     try {
       const room = await createRoom(this.host.store, owner, {
-        ...(body.kind === 'dm' || body.kind === 'group' ? { kind: body.kind } : {}),
+        ...(typeof body.kind === 'string' ? { kind: body.kind as 'dm' } : {}),
         ...(typeof body.name === 'string' || body.name === null ? { name: body.name } : {}),
-        ...(body.responder_mode === 'mentions' || body.responder_mode === 'lead' || body.responder_mode === 'everyone'
-          ? { responder_mode: body.responder_mode } : {}),
-        ...(typeof body.lead_bot_id === 'string' ? { lead_bot_id: body.lead_bot_id } : {}),
         member_bot_ids: members,
       })
       json(res, 200, roomWire(room))
@@ -122,37 +119,9 @@ export class RoomRoutes {
         json(res, 200, { responders: [], queued: true, ambiguous: false, message })
         return
       }
-      const members = (await Promise.all(room.member_bot_ids.map(botId => getBot(this.host.store, owner, botId))))
-        .filter((bot): bot is BotProfile => bot !== undefined)
-      const route = respondersFor(room, body.text, members)
+      const route = respondersFor(room)
       json(res, 200, { responders: route.botIds, queued: false, ambiguous: route.ambiguous, message })
       if (!route.ambiguous && route.botIds.length > 0) this.#startTurns(owner, id, route.botIds, message.id)
-    } catch (error) {
-      rejectInput(res, error)
-    }
-  }
-
-  async handoff(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
-    const id = routeParam(params, 'room_id')
-    const body = await readBody(req)
-    if (typeof body.target_bot_id !== 'string' || body.target_bot_id === '') {
-      badRequest(res, 'Field "target_bot_id" is required')
-      return
-    }
-    try {
-      const current = await getRoom(this.host.store, owner, id)
-      if (current === undefined) {
-        notFound(res, 'Room not found')
-        return
-      }
-      const room = await this.turns.handoff(
-        owner,
-        id,
-        current.active_bot_id ?? current.lead_bot_id ?? '',
-        body.target_bot_id,
-        typeof body.note === 'string' ? body.note : '',
-      )
-      json(res, 200, roomWire(room))
     } catch (error) {
       rejectInput(res, error)
     }

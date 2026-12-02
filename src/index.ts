@@ -73,6 +73,9 @@ import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
 import { openPostgresStore } from './store/postgres.ts'
 import { StoreStartError, type Store } from './store/store.ts'
+import { resolveChannels, type ResolvedChannelsConfig } from './channels/config.ts'
+import { startChannelRuntime } from './channels/runtime.ts'
+import { ChannelConfigVault } from './channels/vault.ts'
 
 export * from './types.ts'
 export * from './sse.ts'
@@ -89,6 +92,8 @@ export * from './schedule-resolver.ts'
 export * from './approvals/approval-bridge.ts'
 export * from './session-resource.ts'
 export * from './gateway.ts'
+export * from './channels/catalog.ts'
+export * from './channels/config.ts'
 export * from './errors.ts'
 export * from './pending-function-calls.ts'
 export * from './mount-function-tools.ts'
@@ -224,6 +229,8 @@ export interface Config extends RuntimeConfigInput {
     /** Most frames a second the live browser view (`/agents/sessions/{id}/browser/live`) sends, 1 to 15 (default 10). */
     liveFps?: number
   }
+  /** Chat SDK channel adapters. Adapter credentials are server-side configuration only. */
+  channels?: unknown
   /** Slash-command catalog served by `GET /agents/commands`. */
   commands?: {
     /** Seconds a catalog is cached in memory; 0 disables caching (default 60). Finite and non-negative. */
@@ -250,9 +257,10 @@ export interface Config extends RuntimeConfigInput {
 }
 
 /** `Config` after validation: `auth`, `prefix`, `database`, and `workspaces` are always present; `codebox` and `dataDir` never are. */
-export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser'> & {
+export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser' | 'channels'> & {
   auth: ResolvedAuthConfig
   browser: { default: 'auto' | 'on' | 'off' | boolean; liveFps: number }
+  channels: ResolvedChannelsConfig
   skills: { cacheTtlSeconds: number; dir: string; builtinDir: string; workspaceSkills: boolean }
   commands: { cacheTtlSeconds: number; allow: string[] }
   composio: { serverLabel: string; approvalVerbs: string[]; approvalSlugs: string[]; mcpUrl: string }
@@ -314,6 +322,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     default: z.union([z.boolean(), z.const('auto'), z.const('on'), z.const('off')]).default('auto'),
     liveFps: z.number().default(10),
   }).default({ default: 'auto', liveFps: 10 }),
+  channels: z.any().default(ABSENT),
   composio: z.object({
     serverLabel: z.string().default('composio'),
     approvalVerbs: z.array(z.string()).default([...DEFAULT_APPROVAL_VERBS]),
@@ -377,7 +386,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   if (config.dataDir !== undefined && config.dataDir !== null) {
     throw new Error('agents-api: "dataDir" was removed; agents, environments, and the session index live in Postgres (database.url)')
   }
-  return config
+  return { ...config, channels: resolveChannels(config.channels) }
 }, true) as unknown as z<Config, ResolvedConfig>
 
 /** Roles accepted in `auth.apiKeys[].roles`. */
@@ -514,7 +523,10 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       warn: message => ctx.logger.warn(message),
     })
     : undefined
+  let restartChannelRuntime: (() => Promise<void>) | undefined
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
+    channels: config.channels,
+    restartChannelRuntime: async () => { await restartChannelRuntime?.() },
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
     delegatePresets,
@@ -565,9 +577,31 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     : { staging, ttlMs: config.uploads.stagedTtlMinutes * 60_000, intervalMs: config.uploads.sweepIntervalMinutes * 60_000 }
   // The self-learning adapter resolves session owners from this index; the store is attached asynchronously.
   let sessionStore: Store | undefined
-  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep, (attached) => {
+  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep, async (attached) => {
     sessionStore = attached
-    return () => { sessionStore = undefined }
+    let stopChannels: () => Promise<void> = async () => undefined
+    const reloadChannels = async () => {
+      const stopCurrent = stopChannels
+      stopChannels = async () => undefined
+      await stopCurrent()
+      const vault = new ChannelConfigVault(config.secrets?.key ?? undefined, () => attached.channelConfigs)
+      const adapters = { ...config.channels.adapters }
+      for (const saved of await attached.channelConfigs.list()) {
+        const options = await vault.get(saved.provider)
+        if (options) adapters[saved.provider] = { enabled: true, options }
+      }
+      const channels: ResolvedChannelsConfig = { enabled: config.channels.enabled || Object.values(adapters).some(adapter => adapter.enabled), adapters }
+      stopChannels = channels.enabled
+        ? await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        : async () => undefined
+    }
+    await reloadChannels()
+    restartChannelRuntime = reloadChannels
+    return async () => {
+      restartChannelRuntime = undefined
+      sessionStore = undefined
+      await stopChannels()
+    }
   }), 'agents-api: postgres store')
 
   ctx.effect(() => {
@@ -720,7 +754,7 @@ async function openStore(
   url: string,
   gateway: AgentsGateway,
   sweep: { staging: FileStore; ttlMs: number; intervalMs: number } | undefined,
-  onAttach?: (store: Store) => () => void,
+  onAttach?: (store: Store) => void | (() => void) | Promise<void | (() => void)>,
 ): Promise<() => Promise<void>> {
   let store: Store
   try {
@@ -743,7 +777,14 @@ async function openStore(
     throw failure
   }
   gateway.attachStore(store)
-  const detach = onAttach?.(store)
+  let detach: void | (() => void)
+  try {
+    detach = await onAttach?.(store)
+  } catch (error) {
+    gateway.detachStore()
+    await store.close()
+    throw error
+  }
   if (unavailable !== undefined) {
     ctx.logger.warn(`agents-api: recovery: skipped (${unavailable.message}); rows are left as they are and sessions resume lazily`)
   } else {
@@ -760,7 +801,7 @@ async function openStore(
     : startSweeper({ ...sweep, store: () => store, warn: message => ctx.logger.warn(message) })
   return async () => {
     await stopSweeper?.()
-    detach?.()
+    await detach?.()
     gateway.detachStore()
     await store.close()
   }

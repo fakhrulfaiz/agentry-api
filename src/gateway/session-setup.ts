@@ -30,6 +30,9 @@ import { BRIDGE_HOST_CWD, browserPorts, browserMcpTool, browserMode, mountBrowse
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { buildAgentSetup, type AgentSetupHost } from '../agent-setup.ts'
 import { resolveDelegateTargets } from '../delegate-catalog.ts'
+import { isBotAgent } from '../agent-kind.ts'
+import { resolveBotContacts } from '../bot-contacts.ts'
+import { mountBotRelay } from '../mount-bot-relay.ts'
 import { delegateActivation, liveDelegationDepth, mountDelegateTools } from '../mount-delegate-tools.ts'
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -210,6 +213,33 @@ export class SessionSetup {
       ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
       functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
       extraTools: async (scopeCtx, sandbox, agentCtx) => {
+        const sandboxOf = sandbox === undefined ? undefined : {
+          owner: sandbox.owner,
+          sandboxId: sandbox.sandboxId,
+          workspace: sandbox.workspace,
+          ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
+        }
+        // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
+        if (this.host.delegatePresets !== undefined && isBotAgent(resolved)) {
+          const contacts = await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName())
+          mountBotRelay(scopeCtx, {
+            contacts,
+            depthOf: liveDelegationDepth,
+            start: async (target, task, exec) => {
+              const lease = await this.host.delegatePresets!.acquire(owner, target.id, sandboxOf)
+              try {
+                const started = await delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, lease.presetId, { delivery: 'caller' })
+                if (started.result !== undefined) {
+                  void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
+                } else await lease[Symbol.asyncDispose]()
+                return started
+              } catch (error) {
+                await lease[Symbol.asyncDispose]()
+                throw error
+              }
+            },
+          })
+        }
         if (this.host.delegatePresets === undefined || resolved.multi_agent?.enabled !== true) return
         const targets = await resolveDelegateTargets({
           owner,

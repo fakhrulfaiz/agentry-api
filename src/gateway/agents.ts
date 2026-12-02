@@ -9,7 +9,7 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { AgentInputError, createSavedAgent, updateSavedAgent, validateAgentParams } from '../agent-service.ts'
-import { getSavedAgent, isBotAgent, listSavedAgents } from '../agent-kind.ts'
+import { isBotAgent, isCrownedAgent, listSavedAgents } from '../agent-kind.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { validateHostTools } from '../host-tools.ts'
@@ -114,10 +114,14 @@ export class AgentRoutes {
     return true
   }
 
-  /** @returns true when `agentId` is a bot, which is never reachable through the saved-agent routes. */
+  /** @returns true when `agentId` is a bot, which is deleted through `/bots`, not here. */
   async refuseBot(res: ServerResponse, owner: OwnerId, agentId: string): Promise<boolean> {
     const agent = await this.host.store.agents.get(owner, agentId)
     if (agent === undefined || !isBotAgent(agent)) return false
+    if (isCrownedAgent(agent)) {
+      writeRequestError(res, new AgentsApiRequestError(`Agent "${agentId}" is the crowned Agentry bot and cannot be changed`, 409, 'agent_crowned'))
+      return true
+    }
     notFound(res, `Agent "${agentId}" not found`)
     return true
   }
@@ -146,7 +150,8 @@ export class AgentRoutes {
       json(res, 200, builtin)
       return
     }
-    const agent = await getSavedAgent(this.host.store, owner, agentId)
+    // A bot is an agent: reading and editing it works here; listings leave it out.
+    const agent = await this.host.store.agents.get(owner, agentId)
     if (!agent) {
       notFound(res, `Agent "${agentId}" not found`)
       return
@@ -165,7 +170,7 @@ export class AgentRoutes {
 
   async updateAgent(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    if (this.refuseBuiltin(res, agentId) || await this.refuseBot(res, owner, agentId)) return
+    if (this.refuseBuiltin(res, agentId)) return
     const body = await readBody(req) as unknown as UpdateAgentParams
     if (body.tools !== undefined && body.tools !== null) {
       const toolError = validateMountableTools(body.tools)

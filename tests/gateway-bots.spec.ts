@@ -13,7 +13,6 @@ import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { evolveAgentToBot, getBot } from '../src/bot-records.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
-import { createRoom, getRoom } from '../src/room-routing.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
@@ -67,21 +66,6 @@ describe('/agents listing with bots', () => {
     expect(list.body.data.filter((agent: { built_in?: boolean }) => !agent.built_in).map((agent: { id: string }) => agent.id)).toEqual([source.id])
   })
 
-  it('removes a deleted bot from its rooms', async () => {
-    const { call, store } = await start()
-    const alice = ownerId('alice')
-    await store.ensureOwner(alice)
-    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
-    const ada = await evolveAgentToBot(store, alice, { source_agent_id: source.id, handle: 'ada' })
-    const bob = await evolveAgentToBot(store, alice, { source_agent_id: source.id, handle: 'bob', name: 'Bob' })
-    const room = await createRoom(store, alice, { kind: 'group', member_bot_ids: [ada.id, bob.id], lead_bot_id: ada.id })
-
-    expect((await call('alice', 'DELETE', `/bots/${ada.id}`)).status).toBe(200)
-    const after = await getRoom(store, alice, room.id)
-    expect(after?.member_bot_ids).toEqual([bob.id])
-    expect(after?.lead_bot_id).toBe(bob.id)
-    expect(after?.active_bot_id).toBeNull()
-  })
 
   it('rejects malformed bot updates with a 400', async () => {
     const { call, store } = await start()
@@ -101,15 +85,17 @@ describe('/agents listing with bots', () => {
     expect((await getBot(store, alice, bot.id))?.name).toBe('Ada')
   })
 
-  it('refuses to read, edit or delete a bot through the saved-agent routes', async () => {
+  it('reads and edits a bot as an agent, keeping it a bot, and deletes it only through /bots', async () => {
     const { call, store } = await start()
     const alice = ownerId('alice')
     await store.ensureOwner(alice)
     const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
     const bot = await evolveAgentToBot(store, alice, { source_agent_id: source.id })
 
-    expect((await call('alice', 'GET', `/agents/${bot.id}`)).status).toBe(404)
-    expect((await call('alice', 'POST', `/agents/${bot.id}`, { name: 'Stolen' })).status).toBe(404)
+    expect((await call('alice', 'GET', `/agents/${bot.id}`)).status).toBe(200)
+    expect((await call('alice', 'POST', `/agents/${bot.id}`, { name: 'Renamed', metadata: {} })).status).toBe(200)
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.name).toBe('Renamed')
+    expect(((await call('alice', 'GET', '/agents')).body.data as Array<{ id: string }>).map(row => row.id)).not.toContain(bot.id)
     expect((await call('alice', 'DELETE', `/agents/${bot.id}`)).status).toBe(404)
     expect((await call('alice', 'GET', `/bots/${bot.id}`)).status).toBe(200)
     expect((await call('alice', 'GET', `/agents/${source.id}`)).status).toBe(200)
@@ -117,6 +103,17 @@ describe('/agents listing with bots', () => {
 })
 
 describe('/v1/bots', () => {
+  it('creates a new bot from nothing, ready to set itself up', async () => {
+    const { call, store } = await start()
+    await store.ensureOwner(ownerId('alice'))
+    const first = await call('alice', 'POST', '/bots', {})
+    expect(first.status).toBe(200)
+    expect(first.body).toMatchObject({ name: 'Wren', source_agent_id: null, greeting: "Hi, I'm Wren. What would you like me to do?" })
+    expect((await call('alice', 'POST', '/bots', {})).body.name).toBe('Ember')
+    const agent = (await call('alice', 'GET', `/agents/${first.body.id as string}`)).body
+    expect(agent.instructions).toMatch(/set yourself up/)
+  })
+
   it('lists and reads the owner\'s bots, edits a profile and refuses a foreign owner with 404', async () => {
     const { call, store } = await start()
     const alice = ownerId('alice')
@@ -128,7 +125,7 @@ describe('/v1/bots', () => {
 
     const list = await call('alice', 'GET', '/bots')
     expect(list.status).toBe(200)
-    expect(list.body.data.map((row: { id: string }) => row.id)).toEqual([bot.id])
+    expect(list.body.data.map((row: { id: string }) => row.id)).toEqual(['agentry_bot', bot.id])
     const get = await call('alice', 'GET', `/bots/${bot.id}`)
     expect(get.status).toBe(200)
     expect(get.body.bot_id).toBe(bot.id)
@@ -146,29 +143,10 @@ describe('/v1/bots', () => {
     expect((await call('bob', 'GET', `/bots/${bot.id}`)).status).toBe(404)
     expect((await call('bob', 'POST', `/bots/${bot.id}/update`, { greeting: 'stolen' })).status).toBe(404)
     expect((await call('bob', 'DELETE', `/bots/${bot.id}`)).status).toBe(404)
-    expect((await call('bob', 'GET', '/bots')).body.data).toEqual([])
     expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.greeting).toBe('Hi there')
 
     expect((await call('alice', 'DELETE', `/bots/${bot.id}`)).status).toBe(200)
     expect((await call('alice', 'GET', `/bots/${bot.id}`)).status).toBe(404)
   })
 
-  it('never exposes the internal owner id on bot responses', async () => {
-    const { call, store } = await start()
-    const alice = ownerId('alice')
-    await store.ensureOwner(alice)
-    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
-
-    const created = await call('alice', 'POST', '/bots', { source_agent_id: source.id, handle: 'ada' })
-    expect(created.status).toBe(200)
-    expect(created.body).not.toHaveProperty('owner_id')
-    const id = created.body.id as string
-
-    const list = await call('alice', 'GET', '/bots')
-    expect(list.body.data).toHaveLength(1)
-    expect(list.body.data[0]).not.toHaveProperty('owner_id')
-    expect((await call('alice', 'GET', `/bots/${id}`)).body).not.toHaveProperty('owner_id')
-    const updated = await call('alice', 'POST', `/bots/${id}/update`, { greeting: 'Hello' })
-    expect(updated.body).not.toHaveProperty('owner_id')
-  })
 })

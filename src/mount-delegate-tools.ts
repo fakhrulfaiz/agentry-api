@@ -139,7 +139,7 @@ interface SubagentsActivation {
       maxDepth: number
     }
     signal: AbortSignal
-    delivery: 'parent'
+    delivery: 'parent' | 'caller'
   }): Promise<{ childId: string; result?: Promise<unknown> }>
 }
 
@@ -151,7 +151,7 @@ interface SubagentsActivation {
  * @param exec - tool execution with the live parent and cancellation signal.
  * @param presetId - the target's composition, including the inherited sandbox.
  */
-export async function delegateActivation(agentCtx: Context, target: DelegateTarget, task: string, exec: DelegateExec, presetId: string): Promise<DelegateStart> {
+export async function delegateActivation(agentCtx: Context, target: DelegateTarget, task: string, exec: DelegateExec, presetId: string, options: { delivery?: 'parent' | 'caller' } = {}): Promise<DelegateStart> {
   const parent = exec.agent
   if (parent === undefined) throw new Error('delegation needs a live parent agent')
   // A Cordis context throws on a plain property read of a service it does not inject; look it up with get().
@@ -172,7 +172,7 @@ export async function delegateActivation(agentCtx: Context, target: DelegateTarg
       maxDepth: 1,
     },
     signal: exec.signal,
-    delivery: 'parent',
+    delivery: options.delivery ?? 'parent',
   })
   return { childId: activation.childId, ...(activation.result === undefined ? {} : { result: activation.result }) }
 }

@@ -7,7 +7,7 @@
 import { CLAUDE_CODE_DELEGATE_ID } from './claude-code/host.ts'
 import { descriptionOf, DESCRIPTION_MAX } from './agent-description.ts'
 import { materializeAgent, updatedAgent } from './agent-records.ts'
-import { getSavedAgent, listSavedAgents } from './agent-kind.ts'
+import { BOT_KIND, getSavedAgent, isBotAgent, isCrownedAgent, listSavedAgents } from './agent-kind.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { validateAppGrants } from './composio-grants.ts'
@@ -177,7 +177,22 @@ export async function updateSavedAgent(store: Store, owner: OwnerId, id: string,
   await validateAgentParams(params, owner, store)
   const existing = await store.agents.get(owner, id)
   if (existing === undefined) return undefined
+  if (isCrownedAgent(existing)) throw new AgentInputError('Agentry is managed by Agentry and cannot be changed')
   const replacement = updatedAgent(existing, params)
   if (descriptionOf(replacement) === '') throw new AgentInputError('description must not be empty')
-  return store.agents.update(owner, id, replacement)
+  if (!isBotAgent(existing)) return store.agents.update(owner, id, replacement)
+  // A bot stays a bot whatever the update sends, and its contact card follows the agent.
+  const updated = await store.agents.update(owner, id, { ...replacement, metadata: { ...replacement.metadata, kind: BOT_KIND } })
+  const card = updated === undefined ? undefined : await store.bots.get(owner, id)
+  if (updated !== undefined && card !== undefined) {
+    await store.bots.update(owner, id, {
+      ...card,
+      name: updated.name ?? card.name,
+      description: updated.description ?? card.description,
+      ...(typeof updated.metadata?.icon === 'string' ? { icon: updated.metadata.icon } : {}),
+      ...(typeof updated.metadata?.color === 'string' ? { color: updated.metadata.color } : {}),
+      updated_at: Math.floor(Date.now() / 1000),
+    })
+  }
+  return updated
 }

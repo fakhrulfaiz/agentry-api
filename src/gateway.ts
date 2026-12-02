@@ -31,6 +31,7 @@ import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
 import type { ComposioRelay } from './composio-relay.ts'
 import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
+import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import { CLAUDE_CODE_SECRET, setClaudeCodeHost } from './claude-code/host.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
@@ -54,7 +55,7 @@ import { FilesApi, uploadedFileSource } from './files/api.ts'
 import type { FileSource } from './files/content.ts'
 import { WatchHub } from './files/watch.ts'
 import { SkillsApi, type SkillTarget } from './skills.ts'
-import { SessionRegistry } from './session-registry.ts'
+import { SessionRegistry, type SessionListener } from './session-registry.ts'
 import { type ProjectionBase } from './history/projector.ts'
 import type { SessionHistory } from './history/session-history.ts'
 import { configOf } from './session-resource.ts'
@@ -71,13 +72,15 @@ import type { SandboxRegistry } from './sandbox/registry.ts'
 import type { EnvironmentRecord, EnvironmentTemplate, EnvironmentTemplateConfig } from './environment-types.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { StoreUnavailableError, guardStore, type SessionIndexRow, type Store } from './store/store.ts'
-import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIProject, OAIRequiredAction, SessionStatus, UpdateSessionParams } from './types.ts'
+import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, SessionStatus, UpdateSessionParams } from './types.ts'
 import { requireAnyRole } from './auth/authenticator.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { BotRoutes } from './gateway/bots.ts'
+import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
 import { RoomRoutes } from './gateway/rooms.ts'
+import { ChannelRoutes } from './gateway/channel-routes.ts'
 import { RoomTurns, type RoomTurnsLike } from './room-turns.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
@@ -170,7 +173,9 @@ export class AgentsGateway {
   private readonly commandsRunning = new Set<string>()
   private readonly agentRoutes: AgentRoutes
   private readonly botRoutes: BotRoutes
+  private readonly botDepartmentRoutes: BotDepartmentRoutes
   private readonly roomRoutes: RoomRoutes
+  private readonly channelRoutes: ChannelRoutes
   private readonly roomTurns: RoomTurnsLike
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
@@ -221,6 +226,7 @@ export class AgentsGateway {
         await g.sessionCreate.ensureLive(row)
       },
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
+      get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
       refreshSession: async (_owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
@@ -231,7 +237,10 @@ export class AgentsGateway {
     })
     this.agentRoutes = new AgentRoutes(host)
     this.botRoutes = new BotRoutes(host)
+    this.botDepartmentRoutes = new BotDepartmentRoutes(host)
     this.roomRoutes = new RoomRoutes(host, this.roomTurns)
+    const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
+    this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined))
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.sessionCreate = new SessionCreate(host)
@@ -395,6 +404,17 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.routes = [
+      { method: 'GET', pattern: '/agents/channels/catalog', handler: async (_req, res) => { json(res, 200, { object: 'list', data: await this.channelRoutes.catalog() }) } },
+      { method: 'GET', pattern: '/agents/channels/config', handler: async (_req, res) => { json(res, 200, await this.channelRoutes.configStatus()) } },
+      { method: 'POST', pattern: '/agents/channels/adapters/:provider', handler: (req, res, _url, params, p) => this.channelRoutes.saveConfig(req, res, routeParam(params, 'provider'), p) },
+      { method: 'DELETE', pattern: '/agents/channels/adapters/:provider', handler: (_req, res, _url, params, p) => this.channelRoutes.deleteConfig(res, routeParam(params, 'provider'), p) },
+      { method: 'POST', pattern: '/agents/channels/pair-codes', handler: (req, res, _url, _params, p) => this.channelRoutes.createPairCode(req, res, p.owner) },
+      { method: 'GET', pattern: '/agents/channels', handler: (_req, res, _url, _params, p) => this.channelRoutes.list(res, p.owner) },
+      { method: 'DELETE', pattern: '/agents/channels/:channel_id', handler: (_req, res, _url, params, p) => this.channelRoutes.delete(res, params, p.owner) },
+      { method: 'GET', pattern: '/bot-departments', handler: (_req, res, _url, _params, p) => this.botDepartmentRoutes.list(res, p.owner) },
+      { method: 'POST', pattern: '/bot-departments', handler: (req, res, _url, _params, p) => this.botDepartmentRoutes.create(req, res, p.owner) },
+      { method: 'POST', pattern: '/bot-departments/:department_id', handler: (req, res, _url, params, p) => this.botDepartmentRoutes.rename(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/bot-departments/:department_id', handler: (_req, res, _url, params, p) => this.botDepartmentRoutes.delete(res, params, p.owner) },
       { method: 'GET', pattern: '/bots', handler: (_req, res, url, _params, p) => this.botRoutes.list(res, url, p.owner) },
       { method: 'POST', pattern: '/bots', handler: (req, res, _url, _params, p) => this.botRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/bots/:bot_id/update', handler: (req, res, _url, params, p) => this.botRoutes.update(req, res, params, p.owner) },
@@ -405,7 +425,6 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => this.roomRoutes.get(res, params, p.owner) },
       { method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => this.roomRoutes.listMessages(res, params, p.owner) },
       { method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => this.roomRoutes.postMessage(req, res, params, p.owner) },
-      { method: 'POST', pattern: '/rooms/:room_id/handoff', handler: (req, res, _url, params, p) => this.roomRoutes.handoff(req, res, params, p.owner) },
       { method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => this.roomRoutes.stop(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
@@ -794,6 +813,28 @@ export class AgentsGateway {
   }
 
   async createIdleSession(owner: OwnerId, params: Omit<CreateSessionParams, 'input' | 'stream'>): Promise<OAIAgentSession> { return this.sessionCreate.createIdleSession(owner, params) }
+
+  createChannelSession(owner: OwnerId, agentId: string | null, metadata: Record<string, string>): Promise<OAIAgentSession> {
+    // Existing bindings made before agent selection was added use Agentry by default.
+    return this.createIdleSession(owner, { agent_id: agentId ?? 'agentry', metadata })
+  }
+
+  subscribeChannelSession(sessionId: string, listener: SessionListener): () => void {
+    return this.sessionRegistry.subscribe(sessionId, listener)
+  }
+
+  async channelInput(owner: OwnerId, sessionId: string, text: string): Promise<void> {
+    const row = await this.store.sessions.get(sessionId, owner)
+    if (row === undefined) throw new Error('Channel session not found')
+    await this.ensureLive(row)
+    const event: OAIInputEvent = { type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text }] }] }
+    await this.sessionEvents.applyInputEvent(owner, row, event)
+  }
+
+  async channelApproval(owner: OwnerId, sessionId: string, approvalId: string, decision: 'approve' | 'deny'): Promise<'resolved' | 'not_found'> {
+    if (await this.store.sessions.get(sessionId, owner) === undefined) return 'not_found'
+    return this.approvals.answer(sessionId, approvalId, decision)
+  }
 
   /**
    * Create a schedule for a bot room. The idle session carries the room delivery target as metadata so

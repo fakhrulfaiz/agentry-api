@@ -8,12 +8,15 @@
 
 import type { OwnerId } from './auth/authenticator.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
-import { BOT_KIND, isBotAgent } from './agent-kind.ts'
+import { AGENTRY_BOT_HANDLE, AGENTRY_BOT_ID, BOT_KIND, isBotAgent } from './agent-kind.ts'
 import { createSavedAgent } from './agent-service.ts'
 import type { Store } from './store/store.ts'
-import type { BotPresence, BotProfile, BotUpdate } from './types.ts'
+import type { BotMascotBody, BotMascotFace, BotPresence, BotProfile, BotUpdate } from './types.ts'
 
 export { BOT_KIND, isBotAgent } from './agent-kind.ts'
+
+/** @returns whether a bot id is the crowned Agentry bot. */
+export function isCrownedBot(id: string): boolean { return id === AGENTRY_BOT_ID }
 
 const HANDLE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 const SOCIAL_PROMPT_MAX = 2_000
@@ -21,6 +24,8 @@ const NAME_MAX_BYTES = 120
 const GREETING_MAX_BYTES = 500
 const BOT_LIMIT = 100
 const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'working', 'needs_you', 'paused'])
+export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
+export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
 
 /** Invalid bot input, with a message the caller can act on. */
 export class BotInputError extends Error {
@@ -106,9 +111,10 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
 
   const existing = await listBots(store, owner)
   if (existing.length >= BOT_LIMIT) throw new BotInputError(`bot limit reached (${String(BOT_LIMIT)})`)
-  const used = new Set(existing.map(row => row.handle))
+  const used = new Set([...existing.map(row => row.handle), AGENTRY_BOT_HANDLE])
   const handle = input.handle ?? uniqueHandle(handleFrom(input.name ?? source.name ?? 'bot'), used)
   if (!HANDLE.test(handle)) throw new BotInputError('handle must be 1 to 32 lowercase letters, digits, _ or -')
+  if (handle === AGENTRY_BOT_HANDLE) throw new BotInputError('the handle "agentry" is reserved')
   if (used.has(handle)) throw new BotInputError(`handle "${handle}" is already used by one of your bots`)
   if (input.social_prompt !== undefined && Buffer.byteLength(input.social_prompt, 'utf8') > SOCIAL_PROMPT_MAX) {
     throw new BotInputError(`social_prompt must be at most ${String(SOCIAL_PROMPT_MAX)} bytes`)
@@ -152,6 +158,51 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
   return store.bots.create(owner, row)
 }
 
+/** Names offered to new bots, in order; a number follows once they run out. */
+const NEW_BOT_NAMES = ['Wren', 'Ember', 'Juniper', 'Sol', 'Pip', 'Nova', 'Fern', 'Otto', 'Marlo', 'Sage']
+
+/** What a bot that has not been set up yet is told. It replaces these with its job once agreed. */
+export const NEW_BOT_INSTRUCTIONS = `You are a new bot that has not been set up yet. Your first job is to find out what the user wants you to do and then set yourself up.
+
+1. When the user picks a starting point or describes a job, ask at most three short questions that change how you would do it.
+2. Propose a short setup: a name if they want another, a one-line description, your instructions, the apps and tools you need, and any schedule. Wait for their yes.
+3. Then change yourself with agent_update using your own id. Write instructions about the job itself, replacing all of this text. For connected apps use apps_list and apps_connect; for an app action you will repeat, find it with apps_tools_search and save it with app_tool_create. For recurring work use the schedule tools. Only say an app is connected after apps_list confirms it. Only promise a Connect button after apps_connect returns one; if that call fails, explain its actual message and do not say the app will be ready after a connection step.
+4. Say what you set up in one or two lines, then offer to do the first task.
+
+The user is not technical. Use plain everyday words. Never mention agents, tools, instructions, models, ids, sandboxes or file paths unless they ask; make every technical choice yourself and describe only what you will do for them. Ask one question at a time and offer choices.
+
+Never claim an app is connected or a tool exists without checking. Keep answers short.`
+
+/** Create a bot from nothing: an ordinary agent, marked as a bot, that sets itself up in its chat. */
+export async function createBlankBot(store: Store, owner: OwnerId, input: { model: string; name?: string; instructions?: string; description?: string }): Promise<BotProfile> {
+  const existing = await listBots(store, owner)
+  if (existing.length >= BOT_LIMIT) throw new BotInputError(`bot limit reached (${String(BOT_LIMIT)})`)
+  const taken = new Set(existing.map(row => row.name.toLowerCase()))
+  const name = input.name?.trim() || NEW_BOT_NAMES.find(candidate => !taken.has(candidate.toLowerCase())) || `Bot ${String(existing.length + 1)}`
+  const handle = uniqueHandle(handleFrom(name), new Set([...existing.map(row => row.handle), AGENTRY_BOT_HANDLE]))
+  const color = AGENT_COLOR_NAMES[existing.length % AGENT_COLOR_NAMES.length]!
+  const description = input.description?.trim() || 'A new bot, not set up yet'
+  const agent = await createSavedAgent(store, owner, {
+    model: input.model,
+    name,
+    description,
+    instructions: input.instructions?.trim() || NEW_BOT_INSTRUCTIONS,
+    metadata: { kind: BOT_KIND, icon: 'sparkles', color },
+  })
+  return store.bots.create(owner, profile({
+    id: agent.id,
+    owner,
+    sourceId: null,
+    name,
+    description,
+    handle,
+    greeting: input.instructions === undefined ? `Hi, I'm ${name}. What would you like me to do?` : `Hi, I'm ${name}.`,
+    socialPrompt: null,
+    icon: 'sparkles',
+    color,
+  }))
+}
+
 /** @throws BotInputError when a supplied avatar value is outside the shared agent allow-list. */
 function validateAvatarPatch(patch: BotUpdate): void {
   if (patch.icon !== undefined && !AGENT_ICON_NAMES.includes(patch.icon)) {
@@ -160,11 +211,17 @@ function validateAvatarPatch(patch: BotUpdate): void {
   if (patch.color !== undefined && !AGENT_COLOR_NAMES.includes(patch.color)) {
     throw new BotInputError(`color must be one of: ${AGENT_COLOR_NAMES.join(', ')}`)
   }
+  if (patch.mascot_body !== undefined && !BOT_MASCOT_BODIES.includes(patch.mascot_body)) {
+    throw new BotInputError(`mascot_body must be one of: ${BOT_MASCOT_BODIES.join(', ')}`)
+  }
+  if (patch.mascot_face !== undefined && !BOT_MASCOT_FACES.includes(patch.mascot_face)) {
+    throw new BotInputError(`mascot_face must be one of: ${BOT_MASCOT_FACES.join(', ')}`)
+  }
 }
 
 /** Validates every writable field again for callers that bypass the HTTP body parser. */
 function validateBotPatch(patch: BotUpdate): void {
-  for (const field of ['name', 'handle', 'icon', 'color'] as const) {
+  for (const field of ['name', 'handle', 'icon', 'color', 'mascot_body', 'mascot_face'] as const) {
     const value: unknown = patch[field]
     if (value !== undefined && typeof value !== 'string') throw new BotInputError(`${field} must be a string`)
   }
@@ -179,6 +236,9 @@ function validateBotPatch(patch: BotUpdate): void {
     && (!Array.isArray(patch.contact_scope) || !patch.contact_scope.every(value => typeof value === 'string'))) {
     throw new BotInputError('contact_scope must be null or an array of bot ids')
   }
+  if (patch.department_id !== undefined && patch.department_id !== null && typeof patch.department_id !== 'string') {
+    throw new BotInputError('department_id must be a string or null')
+  }
   if (patch.environment_id !== undefined && patch.environment_id !== null && typeof patch.environment_id !== 'string') {
     throw new BotInputError('environment_id must be a string or null')
   }
@@ -190,6 +250,10 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   validateBotPatch(patch)
   const existing = await store.bots.get(owner, id)
   if (existing === undefined) return undefined
+  if (isCrownedBot(id)) {
+    const blocked = Object.keys(patch).filter(key => key !== 'presence' && (patch as Record<string, unknown>)[key] !== undefined)
+    if (blocked.length > 0) throw new BotInputError('Agentry is managed by Agentry: only its presence can be changed')
+  }
   const next: BotProfile = { ...existing, updated_at: now() }
   if (patch.name !== undefined) {
     if (patch.name.trim() === '') throw new BotInputError('name must not be empty')
@@ -198,6 +262,7 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   }
   if (patch.handle !== undefined) {
     if (!HANDLE.test(patch.handle)) throw new BotInputError('handle must be 1 to 32 lowercase letters, digits, _ or -')
+    if (patch.handle === AGENTRY_BOT_HANDLE) throw new BotInputError('the handle "agentry" is reserved')
     const used = (await listBots(store, owner)).filter(row => row.id !== id).map(row => row.handle)
     if (used.includes(patch.handle)) throw new BotInputError(`handle "${patch.handle}" is already used by one of your bots`)
     next.handle = patch.handle
@@ -226,6 +291,12 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
       next.contact_scope = [...patch.contact_scope]
     }
   }
+  if (patch.department_id !== undefined) {
+    if (patch.department_id !== null && await store.botDepartments.get(owner, patch.department_id) === undefined) {
+      throw new BotInputError('department_id must be one of your departments')
+    }
+    next.department_id = patch.department_id
+  }
   if (patch.environment_id !== undefined) {
     if (patch.environment_id !== null) {
       const environment = await store.environments.get(owner, patch.environment_id)
@@ -237,6 +308,8 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   }
   if (patch.icon !== undefined) next.icon = patch.icon
   if (patch.color !== undefined) next.color = patch.color
+  if (patch.mascot_body !== undefined) next.mascot_body = patch.mascot_body
+  if (patch.mascot_face !== undefined) next.mascot_face = patch.mascot_face
   if (patch.icon !== undefined || patch.color !== undefined) {
     const agent = await store.agents.get(owner, id)
     if (agent === undefined) return undefined
@@ -250,6 +323,7 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
 
 /** Delete a bot's profile and its copied agent row. @returns whether it existed. */
 export async function deleteBot(store: Store, owner: OwnerId, id: string): Promise<boolean> {
+  if (isCrownedBot(id)) throw new BotInputError('Agentry cannot be deleted')
   const deleted = await store.bots.delete(owner, id)
   if (deleted) await store.agents.delete(owner, id)
   return deleted

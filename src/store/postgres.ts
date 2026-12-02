@@ -9,6 +9,7 @@
  */
 
 import { secretCollection } from './postgres-secrets.ts'
+import { channelBindingStore, channelCodeStore, channelConfigStore } from './postgres-channels.ts'
 import { agentNoteCollection } from './postgres-agent-notes.ts'
 import { learningDataCollection } from './postgres-learning-data.ts'
 import { learningLedgerCollection } from './postgres-learning-ledger.ts'
@@ -20,7 +21,7 @@ import { externalRunCollection } from './postgres-external-runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig } from '../types.ts'
+import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig } from '../types.ts'
 import {
   RESUMABLE_STATUSES,
   type FileAttachmentSnapshot,
@@ -39,7 +40,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'rooms' | 'room_messages' | 'room_queue'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'rooms' | 'room_messages' | 'room_queue'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -48,7 +49,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -396,6 +397,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     },
     agents: ownedCollection(pool, plainTable<OAIAgent>('agents')),
     bots: ownedCollection(pool, plainTable<BotProfile>('bot_profiles')),
+    botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),
     rooms: ownedCollection(pool, plainTable<Room>('rooms')),
     roomMessages: ownedCollection(pool, plainTable<RoomMessage>('room_messages')),
     roomQueue: ownedCollection(pool, plainTable<RoomQueueEntry>('room_queue')),
@@ -403,6 +405,9 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     environments: ownedCollection(pool, ENVIRONMENTS),
     librarySources: ownedCollection(pool, plainTable<LibrarySource>('library_sources')),
     appTools: ownedCollection(pool, plainTable<AppToolRecord>('app_tools')),
+    channelBindings: channelBindingStore(pool),
+    channelCodes: channelCodeStore(pool),
+    channelConfigs: channelConfigStore(pool),
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),

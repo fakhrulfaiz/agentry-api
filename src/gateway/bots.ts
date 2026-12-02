@@ -4,7 +4,8 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
-import { BotInputError, deleteBot, evolveAgentToBot, getBot, listBots, updateBotProfile } from '../bot-records.ts'
+import { BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
+import { ensureAgentryBot } from '../agentry-bot.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
 import type { BotPresence, BotProfile, BotUpdate } from '../types.ts'
@@ -15,6 +16,8 @@ function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   out.environment_id = bot.environment_id ?? null
+  out.department_id = bot.department_id ?? null
+  if (isCrownedBot(bot.id)) out.crowned = true
   return out as Omit<BotProfile, 'owner_id'>
 }
 
@@ -45,6 +48,14 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     if (typeof value !== 'string') throw new BotInputError(`${field} must be a string`)
     patch[field] = value
   }
+  for (const [field, choices] of [['mascot_body', BOT_MASCOT_BODIES], ['mascot_face', BOT_MASCOT_FACES]] as const) {
+    const value = body[field]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || !choices.some((choice) => choice === value)) {
+      throw new BotInputError(`${field} must be one of: ${choices.join(', ')}`)
+    }
+    Object.assign(patch, { [field]: value })
+  }
   for (const field of ['greeting', 'social_prompt'] as const) {
     const value = body[field]
     if (value === undefined) continue
@@ -63,6 +74,12 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     }
     patch.contact_scope = body.contact_scope as string[] | null
   }
+  if (body.department_id !== undefined) {
+    if (body.department_id !== null && typeof body.department_id !== 'string') {
+      throw new BotInputError('department_id must be a string or null')
+    }
+    patch.department_id = body.department_id
+  }
   if (body.environment_id !== undefined) {
     if (body.environment_id !== null && typeof body.environment_id !== 'string') {
       throw new BotInputError('environment_id must be a string or null')
@@ -74,11 +91,14 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 
 /** Bot profile CRUD. */
 export class BotRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx'>) {}
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
-    json(res, 200, { object: 'list', data: (await listBots(this.host.store, owner)).map(botWire) })
+    await ensureAgentryBot(this.host.store, owner, String(this.host.ctx.agentDefaultModel.currentSelection().model))
+    const bots = await listBots(this.host.store, owner)
+    bots.sort((a, b) => Number(isCrownedBot(b.id)) - Number(isCrownedBot(a.id)))
+    json(res, 200, { object: 'list', data: bots.map(botWire) })
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -93,8 +113,20 @@ export class BotRoutes {
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown }
+    if (body.source_agent_id === undefined || body.source_agent_id === null) {
+      try {
+        const bot = await createBlankBot(this.host.store, owner, {
+          model: String(this.host.ctx.agentDefaultModel.currentSelection().model),
+          ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        })
+        json(res, 200, botWire(bot))
+      } catch (error) {
+        rejectInput(res, error)
+      }
+      return
+    }
     if (typeof body.source_agent_id !== 'string' || body.source_agent_id === '') {
-      badRequest(res, 'Field "source_agent_id" is required')
+      badRequest(res, 'Field "source_agent_id" must be an agent id')
       return
     }
     try {
@@ -132,6 +164,7 @@ export class BotRoutes {
       notFound(res, `Bot "${id}" not found`)
       return
     }
+    if (isCrownedBot(id)) { badRequest(res, 'Agentry cannot be deleted'); return }
     await removeBotFromRooms(this.host.store, owner, id)
     if (!await deleteBot(this.host.store, owner, id)) {
       notFound(res, `Bot "${id}" not found`)

@@ -13,7 +13,8 @@ import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
+import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
+import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
 
 /** One row of the session index. Model-visible history stays in the DSH Session log. */
 export interface SessionIndexRow {
@@ -487,6 +488,7 @@ export interface Store {
   agents: OwnedCollection<OAIAgent>
   /** Social layer of bots; the bot's setup itself lives in `agents`. */
   bots: OwnedCollection<BotProfile>
+  botDepartments: OwnedCollection<BotDepartment>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
   roomMessages: OwnedCollection<RoomMessage>
@@ -507,6 +509,9 @@ export interface Store {
   librarySources: OwnedCollection<LibrarySource>
   /** The owner's stored app wrapper tools (`app-tools.ts`). */
   appTools: OwnedCollection<AppToolRecord>
+  channelBindings: ChannelBindingStore
+  channelCodes: ChannelCodeStore
+  channelConfigs: ChannelConfigStore
   externalRuns: ExternalRunCollection
   sessions: {
     /**
@@ -725,6 +730,7 @@ export function guardStore(store: Store): Store {
     ensureOwner: guard(store.ensureOwner.bind(store)),
     agents: guardCollection(store.agents),
     bots: guardCollection(store.bots),
+    botDepartments: guardCollection(store.botDepartments),
     rooms: guardCollection(store.rooms),
     roomMessages: guardCollection(store.roomMessages),
     roomQueue: guardCollection(store.roomQueue),
@@ -732,6 +738,25 @@ export function guardStore(store: Store): Store {
     environments: guardCollection(store.environments),
     librarySources: guardCollection(store.librarySources),
     appTools: guardCollection(store.appTools),
+    channelBindings: {
+      list: guard(store.channelBindings.list.bind(store.channelBindings)),
+      find: guard(store.channelBindings.find.bind(store.channelBindings)),
+      bind: guard(store.channelBindings.bind.bind(store.channelBindings)),
+      setSession: guard(store.channelBindings.setSession.bind(store.channelBindings)),
+      setAgent: guard(store.channelBindings.setAgent.bind(store.channelBindings)),
+      delete: guard(store.channelBindings.delete.bind(store.channelBindings)),
+    },
+    channelCodes: {
+      create: guard(store.channelCodes.create.bind(store.channelCodes)),
+      consume: guard(store.channelCodes.consume.bind(store.channelCodes)),
+      deleteForOwner: guard(store.channelCodes.deleteForOwner.bind(store.channelCodes)),
+    },
+    channelConfigs: {
+      list: guard(store.channelConfigs.list.bind(store.channelConfigs)),
+      get: guard(store.channelConfigs.get.bind(store.channelConfigs)),
+      put: guard(store.channelConfigs.put.bind(store.channelConfigs)),
+      delete: guard(store.channelConfigs.delete.bind(store.channelConfigs)),
+    },
     externalRuns: {
       put: guard(store.externalRuns.put.bind(store.externalRuns)),
       list: guard(store.externalRuns.list.bind(store.externalRuns)),

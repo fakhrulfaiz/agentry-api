@@ -49,9 +49,9 @@ export interface AgentryAppsDeps {
   isWrite(slug: string): boolean
   /**
    * `assistant` (default): every tool, for the built-in assistant. `shared`: only `apps_list` and `apps_connect`,
-   * limited to the apps `grants` allows, for every other agent.
+   * limited to the apps `grants` allows, for every other agent. `bot`: every tool, limited to those apps.
    */
-  scope?: 'assistant' | 'shared'
+  scope?: 'assistant' | 'shared' | 'bot'
   /** The agent's app grants (`null`: any app); used in `shared` scope. */
   grants?: AgentAppGrants | null
 }
@@ -112,6 +112,8 @@ const gist = (text: unknown): string => {
 export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): void {
   const { owner, store } = deps
   const shared = deps.scope === 'shared'
+  // Only the built-in assistant may work with any app; everyone else stays inside their grants.
+  const limited = shared || deps.scope === 'bot'
   // Models write "google_calendar" or "Google Calendar" for Composio's "googlecalendar": match the catalog
   // ignoring case, spaces, dashes and underscores, so the connection check and the watcher use the real slug.
   const canonicalApp = async (raw: unknown): Promise<string> => {
@@ -177,8 +179,8 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
       object({ apps: { type: 'array', items: { type: 'string' }, description: 'App slugs to check, such as ["gmail","slack"]. Omit to check every app Composio offers.' } }),
       async (args) => {
         const asked = Array.isArray(args.apps) ? await Promise.all(args.apps.map(a => String(a)).filter(Boolean).slice(0, 50).map(canonicalApp)) : []
-        const all = asked.length > 0 ? asked : shared && deps.grants ? Object.keys(deps.grants) : await catalogSlugs(deps.fetch)
-        const slugs = shared ? all.filter(app => grantsAllowApp(deps.grants, app)) : all
+        const all = asked.length > 0 ? asked : limited && deps.grants ? Object.keys(deps.grants) : await catalogSlugs(deps.fetch)
+        const slugs = limited ? all.filter(app => grantsAllowApp(deps.grants, app)) : all
         const results = await accountsOf(slugs)
         const connected = results.filter(r => r.accounts.length > 0).map(({ app, accounts }) => ({ app, accounts }))
         return { connected, ...(asked.length > 0 ? { not_connected: results.filter(r => r.accounts.length === 0).map(r => r.app) } : {}) }
@@ -218,7 +220,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
       object({ app: { type: 'string', description: 'App slug, such as gmail or slack.' } }, ['app']),
       async (args) => {
         const app = await canonicalApp(args.app)
-        if (shared && !grantsAllowApp(deps.grants, app)) throw new Refusal(`this agent may not use ${app}; the user can allow it on the agent's Apps tab`)
+        if (limited && !grantsAllowApp(deps.grants, app)) throw new Refusal(`this agent may not use ${app}; the user can allow it on the agent's Apps tab`)
         const [existing] = await accountsOf([app])
         if (existing && existing.accounts.length > 0) return { app, already_connected: true, accounts: existing.accounts }
         const body = await composio('COMPOSIO_MANAGE_CONNECTIONS', { toolkits: [{ name: app }] })
@@ -246,6 +248,7 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
       async (args) => {
         const app = await canonicalApp(args.app)
         const slug = str(args.slug)
+        if (limited && !grantsAllowApp(deps.grants, app)) throw new Refusal(`this agent may not use ${app}; the user can allow it on the agent's Apps tab`)
         if (!slug || toolkitOf(slug, [app]) === undefined) throw new Refusal(`slug must be a ${app} action such as ${app.toUpperCase()}_LIST_...; call apps_tools_search first`)
         const existing = (await store.appTools.list(owner, { limit: 100 })).data
         if (existing.length >= APP_TOOLS_MAX) throw new Refusal(`you already have ${String(APP_TOOLS_MAX)} app tools; delete one first (app_tool_delete)`)

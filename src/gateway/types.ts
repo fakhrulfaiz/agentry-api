@@ -30,6 +30,7 @@ import type { SandboxRegistry } from '../sandbox/registry.ts'
 import type { OAIAgent } from '../types.ts'
 import type { Principal } from '../auth/authenticator.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
+import type { ResolvedChannelsConfig } from '../channels/config.ts'
 
 export interface Route {
   method: string
@@ -45,6 +46,10 @@ export interface Route {
 
 /** Backends wired by plugin apply. */
 export interface GatewayOptions {
+  /** Chat SDK adapter availability exposed without credentials. */
+  channels?: ResolvedChannelsConfig
+  /** Rebuilds configured Chat SDK adapters after an admin updates channel credentials. */
+  restartChannelRuntime?: () => Promise<void>
   /** Sandbox providers for `/agents/environments`, by name, with a default. */
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */

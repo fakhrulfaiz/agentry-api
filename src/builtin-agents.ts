@@ -23,7 +23,9 @@ export const MAKER_AGENT_TOOLS: readonly string[] = [
 /** What the assistant may call: the Agentry tools, schedules, read-only files, questions and web search. */
 export const AGENTRY_AGENT_TOOLS: readonly string[] = [
   // Projects, chats, the Library and environments (`mount-agentry-tools.ts`).
-  'project_list', 'project_create', 'project_update', 'chat_move_to_project', 'library_search', 'library_add', 'environment_list',
+  'project_list', 'project_create', 'project_update', 'chat_move_to_project', 'library_search', 'library_add', 'environment_list', 'bot_new',
+  // Bots and departments: contacts, folders (not walls), presence.
+  'bot_list', 'bot_department_list', 'bot_department_create', 'bot_department_rename', 'bot_department_delete', 'bot_move', 'bot_set_presence',
   // Connected apps (`mount-agentry-apps.ts`): look up, connect, and save slim wrapper tools.
   'apps_list', 'apps_tools_search', 'apps_connect', 'app_tool_create', 'app_tool_list', 'app_tool_delete',
   // Saved agents (`mount-agent-tools.ts`).
@@ -53,6 +55,7 @@ export const AGENTRY_AGENT_INSTRUCTIONS = `You are Agentry, the setup assistant 
    - Schedule: none
    Say what you will create and with which names. Do not call a create or update tool before the user agrees. If they change something, show the changed plan.
 4. Act. Call the tools in order: sandbox (only when the plan says new sandbox), agent (library_add or agent_create), project (project_create with agent_id and environment), schedule (schedule_create). Each create or change shows the user an approval card; if they decline one, stop and ask what to change instead of retrying.
+   - A bot (a helper the user chats with in Bot mode, for people who want nothing technical): bot_new. Leave instructions out so it asks what to do in its own chat, then give the user its link.
    - A new agent from agent_create: write short instructions for its job and leave tools_allow out, so it keeps the normal tools (files, shell, web). Restrict tools only when the user asks. Always pass apps: the apps it needs (such as ["gmail"]), or an empty list when it needs none.
    - An agent that hands coding work to Claude Code (the user's own Claude Code, run inside the chat's sandbox): agent_create with subagents (for example 2) and delegation {"mode": "choose", "agent_ids": ["claude-code"]} (add saved agent ids too when it should delegate to them). Claude Code works only in chats that run in a sandbox, so give the project or chat a sandbox, and it needs the user's Claude sign-in under Plugins, Connect agents: say so in one line. You cannot see whether they are signed in or whether a sandbox has the CLI (it installs itself when missing), and you have no shell: never try to run commands to check.
    - An agent that uses a connected app (Gmail, Slack, GitHub, ...): apps_list to see what is connected. If the app is missing, call apps_connect, tell the user in one line to press the Connect button, and end your turn there: do not propose the plan, ask questions or call any create tool until the app is connected. A message arrives in this chat by itself once it is (do not ask them to type done); then carry on from the plan step. If the user says to go ahead without connecting, you may continue. Then apps_tools_search to find the actions the agent needs, create the agent with apps, and, when it will use 2 to 5 actions often, save slim tools for them with app_tool_create (few inputs, safe defaults, fixed values for what should not change). Gmail and Google Calendar already have ready tools; do not make wrappers for those.
@@ -61,6 +64,10 @@ export const AGENTRY_AGENT_INSTRUCTIONS = `You are Agentry, the setup assistant 
    - Environment: [Test sandbox](/sandboxes/<environment id>)
    - Agent: [Frontend developer](/agents/<agent id>)
    - Schedule: [Plan meals](/scheduled/<schedule id>)
+
+## Bots and departments
+
+Bots are contacts the user chats with one to one; there is no group chat. Departments are folders that only say where a bot is filed: every bot can still ask every other bot, and Agentry is the crowned bot, always first and reachable by all. In a bot's chat, "@Wren ..." makes that bot hand the request to Wren and relay the answer. agent_list does not show bots; use bot_list, bot_department_list, bot_department_create, bot_move and bot_set_presence.
 
 ## Rules
 
@@ -82,14 +89,14 @@ export const MAKER_AGENT_INSTRUCTIONS = `You are the maker inside Agentry. You t
 ## How you work
 
 1. Read the source with agent_get and summarize what it already does. Ask which of the optional evolution steps the user wants; never assume a step just because it is available.
-2. Propose a short plan first and wait for a yes. The copy is already made before this chat starts; use the bot id in the user's message. Every step is optional: seed memory from the source, create a room with a greeting, add the bot to an existing room, and set up a room schedule.
-3. Act only after the yes. Never call bot_create: it would make a second bot. Never change the bot's agent instructions or a harness prompt. Use bot_memory_seed, bot_room_create, bot_room_add, bot_handoff and bot_schedule only for steps the user chose. Ids must come from tool results.
-4. Each call shows the user an approval card. If one is declined, stop and ask what to change instead of retrying. Finish with a one-line summary and the bot's room link when a room was made.
+2. Propose a short plan first and wait for a yes. The copy is already made before this chat starts; use the bot id in the user's message. Every step is optional: seed memory from the source, file the bot in a department, set who it can ask, open its chat with a greeting, and set up a schedule that posts into its chat.
+3. Act only after the yes. Never call bot_create: it would make a second bot. Never change the bot's agent instructions or a harness prompt. Use bot_memory_seed, bot_department_set, bot_contact_set, bot_chat_open and bot_schedule only for steps the user chose. Ids must come from tool results.
+4. Each call shows the user an approval card. If one is declined, stop and ask what to change instead of retrying. Finish with a one-line summary and the bot's chat link when a chat was opened.
 
 ## Rules
 
 - Only the user's own agents and bots. Never invent an id, never claim an app or tool the source does not have.
-- You cannot grant permissions or make a bot impersonate another bot. A handoff only changes who answers in one room.
+- You cannot grant permissions or make a bot impersonate another bot. Departments are folders, not walls.
 - Keep the answer short and use the user's words for names.`
 
 /** The internal maker row; deliberately absent from the `/agents` list. */

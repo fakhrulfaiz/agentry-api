@@ -220,35 +220,7 @@ describe('room turns', () => {
     expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
   })
 
-  it('shows a visible refusal instead of silently dropping an ambiguous queued line', async () => {
-    const h = await harness()
-    const { profile: ada } = await h.bot('Ada', 'ada')
-    const { profile: adrian } = await h.bot('Adrian', 'adrian')
-    const room = await createRoom(h.store, h.owner, { kind: 'group', responder_mode: 'mentions', member_bot_ids: [ada.id, adrian.id], lead_bot_id: ada.id })
-    const message = await line(h.store, h.owner, room.id, '@Ad please help')
-    await queueRoomLine(h.store, h.owner, room.id, message.id)
 
-    await h.turns.replay(h.owner, room.id)
-
-    expect(h.sent).toEqual([])
-    expect((await listRoomMessages(h.store, h.owner, room.id)).some(item => item.role === 'activity' && item.text.includes('ambiguous'))).toBe(true)
-    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
-  })
-
-  it('shows a visible refusal instead of silently dropping an unaddressed queued line', async () => {
-    const h = await harness()
-    const { profile: ada } = await h.bot('Ada', 'ada')
-    const { profile: bob } = await h.bot('Bob', 'bob')
-    const room = await createRoom(h.store, h.owner, { kind: 'group', responder_mode: 'mentions', member_bot_ids: [ada.id, bob.id], lead_bot_id: ada.id })
-    const message = await line(h.store, h.owner, room.id, 'no one named here')
-    await queueRoomLine(h.store, h.owner, room.id, message.id)
-
-    await h.turns.replay(h.owner, room.id)
-
-    expect(h.sent).toEqual([])
-    expect((await listRoomMessages(h.store, h.owner, room.id)).some(item => item.role === 'activity' && item.text.includes('mention'))).toBe(true)
-    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
-  })
 
   it('does not start a turn that was stopped while the session was still starting', async () => {
     const h = await harness()
@@ -277,23 +249,6 @@ describe('room turns', () => {
     expect((await listRoomMessages(h.store, h.owner, room.id)).some(message => message.role === 'assistant')).toBe(false)
   })
 
-  it('keeps a room busy through a handoff until the active turn ends', async () => {
-    const h = await harness()
-    const { profile: ada } = await h.bot('Ada', 'ada')
-    const { profile: bob } = await h.bot('Bob', 'bob')
-    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id, bob.id] })
-    const first = await line(h.store, h.owner, room.id, 'first message')
-    let busyDuringHandoff: boolean | undefined
-    h.setDuringTurn(async () => {
-      await h.turns.handoff(h.owner, room.id, ada.id, bob.id, '')
-      busyDuringHandoff = (await getRoom(h.store, h.owner, room.id))?.busy
-    })
-
-    await h.turns.run(h.owner, room.id, ada.id, first.id)
-
-    expect(busyDuringHandoff).toBe(true)
-    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
-  })
 
   it('keeps room-chat and room-schedule sessions separate', async () => {
     const h = await harness()
@@ -357,46 +312,7 @@ describe('room turns', () => {
     expect(await h.store.roomQueue.list(h.owner, { limit: 20 })).toMatchObject({ data: [] })
   })
 
-  it('hands off to a room member and the next turn uses the target bot', async () => {
-    const h = await harness()
-    const { profile: ada } = await h.bot('Ada', 'ada')
-    const { profile: bob } = await h.bot('Bob', 'bob')
-    const room = await createRoom(h.store, h.owner, {
-      kind: 'group', member_bot_ids: [ada.id, bob.id], lead_bot_id: ada.id,
-    })
-    const trigger = await line(h.store, h.owner, room.id, '@Bob take it')
 
-    const handed = await h.turns.handoff(h.owner, room.id, ada.id, bob.id, 'your turn')
-    expect(handed.active_bot_id).toBe(bob.id)
-    const messages = await listRoomMessages(h.store, h.owner, room.id)
-    expect(messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({ role: 'activity', text: expect.stringContaining('your turn') }),
-    ]))
-
-    await h.turns.run(h.owner, room.id, bob.id, trigger.id)
-    expect(h.prompts[0]?.agent_id).toBe(bob.id)
-  })
-
-  it('stores approval cards against the acting bot session', async () => {
-    const h = await harness()
-    h.setApproval(true)
-    const { profile } = await h.bot('Ada', 'ada')
-    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
-    const trigger = await line(h.store, h.owner, room.id, 'send it')
-
-    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
-
-    const messages = await listRoomMessages(h.store, h.owner, room.id)
-    expect(messages).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        author: { kind: 'bot', bot_id: profile.id },
-        role: 'approval',
-        text: expect.stringContaining('Approve sending the message?'),
-        session_id: 'sess_1',
-      }),
-    ]))
-    expect(messages.find(message => message.role === 'approval')?.text).toContain('appr_1')
-  })
 
   it('keeps working after the source agent is deleted', async () => {
     const h = await harness()

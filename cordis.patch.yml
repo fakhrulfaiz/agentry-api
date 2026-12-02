@@ -22,6 +22,16 @@
             owner: dev
           # Optional: also accept Keycloak tokens (the web app's Keycloak live check). Off unless set.
           keycloak: !!js "process.env.AGENTRY_KEYCLOAK_ISSUER ? { issuer: process.env.AGENTRY_KEYCLOAK_ISSUER, audience: process.env.AGENTRY_KEYCLOAK_AUDIENCE ?? 'agentry-api' } : undefined"
+        # Chat SDK channels stay disabled until explicitly enabled in the local .env.
+        # Provider credentials are passed only to the API process, never the web app.
+        channels:
+          enabled: !!js process.env.AGENTRY_CHANNELS_ENABLED === '1'
+          adapters:
+            telegram:
+              enabled: !!js process.env.AGENTRY_CHANNELS_ENABLED === '1'
+              botToken: !!js process.env.TELEGRAM_BOT_TOKEN
+              secretToken: !!js process.env.TELEGRAM_WEBHOOK_SECRET_TOKEN
+              userName: !!js process.env.TELEGRAM_BOT_USERNAME ?? 'agentry_bot'
 
 # Office skills (docx, pptx, xlsx, render, recalculate, export-pdf, office) in
 # the host-level skill layer, so every preset's tool-skill lists them by name.

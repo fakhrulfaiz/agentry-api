@@ -20,7 +20,7 @@ import {
   type AgentInput,
 } from './agent-service.ts'
 import { descriptionOf } from './agent-description.ts'
-import { getSavedAgent, listSavedAgents } from './agent-kind.ts'
+import { listSavedAgents } from './agent-kind.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import type { Store } from './store/store.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
@@ -211,8 +211,8 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
       const page = await listSavedAgents(store, owner, { limit })
       return { agents: page.data.map(summary), has_more: page.has_more }
     }),
-    tool('agent_get', 'Read one saved agent in full.', object({ id: { type: 'string' } }, ['id']), async (args) => {
-      const agent = await getSavedAgent(store, owner, String(args.id ?? ''))
+    tool('agent_get', 'Read one saved agent or bot in full.', object({ id: { type: 'string' } }, ['id']), async (args) => {
+      const agent = await store.agents.get(owner, String(args.id ?? ''))
       if (!agent) return notFound(args.id)
       return {
         id: agent.id,
@@ -246,7 +246,8 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
       'Change a saved agent. The user is asked to approve it. Send only the fields that change.',
       object({ id: { type: 'string' }, name: { type: 'string', minLength: 1, maxLength: NAME_MAX }, ...editable }, ['id']),
       async (args, agent) => {
-        const existing = await getSavedAgent(store, owner, String(args.id ?? ''))
+        // Bots are agents too: this is how one sets itself up.
+        const existing = await store.agents.get(owner, String(args.id ?? ''))
         if (!existing) return notFound(args.id)
         const input = await resolveInput(args, agent, existing)
         if ('error' in input) return input

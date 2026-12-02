@@ -12,7 +12,7 @@ export default defineConfig({
   dts: false,
   outExtensions: () => ({ js: '.js' }),
   deps: {
-    neverBundle: [/^@deepseek-ai\//, /^@aws-sdk\//, /^node:/, /^pg$/],
+    neverBundle: [/^@deepseek-ai\//, /^@aws-sdk\//, /^@chat-adapter\//, /^chat$/, /^node:/, /^pg$/],
     // The Agentry Sandbox client ships as TypeScript source (a linked package); bundle it and its RPC runtime.
     alwaysBundle: [/^@agentry\/sandbox/, /^@connectrpc\//, /^@bufbuild\//, /^zod/],
   },

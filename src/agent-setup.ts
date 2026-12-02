@@ -11,7 +11,9 @@ import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
 import { BotInputError, getBot, isBotAgent } from './bot-records.ts'
 import { MAKER_AGENT_ID } from './builtin-agents.ts'
 import { BOT_TOOL_NAMES, mountBotTools, type RoomScheduleInput } from './mount-bot-tools.ts'
-import { mountRoomInstructions } from './mount-bot-social.ts'
+import { mountBotContacts, mountBotSelfInstructions, mountRoomInstructions } from './mount-bot-social.ts'
+import { botContactsText, resolveBotContacts } from './bot-contacts.ts'
+import { listDepartments } from './bot-departments.ts'
 import { getRoom, listRoomMessages } from './room-routing.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
@@ -25,6 +27,7 @@ import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
 import { DELEGATE_TOOL_NAMES } from './mount-delegate-tools.ts'
 import { SANDBOX_TOOL_NAMES } from './mount-sandbox-tools.ts'
 import { AGENTRY_APP_TOOL_NAMES } from './mount-agentry-apps.ts'
+import { BOT_RELAY_TOOL_NAMES } from './mount-bot-relay.ts'
 import { AGENTRY_TOOL_NAMES, mountAgentryTools } from './mount-agentry-tools.ts'
 import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import type { AppToolRecord } from './app-tools.ts'
@@ -61,7 +64,7 @@ import type {
 } from './types.ts'
 
 /** Every tool name the API may register on a session's own scope (never DSH globals). */
-const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, ...DELEGATE_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, ...DELEGATE_TOOL_NAMES, ...BOT_RELAY_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -142,23 +145,12 @@ export interface AgentSetupOptions {
  * Read the room context a bot turn sees. `mountRoomInstructions` bounds the
  * transcript itself; the text is maker-independent room data, not harness text.
  */
-async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: string, botId: string): Promise<Parameters<typeof mountRoomInstructions>[1] | undefined> {
+async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: string): Promise<Parameters<typeof mountRoomInstructions>[1] | undefined> {
   const room = await getRoom(host.store, owner, roomId)
   if (room === undefined) return undefined
   const messages = await listRoomMessages(host.store, owner, roomId)
-  const bots = await Promise.all(room.member_bot_ids.map(async id => await getBot(host.store, owner, id)))
-  const byId = new Map(bots.filter((bot): bot is NonNullable<typeof bot> => bot !== undefined).map(bot => [bot.id, bot]))
-  const nameOf = (id: string): string => byId.get(id)?.name ?? id
-  const transcript = messages.map(message => message.author.kind === 'you'
-    ? `You: ${message.text}`
-    : `${nameOf(message.author.bot_id)}: ${message.text}`)
-  const active = byId.get(room.active_bot_id ?? botId)
-  return {
-    roomName: room.name ?? (room.kind === 'dm' ? 'Direct message' : 'Group room'),
-    roster: [...byId.values()].map(bot => `@${bot.name} (handle @${bot.handle})`),
-    transcript,
-    activeBotHandle: active?.handle ?? botId,
-  }
+  const transcript = messages.map(message => message.author.kind === 'you' ? `You: ${message.text}` : `Bot: ${message.text}`)
+  return { transcript }
 }
 
 /**
@@ -213,8 +205,17 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     host.mountAgentrySkills(agentCtx, agent.id, owner)
     mountAgentInstructions(agentCtx, agent.instructions, agent.name)
     if (isBotAgent(agent)) {
+      mountBotSelfInstructions(agentCtx, agent.id, agent.name)
+      const profile = await getBot(host.store, owner, agent.id)
+      const departments = await listDepartments(host.store, owner)
+      const contacts = await resolveBotContacts(host.store, owner, agent.id, agent.model)
+      mountBotContacts(agentCtx, botContactsText({
+        callerName: agent.name ?? 'a bot',
+        callerDepartment: departments.find(row => row.id === profile?.department_id)?.name ?? null,
+        contacts,
+      }))
       if (options.roomContext !== undefined) {
-        const context = await roomContextFor(host, owner, options.roomContext.roomId, options.roomContext.botId)
+        const context = await roomContextFor(host, owner, options.roomContext.roomId)
         if (context !== undefined) mountRoomInstructions(agentCtx, context)
       }
     }
@@ -290,9 +291,12 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // Connected apps, in a chat of its own (a delegated child has no chat to tell when an app is connected):
     // the built-in assistant gets every app tool; other agents get apps_list and apps_connect for their own apps.
     // Other agents get them only when the owner has a Composio key (without one no app can be connected).
-    if (sessionId !== undefined && (agent.built_in === true || (!grantsAllowNoApps(effectiveGrants(agent)) && await host.ownerComposioKey(owner) !== undefined))) {
+    // Bots always get the app discovery/connection tools. Without a saved
+    // Composio key, apps_connect returns the actionable setup error instead of
+    // leaving the model to promise a Connect button with no tool to create it.
+    if (sessionId !== undefined && (agent.built_in === true || isBotAgent(agent) || (!grantsAllowNoApps(effectiveGrants(agent)) && await host.ownerComposioKey(owner) !== undefined))) {
       mountAgentryAppTools(scopeCtx, {
-        scope: agent.built_in === true ? 'assistant' : 'shared',
+        scope: agent.built_in === true ? 'assistant' : isBotAgent(agent) ? 'bot' : 'shared',
         grants: effectiveGrants(agent),
         owner,
         store: host.store,

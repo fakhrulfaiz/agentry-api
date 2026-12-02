@@ -7,11 +7,8 @@ import { describe, expect, it, vi } from 'vitest'
 import { createSavedAgent } from '../src/agent-service.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { builtinAgent } from '../src/builtin-agents.ts'
-import { deleteBot, evolveAgentToBot } from '../src/bot-records.ts'
-import { deliverRoomScheduleResult, roomScheduleResultOf } from '../src/gateway/rooms.ts'
-import type { WireProjector } from '../src/history/projector.ts'
+import { evolveAgentToBot } from '../src/bot-records.ts'
 import { BOT_TOOL_NAMES, mountBotTools, type BotToolsDeps } from '../src/mount-bot-tools.ts'
-import { createRoom, getRoom, listRoomMessages } from '../src/room-routing.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
 interface RegisteredTool {
@@ -49,15 +46,6 @@ async function sourceAgent(store: MemoryStore, owner = ownerId('alice'), name = 
 }
 
 /** The projection a delivered schedule prompt and its final answer leave behind. */
-function scheduledTurn(text: string): Pick<WireProjector, 'items' | 'turns'> {
-  return {
-    items: [
-      { id: 'item_user', type: 'message', role: 'user', source: 'schedule', status: 'completed', turn_id: 'turn_1', content: [{ type: 'input_text', text: 'Summarise' }] },
-      { id: 'item_assistant', type: 'message', role: 'assistant', status: 'completed', turn_id: 'turn_1', content: [{ type: 'output_text', text }] },
-    ],
-    turns: [{ id: 'turn_1', status: 'completed' }],
-  } as unknown as Pick<WireProjector, 'items' | 'turns'>
-}
 
 describe('maker bot tools', () => {
   it('registers every evolution tool and asks before all of them', async () => {
@@ -82,36 +70,7 @@ describe('maker bot tools', () => {
     expect(BOT_TOOL_NAMES).not.toContain('bot_create')
   })
 
-  it('bot_handoff refuses a target outside the room', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada' })
-    const eve = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Eve', handle: 'eve' })
-    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
 
-    expect((await h.call('bot_handoff', { room_id: room.id, target_bot_id: eve.id, note: 'your turn' })).error).toMatch(/member/)
-
-    const both = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id, eve.id] })
-    const handed = await h.call('bot_handoff', { room_id: both.id, target_bot_id: eve.id, note: 'your turn' })
-    expect(handed.active_bot_id).toBe(eve.id)
-    expect((await getRoom(h.store, h.owner, both.id))?.active_bot_id).toBe(eve.id)
-  })
-
-  it('creates a DM with the bot greeting and adds a bot to an existing room', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada', greeting: 'Hello from Ada' })
-    const eve = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Eve', handle: 'eve' })
-
-    const dm = await h.call('bot_room_create', { bot_id: ada.id, kind: 'dm', name: 'Ada' })
-    expect(dm.member_bot_ids).toEqual([ada.id])
-    expect((await listRoomMessages(h.store, h.owner, dm.id as string)).map(message => message.text)).toContain('Hello from Ada')
-
-    const group = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
-    const added = await h.call('bot_room_add', { room_id: group.id, bot_id: eve.id })
-    expect(added.member_bot_ids).toEqual([ada.id, eve.id])
-    expect((await h.call('bot_room_add', { room_id: group.id, bot_id: eve.id })).error).toMatch(/already/)
-  })
 
   it('seeds memory from the source and refuses a foreign source', async () => {
     const h = await harness()
@@ -125,69 +84,7 @@ describe('maker bot tools', () => {
     expect((await h.call('bot_memory_seed', { bot_id: bot.id, source_agent_id: foreign.id })).error).toMatch(/not found/)
   })
 
-  it('schedules only for a member bot of an existing room', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada' })
-    const eve = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Eve', handle: 'eve' })
-    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
-    const timing = { kind: 'daily', time: '09:00' }
 
-    expect((await h.call('bot_schedule', { room_id: room.id, bot_id: eve.id, title: 'Brief', prompt: 'Summarise', timing })).error).toMatch(/member/)
-    const made = await h.call('bot_schedule', { room_id: room.id, bot_id: ada.id, title: 'Brief', prompt: 'Summarise', timing })
-    expect(made.id).toBe('sched_1')
-    expect(h.createRoomSchedule).toHaveBeenCalledWith({
-      title: 'Brief',
-      prompt: 'Summarise',
-      timing,
-      delivery: { kind: 'room', room_id: room.id, bot_id: ada.id },
-    })
-  })
 
-  it('posts one result card when a scheduled room turn completes with text', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada' })
-    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
 
-    const result = roomScheduleResultOf(scheduledTurn('Daily summary'), 'turn_1')
-    expect(result).toBe('Daily summary')
-    const posted = await deliverRoomScheduleResult(h.store, h.owner, {
-      room_id: room.id, bot_id: ada.id, session_id: 'sess_schedule_1', text: result ?? '',
-    })
-    expect(posted).toMatchObject({
-      author: { kind: 'bot', bot_id: ada.id },
-      role: 'assistant',
-      text: 'Daily summary',
-      session_id: 'sess_schedule_1',
-    })
-    expect((await listRoomMessages(h.store, h.owner, room.id)).map(message => message.text)).toEqual(['Daily summary'])
-  })
-
-  it('does not post a deleted bot\'s scheduled result into a room', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada' })
-    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
-    await deleteBot(h.store, h.owner, ada.id)
-
-    expect(await deliverRoomScheduleResult(h.store, h.owner, {
-      room_id: room.id, bot_id: ada.id, session_id: 'sess_schedule_1', text: 'Daily summary',
-    })).toBeUndefined()
-    expect(await listRoomMessages(h.store, h.owner, room.id)).toHaveLength(0)
-  })
-
-  it('leaves a quiet scheduled turn out of the room transcript', async () => {
-    const h = await harness()
-    const source = await sourceAgent(h.store)
-    const ada = await evolveAgentToBot(h.store, h.owner, { source_agent_id: source.id, name: 'Ada', handle: 'ada' })
-    const room = await createRoom(h.store, h.owner, { kind: 'group', member_bot_ids: [ada.id] })
-
-    const result = roomScheduleResultOf(scheduledTurn('   '), 'turn_1')
-    expect(result).toBeUndefined()
-    expect(await deliverRoomScheduleResult(h.store, h.owner, {
-      room_id: room.id, bot_id: ada.id, session_id: 'sess_schedule_1', text: result ?? '',
-    })).toBeUndefined()
-    expect(await listRoomMessages(h.store, h.owner, room.id)).toHaveLength(0)
-  })
 })

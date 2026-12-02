@@ -7,14 +7,14 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
 import { BotInputError, getBot, updateBotProfile } from './bot-records.ts'
-import { appendRoomMessage, createRoom, getRoom, handoffRoom, RoomInputError } from './room-routing.ts'
+import { appendRoomMessage, ensureBotChat, RoomInputError } from './room-routing.ts'
 import type { Store } from './store/store.ts'
 import type { BotPresence, BotProfile } from './types.ts'
 
 /** The optional evolution steps the maker may offer after the dialog has made the bot. */
 export const BOT_TOOL_NAMES = [
   'bot_update', 'bot_memory_seed',
-  'bot_room_create', 'bot_room_add', 'bot_handoff', 'bot_schedule',
+  'bot_department_set', 'bot_contact_set', 'bot_chat_open', 'bot_schedule',
 ] as const
 const BOT_TOOL_SET: ReadonlySet<string> = new Set<string>(BOT_TOOL_NAMES)
 
@@ -62,10 +62,10 @@ const LABELS: Readonly<Record<string, string>> = {
   bot_create: 'Evolve agent into bot',
   bot_update: 'Update bot',
   bot_memory_seed: 'Seed bot memory',
-  bot_room_create: 'Create bot room',
-  bot_room_add: 'Add bot to room',
-  bot_handoff: 'Hand off room',
-  bot_schedule: 'Schedule bot in room',
+  bot_department_set: 'Move bot to department',
+  bot_contact_set: 'Set who the bot can ask',
+  bot_chat_open: 'Open bot chat',
+  bot_schedule: 'Schedule bot',
 }
 
 /** Wrap one tool, turning expected input errors into readable results for the model. */
@@ -114,19 +114,22 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
         handle: { type: 'string' },
         greeting: { type: 'string' },
         presence: { type: 'string', enum: ['available', 'working', 'needs_you', 'paused'] },
-        contact_scope: { type: 'array', items: { type: 'string' }, description: 'Allow-list of bot ids; omit to leave unchanged, null for every bot.' },
+        contact_scope: { type: ['array', 'null'], items: { type: 'string' }, description: 'Allow-list of bot ids; omit to leave unchanged, null for every bot.' },
+        department_id: { type: ['string', 'null'] },
       }, ['bot_id']),
       async (args) => {
         const id = idOf(args)
         if (id === '') throw new BotInputError('bot_id must be a non-empty string')
         const patch: {
-          name?: string; handle?: string; greeting?: string | null; presence?: BotPresence; contact_scope?: string[] | null
+          name?: string; handle?: string; greeting?: string | null; presence?: BotPresence; contact_scope?: string[] | null; department_id?: string | null
         } = {}
         const name = str(args.name)
         const handle = str(args.handle)
         const greeting = str(args.greeting)
         const presence = str(args.presence)
         const scope = args.contact_scope
+        if (args.department_id === null) patch.department_id = null
+        else if (str(args.department_id) !== undefined) patch.department_id = str(args.department_id) as string
         if (name !== undefined) patch.name = name
         if (handle !== undefined) patch.handle = handle
         if (greeting !== undefined) patch.greeting = greeting
@@ -156,86 +159,66 @@ export function mountBotTools(agentCtx: Context, deps: BotToolsDeps): void {
       },
     ),
     tool(
-      'bot_room_create',
-      'Create a room for a bot. A DM has exactly one bot member; a group may name several. The bot\'s greeting, if any, is posted as the first line.',
-      object({
-        bot_id: { type: 'string' },
-        kind: { type: 'string', enum: ['dm', 'group'] },
-        name: { type: 'string' },
-        member_bot_ids: { type: 'array', items: { type: 'string' } },
-      }, ['bot_id']),
+      'bot_department_set',
+      'File a bot in one of the user\'s departments, or in none. Departments are folders: this never changes who the bot can ask.',
+      object({ bot_id: { type: 'string' }, department_id: { type: ['string', 'null'] } }, ['bot_id', 'department_id']),
+      async (args) => {
+        const id = idOf(args)
+        const updated = await updateBotProfile(store, owner, id, { department_id: args.department_id === null ? null : str(args.department_id) ?? null })
+        if (updated === undefined) throw new BotInputError(`bot "${id}" not found`)
+        return { id: updated.id, department_id: updated.department_id ?? null }
+      },
+    ),
+    tool(
+      'bot_contact_set',
+      'Set who a bot may ask: a list of bot ids, or null for every bot. Agentry is always reachable.',
+      object({ bot_id: { type: 'string' }, contact_scope: { type: ['array', 'null'], items: { type: 'string' } } }, ['bot_id', 'contact_scope']),
+      async (args) => {
+        const id = idOf(args)
+        const ids = args.contact_scope === null ? null : strs(args.contact_scope)
+        if (ids === undefined) throw new BotInputError('contact_scope must be an array of bot ids or null')
+        const updated = await updateBotProfile(store, owner, id, { contact_scope: ids })
+        if (updated === undefined) throw new BotInputError(`bot "${id}" not found`)
+        return { id: updated.id, contact_scope: updated.contact_scope }
+      },
+    ),
+    tool(
+      'bot_chat_open',
+      'Open the bot\'s 1:1 chat and post its greeting as the first line when the chat is new.',
+      object({ bot_id: { type: 'string' } }, ['bot_id']),
       async (args) => {
         const bot = await ownBot(idOf(args))
-        const kind = args.kind === 'group' ? 'group' : 'dm'
-        const extra = strs(args.member_bot_ids) ?? []
-        const members = kind === 'dm' ? [bot.id] : [bot.id, ...extra.filter(id => id !== bot.id)]
-        const name = str(args.name) ?? null
-        const room = await createRoom(store, owner, { kind, name, member_bot_ids: members })
-        if (bot.greeting !== null && bot.greeting !== undefined && bot.greeting.trim() !== '') {
+        const { room, created } = await ensureBotChat(store, owner, bot.id)
+        if (created && bot.greeting !== null && bot.greeting !== undefined && bot.greeting.trim() !== '') {
           await appendRoomMessage(store, owner, room.id, { author: { kind: 'bot', bot_id: bot.id }, text: bot.greeting })
         }
-        return room
-      },
-    ),
-    tool(
-      'bot_room_add',
-      'Add one of the user\'s bots to an existing room.',
-      object({ room_id: { type: 'string' }, bot_id: { type: 'string' } }, ['room_id', 'bot_id']),
-      async (args) => {
-        const roomId = str(args.room_id)
-        const botId = idOf(args)
-        if (roomId === undefined) throw new BotInputError('room_id must be a non-empty string')
-        const room = await getRoom(store, owner, roomId)
-        if (room === undefined) throw new RoomInputError(`room "${roomId}" not found`)
-        await ownBot(botId)
-        if (room.member_bot_ids.includes(botId)) throw new RoomInputError(`bot "${botId}" is already a room member`)
-        const next = { ...room, member_bot_ids: [...room.member_bot_ids, botId], updated_at: new Date().toISOString() }
-        const saved = await store.rooms.update(owner, roomId, next)
-        if (saved === undefined) throw new RoomInputError(`room "${roomId}" not found`)
-        await appendRoomMessage(store, owner, roomId, { author: { kind: 'you' }, role: 'activity', text: `Added @${(await ownBot(botId)).name} to the room.` })
-        return saved
-      },
-    ),
-    tool(
-      'bot_handoff',
-      'Transfer the room to another member bot. The target must already be in the room.',
-      object({ room_id: { type: 'string' }, target_bot_id: { type: 'string' }, note: { type: 'string' } }, ['room_id', 'target_bot_id']),
-      async (args) => {
-        const roomId = str(args.room_id)
-        const target = str(args.target_bot_id)
-        if (roomId === undefined || target === undefined) throw new BotInputError('room_id and target_bot_id are required')
-        const saved = await handoffRoom(store, owner, roomId, target, str(args.note))
-        if (saved === undefined) throw new RoomInputError(`room "${roomId}" not found`)
-        return { id: saved.id, active_bot_id: saved.active_bot_id }
+        return { room_id: room.id, bot_id: bot.id, link: `/bots/${bot.id}` }
       },
     ),
     tool(
       'bot_schedule',
-      'Create a schedule whose run delivers its result into a room. The bot must be a member of that room.',
+      'Create a schedule whose run delivers its result into the bot\'s 1:1 chat.',
       object({
-        room_id: { type: 'string' },
         bot_id: { type: 'string' },
         title: { type: 'string', minLength: 1 },
         prompt: { type: 'string', minLength: 1 },
         timing: { type: 'object', description: 'Existing schedule timing, e.g. { "kind": "daily", "time": "09:00" }.' },
-      }, ['room_id', 'bot_id', 'title', 'prompt', 'timing']),
+      }, ['bot_id', 'title', 'prompt', 'timing']),
       async (args) => {
-        const roomId = str(args.room_id)
         const botId = idOf(args)
         const title = str(args.title)
         const prompt = str(args.prompt)
         const timing = args.timing
-        if (roomId === undefined || botId === undefined || title === undefined || prompt === undefined || typeof timing !== 'object' || timing === null) {
-          throw new BotInputError('room_id, bot_id, title, prompt and timing are required')
+        if (botId === '' || title === undefined || prompt === undefined || typeof timing !== 'object' || timing === null) {
+          throw new BotInputError('bot_id, title, prompt and timing are required')
         }
-        const room = await getRoom(store, owner, roomId)
-        if (room === undefined) throw new RoomInputError(`room "${roomId}" not found`)
-        if (!room.member_bot_ids.includes(botId)) throw new RoomInputError('bot must be a member of the room')
+        await ownBot(botId)
+        const { room } = await ensureBotChat(store, owner, botId)
         return await deps.createRoomSchedule({
           title,
           prompt,
           timing: timing as Record<string, unknown>,
-          delivery: { kind: 'room', room_id: roomId, bot_id: botId },
+          delivery: { kind: 'room', room_id: room.id, bot_id: botId },
         })
       },
     ),

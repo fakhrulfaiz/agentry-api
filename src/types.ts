@@ -268,6 +268,8 @@ export interface OAIAgent {
 
 /** Presence shown on a bot's contact card. */
 export type BotPresence = 'available' | 'working' | 'needs_you' | 'paused'
+export type BotMascotBody = 'pointer' | 'orb' | 'tile' | 'capsule' | 'drop' | 'prism' | 'comet'
+export type BotMascotFace = 'friendly' | 'curious' | 'focused' | 'sleepy' | 'playful' | 'calm' | 'wink' | 'surprised' | 'thoughtful'
 
 /**
  * A bot's social layer. The bot itself is an agent row marked `metadata.kind =
@@ -289,11 +291,29 @@ export interface BotProfile {
   icon?: string
   /** Avatar colour name from `AGENT_COLOR_NAMES`. */
   color?: string
+  /** Agentry mascot body silhouette. */
+  mascot_body?: BotMascotBody
+  /** Agentry mascot face design. */
+  mascot_face?: BotMascotFace
   presence: BotPresence
   /** `null` means every bot of this owner; otherwise an explicit allow-list. */
   contact_scope: string[] | null
   /** Sandbox environment the bot works in; `null` or absent runs on this server. */
   environment_id?: string | null
+  /** Department folder; `null` or absent means the Bots section. */
+  department_id?: string | null
+  created_at: number
+  updated_at: number
+}
+
+/** A named folder of bots, per owner. Folders group bots; they never limit who a bot can ask. */
+export interface BotDepartment {
+  id: string
+  object: 'bot_department'
+  owner_id: string
+  name: string
+  /** Creation order; reserved for drag reordering. */
+  position: number
   created_at: number
   updated_at: number
 }
@@ -301,12 +321,15 @@ export interface BotProfile {
 /** Fields of `BotProfile` a caller may change. */
 export interface BotUpdate {
   environment_id?: string | null
+  department_id?: string | null
   name?: string
   handle?: string
   greeting?: string | null
   social_prompt?: string | null
   icon?: string
   color?: string
+  mascot_body?: BotMascotBody
+  mascot_face?: BotMascotFace
   presence?: BotPresence
   contact_scope?: string[] | null
 }

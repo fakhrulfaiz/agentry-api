@@ -358,6 +358,7 @@ describe('self-learning API adapter', () => {
       commands: { cacheTtlSeconds: 60, allow: ['goal', 'plan', 'compact', 'export'] },
       composio: { serverLabel: 'composio', approvalVerbs: ['SEND'], approvalSlugs: [], mcpUrl: 'https://connect.composio.dev/mcp' },
       browser: { default: false, liveFps: 4 },
+      channels: { enabled: false, adapters: {} },
       uploads: { maxFileBytes: 1, maxFilesPerMessage: 1, maxMessageBytes: 1, maxStagedBytesPerOwner: 1, stagedTtlMinutes: 1, sweepIntervalMinutes: 1, allowedMediaTypes: ['text/plain'] },
     }
     apply(absent.ctx, config)

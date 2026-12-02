@@ -8,6 +8,7 @@ import type { ExternalRun } from '../../src/claude-code/runs.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../../src/environment-types.ts'
 import type { ListQuery } from '../../src/http.ts'
+import type { ChannelConfigRecord } from '../../src/channels/types.ts'
 import {
   RESUMABLE_STATUSES,
   SkillNameTakenError,
@@ -35,7 +36,8 @@ import {
   type SessionListQuery,
   type Store,
 } from '../../src/store/store.ts'
-import type { BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
+import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
+import type { ChannelBinding, ChannelPairCode } from '../../src/channels/types.ts'
 
 interface Entry<T> {
   owner: OwnerId
@@ -80,6 +82,7 @@ export class MemoryStore implements Store {
     },
   }
   readonly bots: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
+  readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly rooms: OwnedCollection<Room> = this.#collection<Room>()
   readonly roomMessages: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()
   readonly roomQueue: OwnedCollection<RoomQueueEntry> = this.#collection<RoomQueueEntry>()
@@ -87,6 +90,41 @@ export class MemoryStore implements Store {
   readonly environments: OwnedCollection<EnvironmentRecord> = this.#collection<EnvironmentRecord>()
   readonly librarySources: OwnedCollection<LibrarySource> = this.#collection<LibrarySource>()
   readonly appTools: OwnedCollection<AppToolRecord> = this.#collection<AppToolRecord>()
+  readonly #channelBindings = new Map<string, ChannelBinding>()
+  readonly #channelCodes = new Map<string, ChannelPairCode>()
+  readonly #channelConfigs = new Map<string, ChannelConfigRecord>()
+  readonly channelBindings = {
+    list: async (owner: OwnerId) => { this.#check(); return [...this.#channelBindings.values()].filter(row => row.ownerId === owner).sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime()).map(row => structuredClone(row)) },
+    find: async (provider: string, platformUserId: string) => { this.#check(); const row = [...this.#channelBindings.values()].find(item => item.provider === provider && item.platformUserId === platformUserId); return row ? structuredClone(row) : undefined },
+    bind: async (owner: OwnerId, provider: string, platformUserId: string, agentId: string | null) => {
+      this.#check(); this.#requireOwner(owner)
+      const old = [...this.#channelBindings.values()].find(item => item.provider === provider && item.platformUserId === platformUserId)
+      const row: ChannelBinding = { id: old?.id ?? `chb_${this.#seq++}`, ownerId: owner, provider, platformUserId, agentId, sessionId: old?.ownerId === owner ? old.sessionId : null, createdAt: old?.createdAt ?? new Date(), updatedAt: new Date() }
+      this.#channelBindings.set(row.id, row); return structuredClone(row)
+    },
+    setSession: async (owner: OwnerId, id: string, sessionId: string) => { this.#check(); const row = this.#channelBindings.get(id); if (row?.ownerId === owner) { row.sessionId = sessionId; row.updatedAt = new Date() } },
+    setAgent: async (owner: OwnerId, id: string, agentId: string) => { this.#check(); const row = this.#channelBindings.get(id); if (row?.ownerId === owner) { row.agentId = agentId; row.sessionId = null; row.updatedAt = new Date() } },
+    delete: async (owner: OwnerId, id: string) => { this.#check(); const row = this.#channelBindings.get(id); return row?.ownerId === owner ? this.#channelBindings.delete(id) : false },
+  }
+  readonly channelCodes = {
+    create: async (code: ChannelPairCode) => { this.#check(); this.#requireOwner(code.ownerId); this.#channelCodes.set(code.id, structuredClone(code)) },
+    consume: async (codeHash: string, provider: string, platformUserId: string) => {
+      this.#check()
+      const code = [...this.#channelCodes.values()].find(row => row.codeHash === codeHash && row.provider === provider && row.consumedAt === null && row.expiresAt > new Date())
+      if (!code) return undefined
+      code.consumedAt = new Date()
+      const old = [...this.#channelBindings.values()].find(item => item.provider === provider && item.platformUserId === platformUserId)
+      const row: ChannelBinding = { id: old?.id ?? `chb_${this.#seq++}`, ownerId: code.ownerId, provider, platformUserId, agentId: code.agentId, sessionId: old?.ownerId === code.ownerId ? old.sessionId : null, createdAt: old?.createdAt ?? new Date(), updatedAt: new Date() }
+      this.#channelBindings.set(row.id, row); return structuredClone(row)
+    },
+    deleteForOwner: async (owner: OwnerId, id: string) => { this.#check(); const row = this.#channelCodes.get(id); return row?.ownerId === owner && row.consumedAt === null ? this.#channelCodes.delete(id) : false },
+  }
+  readonly channelConfigs = {
+    list: async () => { this.#check(); return [...this.#channelConfigs.values()].map(row => structuredClone(row)) },
+    get: async (provider: string) => { this.#check(); const row = this.#channelConfigs.get(provider); return row ? structuredClone(row) : undefined },
+    put: async (value: ChannelConfigRecord) => { this.#check(); this.#channelConfigs.set(value.provider, structuredClone(value)); return structuredClone(value) },
+    delete: async (provider: string) => { this.#check(); return this.#channelConfigs.delete(provider) },
+  }
 
   readonly #projects = new Map<string, Entry<OAIProject>>()
 

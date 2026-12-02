@@ -145,8 +145,8 @@ describe('agent tools', () => {
       { id: 'bot_1', object: 'agent', created_at: 2, updated_at: 2, name: 'Ada', description: 'A bot', model: 'm1', instructions: 'Help.', metadata: { kind: 'bot' }, tools: [] } as OAIAgent,
     ])
     expect((await h.call('agent_list', {})).agents.map((row: { id: string }) => row.id)).toEqual(['agent_saved'])
-    expect((await h.call('agent_get', { id: 'bot_1' })).error).toMatch(/no agent/)
-    expect((await h.call('agent_update', { id: 'bot_1', name: 'X' })).error).toMatch(/no agent/)
+    // Listings leave bots out, but a bot can be read by id: it is how one sets itself up.
+    expect(await h.call('agent_get', { id: 'bot_1' })).toMatchObject({ id: 'bot_1', name: 'Ada' })
   })
   it('asks before writes and allows reads', async () => {
     const { ask } = harness([])

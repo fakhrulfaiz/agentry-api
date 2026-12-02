@@ -76,6 +76,10 @@ pnpm typecheck && pnpm test && pnpm build
 
 REST and SSE under the configured prefix (`/v1` by default) for saved agents, sessions, events, items, and turns. Clients should send `OpenAI-Beta: agents=v1`. Follow-ups use `agent.session.input.message`; steering vs a new turn follows Host idle vs in-progress; cancel uses `agent.session.input.cancel`. Wire `type: "function"` tools park Host execution until the client posts a tool result. Non-empty `agent.instructions` and client-supplied `type: "mcp"` tools mount on that same session. Use `[dsh-acp](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/acp/acp/README.md)` for Agent Client Protocol stdio, and `[dsh-sdk-jsonrpc-server](https://github.com/deepseek-ai/deepseek-harness/blob/master/packages/sdk/server/README.md)` for the first-party JSON-RPC SDK. This gateway does not implement Assistants v2 `/v1/threads`.
 
+### Channels
+
+The optional Chat SDK gateway runs in this API process and supports the official and vendor-official platform adapter catalog. It starts when an adapter is configured. Agentry admins can save encrypted adapter options in Settings → Channels; the page also shows setup/status, creates pair codes and manages linked accounts. See [the channel setup guide](docs/changes/2026-12-01-chat-sdk-channels.md).
+
 
 | Field                       | Default | Meaning                                                                                                   |
 | --------------------------- | ------- | --------------------------------------------------------------------------------------------------------- |
