@@ -12,12 +12,15 @@ import {
   RoomInputError,
   appendRoomMessage,
   createRoom,
+  deleteRoom,
+  renameRoom,
   getRoom,
   listRoomMessages,
   listRooms,
   respondersFor,
   setRoomBusy,
   stopRoom,
+  titleRoom,
 } from '../room-routing.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { Store } from '../store/store.ts'
@@ -40,7 +43,46 @@ function roomWire(room: Room): Omit<Room, 'owner_id'> {
 
 /** Rooms and room turns. */
 export class RoomRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx'>, private readonly turns: RoomTurnsLike) {}
+  constructor(
+    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'schedule'>,
+    private readonly turns: RoomTurnsLike,
+    private readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>,
+  ) {}
+
+  async rename(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    if (typeof body.name !== 'string') {
+      badRequest(res, 'Field "name" is required')
+      return
+    }
+    try {
+      const room = await renameRoom(this.host.store, owner, routeParam(params, 'room_id'), body.name)
+      if (room === undefined) notFound(res, 'Room not found')
+      else json(res, 200, this.#wire(room))
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  /** Delete a chat and its sessions. A chat that a routine still posts into is kept. */
+  async delete(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    if (await getRoom(this.host.store, owner, id) === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    const sessions = (await this.host.store.sessions.list({ owner, metadata: { room_id: id }, limit: 1_000 })).data
+    const ids = new Set(sessions.map(row => row.id))
+    const routines = await this.host.schedule()?.catalog() ?? []
+    if (routines.some(entry => 'sessionId' in entry.target && ids.has(entry.target.sessionId))) {
+      json(res, 409, { error: { type: 'invalid_request_error', code: 'chat_has_routines', message: 'A routine still posts into this chat. Delete the routine first.' } })
+      return
+    }
+    await this.turns.cancel(owner, id)
+    await deleteRoom(this.host.store, owner, id)
+    for (const sessionId of ids) await this.discardSession(owner, sessionId)
+    json(res, 200, { id, object: 'room.deleted', deleted: true })
+  }
 
   /** Starts responders in order; `@everyone` is never run in parallel. */
   #startTurns(owner: OwnerId, roomId: string, botIds: string[], messageId: string): void {
@@ -120,6 +162,7 @@ export class RoomRoutes {
         notFound(res, 'Room not found')
         return
       }
+      await titleRoom(this.host.store, owner, id, body.text)
       // A persisted busy flag without an in-memory turn is stale (an API restart or a
       // failed start), so it must not keep every new line queued forever.
       const running = this.turns.isRunning(id)

@@ -73,6 +73,9 @@ function authenticate(socket: EnvdProcessStream, capability: string, timeoutMs: 
     pskCallback: () => ({ psk: Buffer.from(capability, 'hex'), identity: 'dsh-stream' }),
     checkServerIdentity: () => undefined,
   })
+  // Always listening: an abort can destroy the stream after authentication stopped listening, and an
+  // unheard stream error is an uncaught exception, which ends the whole API process.
+  stream.on('error', () => {})
   const abort = (): void => { stream.destroy(signal.reason instanceof Error ? signal.reason : new Error(String(signal.reason))) }
   signal.addEventListener('abort', abort, { once: true })
   stream.once('close', () => { signal.removeEventListener('abort', abort); socket.destroy() })

@@ -88,6 +88,20 @@ describe('/v1/rooms', () => {
   })
 
 
+  it('renames and deletes a chat for its owner only', async () => {
+    const { call, bot } = await start()
+    const ada = await bot('Ada', 'ada')
+    const id = (await call('alice', 'POST', '/rooms', { member_bot_ids: [ada.id] })).body.id as string
+    await call('alice', 'POST', `/rooms/${id}/messages`, { text: 'hello there' })
+    expect((await call('alice', 'GET', `/rooms/${id}`)).body.name).toBe('hello there')
+
+    expect((await call('bob', 'POST', `/rooms/${id}`, { name: 'x' })).status).toBe(404)
+    expect((await call('bob', 'DELETE', `/rooms/${id}`)).status).toBe(404)
+    expect((await call('alice', 'POST', `/rooms/${id}`, { name: 'Plans' })).body.name).toBe('Plans')
+    expect((await call('alice', 'DELETE', `/rooms/${id}`)).status).toBe(200)
+    expect((await call('alice', 'GET', `/rooms/${id}/messages`)).status).toBe(404)
+  })
+
   it('answers 404 for every item route of another owner', async () => {
     const { call, bot } = await start()
     const ada = await bot('Ada', 'ada')

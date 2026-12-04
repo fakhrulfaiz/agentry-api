@@ -240,7 +240,7 @@ export class AgentsGateway {
     this.agentRoutes = new AgentRoutes(host)
     this.botRoutes = new BotRoutes(host)
     this.botDepartmentRoutes = new BotDepartmentRoutes(host)
-    this.roomRoutes = new RoomRoutes(host, this.roomTurns)
+    this.roomRoutes = new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId))
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
     this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined))
     this.projectRoutes = new ProjectRoutes(host)
@@ -425,6 +425,8 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/rooms', handler: (_req, res, url, _params, p) => this.roomRoutes.list(res, url, p.owner) },
       { method: 'POST', pattern: '/rooms', handler: (req, res, _url, _params, p) => this.roomRoutes.create(req, res, p.owner) },
       { method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => this.roomRoutes.get(res, params, p.owner) },
+      { method: 'POST', pattern: '/rooms/:room_id', handler: (req, res, _url, params, p) => this.roomRoutes.rename(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => this.roomRoutes.delete(res, params, p.owner) },
       { method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => this.roomRoutes.listMessages(res, params, p.owner) },
       { method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => this.roomRoutes.postMessage(req, res, params, p.owner) },
       { method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => this.roomRoutes.stop(res, params, p.owner) },

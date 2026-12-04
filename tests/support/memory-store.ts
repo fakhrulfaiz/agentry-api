@@ -30,6 +30,7 @@ import {
   encodeSessionCursor,
   type LibrarySource,
   type OwnedCollection,
+  type RoomMessageCollection,
   type ProjectCollection,
   type SessionIndexPatch,
   type SessionIndexRow,
@@ -84,7 +85,14 @@ export class MemoryStore implements Store {
   readonly bots: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly rooms: OwnedCollection<Room> = this.#collection<Room>()
-  readonly roomMessages: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()
+  readonly #roomMessageRecords: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()
+  readonly roomMessages: RoomMessageCollection = {
+    ...this.#roomMessageRecords,
+    forRoom: async (owner, roomId, limit) => {
+      const page = await this.#roomMessageRecords.list(owner, { limit: Number.MAX_SAFE_INTEGER, order: 'asc' })
+      return page.data.filter(message => message.room_id === roomId).slice(-limit)
+    },
+  }
   readonly roomQueue: OwnedCollection<RoomQueueEntry> = this.#collection<RoomQueueEntry>()
   readonly templates: OwnedCollection<EnvironmentTemplate> = this.#collection<EnvironmentTemplate>()
   readonly environments: OwnedCollection<EnvironmentRecord> = this.#collection<EnvironmentRecord>()

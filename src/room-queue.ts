@@ -11,7 +11,7 @@ import type { Store } from './store/store.ts'
 import type { RoomMessage, RoomQueueEntry } from './types.ts'
 
 const QUEUE_LIMIT = 1_000
-const TRANSCRIPT_SCAN_LIMIT = 5_000
+const TRANSCRIPT_SCAN_LIMIT = 100_000
 
 /** Invalid queue input, reported as a 400 by the gateway. */
 export class RoomQueueError extends Error {
@@ -33,8 +33,8 @@ async function entriesFor(store: Store, owner: OwnerId, roomId: string): Promise
 export async function queueRoomLine(store: Store, owner: OwnerId, roomId: string, messageId: string): Promise<void> {
   if (await store.rooms.get(owner, roomId) === undefined) throw new RoomQueueError(`room "${roomId}" not found`)
   if (await store.roomMessages.get(owner, messageId) === undefined) throw new RoomQueueError(`room message "${messageId}" not found`)
-  const transcript = await store.roomMessages.list(owner, { limit: TRANSCRIPT_SCAN_LIMIT, order: 'asc' })
-  const position = transcript.data.filter(message => message.room_id === roomId).findIndex(message => message.id === messageId)
+  const transcript = await store.roomMessages.forRoom(owner, roomId, TRANSCRIPT_SCAN_LIMIT)
+  const position = transcript.findIndex(message => message.id === messageId)
   if (position < 0) throw new RoomQueueError(`room message "${messageId}" is not in room "${roomId}"`)
   const entry: RoomQueueEntry = {
     id: `queue_${messageId}`,

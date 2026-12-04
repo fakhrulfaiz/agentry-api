@@ -223,8 +223,9 @@ describe('SSE replay', () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     process.feed(id, logEvent('turn/start', { turn: 1 }, 1))
     process.feed(id, logEvent('turn/end', { reason: { kind: 'completed' } }, 2))
-    const liveText = await readStream(await live, text => frameIds(text).length >= 6)
-    const replayText = await readStream(await fetch(`${process.origin}/v1/agents/sessions/${id}/events`, { headers: { 'last-event-id': '1' } }), text => frameIds(text).length >= 6)
+    // Five frames arrive; stop on that count, and allow a long pause between them on a busy machine.
+    const liveText = await readStream(await live, text => frameIds(text).length >= 5, 4_000)
+    const replayText = await readStream(await fetch(`${process.origin}/v1/agents/sessions/${id}/events`, { headers: { 'last-event-id': '1' } }), text => frameIds(text).length >= 5, 4_000)
     expect(frameIds(liveText)).toEqual([2, 3, 4, 5, 6])
     expect(frameIds(replayText)).toEqual(frameIds(liveText))
     expect(frameTypes(replayText)).toEqual(frameTypes(liveText).slice(1))
@@ -563,7 +564,8 @@ describe('resume', () => {
       return { agent: {}, dispose }
     })
     const posted = fetch(`${second.origin}/v1/agents/sessions/${id}/events`, { method: 'POST', body: '{"events":[]}' })
-    await new Promise(resolve => setTimeout(resolve, 50))
+    // Delete only once the resume is really in flight; a fixed delay is not enough on a busy machine.
+    await vi.waitFor(() => expect(second.resume).toHaveBeenCalled(), { timeout: 10_000 })
     await store.sessions.delete(id, 'any')
     release()
     await posted

@@ -81,6 +81,17 @@ export interface OwnedCollection<T extends { id: string }> {
   list(owner: OwnerId, q: ListQuery): Promise<OAIListResponse<T>>
 }
 
+/** Transcript lines, readable one chat at a time so other chats never push a line out of reach. */
+export interface RoomMessageCollection extends OwnedCollection<RoomMessage> {
+  /**
+   * @param owner - calling principal.
+   * @param roomId - chat the lines belong to.
+   * @param limit - at most this many, the newest ones.
+   * @returns the lines oldest first.
+   */
+  forRoom(owner: OwnerId, roomId: string, limit: number): Promise<RoomMessage[]>
+}
+
 /** Owner-scoped projects. `list` has its own status filter and cursor query; the rest matches `OwnedCollection`. */
 export interface ProjectCollection extends Omit<OwnedCollection<OAIProject>, 'list'> {
   /**
@@ -491,7 +502,7 @@ export interface Store {
   botDepartments: OwnedCollection<BotDepartment>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
-  roomMessages: OwnedCollection<RoomMessage>
+  roomMessages: RoomMessageCollection
   roomQueue: OwnedCollection<RoomQueueEntry>
   templates: OwnedCollection<EnvironmentTemplate>
   environments: OwnedCollection<EnvironmentRecord>
@@ -732,7 +743,10 @@ export function guardStore(store: Store): Store {
     bots: guardCollection(store.bots),
     botDepartments: guardCollection(store.botDepartments),
     rooms: guardCollection(store.rooms),
-    roomMessages: guardCollection(store.roomMessages),
+    roomMessages: {
+      ...guardCollection(store.roomMessages),
+      forRoom: guard(store.roomMessages.forRoom.bind(store.roomMessages)),
+    },
     roomQueue: guardCollection(store.roomQueue),
     templates: guardCollection(store.templates),
     environments: guardCollection(store.environments),

@@ -497,6 +497,31 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Rename a chat
+      tags: [Rooms]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        "200": { description: The renamed chat }
+        "400": { description: Invalid name }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Room not found }
+    delete:
+      summary: Delete a chat, its transcript and its sessions
+      tags: [Rooms]
+      responses:
+        "200": { description: Deleted }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { description: Room not found }
+        "409": { description: A routine still posts into this chat }
   /v1/rooms/{room_id}/messages:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

@@ -399,7 +399,16 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     bots: ownedCollection(pool, plainTable<BotProfile>('bot_profiles')),
     botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),
     rooms: ownedCollection(pool, plainTable<Room>('rooms')),
-    roomMessages: ownedCollection(pool, plainTable<RoomMessage>('room_messages')),
+    roomMessages: {
+      ...ownedCollection(pool, plainTable<RoomMessage>('room_messages')),
+      async forRoom(owner, roomId, limit) {
+        const result = await pool.query<{ body: RoomMessage }>(
+          "select body from room_messages where owner_id = $1 and body->>'room_id' = $2 order by created_at desc, id desc limit $3",
+          [owner, roomId, limit],
+        )
+        return result.rows.map(row => row.body).reverse()
+      },
+    },
     roomQueue: ownedCollection(pool, plainTable<RoomQueueEntry>('room_queue')),
     templates: ownedCollection(pool, plainTable<EnvironmentTemplate>('environment_templates')),
     environments: ownedCollection(pool, ENVIRONMENTS),

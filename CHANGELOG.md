@@ -5,6 +5,9 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-05: Stopping a sandbox command while it was still launching could raise an uncaught error and end the API process; the stream now handles it.
+- 2026-12-05: Chats are read one at a time, so history no longer stops at the owner's oldest 2,000 lines. New `POST /rooms/{id}` (rename) and `DELETE /rooms/{id}` (409 while a routine posts into the chat).
+- 2026-12-05: A room still unnamed takes its title from the first line sent, so a bot's several chats can be told apart.
 - 2026-12-04: Room `approval` lines carry `action {id, status?, answer?}` (the text is now just the prompt) and are updated when the action is answered or cancelled.
 - 2026-12-03: A bot room turn now ends after an approval card is answered. The runner cleared a pending card only on `requires_action` frames, so the answer's `in_progress` frame left it waiting; the room stayed busy (later lines queued, the bot "working") and the reply was never stored. Every status frame now refreshes the pending set.
 - 2026-12-03: Bot chat turns recover and stay in order. A room reply and its approval/activity lines carry `reply_to`, and transcript reads place each bot line after the user line it answers while marking lines still waiting in the queue with a read-time `queued` flag; a follow-up sent mid-turn therefore no longer reloads above the answer. A persisted `busy` flag with no live turn is treated as stale and cleared on the next message, and room reads report the room idle instead of busy; a failed turn always writes an activity line, and concurrent replays are coalesced so a queued line is neither lost nor dispatched twice.

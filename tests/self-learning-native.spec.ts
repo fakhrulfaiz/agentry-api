@@ -236,7 +236,7 @@ describe('native DSH integration gate', () => {
     await vi.waitFor(() => {
       expect(llm.stream).toHaveBeenCalledTimes(1)
       expect(existsSync(skillFile)).toBe(true)
+      expect(filesUnder(root)).toContain(`profile/${encoded}/proposals/${readdirSync(join(root, 'profile', encoded, 'proposals'))[0]}`)
     }, { timeout: 5000 })
-    expect(filesUnder(root)).toContain(`profile/${encoded}/proposals/${readdirSync(join(root, 'profile', encoded, 'proposals'))[0]}`)
   })
 })

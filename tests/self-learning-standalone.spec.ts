@@ -268,6 +268,8 @@ describe('standalone Hermes parity', () => {
     await vi.waitFor(() => {
       expect(llm.stream).toHaveBeenCalledTimes(1)
       expect(existsSync(skillFile)).toBe(true)
+      // The version record is written after the skill file.
+      expect(existsSync(join(root, 'dsh', 'skills', SKILL_NAME, '.versions', '1.json'))).toBe(true)
     }, { timeout: 5000 })
     await settle()
 

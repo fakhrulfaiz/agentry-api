@@ -82,9 +82,37 @@ export async function createRoom(store: Store, owner: OwnerId, input: {
   return store.rooms.create(owner, room)
 }
 
+/** @returns the renamed chat, or `undefined` for a missing or foreign id. */
+export async function renameRoom(store: Store, owner: OwnerId, id: string, name: string): Promise<Room | undefined> {
+  const room = await getRoom(store, owner, id)
+  const title = name.trim()
+  if (room === undefined) return undefined
+  if (title === '' || title.length > 120) throw new RoomInputError('a chat name must be 1 to 120 characters')
+  return store.rooms.update(owner, id, { ...room, name: title, updated_at: room.updated_at })
+}
+
+/** Remove a chat with its transcript and waiting lines. The bot is not touched. */
+export async function deleteRoom(store: Store, owner: OwnerId, id: string): Promise<void> {
+  for (const message of await store.roomMessages.forRoom(owner, id, Number.MAX_SAFE_INTEGER)) {
+    await store.roomQueue.delete(owner, `queue_${message.id}`)
+    await store.roomMessages.delete(owner, message.id)
+  }
+  await store.rooms.delete(owner, id)
+}
+
+/** Titles a still-unnamed chat after its first line, so a bot's chats can be told apart. */
+export async function titleRoom(store: Store, owner: OwnerId, id: string, text: string): Promise<void> {
+  const room = await getRoom(store, owner, id)
+  const title = text.replace(/\s+/gu, ' ').trim()
+  if (room === undefined || room.name !== null || title === '') return
+  await store.rooms.update(owner, id, { ...room, name: title.length > 60 ? `${title.slice(0, 59)}…` : title })
+}
+
 /** @returns the bot's 1:1 chat, creating it when it does not exist. */
 export async function ensureBotChat(store: Store, owner: OwnerId, botId: string): Promise<{ room: Room; created: boolean }> {
-  const existing = (await listRooms(store, owner)).find(room => room.member_bot_ids.length === 1 && room.member_bot_ids[0] === botId)
+  const existing = (await listRooms(store, owner))
+    .filter(room => room.member_bot_ids.length === 1 && room.member_bot_ids[0] === botId)
+    .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]
   if (existing !== undefined) return { room: existing, created: false }
   return { room: await createRoom(store, owner, { member_bot_ids: [botId] }), created: true }
 }
@@ -127,8 +155,7 @@ function logicalOrder(messages: readonly RoomMessage[]): RoomMessage[] {
  * oldest first, with queued follow-ups marked.
  */
 export async function listRoomMessages(store: Store, owner: OwnerId, roomId: string, limit = MESSAGE_LIMIT): Promise<RoomMessage[]> {
-  const page = await store.roomMessages.list(owner, { limit: 2_000, order: 'asc' })
-  const messages = page.data.filter(message => message.room_id === roomId).slice(-limit)
+  const messages = await store.roomMessages.forRoom(owner, roomId, limit)
   const queued = await queuedRoomMessageIds(store, owner, roomId)
   return logicalOrder(messages).map(message => queued.has(message.id) ? { ...message, queued: true } : message)
 }
