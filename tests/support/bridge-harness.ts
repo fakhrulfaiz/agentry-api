@@ -21,6 +21,7 @@ export interface BridgeHarness {
   /** Sessions the bridge claims; any other agent is delegated. */
   claimed: Set<string>
   onChange: ReturnType<typeof vi.fn<(sessionId: string, actions: OAIRequiredAction[]) => void>>
+  onResolved: ReturnType<typeof vi.fn>
   /** Number of registered effects whose disposer has run. */
   disposed: () => number
   agent: (sessionId: string) => Agent
@@ -59,15 +60,18 @@ export function bridgeHarness(claimed: string[] = ['sess_1']): BridgeHarness {
   } as unknown as Context
   const claims = new Set(claimed)
   const onChange = vi.fn<(sessionId: string, actions: OAIRequiredAction[]) => void>()
+  const onResolved = vi.fn()
   const bridge = installApprovalBridge(ctx, {
     claims: agent => claimAgent(agent, id => claims.has(id)),
     onChange,
+    onResolved,
   })
   const call = <R>(name: string, ...args: unknown[]): R => (listeners.get(name) as unknown as (...a: unknown[]) => R)(...args)
   return {
     bridge,
     claimed: claims,
     onChange,
+    onResolved,
     disposed: () => disposed,
     agent: sessionId => ({ session: { id: sessionId } }) as unknown as Agent,
     child: (childId, parentId) => ({ session: { id: childId, header: { origin: 'subagent', parentSession: parentId } } }) as unknown as Agent,

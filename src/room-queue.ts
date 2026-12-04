@@ -74,3 +74,8 @@ export async function clearRoomQueueForStop(_store: Store, _owner: OwnerId, _roo
 export async function countRoomQueue(store: Store, owner: OwnerId, roomId: string): Promise<number> {
   return (await entriesFor(store, owner, roomId)).length
 }
+
+/** @returns the transcript message ids waiting in a room's queue. */
+export async function queuedRoomMessageIds(store: Store, owner: OwnerId, roomId: string): Promise<Set<string>> {
+  return new Set((await entriesFor(store, owner, roomId)).map(entry => entry.message_id))
+}

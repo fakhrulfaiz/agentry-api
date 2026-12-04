@@ -45,6 +45,7 @@ async function start() {
     run: vi.fn(async () => {}),
     replay: vi.fn(async () => {}),
     cancel: vi.fn(async () => {}),
+    isRunning: vi.fn(() => true),
   }
   const api = new AgentsGateway(ctx, ownerHeader, '/v1', store, new SessionRegistry(), options)
   const server = createServer((req, res) => { void api.handle(req, res) })
@@ -102,6 +103,48 @@ describe('/v1/rooms', () => {
     expect((await call('bob', 'POST', `/rooms/${id}/handoff`, { target_bot_id: ada.id })).status).toBe(404)
     expect((await call('bob', 'POST', `/rooms/${id}/stop`)).status).toBe(404)
     expect((await call('bob', 'GET', '/rooms')).body.data).toEqual([])
+  })
+
+  it('does not leave new lines queued forever when the busy flag is stale', async () => {
+    const { call, store, bot, turns } = await start()
+    const ada = await bot('Ada', 'ada')
+    const created = await call('alice', 'POST', '/rooms', { kind: 'dm', member_bot_ids: [ada.id] })
+    const id = created.body.id as string
+    await call('alice', 'POST', `/rooms/${id}/messages`, { text: 'first' })
+
+    // A restart leaves the persisted flag set with no in-memory turn behind it.
+    const owner = ownerId('alice')
+    const room = (await store.rooms.get(owner, id))!
+    await store.rooms.update(owner, id, { ...room, busy: true })
+    vi.mocked(turns.isRunning).mockReturnValue(false)
+    vi.mocked(turns.run).mockClear()
+
+    // The reads already say the room is idle, before a new line is sent.
+    expect((await call('alice', 'GET', `/rooms/${id}`)).body.busy).toBe(false)
+    expect((await call('alice', 'GET', '/rooms')).body.data.find((row: { id: string }) => row.id === id).busy).toBe(false)
+
+    const res = await call('alice', 'POST', `/rooms/${id}/messages`, { text: 'after restart' })
+
+    expect(res.body.queued).toBe(false)
+    await vi.waitFor(() => expect(turns.run).toHaveBeenCalledWith(owner, id, ada.id, res.body.message.id))
+    expect((await call('alice', 'GET', `/rooms/${id}`)).body.busy).toBe(false)
+  })
+
+  it('wakes the queue after accepting a line for a room that is still busy', async () => {
+    const { call, store, bot, turns } = await start()
+    const ada = await bot('Ada', 'ada')
+    const created = await call('alice', 'POST', '/rooms', { kind: 'dm', member_bot_ids: [ada.id] })
+    const id = created.body.id as string
+    const owner = ownerId('alice')
+    const room = (await store.rooms.get(owner, id))!
+    await store.rooms.update(owner, id, { ...room, busy: true })
+    vi.mocked(turns.replay).mockClear()
+
+    const res = await call('alice', 'POST', `/rooms/${id}/messages`, { text: 'while busy' })
+
+    expect(res.body.queued).toBe(true)
+    await vi.waitFor(() => expect(turns.replay).toHaveBeenCalledWith(owner, id))
+    expect(turns.run).not.toHaveBeenCalled()
   })
 })
 

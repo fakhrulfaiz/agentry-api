@@ -369,6 +369,12 @@ export interface RoomMessage {
   session_id: string | null
   /** Source item id in the room session, used to reconcile a stored reply with a live stream. */
   item_id?: string
+  /** The user line this bot line answers; keeps the reply above lines queued during its turn. */
+  reply_to?: string
+  /** On an `approval` line: the action asked, and how it ended once it has. */
+  action?: { id: string; status?: 'approved' | 'denied' | 'answered' | 'skipped' | 'cancelled'; answer?: string }
+  /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
+  queued?: boolean
   created_at: string
 }
 

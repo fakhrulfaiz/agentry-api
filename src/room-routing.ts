@@ -11,7 +11,7 @@ import type { OwnerId } from './auth/authenticator.ts'
 import { getBot } from './bot-records.ts'
 import type { Store } from './store/store.ts'
 import type { Room, RoomMessage, RoomMessageAuthor, RoomMessageRole } from './types.ts'
-import { countRoomQueue } from './room-queue.ts'
+import { countRoomQueue, queuedRoomMessageIds } from './room-queue.ts'
 
 const ROOM_LIMIT = 200
 const MESSAGE_LIMIT = 500
@@ -89,10 +89,48 @@ export async function ensureBotChat(store: Store, owner: OwnerId, botId: string)
   return { room: await createRoom(store, owner, { member_bot_ids: [botId] }), created: true }
 }
 
-/** @returns the newest transcript lines for a room, oldest first. */
+/**
+ * Moves each bot line directly after the user line it answers. A follow-up
+ * written while the bot worked is stored before that turn's reply, so write
+ * order alone would show the follow-up above the answer it waited for.
+ * Replies whose trigger fell outside the returned window keep write order.
+ */
+function logicalOrder(messages: readonly RoomMessage[]): RoomMessage[] {
+  const userIds = new Set(messages.filter(message => message.role === 'user').map(message => message.id))
+  const replies = new Map<string, RoomMessage[]>()
+  for (const message of messages) {
+    const target = message.reply_to
+    if (target === undefined || !userIds.has(target)) continue
+    const group = replies.get(target)
+    if (group === undefined) replies.set(target, [message])
+    else group.push(message)
+  }
+  if (replies.size === 0) return [...messages]
+  const out: RoomMessage[] = []
+  const placed = new Set<string>()
+  for (const message of messages) {
+    if (placed.has(message.id)) continue
+    out.push(message)
+    placed.add(message.id)
+    if (message.role !== 'user') continue
+    for (const reply of replies.get(message.id) ?? []) {
+      if (placed.has(reply.id)) continue
+      out.push(reply)
+      placed.add(reply.id)
+    }
+  }
+  return out
+}
+
+/**
+ * @returns the newest transcript lines for a room in conversation order,
+ * oldest first, with queued follow-ups marked.
+ */
 export async function listRoomMessages(store: Store, owner: OwnerId, roomId: string, limit = MESSAGE_LIMIT): Promise<RoomMessage[]> {
   const page = await store.roomMessages.list(owner, { limit: 2_000, order: 'asc' })
-  return page.data.filter(message => message.room_id === roomId).slice(-limit)
+  const messages = page.data.filter(message => message.room_id === roomId).slice(-limit)
+  const queued = await queuedRoomMessageIds(store, owner, roomId)
+  return logicalOrder(messages).map(message => queued.has(message.id) ? { ...message, queued: true } : message)
 }
 
 /** Append one line to a room transcript. @returns `undefined` for a foreign room. */
@@ -102,6 +140,8 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
   role?: RoomMessageRole
   session_id?: string | null
   item_id?: string
+  reply_to?: string
+  action?: RoomMessage['action']
 }): Promise<RoomMessage | undefined> {
   if (await getRoom(store, owner, roomId) === undefined) return undefined
   const text = boundBytes(input.text, MESSAGE_MAX_BYTES)
@@ -116,9 +156,19 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
     text,
     session_id: input.session_id ?? null,
     ...(input.item_id !== undefined ? { item_id: input.item_id } : {}),
+    ...(input.reply_to !== undefined ? { reply_to: input.reply_to } : {}),
+    ...(input.action !== undefined ? { action: input.action } : {}),
     created_at: now(),
   }
   return store.roomMessages.create(owner, message)
+}
+
+/** Writes how an action ended onto the transcript line that asked it, if a transcript holds one. */
+export async function recordRoomActionOutcome(store: Store, owner: OwnerId, sessionId: string, actionId: string, outcome: Omit<NonNullable<RoomMessage['action']>, 'id'>): Promise<void> {
+  const page = await store.roomMessages.list(owner, { limit: 2_000, order: 'desc' })
+  const message = page.data.find(row => row.session_id === sessionId && row.action?.id === actionId)
+  if (message === undefined) return
+  await store.roomMessages.update(owner, message.id, { ...message, action: { id: actionId, ...outcome } })
 }
 
 /** @returns whether the room was found; used by the turn engine and Stop. */

@@ -11,6 +11,19 @@ function request(h: ReturnType<typeof bridgeHarness>, extra: Record<string, unkn
 }
 
 describe('approval requests', () => {
+  it('reports how each action ended', () => {
+    const h = bridgeHarness()
+    void h.ask({ agent: h.agent('sess_1'), questions: [question('q1')] }).catch(() => undefined)
+    void h.approve(request(h))
+    const [asked, permission] = h.bridge.pending('sess_1').map(a => a.type === 'approval' ? a.id : '')
+    h.bridge.answer('sess_1', asked!, 'answer', { selected: ['B'] })
+    h.bridge.cancelAll('sess_1')
+    expect(h.onResolved.mock.calls).toEqual([
+      ['sess_1', asked, { status: 'answered', answer: 'B' }],
+      ['sess_1', permission, { status: 'cancelled' }],
+    ])
+  })
+
   it('becomes a pending action with the id DSH logged', async () => {
     const h = bridgeHarness()
     h.log('sess_1', 'approval/asked', { id: 'appr-1', toolName: 'bash', callId: CALL, reason: 'run rm' })

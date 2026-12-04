@@ -16,6 +16,7 @@ import {
   listRoomMessages,
   listRooms,
   respondersFor,
+  setRoomBusy,
   stopRoom,
 } from '../room-routing.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
@@ -56,7 +57,7 @@ export class RoomRoutes {
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
-    json(res, 200, { object: 'list', data: (await listRooms(this.host.store, owner)).map(roomWire) })
+    json(res, 200, { object: 'list', data: (await listRooms(this.host.store, owner)).map(room => this.#wire(room)) })
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -65,7 +66,12 @@ export class RoomRoutes {
       notFound(res, 'Room not found')
       return
     }
-    json(res, 200, roomWire(room))
+    json(res, 200, this.#wire(room))
+  }
+
+  /** A persisted busy flag with no in-memory turn (an API restart) is stale; report the room idle. */
+  #wire(room: Room): Omit<Room, 'owner_id'> {
+    return roomWire(this.turns.isRunning(room.id) ? room : { ...room, busy: false })
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
@@ -114,11 +120,20 @@ export class RoomRoutes {
         notFound(res, 'Room not found')
         return
       }
-      if (room.busy) {
+      // A persisted busy flag without an in-memory turn is stale (an API restart or a
+      // failed start), so it must not keep every new line queued forever.
+      const running = this.turns.isRunning(id)
+      if (room.busy && running) {
         await queueRoomLine(this.host.store, owner, id, message.id)
         json(res, 200, { responders: [], queued: true, ambiguous: false, message })
+        // The turn may have ended between the `busy` read and the queue write; if so,
+        // its replay ran on an empty queue. Wake the queue again to be sure.
+        void this.turns.replay(owner, id).catch((error: unknown) => {
+          this.host.ctx.logger.warn(`room ${id} queued replay failed: ${String(error)}`)
+        })
         return
       }
+      if (room.busy) await setRoomBusy(this.host.store, owner, id, false)
       const route = respondersFor(room)
       json(res, 200, { responders: route.botIds, queued: false, ambiguous: route.ambiguous, message })
       if (!route.ambiguous && route.botIds.length > 0) this.#startTurns(owner, id, route.botIds, message.id)

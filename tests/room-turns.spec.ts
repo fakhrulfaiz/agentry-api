@@ -182,6 +182,7 @@ describe('room turns', () => {
         text: 'A reply from the bot',
         session_id: 'sess_1',
         item_id: 'item_reply_1',
+        reply_to: trigger.id,
       }),
     ]))
   })
@@ -200,6 +201,46 @@ describe('room turns', () => {
     expect(h.sent).toEqual(['first message'])
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     expect(messages.find(message => message.role === 'assistant')?.text).toBe('A reply from the bot')
+  })
+
+  it('settles the turn once an approval is answered instead of waiting forever', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'send that email')
+    h.setReply('Sent it')
+    h.setApproval(true)
+    // Answering a card tells subscribers the session is in progress again with no actions left.
+    h.setDuringTurn(() => {
+      h.emit({ type: 'agent.session.in_progress', session: { required_actions: [] } })
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.filter(message => message.role === 'approval')).toHaveLength(1)
+    expect(messages.find(message => message.role === 'assistant')).toMatchObject({ text: 'Sent it', reply_to: trigger.id })
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+    expect((await getBot(h.store, h.owner, profile.id))?.presence).toBe('available')
+  })
+
+  it('coalesces concurrent replay requests instead of dispatching a queued line twice', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const first = await line(h.store, h.owner, room.id, 'first queued')
+    const second = await line(h.store, h.owner, room.id, 'second queued')
+    await queueRoomLine(h.store, h.owner, room.id, first.id)
+    await queueRoomLine(h.store, h.owner, room.id, second.id)
+
+    // A finished turn and a new follow-up can both ask for a replay at once.
+    await Promise.all([
+      h.turns.replay(h.owner, room.id),
+      h.turns.replay(h.owner, room.id),
+    ])
+
+    expect(h.sent).toEqual(['first queued', 'second queued'])
+    expect((await h.store.roomQueue.list(h.owner, { limit: 20 })).data).toEqual([])
   })
 
   it('keeps a queued line when its dispatch fails', async () => {
@@ -369,6 +410,23 @@ describe('room turns', () => {
 
     h.setDuringEnsure(() => { throw new Error('Sandbox "env_a" was removed') })
     await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'again')).id)
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+  })
+
+  it('says why a started turn failed instead of leaving the chat silent', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'please answer')
+    h.setDuringTurn(() => { throw new Error('model crashed') })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    expect((await listRoomMessages(h.store, h.owner, room.id)).at(-1)).toMatchObject({
+      role: 'activity',
+      text: 'Ada could not finish this turn: model crashed',
+      reply_to: trigger.id,
+    })
     expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
   })
 

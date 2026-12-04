@@ -1,4 +1,6 @@
 import { stat } from 'node:fs/promises'
+import type { ActionOutcome } from './approvals/approval-bridge.ts'
+import { recordRoomActionOutcome } from './room-routing.ts'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
@@ -829,6 +831,12 @@ export class AgentsGateway {
     await this.ensureLive(row)
     const event: OAIInputEvent = { type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text }] }] }
     await this.sessionEvents.applyInputEvent(owner, row, event)
+  }
+
+  /** Keeps the outcome of an answered or dropped action on whatever transcript recorded the question. */
+  async recordActionOutcome(sessionId: string, actionId: string, outcome: ActionOutcome): Promise<void> {
+    const row = await this.store.sessions.get(sessionId, 'any')
+    if (row !== undefined) await recordRoomActionOutcome(this.store, row.ownerId, sessionId, actionId, outcome)
   }
 
   async channelApproval(owner: OwnerId, sessionId: string, approvalId: string, decision: 'approve' | 'deny'): Promise<'resolved' | 'not_found'> {

@@ -478,6 +478,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const approvals = installApprovalBridge(ctx, {
     claims: agent => claimAgent(agent, id => sessionRegistry.get(id) !== undefined),
     onChange: (sessionId, actions) => gateway.setInteractionActions(sessionId, actions),
+    onResolved: (sessionId, actionId, outcome) => {
+      void gateway.recordActionOutcome(sessionId, actionId, outcome).catch((error: unknown) => {
+        ctx.logger.warn(`agents-api: could not record the outcome of ${actionId}: ${String(error)}`)
+      })
+    },
   })
   let builtinSkills: readonly BuiltinSkill[] = []
   void loadBuiltins(config.skills.builtinDir).then((loaded) => {

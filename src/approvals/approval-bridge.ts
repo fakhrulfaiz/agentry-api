@@ -50,6 +50,13 @@ export type ApprovalDecision = 'approve' | 'deny' | 'answer'
 /** The `approval` variant of {@link OAIRequiredAction}. */
 export type ApprovalAction = Extract<OAIRequiredAction, { type: 'approval' }>
 
+/** How a pending `approval` action ended. */
+export interface ActionOutcome {
+  status: 'approved' | 'denied' | 'answered' | 'skipped' | 'cancelled'
+  /** For `answered`: the picked options and typed text. */
+  answer?: string
+}
+
 /** Pending approvals and questions of the sessions this API owns. */
 export interface ApprovalBridge {
   /**
@@ -115,6 +122,13 @@ export interface ApprovalBridgeDeps {
    * @param actions - all pending `approval` actions of the session.
    */
   onChange(sessionId: string, actions: OAIRequiredAction[]): void
+  /**
+   * Called once when a pending action ends, so a transcript can keep a record.
+   * @param sessionId - Agents API session id.
+   * @param approvalId - `id` of the action.
+   * @param outcome - how it ended.
+   */
+  onResolved?(sessionId: string, approvalId: string, outcome: ActionOutcome): void
 }
 
 /** `source` is the session that asked: the claimed session itself, or its subagent. */
@@ -171,7 +185,7 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
       const onAbort = (): void => {
         const dropped = remove(sessionId, entry.action.id)
         if (dropped === undefined) return
-        cancel(dropped)
+        drop(sessionId, dropped)
         notify(sessionId)
       }
       signal.addEventListener('abort', onAbort, { once: true })
@@ -184,13 +198,18 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
     notify(sessionId)
   }
 
+  const drop = (sessionId: string, entry: Entry): void => {
+    cancel(entry)
+    deps.onResolved?.(sessionId, entry.action.id, { status: 'cancelled' })
+  }
+
   /** Cancel every pending request that `source` asked, whichever session shows it. */
   const cancelSource = (source: string): void => {
     for (const [sessionId, entries] of [...pending]) {
       const ids = [...entries.values()].filter(entry => entry.source === source).map(entry => entry.action.id)
       for (const id of ids) {
         const entry = remove(sessionId, id)
-        if (entry !== undefined) cancel(entry)
+        if (entry !== undefined) drop(sessionId, entry)
       }
       if (ids.length > 0) notify(sessionId)
     }
@@ -286,6 +305,7 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
       const resolution = resolveEntry(entry, decision, payload)
       remove(sessionId, approvalId)
       resolution()
+      deps.onResolved?.(sessionId, approvalId, outcomeOf(entry, decision, payload))
       notify(sessionId)
       return 'resolved'
     },
@@ -293,12 +313,22 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
       const entries = [...pending.get(sessionId)?.keys() ?? []]
       for (const id of entries) {
         const entry = remove(sessionId, id)
-        if (entry !== undefined) cancel(entry)
+        if (entry !== undefined) drop(sessionId, entry)
       }
       if (entries.length > 0) notify(sessionId)
     },
   }
   return bridge
+}
+
+/** The outcome of an answer that {@link resolveEntry} already accepted. */
+function outcomeOf(entry: Entry, decision: ApprovalDecision, payload: unknown): ActionOutcome {
+  if (entry.kind === 'approval') return { status: decision === 'approve' ? 'approved' : 'denied' }
+  if (decision === 'deny') return { status: 'skipped' }
+  const answer = questionAnswer(entry.questions, payload).answers
+    .map(row => [...row.selected, ...(row.custom === undefined ? [] : [row.custom])].join(', '))
+    .join('; ')
+  return { status: 'answered', answer }
 }
 
 /** Settle an entry as cancelled. */

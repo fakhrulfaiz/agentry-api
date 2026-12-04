@@ -7,7 +7,7 @@ import { describe, expect, it } from 'vitest'
 import { createSavedAgent } from '../src/agent-service.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { evolveAgentToBot } from '../src/bot-records.ts'
-import { appendRoomMessage, createRoom } from '../src/room-routing.ts'
+import { appendRoomMessage, createRoom, listRoomMessages } from '../src/room-routing.ts'
 import { clearRoomQueueForStop, drainRoomQueue, queueRoomLine } from '../src/room-queue.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
@@ -47,5 +47,25 @@ describe('room follow-up queue', () => {
 
     expect(await clearRoomQueueForStop(store, owner, room.id)).toBe(0)
     expect((await drainRoomQueue(store, owner, room.id)).map(message => message.text)).toEqual(['still waiting'])
+  })
+
+  it('shows a reply above the follow-up that was queued while it ran, and marks that follow-up', async () => {
+    const { store, owner, room } = await setup()
+    const first = await appendRoomMessage(store, owner, room.id, { author: { kind: 'you' }, text: 'first' })
+    const followUp = await appendRoomMessage(store, owner, room.id, { author: { kind: 'you' }, text: 'follow-up' })
+    await queueRoomLine(store, owner, room.id, followUp!.id)
+    // Stored before the reply, as the turn stores its answer only when it ends.
+    await appendRoomMessage(store, owner, room.id, {
+      author: { kind: 'bot', bot_id: 'bot_1' },
+      role: 'assistant',
+      text: 'the answer',
+      reply_to: first!.id,
+    })
+
+    const messages = await listRoomMessages(store, owner, room.id)
+
+    expect(messages.map(message => message.text)).toEqual(['first', 'the answer', 'follow-up'])
+    expect(messages.find(message => message.id === followUp!.id)?.queued).toBe(true)
+    expect(messages.find(message => message.text === 'the answer')?.queued).toBeUndefined()
   })
 })

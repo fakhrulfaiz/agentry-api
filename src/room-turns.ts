@@ -73,6 +73,8 @@ export interface RoomTurnsLike {
   run(owner: OwnerId, roomId: string, botId: string, triggerMessageId: string): Promise<void>
   replay(owner: OwnerId, roomId: string): Promise<void>
   cancel(owner: OwnerId, roomId: string): Promise<void>
+  /** @returns whether this process owns an in-flight turn; a persisted `busy` alone may be stale. */
+  isRunning(roomId: string): boolean
 }
 
 interface Settled {
@@ -129,6 +131,8 @@ export class RoomTurns implements RoomTurnsLike {
   readonly #deps: RoomTurnDeps
   readonly #locks = new Map<string, Promise<void>>()
   readonly #generations = new Map<string, number>()
+  /** One replay loop per room; requests during it run it again instead of racing. */
+  readonly #replays = new Map<string, { promise: Promise<void>; again: boolean }>()
 
   constructor(deps: RoomTurnDeps) {
     this.#deps = deps
@@ -197,51 +201,66 @@ export class RoomTurns implements RoomTurnsLike {
   /** @returns the current Stop generation; a canceled turn's generation no longer matches. */
   #generation(roomId: string): number { return this.#generations.get(roomId) ?? 0 }
 
+  /** @returns whether a turn for the room is queued or running in this process. */
+  isRunning(roomId: string): boolean { return this.#locks.has(roomId) }
+
   async #runNow(owner: OwnerId, roomId: string, botId: string, triggerMessageId: string): Promise<void> {
     const room = await getRoom(this.#deps.store, owner, roomId)
     if (room === undefined) return
     const generation = this.#generation(roomId)
     await setRoomBusy(this.#deps.store, owner, roomId, true)
-    await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
 
     let session: OAIAgentSession | undefined
-    const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
-    const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
-
     // A new session's setup emits an idle frame before `ensureLive` resolves.
     // Subscribing after it keeps that frame from settling the turn before the
     // user's line has been sent.
     let settled: TurnWait | undefined
     let failed = false
     try {
-      session = await this.#sessionFor(owner, roomId, botId)
-      await this.#deps.ensureLive(session.id)
+      await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
+      const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
+      const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
+      const started = await this.#sessionFor(owner, roomId, botId)
+      session = started
+      const sessionId = started.id
+      await this.#deps.ensureLive(sessionId)
       // Stop may have arrived while the session was starting.
       if (this.#generation(roomId) !== generation) return
-      settled = this.#waitForTurn(session.id, prompt, async (approval) => {
-        await appendRoomMessage(this.#deps.store, owner, roomId, { author: { kind: 'bot', bot_id: botId }, role: 'approval', text: `${approval.prompt} (${approval.id})`, session_id: session!.id })
+      settled = this.#waitForTurn(sessionId, prompt, async (approval) => {
+        await appendRoomMessage(this.#deps.store, owner, roomId, {
+          author: { kind: 'bot', bot_id: botId },
+          role: 'approval',
+          text: approval.prompt.trim() || 'Approval needed',
+          action: { id: approval.id },
+          session_id: sessionId,
+          reply_to: triggerMessageId,
+        })
       })
-      await this.#deps.triggerTurn(session.id, prompt)
+      await this.#deps.triggerTurn(sessionId, prompt)
       const result = await settled.promise
       if (this.#generation(roomId) !== generation) return
-      await this.#storeTurn(owner, roomId, botId, session.id, result)
+      await this.#storeTurn(owner, roomId, botId, sessionId, result, triggerMessageId)
     } catch (error: unknown) {
       if (this.#generation(roomId) === generation) {
         failed = true
         this.#deps.logger?.warn(`room ${roomId} turn failed: ${String(error)}`)
-        const handle = this.#deps.cancelTurn
-        if (session !== undefined) {
-          if (handle !== undefined) await handle(session.id)
-        } else {
-          // Nothing ran: say why in the chat (a removed sandbox, for example).
-          const name = (await getBot(this.#deps.store, owner, botId))?.name ?? 'the bot'
-          await appendRoomMessage(this.#deps.store, owner, roomId, {
-            author: { kind: 'bot', bot_id: botId },
-            role: 'activity',
-            text: `Could not start ${name}: ${error instanceof Error ? error.message : String(error)}`,
-            session_id: null,
-          })
+        if (session !== undefined && this.#deps.cancelTurn !== undefined) {
+          try {
+            await this.#deps.cancelTurn(session.id)
+          } catch {
+            // The session may already have ended.
+          }
         }
+        // A failed turn must not leave the room silent; say why in the chat.
+        const name = (await getBot(this.#deps.store, owner, botId))?.name ?? 'the bot'
+        const detail = error instanceof Error ? error.message : String(error)
+        await appendRoomMessage(this.#deps.store, owner, roomId, {
+          author: { kind: 'bot', bot_id: botId },
+          role: 'activity',
+          text: session === undefined ? `Could not start ${name}: ${detail}` : `${name} could not finish this turn: ${detail}`,
+          session_id: session?.id ?? null,
+          reply_to: triggerMessageId,
+        }).catch(() => undefined)
       }
     } finally {
       settled?.dispose()
@@ -290,6 +309,8 @@ export class RoomTurns implements RoomTurnsLike {
   #waitForTurn(sessionId: string, prompt: string, onApproval: (approval: { id: string; prompt: string }) => Promise<void>): TurnWait {
     const result: Settled = { text: '', approvals: [] }
     let pending = 0
+    /** Approval ids already written to the room, so a repeated status frame cannot duplicate the card line. */
+    const seen = new Set<string>()
     let done!: (value: Settled) => void
     let fail!: (error: unknown) => void
     const promise = new Promise<Settled>((resolve, reject) => { done = resolve; fail = reject })
@@ -308,14 +329,21 @@ export class RoomTurns implements RoomTurnsLike {
           if (item.itemId !== undefined) result.itemId = item.itemId
         }
       }
-      if (event.type === 'agent.session.requires_action') {
-        const approvals = (event.session?.required_actions ?? []).filter(action => action.type === 'approval' && action.id !== undefined)
+      // Every status frame carries the session's current actions. An answered card
+      // comes back as `in_progress` with none, so this is what clears `pending`;
+      // waiting only on `requires_action` would leave the turn open forever.
+      if (event.session !== undefined) {
+        const approvals = (event.session.required_actions ?? []).filter(action => action.type === 'approval' && action.id !== undefined)
         pending = approvals.length
         for (const action of approvals) {
+          if (seen.has(action.id!)) continue
+          seen.add(action.id!)
           result.approvals.push({ id: action.id!, prompt: action.prompt ?? '' })
           void onApproval({ id: action.id!, prompt: action.prompt ?? '' }).catch(() => undefined)
         }
-        restart(pending > 0 ? this.#deps.approvalTimeoutMs ?? 1_800_000 : this.#deps.timeoutMs ?? 300_000)
+        if (event.type === 'agent.session.requires_action') {
+          restart(pending > 0 ? this.#deps.approvalTimeoutMs ?? 1_800_000 : this.#deps.timeoutMs ?? 300_000)
+        }
       }
       // Idle while a card is open is a pause, not the end of the turn.
       if (settles(event) && !(pending > 0 && (event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed'))) {
@@ -331,21 +359,44 @@ export class RoomTurns implements RoomTurnsLike {
     return { promise, dispose: wrappedDispose, get needsYou() { return pending > 0 } }
   }
 
-  /** Writes the turn's assistant reply and any approval card to the transcript. */
-  async #storeTurn(owner: OwnerId, roomId: string, botId: string, sessionId: string, result: Settled): Promise<void> {
+  /** Writes the turn's assistant reply to the transcript, tied to the line it answers. */
+  async #storeTurn(owner: OwnerId, roomId: string, botId: string, sessionId: string, result: Settled, triggerMessageId: string): Promise<void> {
     if (result.text.length > 0) {
       await appendRoomMessage(this.#deps.store, owner, roomId, {
         author: { kind: 'bot', bot_id: botId },
         role: 'assistant',
         text: result.text,
         session_id: sessionId,
+        reply_to: triggerMessageId,
         ...(result.itemId !== undefined ? { item_id: result.itemId } : {}),
       })
     }
   }
 
   /** Starts the next queued line, if any, after the current turn ends. */
-  async replay(owner: OwnerId, roomId: string): Promise<void> {
+  replay(owner: OwnerId, roomId: string): Promise<void> {
+    const active = this.#replays.get(roomId)
+    if (active !== undefined) {
+      // A turn can finish while this replay is draining; run it once more after
+      // the current pass so a line queued in that window is not missed.
+      active.again = true
+      return active.promise
+    }
+    const state = { promise: Promise.resolve(), again: false }
+    state.promise = (async () => {
+      do {
+        state.again = false
+        await this.#replayNow(owner, roomId)
+      } while (state.again)
+    })().finally(() => {
+      if (this.#replays.get(roomId) === state) this.#replays.delete(roomId)
+    })
+    this.#replays.set(roomId, state)
+    return state.promise
+  }
+
+  /** One replay pass: drain and dispatch every line waiting for an idle room. */
+  async #replayNow(owner: OwnerId, roomId: string): Promise<void> {
     const room = await getRoom(this.#deps.store, owner, roomId)
     if (room === undefined || room.busy) return
     const queued = await drainRoomQueue(this.#deps.store, owner, roomId)

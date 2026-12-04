@@ -7026,6 +7026,19 @@ components:
           type: string
         session_id:
           type: [string, "null"]
+        action:
+          type: object
+          description: "On an `approval` line: the action asked, and how it ended once it has."
+          properties:
+            id:
+              type: string
+            status:
+              type: string
+              enum: [approved, denied, answered, skipped, cancelled]
+            answer:
+              type: string
+          required:
+            - id
         created_at:
           type: string
           format: date-time
