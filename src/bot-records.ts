@@ -249,6 +249,7 @@ function validateBotPatch(patch: BotUpdate): void {
     const value: unknown = patch[field]
     if (value !== undefined && value !== null && typeof value !== 'string') throw new BotInputError(`${field} must be a string or null`)
   }
+  if (patch.record_screen !== undefined && typeof patch.record_screen !== 'boolean') throw new BotInputError('record_screen must be true or false')
   if (patch.presence !== undefined && !PRESENCES.has(patch.presence)) {
     throw new BotInputError('presence must be available, working, needs_you or paused')
   }
@@ -311,6 +312,7 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     next.social_prompt = patch.social_prompt
   }
   if (patch.presence !== undefined) next.presence = patch.presence
+  if (patch.record_screen !== undefined) next.record_screen = patch.record_screen
   if (patch.contact_scope !== undefined) {
     if (patch.contact_scope === null) {
       next.contact_scope = null

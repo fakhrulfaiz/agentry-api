@@ -133,6 +133,21 @@ describe('POST /agents/schedules', () => {
     expect(body.revision).toBe(body.updated_at)
   })
 
+  it('keeps notify_on_finish per task: default false, set on create, changed on update, only for the owner', async () => {
+    const { call } = await start()
+    const plain = await call('alice', 'POST', '/agents/schedules', CREATE)
+    expect(plain.body.notify_on_finish).toBe(false)
+    const flagged = await call('alice', 'POST', '/agents/schedules', { ...CREATE, notify_on_finish: true })
+    expect(flagged.body.notify_on_finish).toBe(true)
+    expect((await call('alice', 'GET', `/agents/schedules/${flagged.body.id}`)).body.notify_on_finish).toBe(true)
+    expect((await call('alice', 'POST', '/agents/schedules', { ...CREATE, notify_on_finish: 'yes' })).status).toBe(400)
+    const changed = await call('alice', 'POST', `/agents/schedules/${plain.body.id}`, { notify_on_finish: true })
+    expect(changed.body.notify_on_finish).toBe(true)
+    const list = await call('alice', 'GET', '/agents/schedules')
+    expect(list.body.data.map((row: { notify_on_finish: boolean }) => row.notify_on_finish)).toEqual([true, true])
+    expect((await call('alice', 'POST', `/agents/schedules/${plain.body.id}`, { notify_on_finish: false })).body.notify_on_finish).toBe(false)
+  })
+
   it('targets the caller\'s own session without provisioning another', async () => {
     const { call, fake, chat, store } = await start()
     const mine = await chat(ALICE)

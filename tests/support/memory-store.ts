@@ -41,6 +41,9 @@ import {
 } from '../../src/store/store.ts'
 import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
 import type { ChannelBinding, ChannelPairCode } from '../../src/channels/types.ts'
+import type { NotificationCollection, NotificationData } from '../../src/notify/types.ts'
+import type { PublishedCollection, PublishedSiteRow } from '../../src/publish/types.ts'
+import type { ReplayCollection, ReplayRow } from '../../src/replay/types.ts'
 import type { PriceOverride, ProblemRow, UsageEventRow, UsageSettings } from '../../src/usage/types.ts'
 
 interface Entry<T> {
@@ -289,6 +292,32 @@ export class MemoryStore implements Store {
       return removed
     }),
   }
+  readonly #notifications = new Map<string, NotificationData>()
+  readonly notifications: NotificationCollection = {
+    get: owner => this.#async(() => { const data = this.#notifications.get(owner); return data === undefined ? undefined : structuredClone(data) }),
+    put: (owner, data) => this.#async(() => { this.#notifications.set(owner, structuredClone(data)) }),
+  }
+
+  readonly #published = new Map<string, PublishedSiteRow>()
+  readonly published: PublishedCollection = {
+    list: owner => this.#async(() => [...this.#published.values()].filter(row => row.owner === owner).sort((a, b) => b.updatedAt - a.updatedAt).map(row => ({ ...row }))),
+    get: (owner, id) => this.#async(() => { const row = this.#published.get(id); return row?.owner === owner ? { ...row } : undefined }),
+    findByName: (owner, name, destination) => this.#async(() => { const row = [...this.#published.values()].find(r => r.owner === owner && r.name === name && r.destination === destination); return row === undefined ? undefined : { ...row } }),
+    findBySlug: slug => this.#async(() => { const row = [...this.#published.values()].find(r => r.destination === 'agentry' && r.siteRef === slug); return row === undefined ? undefined : { ...row } }),
+    put: row => this.#async(() => { this.#requireOwner(row.owner); this.#published.set(row.id, { ...row }) }),
+    delete: (owner, id) => this.#async(() => this.#published.get(id)?.owner === owner && this.#published.delete(id)),
+  }
+
+  readonly #replays = new Map<string, ReplayRow>()
+  readonly replays: ReplayCollection = {
+    put: row => this.#async(() => { this.#requireOwner(row.owner); this.#replays.set(row.id, { ...row }) }),
+    list: (owner, botId) => this.#async(() => [...this.#replays.values()].filter(r => r.owner === owner && r.botId === botId && r.state === 'ready').sort((a, b) => b.startedAt - a.startedAt).map(r => ({ ...r }))),
+    get: (owner, botId, id) => this.#async(() => { const row = this.#replays.get(id); return row?.owner === owner && row.botId === botId ? { ...row } : undefined }),
+    delete: (owner, botId, id) => this.#async(() => { const row = this.#replays.get(id); return row?.owner === owner && row.botId === botId && this.#replays.delete(id) }),
+    olderThan: before => this.#async(() => [...this.#replays.values()].filter(r => r.startedAt < before).map(r => ({ ...r }))),
+    bots: () => this.#async(() => { const seen = new Map<string, { owner: OwnerId; botId: string }>(); for (const r of this.#replays.values()) seen.set(`${r.owner}\0${r.botId}`, { owner: r.owner, botId: r.botId }); return [...seen.values()] }),
+  }
+
   readonly #secrets = new Map<string, SecretRow>()
   readonly secrets: SecretCollection = {
     get: (owner, name) => this.#async(() => {

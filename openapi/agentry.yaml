@@ -325,6 +325,172 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UsageLimits" }
         "400": { description: "`invalid_value`." }
+  /v1/agents/notifications:
+    get:
+      summary: Notification settings
+      description: "Extension. Where Agentry messages the caller first (a direct message to each paired channel account, with buttons), what it tells them about and when it stays quiet. `destinations` lists every channel binding of the caller. Defaults: every kind on, no quiet hours, every destination on."
+      responses:
+        "200":
+          description: The settings.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationSettings" }
+    put:
+      summary: Change notification settings
+      description: "Extension. Fields present replace the stored ones; `kinds` and `destinations` merge by name or binding. `quiet_hours: null` turns them off. Messages in quiet hours are held and sent as one summary when they end; more than 3 messages within a minute become one summary."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kinds:
+                  type: object
+                  properties:
+                    needs_you: { type: boolean }
+                    problems: { type: boolean }
+                    schedule_done: { type: boolean }
+                    usage: { type: boolean }
+                quiet_hours:
+                  oneOf:
+                    - $ref: "#/components/schemas/QuietHours"
+                    - type: "null"
+                destinations:
+                  type: array
+                  items:
+                    type: object
+                    required: [binding_id, enabled]
+                    properties:
+                      binding_id: { type: string }
+                      enabled: { type: boolean }
+      responses:
+        "200":
+          description: The settings now in force.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationSettings" }
+        "400": { description: "`invalid_request` for a malformed field, an unknown kind or destination, or an unknown time zone." }
+  /v1/agents/notifications/test:
+    post:
+      summary: Send a test notification
+      description: "Extension. Sends \"Test from Agentry\" to every enabled destination."
+      responses:
+        "200":
+          description: How many destinations accepted it.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sent]
+                properties:
+                  sent: { type: integer }
+  /v1/agents/bots/{bot_id}/replays:
+    parameters:
+      - { name: bot_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: List a bot's replays
+      description: "Extension. Screen recordings of the bot's turns on its desktop computer, newest first. A turn is recorded from the bot's first desktop tool call until the turn ends, when the bot's `record_screen` is on. Replays are kept 7 days and at most 2 GB per bot. The video and steps stay on the computer."
+      responses:
+        "200":
+          description: "`{ object: list, data: Replay[] }`."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { $ref: "#/components/schemas/Replay" } }
+        "404": { description: No such bot of the caller's. }
+  /v1/agents/bots/{bot_id}/replays/{replay_id}/video:
+    parameters:
+      - { name: bot_id, in: path, required: true, schema: { type: string } }
+      - { name: replay_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: A replay's video
+      description: "Extension. `video/mp4` bytes read from the computer. Supports `Range: bytes=a-b` (206) so a player can seek."
+      responses:
+        "200": { description: The whole video., content: { video/mp4: { schema: { type: string, format: binary } } } }
+        "206": { description: The requested byte range., content: { video/mp4: { schema: { type: string, format: binary } } } }
+        "404": { description: No such replay. }
+        "410": { description: "`replay_gone`: the computer it was recorded on no longer exists." }
+        "416": { description: The range cannot be met. }
+        "502": { description: "`sandbox_unreachable`." }
+  /v1/agents/bots/{bot_id}/replays/{replay_id}/steps:
+    parameters:
+      - { name: bot_id, in: path, required: true, schema: { type: string } }
+      - { name: replay_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: A replay's steps
+      description: "Extension. What the bot did, in order: `t` seconds from the start of the video, `kind` (click, type, key, scroll, open, secret, control), plain-words `text`, and `x`/`y` for pointer steps. Typed text is never recorded."
+      responses:
+        "200":
+          description: "`{ data: Step[] }`."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data: { type: array, items: { $ref: "#/components/schemas/ReplayStep" } }
+        "404": { description: No such replay. }
+        "410": { description: "`replay_gone`." }
+        "502": { description: "`sandbox_unreachable`." }
+  /v1/agents/bots/{bot_id}/replays/{replay_id}:
+    parameters:
+      - { name: bot_id, in: path, required: true, schema: { type: string } }
+      - { name: replay_id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Delete a replay
+      description: "Extension. Removes the files on the computer (when it is still there) and the record."
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, object, deleted]
+                properties:
+                  id: { type: string }
+                  object: { const: agent.replay.deleted }
+                  deleted: { const: true }
+        "404": { description: No such replay. }
+  /v1/agents/published:
+    get:
+      summary: List published sites
+      description: "Extension. Sites the caller's agents and bots put online with the `publish_site` tool (Netlify or an Agentry link), most recently published first. The same name published again updates the same site."
+      responses:
+        "200":
+          description: "`{ object: list, data: PublishedSite[] }`."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { $ref: "#/components/schemas/PublishedSite" } }
+  /v1/agents/published/{site_id}:
+    parameters:
+      - { name: site_id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Unpublish a site
+      description: "Extension. Deletes the Netlify site (with the caller's Vault token `NETLIFY_TOKEN`) or the stored files of an Agentry link, and the record."
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, object, deleted]
+                properties:
+                  id: { type: string }
+                  object: { const: agent.published.deleted }
+                  deleted: { const: true }
+        "404": { description: No such site of the caller's. }
+        "502": { description: "`unpublish_failed`: Netlify refused or the token is missing." }
   /v1/agents/problems:
     get:
       summary: List problems
@@ -6613,6 +6779,75 @@ components:
             properties:
               daily_usd: { type: [number, "null"] }
         warn_at: { type: number, exclusiveMinimum: 0, maximum: 1, default: 0.8 }
+    Replay:
+      type: object
+      required: [id, session_id, turn_id, started_at, duration_seconds, size_bytes, title, steps_count]
+      properties:
+        id: { type: string }
+        session_id: { type: string }
+        turn_id: { type: string }
+        started_at: { type: integer, description: Unix seconds. }
+        duration_seconds: { type: number }
+        size_bytes: { type: integer }
+        title: { type: string, description: "The turn's input, first 80 characters." }
+        steps_count: { type: integer }
+    ReplayStep:
+      type: object
+      required: [t, kind, text]
+      properties:
+        t: { type: number }
+        kind: { enum: [click, type, key, scroll, open, secret, control] }
+        text: { type: string }
+        x: { type: number }
+        y: { type: number }
+    PublishedSite:
+      type: object
+      required: [id, name, destination, url, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        destination: { enum: [netlify, agentry] }
+        url: { type: string }
+        files: { type: integer }
+        size_bytes: { type: integer }
+        created_at: { type: integer, description: Unix seconds. }
+        updated_at: { type: integer, description: Unix seconds. }
+        session_id: { oneOf: [{ type: string }, { type: "null" }] }
+        agent_id: { oneOf: [{ type: string }, { type: "null" }] }
+        bot_id: { oneOf: [{ type: string }, { type: "null" }] }
+    QuietHours:
+      type: object
+      required: [start, end, tz]
+      properties:
+        start: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+        end: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+        tz: { type: string, description: IANA time zone. }
+    NotificationSettings:
+      type: object
+      required: [kinds, quiet_hours, destinations]
+      properties:
+        kinds:
+          type: object
+          required: [needs_you, problems, schedule_done, usage]
+          properties:
+            needs_you: { type: boolean }
+            problems: { type: boolean }
+            schedule_done: { type: boolean }
+            usage: { type: boolean }
+        quiet_hours:
+          oneOf:
+            - $ref: "#/components/schemas/QuietHours"
+            - type: "null"
+        destinations:
+          type: array
+          items:
+            type: object
+            required: [binding_id, provider, label, enabled]
+            properties:
+              binding_id: { type: string }
+              provider: { type: string }
+              label: { type: string }
+              enabled: { type: boolean }
     Problem:
       type: object
       properties:
@@ -7432,6 +7667,9 @@ components:
             - type: "null"
         computer:
           $ref: "#/components/schemas/BotComputer"
+        record_screen:
+          description: "Record the screen of turns that use a desktop computer, for Replay (default true)."
+          type: boolean
         environment_id:
           description: Same as `computer.environment_id`; kept for older clients.
           type: [string, "null"]
@@ -7480,6 +7718,8 @@ components:
         environment_id:
           description: Older clients. A sandbox id means kind `sandbox`; null means `server`.
           type: [string, "null"]
+        record_screen:
+          type: boolean
         name:
           type: string
         handle:
@@ -10356,6 +10596,9 @@ components:
         session_id:
           type: string
           description: Session that receives each run.
+        notify_on_finish:
+          type: boolean
+          description: Tell the caller in their paired channels when a run finishes (default false).
         running:
           type: boolean
         last_run:
@@ -10374,6 +10617,7 @@ components:
         - updated_at
         - revision
         - session_id
+        - notify_on_finish
         - running
         - last_run
     ScheduleList:
@@ -10448,6 +10692,8 @@ components:
                   type: string
         environment:
           $ref: "#/components/schemas/EnvironmentConfig"
+        notify_on_finish:
+          type: boolean
       required:
         - title
         - prompt
@@ -10464,5 +10710,7 @@ components:
           minLength: 1
         timing:
           $ref: "#/components/schemas/ScheduleTiming"
+        notify_on_finish:
+          type: boolean
         revision:
           type: string

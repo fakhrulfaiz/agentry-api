@@ -22,6 +22,7 @@ function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
   out.computer = computer
   out.environment_id = computer.environment_id
   out.department_id = bot.department_id ?? null
+  out.record_screen = bot.record_screen ?? true
   if (isCrownedBot(bot.id)) out.crowned = true
   return out as Omit<BotProfile, 'owner_id'>
 }
@@ -95,6 +96,10 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
       throw new BotInputError('computer.environment_id must be a string or null')
     }
     patch.computer = { kind: computer.kind as BotComputerKind, ...(computer.environment_id !== undefined ? { environment_id: computer.environment_id } : {}) }
+  }
+  if (body.record_screen !== undefined) {
+    if (typeof body.record_screen !== 'boolean') throw new BotInputError('record_screen must be true or false')
+    patch.record_screen = body.record_screen
   }
   if (body.environment_id !== undefined) {
     if (body.environment_id !== null && typeof body.environment_id !== 'string') {

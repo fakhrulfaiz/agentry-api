@@ -543,6 +543,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   let restartChannelRuntime: (() => Promise<void>) | undefined
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     channels: config.channels,
+    ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
+    ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
+    ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
     ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),
     restartChannelRuntime: async () => { await restartChannelRuntime?.() },
     sandboxes,
@@ -710,6 +713,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     const decision = await gateway.browserToolGate(String(id), exec.name, exec.signal)
     return decision.kind === 'allow' ? next() : decision
   }) as never)
+  // A bot's first desktop tool call of a turn starts the screen recording (Replay); it stops when the turn ends.
+  ctx.on('tools/pre-execute', (async (exec: { name: string; agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
+    const id = exec.agent?.session?.id
+    if (id !== undefined && exec.name.startsWith('mcp__desktop__')) await gateway.desktopToolCalled(String(id))
+    return next()
+  }) as never)
   ctx.on('tools/post-execute', (async (exec: { name: string; agent?: { session?: { id?: unknown } } }, result: { isError?: boolean; content?: ReadonlyArray<{ type?: string }> }, next: () => Promise<{ kind: string; content?: unknown }>) => {
     const decision = await next()
     const id = exec.agent?.session?.id
@@ -762,6 +771,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       handler: (req, socket, head) => gateway.screenSocket(req, socket, head),
     }) ?? (() => {}),
     'agents-api: screen socket',
+  )
+
+  // Sites published to an Agentry link: public, static files only.
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'prefix',
+      path: '/p/',
+      handler: (req: IncomingMessage, res: ServerResponse) => { void gateway.servePublished(req, res) },
+    }),
+    'agents-api: published sites',
   )
 
   ctx.effect(

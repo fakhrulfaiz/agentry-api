@@ -28,7 +28,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'agentOptionsFor'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -301,8 +301,20 @@ export class SessionRoutes {
    */
   setInteractionActions(sessionId: string, actions: readonly OAIRequiredAction[]): void {
     this.host.problems.noteWaiting(sessionId, actions.length)
+    this.#notifyActions(sessionId, actions)
     const change = this.host.sessionRegistry.setInteractionActions(sessionId, actions)
     if (change !== undefined) this.recordStatus(sessionId, change.status, change.error)
+  }
+
+  /** Tell the owner about requests they have not been told about (the Notifier sends one message per request). */
+  #notifyActions(sessionId: string, actions: readonly OAIRequiredAction[]): void {
+    const requests = actions.filter(action => action.type === 'approval')
+    if (requests.length === 0) return
+    void this.host.problems.describe(sessionId).then((info) => {
+      // A chat that started in a paired channel already shows its requests there.
+      if (info === undefined || info.metadata['channel'] !== undefined) return
+      for (const action of requests) this.host.notifier.background(info.owner, this.host.notifier.interactionItem({ name: info.name, sessionId, botId: info.botId }, action))
+    }).catch(() => undefined)
   }
 
   /**
@@ -326,6 +338,7 @@ export class SessionRoutes {
     if (event.type === 'turn/start') this.host.sandboxChanges.start(sessionId, `turn_${String(event.seq)}`)
     else if (event.type === 'turn/end') {
       // A recording still running stops with the turn; the end snapshot waits for its file.
+      this.host.replays.turnEnded(sessionId)
       const recording = this.host.browserRecorder.turnEnded(sessionId)
       if (recording !== undefined) this.host.sandboxChanges.hold(sessionId, recording)
       this.host.sandboxChanges.end(sessionId)

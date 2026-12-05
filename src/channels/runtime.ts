@@ -12,15 +12,18 @@ import type { ResolvedChannelsConfig } from './config.ts'
 import { ChannelDependencyError } from './config.ts'
 import type { Store } from '../store/store.ts'
 import type { AgentsGateway } from '../gateway.ts'
+import { NOTIFY_ACTION_ID, type NotifyMessage } from '../notify/types.ts'
 
 interface ChatThread { id: string; post(value: unknown): Promise<unknown> }
-interface ChatMessage { text: string; author: { userId: string }; isMe?: boolean }
+interface ChatMessage { id?: string; text: string; author: { userId: string }; isMe?: boolean; replyTo?: { id?: string } }
 interface ChatChannel { id: string; post(value: unknown): Promise<unknown> }
 interface ChatLike {
   onDirectMessage(handler: (thread: ChatThread, message: ChatMessage, channel: ChatChannel) => Promise<void>): void
   onNewMention(handler: (thread: ChatThread, message: ChatMessage, channel: ChatChannel) => Promise<void>): void
   onSlashCommand(handler: (event: ChatSlashCommandEvent) => Promise<void>): void
   onAction(actionIds: string[], handler: (event: ChannelActionEvent) => Promise<void>): void
+  openDM(userId: string): Promise<{ post(value: unknown): Promise<unknown> }>
+  channel(channelId: string): ChatChannel
   webhooks: Record<string, (request: Request, options?: { waitUntil?: (promise: Promise<unknown>) => void }) => Promise<Response>>
   initialize(): Promise<void>
   shutdown(): Promise<void>
@@ -45,6 +48,11 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
   const provider = providerFrom(channel, thread)
   if (await handleChannelCommand(deps, provider, message.author.userId, message.text, value => thread.post(value))) return
   const binding = await store.channelBindings.find(provider, message.author.userId)
+  if (binding && message.replyTo?.id !== undefined) {
+    // A reply to a question the Notifier sent answers that question.
+    const answered = await deps.gateway.notifier.reply(binding, message.replyTo.id, message.text)
+    if (answered !== undefined) { await thread.post(answered); return }
+  }
   if (!binding) {
     await thread.post('Open Agentry Settings → Channels, create a pairing code, then send /pair CODE here.')
     return
@@ -98,6 +106,18 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
     deps.ctx.logger.error(`agents-api: channel turn failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`)
     await thread.post('Sorry, I could not start that turn.')
   }
+}
+
+/** The Chat SDK card of a Notifier message: title, short detail, one button per action and an Open link. */
+async function buildNotifyCard(message: NotifyMessage): Promise<unknown> {
+  const mod = await import('chat')
+  const buttons: unknown[] = message.buttons.map(button => mod.Button({ id: NOTIFY_ACTION_ID, label: button.label, value: button.value, ...(button.style === 'default' ? {} : { style: button.style }) }))
+  if (message.open?.url !== undefined) buttons.push(mod.LinkButton({ label: message.open.label, url: message.open.url }))
+  const children: unknown[] = []
+  if (message.open !== undefined && message.open.url === undefined) children.push(mod.CardText(message.open.label))
+  if (message.footer !== undefined) children.push(mod.CardText(message.footer))
+  if (buttons.length > 0) children.push(mod.Actions(buttons as never))
+  return mod.Card({ title: message.title, ...(message.detail === undefined ? {} : { subtitle: message.detail }), children: children as never })
 }
 
 /** Accept the documented command, bot-addressed Telegram commands, and a pasted code by itself. */
@@ -310,6 +330,24 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
       if (await deps.gateway.channelApproval(binding.ownerId, binding.sessionId, event.value, decision) === 'not_found') return
       await event.thread.post(decision === 'approve' ? 'Approved.' : 'Denied.')
     })
+    chat.onAction([NOTIFY_ACTION_ID], async event => {
+      if (!event.value) return
+      const provider = event.threadId.split(':', 1)[0] ?? ''
+      const binding = await deps.store.channelBindings.find(provider, event.user.userId)
+      if (!binding) return
+      const words = await deps.gateway.notifier.press(binding, event.value)
+      if (event.thread) await event.thread.post(words)
+    })
+    const detachNotifier = deps.gateway.notifier.attach({
+      canSend: provider => enabled.some(adapter => adapter.id === provider && adapter.canReply),
+      send: async (binding, message) => {
+        const card = await buildNotifyCard(message)
+        let target: { post(value: unknown): Promise<unknown> }
+        try { target = await chat.openDM(binding.platformUserId) } catch { target = chat.channel(`${binding.provider}:${binding.platformUserId}`) }
+        const sent = await target.post(card) as { id?: unknown } | undefined
+        return { messageId: typeof sent?.id === 'string' && sent.id !== '' ? sent.id : undefined }
+      },
+    })
     await chat.initialize()
     const telegramOptions = deps.config.adapters['telegram']?.options
     if (enabled.some(adapter => adapter.id === 'telegram') && telegramOptions) await registerTelegramCommands(telegramOptions, deps.ctx)
@@ -319,6 +357,7 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
       return deps.ctx.webServer.register({ kind: 'exact', path, handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
     })
     return async () => {
+      detachNotifier()
       for (const dispose of disposers) dispose()
       await chat.shutdown()
       await pool.end()

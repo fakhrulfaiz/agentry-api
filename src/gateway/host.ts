@@ -44,6 +44,9 @@ import type { OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIProject, Sessi
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { UsageService } from '../usage/service.ts'
 import type { ProblemsService } from '../usage/problems.ts'
+import type { Notifier } from '../notify/service.ts'
+import type { ReplayRecorder } from '../replay/recorder.ts'
+import type { PublishService } from '../publish/service.ts'
 import type { RoomScheduleInput } from '../mount-bot-tools.ts'
 import { type SetupJob } from './types.ts'
 import type { DelegateSandbox, DelegatePresetLease } from '../delegate/presets.ts'
@@ -55,6 +58,12 @@ export interface GatewayHost {
   readonly usage: UsageService
   /** Problems for the Inbox. */
   readonly problems: ProblemsService
+  /** Sites published with `publish_site`. */
+  readonly publish: PublishService
+  /** Screen recordings of a bot's desktop turns. */
+  readonly replays: ReplayRecorder
+  /** Messages the owner through their paired channel accounts. */
+  readonly notifier: Notifier
   readonly activeProject: (owner: OwnerId, id: string) => Promise<OAIProject>
   readonly agentOptionsFor: (agent: OAIAgent) => Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context["agentDefaultModel"]["currentSelection"]>["reasoningEffort"]>; }>
   readonly approvals: ApprovalBridge

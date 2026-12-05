@@ -8,6 +8,7 @@ import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import type { Store } from '../store/store.ts'
 import { validZone, zonedMidnight } from '../usage/periods.ts'
 import type { ProblemsService } from '../usage/problems.ts'
+import type { ProblemRow } from '../usage/types.ts'
 import type { UsageService } from '../usage/service.ts'
 
 export interface UsageRoutesDeps {
@@ -95,24 +96,34 @@ export class UsageRoutes {
   /** `turn_failed`: send the failed turn's input again as a new turn. `schedule_failed`: run the task now. */
   async retry(res: ServerResponse, owner: OwnerId, id: string): Promise<void> {
     await guarded(res, async () => {
-      const row = await this.deps.problems.get(owner, id)
-      if (row === undefined) { notFound(res, `Problem "${id}" not found`); return }
-      if (row.dismissedAt !== null || row.resolvedAt !== null) throw new AgentsApiRequestError('This problem is already closed', 409, 'problem_closed')
-      if (row.kind === 'turn_failed' && row.sessionId !== null && row.data?.retry_text !== undefined && row.botId === null) {
-        if (await this.deps.store().sessions.get(row.sessionId, owner) === undefined) { notFound(res, 'The chat no longer exists'); return }
-        await this.deps.ensureLive(row.sessionId)
-        await this.deps.triggerTurn(row.sessionId, row.data.retry_text)
-      } else if (row.kind === 'schedule_failed' && row.taskId !== null) {
-        const service = this.deps.schedule()
-        if (service === undefined) throw new AgentsApiRequestError('Scheduled tasks are not available', 503, 'schedule_unavailable')
-        const result = await service.run({ id: row.taskId as never })
-        if ('code' in result) throw new AgentsApiRequestError(result.code === 'schedule_execution_pending' ? 'The task already has a run in progress' : 'The task no longer exists', result.code === 'schedule_execution_pending' ? 409 : 404, result.code)
-      } else {
-        throw new AgentsApiRequestError('This problem cannot be retried', 400, 'not_retryable')
-      }
-      await this.deps.problems.resolve(owner, { kinds: [row.kind], key: row.key })
-      json(res, 200, this.deps.problems.wire({ ...row, resolvedAt: this.deps.problems.now() }))
+      json(res, 200, this.deps.problems.wire(await this.retryProblem(owner, id)))
     })
   }
+
+  /**
+   * Retry or run a problem's work again and close it.
+   * @returns the closed problem.
+   * @throws AgentsApiRequestError 404 when the problem or its chat is gone, 409 when it is closed or the task is running, 400 when it cannot be retried.
+   */
+  async retryProblem(owner: OwnerId, id: string): Promise<ProblemRow> {
+    const row = await this.deps.problems.get(owner, id)
+    if (row === undefined) throw new AgentsApiRequestError(`Problem "${id}" not found`, 404, 'not_found')
+    if (row.dismissedAt !== null || row.resolvedAt !== null) throw new AgentsApiRequestError('This problem is already closed', 409, 'problem_closed')
+    if (row.kind === 'turn_failed' && row.sessionId !== null && row.data?.retry_text !== undefined && row.botId === null) {
+      if (await this.deps.store().sessions.get(row.sessionId, owner) === undefined) throw new AgentsApiRequestError('The chat no longer exists', 404, 'not_found')
+      await this.deps.ensureLive(row.sessionId)
+      await this.deps.triggerTurn(row.sessionId, row.data.retry_text)
+    } else if (row.kind === 'schedule_failed' && row.taskId !== null) {
+      const service = this.deps.schedule()
+      if (service === undefined) throw new AgentsApiRequestError('Scheduled tasks are not available', 503, 'schedule_unavailable')
+      const result = await service.run({ id: row.taskId as never })
+      if ('code' in result) throw new AgentsApiRequestError(result.code === 'schedule_execution_pending' ? 'The task already has a run in progress' : 'The task no longer exists', result.code === 'schedule_execution_pending' ? 409 : 404, result.code)
+    } else {
+      throw new AgentsApiRequestError('This problem cannot be retried', 400, 'not_retryable')
+    }
+    await this.deps.problems.resolve(owner, { kinds: [row.kind], key: row.key })
+    return { ...row, resolvedAt: this.deps.problems.now() }
+  }
+
 }
 

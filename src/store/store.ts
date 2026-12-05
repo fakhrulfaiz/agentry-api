@@ -15,6 +15,9 @@ import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-type
 import type { ListQuery } from '../http.ts'
 import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
 import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
+import type { NotificationCollection } from '../notify/types.ts'
+import type { PublishedCollection } from '../publish/types.ts'
+import type { ReplayCollection } from '../replay/types.ts'
 import type { PriceOverride, ProblemInput, ProblemKind, ProblemMatch, ProblemRow, UsageEventRow, UsageSettings } from '../usage/types.ts'
 
 /** One row of the session index. Model-visible history stays in the DSH Session log. */
@@ -571,6 +574,12 @@ export interface Store {
   usage: UsageCollection
   /** Problems shown in the Inbox. */
   problems: ProblemCollection
+  /** Notifier settings per owner. */
+  notifications: NotificationCollection
+  /** Sites published with `publish_site`. */
+  published: PublishedCollection
+  /** Screen recordings of bot turns. */
+  replays: ReplayCollection
   sessions: {
     /**
      * @param row - new index row; its owner must exist.
@@ -830,6 +839,18 @@ export function guardStore(store: Store): Store {
       (Object.keys(store.problems) as Array<keyof ProblemCollection>)
         .map(key => [key, guard((store.problems[key] as (...args: never[]) => Promise<unknown>).bind(store.problems))]),
     ) as unknown as ProblemCollection,
+    notifications: {
+      get: guard(store.notifications.get.bind(store.notifications)),
+      put: guard(store.notifications.put.bind(store.notifications)),
+    },
+    published: Object.fromEntries(
+      (Object.keys(store.published) as Array<keyof PublishedCollection>)
+        .map(key => [key, guard((store.published[key] as (...args: never[]) => Promise<unknown>).bind(store.published))]),
+    ) as unknown as PublishedCollection,
+    replays: Object.fromEntries(
+      (Object.keys(store.replays) as Array<keyof ReplayCollection>)
+        .map(key => [key, guard((store.replays[key] as (...args: never[]) => Promise<unknown>).bind(store.replays))]),
+    ) as unknown as ReplayCollection,
     projects: guardProjects(store.projects),
     sessions: {
       insert: guard(sessions.insert.bind(sessions)),

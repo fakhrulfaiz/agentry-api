@@ -46,6 +46,14 @@ export interface Route {
 
 /** Backends wired by plugin apply. */
 export interface GatewayOptions {
+  /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */
+  webUrl?: string
+  /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */
+  publicUrl?: string
+  /** Where Agentry-link sites are stored (`AGENTRY_PUBLISH_DIR`; default `<workspaces>/.published`). */
+  publishDir?: string
+  /** Netlify client (tests inject a fake). */
+  netlify?: import('../publish/netlify.ts').NetlifyClient
   /** Minutes a running session may go without an event before it is a `stalled` problem (default 10; `AGENTRY_STALL_MINUTES`). */
   stallMinutes?: number
   /** Clock in milliseconds, for tests of usage periods and stall checks. */

@@ -46,7 +46,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate usage_events, usage_prices, usage_settings, problems, room_queue, room_messages, rooms, bot_profiles, bot_departments, channel_bindings, channel_pairing_codes, channel_configs, admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate notification_settings, published_sites, replays, usage_events, usage_prices, usage_settings, problems, room_queue, room_messages, rooms, bot_profiles, bot_departments, channel_bindings, channel_pairing_codes, channel_configs, admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -542,19 +542,19 @@ describe.each(harnesses)('Projects store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql'])
     } finally {
       await client.end()
     }
@@ -568,7 +568,7 @@ describe('Postgres migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' and table_name not like 'chat\\_state\\_%' order by table_name",
       )
       expect(tables.rows.map(row => row.table_name)).toEqual([
-        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'bot_departments', 'bot_profiles', 'channel_bindings', 'channel_configs', 'channel_pairing_codes', 'environment_templates', 'environments', 'external_runs', 'files', 'learning_audit', 'learning_curator', 'learning_reviews', 'learning_session_docs', 'learning_state', 'library_sources', 'owner_secrets', 'owners', 'problems', 'projects', 'room_messages', 'room_queue', 'rooms', 'schema_migrations', 'sessions', 'skill_versions', 'skills', 'usage_events', 'usage_prices', 'usage_settings',
+        'admin_audit', 'agent_notes', 'agents', 'app_tools', 'bot_departments', 'bot_profiles', 'channel_bindings', 'channel_configs', 'channel_pairing_codes', 'environment_templates', 'environments', 'external_runs', 'files', 'learning_audit', 'learning_curator', 'learning_reviews', 'learning_session_docs', 'learning_state', 'library_sources', 'notification_settings', 'owner_secrets', 'owners', 'problems', 'projects', 'published_sites', 'replays', 'room_messages', 'room_queue', 'rooms', 'schema_migrations', 'sessions', 'skill_versions', 'skills', 'usage_events', 'usage_prices', 'usage_settings',
       ])
       const indexes = await client.query<{ indexdef: string }>(
         "select indexdef from pg_indexes where schemaname = 'public' and indexname like '%\\_idx' and indexname not similar to '(bot|channel|room|chat)%' order by indexname",
@@ -591,6 +591,8 @@ describe('Postgres migrations', () => {
         '(owner_id, created_at DESC)',
         '(owner_id, created_at DESC)',
         '(owner_id, status, pinned, created_at DESC)',
+        '(destination, site_ref)',
+        '(owner_id, bot_id, started_at DESC)',
         '(owner_id, created_at DESC)',
         '(owner_id, project_id, created_at DESC)',
         '(status)',
@@ -958,5 +960,52 @@ describe.each(harnesses)('Usage and problems store (%s)', (_name, harness) => {
     expect(await store.problems.resolve(A, { kinds: ['turn_failed'], sessionId: 'nope' }, 500)).toBe(0)
     expect(await store.problems.resolve(A, { kinds: ['turn_failed'], key: 's1' }, 500)).toBe(1)
     expect((await store.problems.list(A, 'all')).map(row => row.title)).toEqual(['three', 'one'].map(title => title === 'one' ? 'two' : title))
+  })
+})
+
+describe.each(harnesses)('Notifications, published sites and replays store (%s)', (_name, harness) => {
+  it('keeps notification settings per owner', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    expect(await store.notifications.get(A)).toBeUndefined()
+    await store.notifications.put(A, { kinds: { usage: false }, quiet_hours: { start: '22:00', end: '07:00', tz: 'UTC' }, destinations: { chb_1: false }, tasks: { sch_1: true } })
+    expect(await store.notifications.get(A)).toEqual({ kinds: { usage: false }, quiet_hours: { start: '22:00', end: '07:00', tz: 'UTC' }, destinations: { chb_1: false }, tasks: { sch_1: true } })
+    expect(await store.notifications.get(B)).toBeUndefined()
+  })
+
+  it('stores a published site once per owner, destination and name, and finds an Agentry link by slug', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const row = { id: 'pub_1', owner: A, name: 'demo', destination: 'agentry' as const, url: 'https://x.example/p/demo-1/', siteRef: 'demo-1', files: 3, sizeBytes: 300, createdAt: 100, updatedAt: 100, sessionId: 's1', agentId: 'agent_1', botId: null }
+    await store.published.put(row)
+    await store.published.put({ ...row, files: 4, updatedAt: 200 })
+    expect(await store.published.list(A)).toEqual([{ ...row, files: 4, updatedAt: 200 }])
+    expect(await store.published.findByName(A, 'demo', 'agentry')).toMatchObject({ id: 'pub_1' })
+    expect(await store.published.findByName(A, 'demo', 'netlify')).toBeUndefined()
+    expect(await store.published.findBySlug('demo-1')).toMatchObject({ id: 'pub_1' })
+    expect(await store.published.get(B, 'pub_1')).toBeUndefined()
+    expect(await store.published.delete(B, 'pub_1')).toBe(false)
+    expect(await store.published.delete(A, 'pub_1')).toBe(true)
+    expect(await store.published.list(A)).toEqual([])
+  })
+
+  it('lists only ready replays of the bot, newest first, and deletes by owner', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    const replay = (id: string, over: Record<string, unknown> = {}) => ({ id, owner: A, botId: 'bot_1', sessionId: 's1', turnId: 't1', environmentId: 'env_1', startedAt: 100, durationSeconds: 5.5, sizeBytes: 1000, title: 'Check', stepsCount: 2, state: 'ready' as const, ...over })
+    await store.replays.put(replay('rpl_1'))
+    await store.replays.put(replay('rpl_2', { startedAt: 200 }))
+    await store.replays.put(replay('rpl_3', { state: 'recording' }))
+    expect((await store.replays.list(A, 'bot_1')).map(row => row.id)).toEqual(['rpl_2', 'rpl_1'])
+    await store.replays.put(replay('rpl_3', { state: 'ready', startedAt: 300 }))
+    expect((await store.replays.list(A, 'bot_1')).map(row => row.id)).toEqual(['rpl_3', 'rpl_2', 'rpl_1'])
+    expect(await store.replays.get(B, 'bot_1', 'rpl_1')).toBeUndefined()
+    expect((await store.replays.olderThan(150)).map(row => row.id)).toEqual(['rpl_1'])
+    expect(await store.replays.bots()).toEqual([{ owner: A, botId: 'bot_1' }])
+    expect(await store.replays.delete(A, 'bot_1', 'rpl_1')).toBe(true)
+    expect(await store.replays.delete(A, 'bot_1', 'rpl_1')).toBe(false)
   })
 })

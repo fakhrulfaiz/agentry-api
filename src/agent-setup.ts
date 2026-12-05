@@ -7,6 +7,9 @@
  */
 import { mountSecretRequest } from './mount-secret-request.ts'
 import { mountShowApp } from './mount-show-app.ts'
+import { mountPublish, PUBLISH_TOOL } from './mount-publish.ts'
+import { localReader, sandboxReader } from './publish/reader.ts'
+import type { PublishService } from './publish/service.ts'
 import type { Vault } from './secrets/vault.ts'
 import { mountBotComputerNote } from './bot-computer.ts'
 import { mountVaultSession } from './secrets/vault-session.ts'
@@ -69,7 +72,7 @@ import type {
 } from './types.ts'
 
 /** Every tool name the API may register on a session's own scope (never DSH globals). */
-const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, ...DELEGATE_TOOL_NAMES, ...BOT_RELAY_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATE_TOOL_NAMES, ...BOT_RELAY_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -129,6 +132,8 @@ export interface AgentSetupHost {
   isComposioWrite: (slug: string) => boolean
   /** Every Host tool name, so a wrapper cannot take one. */
   hostToolCatalog: () => Promise<ReadonlySet<string>>
+  /** `publish_site` (absent in hosts without it). */
+  publish?: PublishService | undefined
   /** Tell the chat when an app the user was asked to connect turns connected. */
   watchConnection: (owner: OwnerId, sessionId: string, app: string) => void
 }
@@ -301,6 +306,13 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // A small app shown right in the chat (every session; the web app renders it in a locked frame).
     mountShowApp(scopeCtx)
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
+    // Put a folder of the workspace online (asks the person first).
+    if (sessionId !== undefined && host.publish !== undefined) {
+      const reader = sandbox !== undefined && sandboxProvider?.api !== undefined
+        ? sandboxReader(sandboxProvider.api(owner).envd(sandbox.sandboxId), sandbox.workspace)
+        : cwd !== undefined && sandbox === undefined ? localReader(cwd) : undefined
+      if (reader !== undefined) mountPublish(scopeCtx, { service: host.publish, context: { owner, sessionId, agentId: agent.id, botId: isBotAgent(agent) ? agent.id : null }, reader })
+    }
     // Projects, the Library and environments (before the mask, like the agent tools).
     mountAgentryTools(scopeCtx, {
       owner,

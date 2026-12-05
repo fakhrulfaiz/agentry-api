@@ -89,6 +89,14 @@ import { ChannelRoutes } from './gateway/channel-routes.ts'
 import { VaultRoutes } from './gateway/vault.ts'
 import { UsageRoutes } from './gateway/usage.ts'
 import { ProblemsService } from './usage/problems.ts'
+import { AgentsApiRequestError } from './errors.ts'
+import { ReplayRecorder } from './replay/recorder.ts'
+import { ReplayRoutes } from './gateway/replays.ts'
+import { textFromContent } from './input.ts'
+import { PublishService } from './publish/service.ts'
+import { PublishedRoutes } from './gateway/published.ts'
+import { Notifier, brief } from './notify/service.ts'
+import { NotificationRoutes } from './gateway/notifications.ts'
 import { UsageLimitError, UsageService } from './usage/service.ts'
 import { loadCatalogPrice } from './usage/catalog-price.ts'
 import { MachineRoutes } from './gateway/machines.ts'
@@ -166,6 +174,15 @@ export class AgentsGateway {
   private readonly vaultRoutes: VaultRoutes
   private readonly usage: UsageService
   private readonly problems: ProblemsService
+  /** Messages the owner first through their paired channel accounts. */
+  readonly notifier: Notifier
+  /** Sites published with `publish_site`. */
+  private readonly publish: PublishService
+  private readonly publishedRoutes: PublishedRoutes
+  /** Screen recordings of a bot's desktop turns. */
+  private readonly replays: ReplayRecorder
+  private readonly replayRoutes: ReplayRoutes
+  private readonly notificationRoutes: NotificationRoutes
   private readonly usageRoutes: UsageRoutes
   private readonly machineRoutes: MachineRoutes
   /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
@@ -296,6 +313,7 @@ export class AgentsGateway {
       store: () => this.store,
       createSession: (owner, params) => this.createIdleSession(owner, params),
       discardSession: (owner, sessionId) => this.discardSession(owner, sessionId),
+      notify: { flags: owner => this.notifier.taskFlags(owner), set: (owner, taskId, on) => this.notifier.setTaskFlag(owner, taskId, on) },
       warn: message => this.ctx.logger.warn(message),
     })
     this.builtinSkills = options.builtinSkills ?? (() => [])
@@ -328,7 +346,70 @@ export class AgentsGateway {
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
     this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined)
     this.vaultRoutes = new VaultRoutes(this.vault, this.approvals, async (owner, sessionId) => (await this.store.sessions.get(sessionId, owner)) !== undefined)
+    this.notifier = new Notifier({
+      store: () => this.store,
+      approvals: this.approvals,
+      ownsSession: async (owner, sessionId) => (await this.store.sessions.get(sessionId, owner)) !== undefined,
+      problemAction: async (owner, verb, id) => {
+        if (verb === 'dismiss') {
+          if (await this.problems.dismiss(owner, id) === undefined) throw new AgentsApiRequestError('That problem is gone.', 404, 'not_found')
+          return 'Dismissed.'
+        }
+        await this.usageRoutes.retryProblem(owner, id)
+        return verb === 'run_now' ? 'Started the task.' : 'Trying again.'
+      },
+      ...(options.webUrl === undefined ? {} : { webUrl: options.webUrl }),
+      ...(options.clock === undefined ? {} : { now: options.clock }),
+      warn: message => this.ctx.logger.warn(message),
+    })
+    this.notificationRoutes = new NotificationRoutes(this.notifier)
+    this.publish = new PublishService({
+      store: () => this.store,
+      netlifyToken: async (owner, agentId) => {
+        const info = (await this.vault.list(owner)).find(secret => secret.name === 'NETLIFY_TOKEN' && secret.kind === 'value')
+        if (info === undefined || (agentId !== undefined && info.agents !== 'all' && !info.agents.includes(agentId))) return undefined
+        return await this.ownerSecrets.get(owner, 'vault:NETLIFY_TOKEN')
+      },
+      ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
+      dir: options.publishDir ?? join(options.workspacesRoot, '.published'),
+      ...(options.netlify === undefined ? {} : { netlify: options.netlify }),
+      ...(options.clock === undefined ? {} : { now: options.clock }),
+      warn: message => this.ctx.logger.warn(message),
+    })
+    this.publishedRoutes = new PublishedRoutes(this.publish)
+    const envdFor = async (owner: OwnerId, environmentId: string): Promise<EnvdClient | undefined> => {
+      const record = await this.store.environments.get(owner, environmentId)
+      const sandboxId = record?.provider === 'sandbox' ? record.provider_metadata['sandbox_id'] : undefined
+      const provider = this.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+      return typeof sandboxId === 'string' && typeof provider?.api === 'function' ? provider.api(owner).envd(sandboxId) : undefined
+    }
+    this.replays = new ReplayRecorder({
+      store: () => this.store,
+      envdFor,
+      turnOf: (sessionId) => {
+        const state = this.sessionRegistry.get(sessionId)
+        const turnId = state?.projector.currentTurnId
+        if (state === undefined || turnId === undefined) return undefined
+        const text = state.projector.items
+          .filter(item => item.type === 'message' && item.role === 'user' && item.source !== 'schedule' && item.turn_id === turnId)
+          .map(item => textFromContent((item as { content: unknown }).content).trim()).filter(part => part !== '').join(' ')
+        return { turnId, text }
+      },
+      ...(options.clock === undefined ? {} : { now: options.clock }),
+      warn: message => this.ctx.logger.warn(message),
+    })
+    this.replayRoutes = new ReplayRoutes({ store: () => this.store, recorder: this.replays, envdFor, ...(options.clock === undefined ? {} : { now: options.clock }) })
     this.problems = new ProblemsService({
+      raised: (row, actions) => { this.notifier.background(row.owner, this.notifier.problemItem(row, actions)) },
+      scheduleDone: (info, done) => {
+        void this.notifier.taskFlags(info.owner).then((flags) => {
+          if (!flags.has(done.taskId)) return
+          this.notifier.background(info.owner, {
+            kind: 'schedule_done', key: `schedule_done:${done.taskId}:${done.turnId}`, title: `${done.taskTitle ?? 'A scheduled task'} is done`,
+            ...(done.result === '' ? {} : { detail: brief(done.result, 300) }), buttons: [], link: info.botId === null ? `/c/${done.sessionId}` : `/bots/${info.botId}`,
+          })
+        }).catch(() => undefined)
+      },
       store: () => this.store,
       ...(options.clock === undefined ? {} : { now: options.clock }),
       ...(options.stallMinutes === undefined ? {} : { stallMinutes: options.stallMinutes }),
@@ -494,6 +575,15 @@ export class AgentsGateway {
       { method: 'PUT', pattern: '/agents/usage/prices', handler: (req, res, _url, _params, p) => this.usageRoutes.putPrice(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/usage/limits', handler: (_req, res, _url, _params, p) => this.usageRoutes.limits(res, p.owner) },
       { method: 'PUT', pattern: '/agents/usage/limits', handler: (req, res, _url, _params, p) => this.usageRoutes.putLimits(req, res, p.owner) },
+      { method: 'GET', pattern: '/agents/notifications', handler: (_req, res, _url, _params, p) => this.notificationRoutes.get(res, p.owner) },
+      { method: 'PUT', pattern: '/agents/notifications', handler: (req, res, _url, _params, p) => this.notificationRoutes.put(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/notifications/test', handler: (_req, res, _url, _params, p) => this.notificationRoutes.test(res, p.owner) },
+      { method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => this.replayRoutes.list(res, p.owner, params) },
+      { method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => this.replayRoutes.video(req, res, p.owner, params) },
+      { method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/steps', handler: (_req, res, _url, params, p) => this.replayRoutes.steps(res, p.owner, params) },
+      { method: 'DELETE', pattern: '/agents/bots/:bot_id/replays/:replay_id', handler: (_req, res, _url, params, p) => this.replayRoutes.delete(res, p.owner, params) },
+      { method: 'GET', pattern: '/agents/published', handler: (_req, res, _url, _params, p) => this.publishedRoutes.list(res, p.owner) },
+      { method: 'DELETE', pattern: '/agents/published/:site_id', handler: (_req, res, _url, params, p) => this.publishedRoutes.remove(res, p.owner, routeParam(params, 'site_id')) },
       { method: 'GET', pattern: '/agents/problems', handler: (_req, res, url, _params, p) => this.usageRoutes.list(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/problems/:problem_id/dismiss', handler: (_req, res, _url, params, p) => this.usageRoutes.dismiss(res, p.owner, routeParam(params, 'problem_id')) },
       { method: 'POST', pattern: '/agents/problems/:problem_id/retry', handler: (_req, res, _url, params, p) => this.usageRoutes.retry(res, p.owner, routeParam(params, 'problem_id')) },
@@ -668,6 +758,9 @@ export class AgentsGateway {
       get vault() { return g.vault },
       get usage() { return g.usage },
       get problems() { return g.problems },
+      get notifier() { return g.notifier },
+      get publish() { return g.publish },
+      get replays() { return g.replays },
       get pendingBySession() { return g.pendingBySession },
       providerOr400: ((...args: unknown[]) => Reflect.apply(g.providerOr400, g, args)) as GatewayHost['providerOr400'],
       provisionEnvironment: ((...args: unknown[]) => Reflect.apply(g.provisionEnvironment, g, args)) as GatewayHost['provisionEnvironment'],
@@ -1023,12 +1116,25 @@ export class AgentsGateway {
   /** Note an event of a session whose events do not pass through `applySessionEvent` (a subagent's), so a busy parent is not stalled. */
   touchSession(sessionId: string): void { this.problems.touch(sessionId) }
 
+  /** `GET /p/<slug>/<path>`: a published Agentry-link site. Public, static, no cookies. */
+  async servePublished(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    await this.publishedRoutes.serve(req, res)
+  }
+
+  /** A desktop tool is about to run in this session: start the turn's screen recording if the bot records. */
+  async desktopToolCalled(sessionId: string): Promise<void> { await this.replays.desktopToolCalled(sessionId) }
+
   /** The time-based problem checks (stalled sessions, long waits); the plugin runs it about once a minute. */
   async sweepProblems(): Promise<void> {
     try {
       await this.problems.sweep()
     } catch (error: unknown) {
       this.ctx.logger.warn(`agents-api: problem sweep failed: ${errorMessage(error)}`)
+    }
+    try {
+      await this.replays.sweep()
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`agents-api: replay sweep failed: ${errorMessage(error)}`)
     }
   }
 

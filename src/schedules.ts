@@ -44,6 +44,8 @@ export interface ScheduleApiDeps {
   createSession: (owner: OwnerId, params: CreateScheduleSessionParams) => Promise<OAIAgentSession>
   /** Remove a session without an HTTP request (`AgentsGateway.discardSession`). */
   discardSession: (owner: OwnerId, sessionId: string) => Promise<void>
+  /** The "tell me when it finishes" flag per task (the Notifier keeps it). */
+  notify?: { flags: (owner: OwnerId) => Promise<ReadonlySet<string>>; set: (owner: OwnerId, taskId: string, on: boolean) => Promise<void> }
   /** Log a warning with the internal detail that a 500 body withholds. */
   warn: (message: string) => void
 }
@@ -151,7 +153,7 @@ function toWireRun(record: { scheduledAt: string; deliveredAt: string; messageId
  * @param sessionId - session that receives the runs, from `ownerOf`.
  * @returns the schedule resource.
  */
-export function toWireSchedule(entry: ScheduleCatalogEntry, sessionId: string): AgentSchedule {
+export function toWireSchedule(entry: ScheduleCatalogEntry, sessionId: string, notifyOnFinish = false): AgentSchedule {
   const createdAt = entry.createdAt ?? entry.updatedAt ?? entry.scheduledAt
   const updatedAt = entry.updatedAt ?? createdAt
   return {
@@ -166,6 +168,7 @@ export function toWireSchedule(entry: ScheduleCatalogEntry, sessionId: string): 
     updated_at: updatedAt,
     revision: updatedAt,
     session_id: sessionId,
+    notify_on_finish: notifyOnFinish,
     running: entry.executionActive === true,
     last_run: entry.lastDelivery === undefined ? null : toWireRun(entry.lastDelivery),
   }
@@ -274,6 +277,11 @@ export class ScheduleApi {
     ]
   }
 
+  /** Whether the owner asked to be told when this task finishes. */
+  private async flagged(owner: OwnerId, taskId: string): Promise<boolean> {
+    return (await this.deps.notify?.flags(owner))?.has(taskId) ?? false
+  }
+
   /**
    * Answer 501 when the profile has no schedule service.
    * @param res - outgoing response.
@@ -338,6 +346,7 @@ export class ScheduleApi {
     if (prompt === undefined) return badRequest(res, 'Field "prompt" must be a non-empty string')
     const timing = parseTiming(body['timing'])
     if (timing === undefined) return badRequest(res, 'Field "timing" must be an object with a kind of after, at, every, daily, weekly, cron, or rrule')
+    if (body['notify_on_finish'] !== undefined && typeof body['notify_on_finish'] !== 'boolean') return badRequest(res, 'Field "notify_on_finish" must be true or false')
     const sessionIdField = body['session_id']
     if (sessionIdField !== undefined && typeof sessionIdField !== 'string') return badRequest(res, 'Field "session_id" must be a string')
 
@@ -369,7 +378,8 @@ export class ScheduleApi {
 
     try {
       const entry = await service.create({ title, prompt, timing, target: { kind: 'session', sessionId: SessionId(sessionId) } }, SessionId(sessionId))
-      json(res, 200, toWireSchedule(entry, sessionId))
+      if (body['notify_on_finish'] === true) await this.deps.notify?.set(owner, entry.id, true)
+      json(res, 200, toWireSchedule(entry, sessionId, body['notify_on_finish'] === true))
     } catch (error: unknown) {
       if (provisioned) await this.discardQuietly(owner, sessionId)
       const mapped = mapScheduleError(error)
@@ -401,11 +411,12 @@ export class ScheduleApi {
     const catalog = await service.catalog()
     const owners = await this.deps.store().sessions.ownersOf([...new Set(catalog.flatMap(candidateSessionIds))])
     const mine: AgentSchedule[] = []
+    const flags = await this.deps.notify?.flags(principal.owner)
     for (const entry of catalog) {
       const owned = ownerOf(entry, owners)
       if (owned === undefined || owned.owner !== principal.owner) continue
       if (status !== null && entry.status !== status) continue
-      mine.push(toWireSchedule(entry, owned.sessionId))
+      mine.push(toWireSchedule(entry, owned.sessionId, flags?.has(entry.id) ?? false))
     }
     const start = query.after === undefined ? 0 : mine.findIndex(item => item.id === query.after) + 1
     const data = mine.slice(start, start + query.limit)
@@ -422,7 +433,7 @@ export class ScheduleApi {
     const service = this.service(res)
     if (service === undefined) return
     const owned = await this.loadOwned(res, service, principal.owner, routeParam(params, 'schedule_id'))
-    if (owned !== undefined) json(res, 200, toWireSchedule(owned.entry, owned.sessionId))
+    if (owned !== undefined) json(res, 200, toWireSchedule(owned.entry, owned.sessionId, await this.flagged(principal.owner, owned.entry.id)))
   }
 
   /**
@@ -432,7 +443,7 @@ export class ScheduleApi {
    * @param sessionId - session of the task.
    * @param result - service result.
    */
-  private respondEdit(res: ServerResponse, id: string, sessionId: string, result: Awaited<ReturnType<ScheduleService['edit']>>): void {
+  private respondEdit(res: ServerResponse, id: string, sessionId: string, result: Awaited<ReturnType<ScheduleService['edit']>>, notify = false): void {
     if ('code' in result) {
       if (result.code === 'schedule_conflict') conflict(res, 'schedule_conflict', `Schedule "${id}" changed since revision was read`)
       else scheduleNotFound(res, id)
@@ -442,7 +453,7 @@ export class ScheduleApi {
       json(res, 200, { id, object: 'agent.schedule.deleted', deleted: true })
       return
     }
-    json(res, 200, toWireSchedule(result, sessionId))
+    json(res, 200, toWireSchedule(result, sessionId, notify))
   }
 
   private async update(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, principal: Principal): Promise<void> {
@@ -467,16 +478,20 @@ export class ScheduleApi {
       patch.timing = timing
     }
     if (body.revision !== undefined && typeof body.revision !== 'string') return badRequest(res, 'Field "revision" must be a string')
-    if (Object.keys(patch).length === 0) return badRequest(res, 'Provide at least one of "title", "prompt", or "timing"')
+    if (body.notify_on_finish !== undefined && typeof body.notify_on_finish !== 'boolean') return badRequest(res, 'Field "notify_on_finish" must be true or false')
+    if (Object.keys(patch).length === 0 && body.notify_on_finish === undefined) return badRequest(res, 'Provide at least one of "title", "prompt", "timing", or "notify_on_finish"')
     const owned = await this.loadOwned(res, service, principal.owner, id)
     if (owned === undefined) return
+    if (body.notify_on_finish !== undefined) await this.deps.notify?.set(principal.owner, owned.entry.id, body.notify_on_finish)
+    const notify = await this.flagged(principal.owner, owned.entry.id)
+    if (Object.keys(patch).length === 0) return json(res, 200, toWireSchedule(owned.entry, owned.sessionId, notify))
     const result = await this.guarded(res, () => service.edit({
       id: owned.entry.id,
       action: 'update',
       patch,
       ...(body.revision === undefined ? {} : { expectedUpdatedAt: body.revision }),
     }))
-    if (result !== undefined) this.respondEdit(res, id, owned.sessionId, result)
+    if (result !== undefined) this.respondEdit(res, id, owned.sessionId, result, notify)
   }
 
   private async remove(res: ServerResponse, params: Record<string, string>, principal: Principal): Promise<void> {
@@ -486,7 +501,10 @@ export class ScheduleApi {
     const owned = await this.loadOwned(res, service, principal.owner, id)
     if (owned === undefined) return
     const result = await this.guarded(res, () => service.edit({ id: owned.entry.id, action: 'delete', ...revisionOf(owned.entry) }))
-    if (result !== undefined) this.respondEdit(res, id, owned.sessionId, result)
+    if (result !== undefined) {
+      if ('deleted' in result) await this.deps.notify?.set(principal.owner, owned.entry.id, false)
+      this.respondEdit(res, id, owned.sessionId, result)
+    }
   }
 
   /**
@@ -503,7 +521,7 @@ export class ScheduleApi {
     const owned = await this.loadOwned(res, service, principal.owner, id)
     if (owned === undefined) return
     const result = await this.guarded(res, () => service.edit({ id: owned.entry.id, action: 'update', patch: { active }, ...revisionOf(owned.entry) }))
-    if (result !== undefined) this.respondEdit(res, id, owned.sessionId, result)
+    if (result !== undefined) this.respondEdit(res, id, owned.sessionId, result, await this.flagged(principal.owner, owned.entry.id))
   }
 
   private async run(res: ServerResponse, params: Record<string, string>, principal: Principal): Promise<void> {
@@ -520,7 +538,7 @@ export class ScheduleApi {
       else scheduleNotFound(res, id)
       return
     }
-    json(res, 200, toWireSchedule(result, owned.sessionId))
+    json(res, 200, toWireSchedule(result, owned.sessionId, await this.flagged(principal.owner, owned.entry.id)))
   }
 
   private async runs(res: ServerResponse, url: URL, params: Record<string, string>, principal: Principal): Promise<void> {

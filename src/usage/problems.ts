@@ -38,6 +38,10 @@ export interface ProblemsDeps {
   pendingCount: (sessionId: string) => number
   /** The name of a scheduled task. */
   taskTitle?: (taskId: string) => Promise<string | undefined>
+  /** A problem was raised or refreshed (the Notifier tells the owner once per problem). */
+  raised?: (row: ProblemRow, actions: readonly ProblemAction[]) => void
+  /** A scheduled run finished well (the Notifier tells owners who asked for it). */
+  scheduleDone?: (info: SessionInfo, done: { sessionId: string; taskId: string; turnId: string; taskTitle: string | undefined; result: string }) => void
   warn: (message: string) => void
 }
 
@@ -102,8 +106,10 @@ export class ProblemsService {
   }
 
   /** Create or refresh the open problem for (kind, key). */
-  raise(owner: OwnerId, input: ProblemInput): Promise<ProblemRow> {
-    return this.#deps.store().problems.upsertOpen(owner, input, this.now())
+  async raise(owner: OwnerId, input: ProblemInput): Promise<ProblemRow> {
+    const row = await this.#deps.store().problems.upsertOpen(owner, input, this.now())
+    try { this.#deps.raised?.(row, this.actions(row)) } catch (error: unknown) { this.#deps.warn(`agents-api: problems: ${error instanceof Error ? error.message : String(error)}`) }
+    return row
   }
 
   /** Close the matching open problems. */
@@ -189,6 +195,14 @@ export class ProblemsService {
       if (scheduled !== undefined) {
         await this.resolve(info.owner, { kinds: ['schedule_failed'], sessionId })
         if (taskId !== undefined) await this.resolve(info.owner, { kinds: ['schedule_failed'], taskId })
+        if (taskId !== undefined && this.#deps.scheduleDone !== undefined) {
+          const result = items
+            .filter(item => item.type === 'message' && item.role === 'assistant' && item.turn_id === turn.id)
+            .map(item => textFromContent((item as { content: unknown }).content).trim())
+            .filter(text => text !== '').at(-1) ?? ''
+          const taskTitle = await this.#deps.taskTitle?.(taskId).catch(() => undefined)
+          this.#deps.scheduleDone(info, { sessionId, taskId, turnId: turn.id, taskTitle, result })
+        }
       }
       return
     }

@@ -304,6 +304,8 @@ export interface BotProfile {
   computer_kind?: BotComputerKind
   /** Department folder; `null` or absent means the Bots section. */
   department_id?: string | null
+  /** Record the screen of turns that use a desktop computer (Replay). Absent means on. */
+  record_screen?: boolean
   created_at: number
   updated_at: number
 }
@@ -341,6 +343,7 @@ export interface BotUpdate {
   computer?: { kind: BotComputerKind; environment_id?: string | null }
   environment_id?: string | null
   department_id?: string | null
+  record_screen?: boolean
   name?: string
   handle?: string
   greeting?: string | null
@@ -1044,6 +1047,8 @@ export interface AgentSchedule {
   revision: string
   /** Session that receives each run. */
   session_id: string
+  /** Tell the owner in their paired channels when a run finishes. */
+  notify_on_finish: boolean
   /** A run is queued or executing in the session. */
   running: boolean
   last_run: AgentScheduleRun | null
@@ -1059,6 +1064,8 @@ export interface CreateScheduleParams {
   agent_id?: string
   agent?: SessionAgentParams
   environment?: OAIEnvironmentConfig
+  /** Default false. */
+  notify_on_finish?: boolean
 }
 
 /** Body of `POST /v1/agents/schedules/{schedule_id}`. */
@@ -1066,6 +1073,7 @@ export interface UpdateScheduleParams {
   title?: string
   prompt?: string
   timing?: ScheduleTiming
+  notify_on_finish?: boolean
   /** `revision` the client read; a different stored value answers 409 `schedule_conflict`. */
   revision?: string
 }
