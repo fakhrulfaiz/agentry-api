@@ -5,6 +5,11 @@
  * id and no second sandbox lease or browser relay. Keeping this out of
  * `gateway.ts` also keeps the planned gateway split small.
  */
+import { mountSecretRequest } from './mount-secret-request.ts'
+import { mountShowApp } from './mount-show-app.ts'
+import type { Vault } from './secrets/vault.ts'
+import { mountBotComputerNote } from './bot-computer.ts'
+import { mountVaultSession } from './secrets/vault-session.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
@@ -82,6 +87,8 @@ export interface InheritedSandbox {
 export interface AgentSetupHost {
   ctx: Context
   store: Store
+  /** The owner's Vault; absent in hosts that do not offer it (tests, standalone). */
+  vault?: Vault | undefined
   sandboxes: SandboxRegistry
   composioRelay?: ComposioRelay | undefined
   composio: {
@@ -114,6 +121,8 @@ export interface AgentSetupHost {
   ownerComposioKey: (owner: OwnerId) => Promise<string | undefined>
   mountSessionPreset: (agentCtx: Context, owner: OwnerId, environment?: OAIEnvironmentConfig) => Promise<Omit<BrowserSandbox, 'sessionId'> | undefined>
   mountBrowser: (agentCtx: Context, agent: OAIAgent, sandbox: BrowserSandbox | undefined) => Promise<void>
+  /** The "Your computer" text for a bot chat on the bot's own computer; `undefined` when it does not apply. */
+  botComputerNote?: ((owner: OwnerId, botId: string, roomId: string | undefined, environmentId: string) => Promise<string | undefined>) | undefined
   /** The owner's stored app wrapper tools (`app_tool_create`). */
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
   /** Whether running a Composio tool asks for approval by the configured rules. */
@@ -149,7 +158,16 @@ async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: stri
   const room = await getRoom(host.store, owner, roomId)
   if (room === undefined) return undefined
   const messages = await listRoomMessages(host.store, owner, roomId)
-  const transcript = messages.map(message => message.author.kind === 'you' ? `You: ${message.text}` : `Bot: ${message.text}`)
+  const transcript = messages.map((message) => {
+    if (message.author.kind === 'you') return `You: ${message.text}`
+    // A mini app's HTML is not words to the model: name it.
+    if (message.role === 'app') {
+      let title = 'an app'
+      try { title = String((JSON.parse(message.text) as { title?: unknown }).title ?? title) } catch { /* keep the generic name */ }
+      return `Bot: [showed the mini app "${title}"]`
+    }
+    return `Bot: ${message.text}`
+  })
   return { transcript }
 }
 
@@ -203,6 +221,14 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       ? await host.mountSessionPreset(agentCtx, owner, environment)
       : { ...inheritedSandbox }
     host.mountAgentrySkills(agentCtx, agent.id, owner)
+    if (host.vault !== undefined) {
+      await mountVaultSession(agentCtx, {
+        vault: host.vault, owner, agentId: agent.id, sessionId,
+        sandbox: sandbox === undefined ? undefined : { sandboxId: sandbox.sandboxId, user: 'agent' },
+        warn: message => { host.ctx.logger.warn(message) },
+      })
+      mountSecretRequest(agentCtx, { vault: host.vault, owner, agentId: agent.id, sessionId, sandbox: sandbox !== undefined })
+    }
     mountAgentInstructions(agentCtx, agent.instructions, agent.name)
     if (isBotAgent(agent)) {
       mountBotSelfInstructions(agentCtx, agent.id, agent.name)
@@ -217,6 +243,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       if (options.roomContext !== undefined) {
         const context = await roomContextFor(host, owner, options.roomContext.roomId)
         if (context !== undefined) mountRoomInstructions(agentCtx, context)
+        if (sandbox?.environmentId !== undefined && host.botComputerNote !== undefined) {
+          const note = await host.botComputerNote(owner, agent.id, options.roomContext.roomId, sandbox.environmentId)
+          if (note !== undefined) mountBotComputerNote(agentCtx, note)
+        }
       }
     }
     await mountAgentNotes(agentCtx, host.store, owner, agent)
@@ -268,6 +298,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       mountSessionSearchTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, autoApprove: learningOf(agent).auto_approve })
       mountLearnTool(scopeCtx, { owner, agentId: agent.id, memory: learningOf(agent).memory, autoApprove: learningOf(agent).auto_approve, sessionId, service: () => { try { return (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get?.('selfLearning', false) as SelfLearningService | undefined } catch { return undefined } } })
     }
+    // A small app shown right in the chat (every session; the web app renders it in a locked frame).
+    mountShowApp(scopeCtx)
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
     // Projects, the Library and environments (before the mask, like the agent tools).
     mountAgentryTools(scopeCtx, {

@@ -16,7 +16,7 @@ import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-system-prompt'
-import { BROWSER_SANDBOX_IMAGE } from './environment/browser-image.ts'
+import { BROWSER_SANDBOX_IMAGE, DESKTOP_BROWSER_CDP_PORT, DESKTOP_DISPLAY } from './environment/browser-image.ts'
 import { BRIDGE_ENV } from './sandbox/remote/stdio-bridge.ts'
 import { BROWSER_RECORDING_GUIDANCE, BROWSER_RECORDING_START } from './mount-browser-recording.ts'
 import type { OAIAgent, OAIMcpTool } from './types.ts'
@@ -76,6 +76,8 @@ export interface BrowserSandbox {
   provider?: string
   /** The environment record's id (the live view and recordings are keyed by it). */
   environmentId?: string | undefined
+  /** The sandbox has a screen (the Desktop image): the browser opens headed on it, so what the agent does is visible. */
+  desktop?: boolean | undefined
 }
 
 /**
@@ -122,6 +124,14 @@ export class BrowserPortAllocator {
     return this.held.get(sandboxId)?.get(sessionId) ?? this.derive(sessionId)
   }
 
+  /** Pins a session to a fixed port (a desktop's persistent Chromium), so the live view and recordings find it. */
+  pin(sandboxId: string, sessionId: string, port: number): number {
+    let sessions = this.held.get(sandboxId)
+    if (sessions === undefined) this.held.set(sandboxId, sessions = new Map())
+    sessions.set(sessionId, port)
+    return port
+  }
+
   /** Frees one session's port on one sandbox. */
   release(sandboxId: string, sessionId: string): void {
     const sessions = this.held.get(sandboxId)
@@ -162,6 +172,26 @@ export const START_WITH_CONFIG = [
 ].join('\n')
 
 /**
+ * The desktop variant of `START_WITH_CONFIG`: Playwright MCP attaches to the desktop's persistent Chromium
+ * (`--cdp-endpoint`), so this script must never kill by DevTools port (that is the persistent browser).
+ * It only stops an earlier playwright-mcp of the same session (its config path is per session).
+ */
+export const START_ATTACHED = [
+  'if command -v pkill >/dev/null 2>&1; then',
+  '  old="playwright-mcp --config $AGENTRY_MCP_CONFIG_PATH"',
+  '  pkill -TERM -f "$old" 2>/dev/null',
+  '  i=0; while pgrep -f "$old" >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done',
+  '  pkill -KILL -f "$old" 2>/dev/null',
+  'fi',
+  'printf "%s" "$AGENTRY_MCP_CONFIG" > "$AGENTRY_MCP_CONFIG_PATH" && exec playwright-mcp --config "$AGENTRY_MCP_CONFIG_PATH" "$@"',
+].join('\n')
+
+/** The playwright-mcp arguments on a desktop: attach to the persistent Chromium instead of launching one. */
+export function desktopBrowserArgs(workspace: string): string[] {
+  return ['--cdp-endpoint', `http://127.0.0.1:${String(DESKTOP_BROWSER_CDP_PORT)}`, '--output-dir', `${workspace.replace(/\/+$/, '')}/.browser`]
+}
+
+/**
  * The in-memory MCP tool that starts the browser inside `sandbox`.
  * @param sandbox - the sandbox the session runs in.
  * @param credentials - Agentry Sandbox service URL and key (bridge environment only).
@@ -169,9 +199,16 @@ export const START_WITH_CONFIG = [
  */
 export function browserMcpTool(sandbox: BrowserSandbox, credentials: { url: string; key: string }, bridgePath = DEFAULT_BRIDGE_PATH): OAIMcpTool {
   // Chromium also listens for DevTools on the sandbox's loopback, so the live view can screencast it.
-  const port = browserPorts.acquire(sandbox.sandboxId, sandbox.sessionId)
-  const command = ['/bin/sh', '-c', START_WITH_CONFIG, 'sh', '--browser', 'chromium', '--isolated', '--headless', '--output-dir', `${sandbox.workspace.replace(/\/+$/, '')}/.browser`]
-  const mcpConfig = { browser: { launchOptions: { args: [`--remote-debugging-port=${String(port)}`] } } }
+  // On a desktop the browser is the persistent Chromium on the screen: attach to it (its DevTools port is fixed,
+  // and the live view and recordings use the same one) instead of launching an isolated one.
+  const desktop = sandbox.desktop === true
+  const port = desktop ? browserPorts.pin(sandbox.sandboxId, sandbox.sessionId, DESKTOP_BROWSER_CDP_PORT) : browserPorts.acquire(sandbox.sandboxId, sandbox.sessionId)
+  const command = desktop
+    ? ['/bin/sh', '-c', START_ATTACHED, 'sh', ...desktopBrowserArgs(sandbox.workspace)]
+    : ['/bin/sh', '-c', START_WITH_CONFIG, 'sh', '--browser', 'chromium', '--isolated', '--headless', '--output-dir', `${sandbox.workspace.replace(/\/+$/, '')}/.browser`]
+  const mcpConfig = desktop ? {} : { browser: { launchOptions: { args: [`--remote-debugging-port=${String(port)}`] } } }
+  // One config file per session on a desktop (the port is shared, so it cannot name the file).
+  const configPath = desktop ? `/tmp/agentry-browser-${createHash('sha256').update(sandbox.sessionId).digest('hex').slice(0, 12)}.json` : `/tmp/agentry-browser-${String(port)}.json`
   return {
     type: 'mcp',
     server_label: BROWSER_SERVER_LABEL,
@@ -190,7 +227,8 @@ export function browserMcpTool(sandbox: BrowserSandbox, credentials: { url: stri
         [BRIDGE_ENV.command]: JSON.stringify(command),
         [BRIDGE_ENV.programEnv]: JSON.stringify({
           PLAYWRIGHT_BROWSERS_PATH: SANDBOX_BROWSERS_PATH,
-          AGENTRY_MCP_CONFIG_PATH: `/tmp/agentry-browser-${String(port)}.json`,
+          ...(desktop ? { DISPLAY: DESKTOP_DISPLAY } : {}),
+          AGENTRY_MCP_CONFIG_PATH: configPath,
           AGENTRY_MCP_PORT: String(port),
           AGENTRY_MCP_CONFIG: JSON.stringify(mcpConfig),
         }),
@@ -202,6 +240,9 @@ export function browserMcpTool(sandbox: BrowserSandbox, credentials: { url: stri
 /** The bridge's working directory on the API host (the sandbox workspace path need not exist there). */
 export const BRIDGE_HOST_CWD = tmpdir()
 
+/** The browser line for a desktop: the browser is on the screen and stays open between chats. */
+export const BROWSER_DESKTOP_INTRO = 'Web browser (the `mcp__browser__*` tools): the Chromium on this chat\'s desktop screen, under the sandbox\'s network rules. It stays open between chats with its tabs and sign-ins, and the person can see it.'
+
 /** Guidance while the browser tools are present. */
 export const BROWSER_GUIDANCE = [
   'Web browser (the `mcp__browser__*` tools): a headless Chromium inside this chat\'s sandbox, under the sandbox\'s network rules.',
@@ -211,6 +252,13 @@ export const BROWSER_GUIDANCE = [
   '- Stopping a turn does not undo clicks or submissions already made. Ask before submitting anything that sends, buys, posts or deletes.',
   '- Browser state (open pages, cookies, logins) does not survive the end of this chat\'s session.',
 ].join('\n')
+
+/** `BROWSER_GUIDANCE` for a desktop: not headless, and its state outlives the chat. */
+export const BROWSER_DESKTOP_GUIDANCE = BROWSER_GUIDANCE.split('\n').map((line, index) => {
+  if (index === 0) return BROWSER_DESKTOP_INTRO
+  if (line.startsWith('- Browser state')) return '- Browser state (open pages, cookies, logins) stays on the desktop between chats; do not clear it.'
+  return line
+}).join('\n')
 
 /** Shown when the agent has the browser on but the chat runs on the server, not in a sandbox. */
 export const BROWSER_LOCAL_NOTICE = 'The web browser is turned on for this agent, but it runs only in sandbox chats, and this chat runs on the server, so you have no browser tools here. If the user needs a browser, tell them to start the chat on a sandbox environment.'
@@ -227,18 +275,19 @@ export const BROWSER_ABSENT_NOTICE = `This sandbox has no web browser, so you ha
  * browser did not start; in a local chat it explains why there is no browser;
  * `absent` (auto mode, sandbox without the browser) says there is none.
  */
-export function mountBrowserGuidance(agentCtx: Context, mode: 'sandbox' | 'local' | 'absent'): void {
+export function mountBrowserGuidance(agentCtx: Context, mode: 'sandbox' | 'local' | 'absent', desktop = false): void {
   if (agentCtx.get('systemPrompt') === undefined) return
   agentCtx.systemPrompt.section({
     name: AGENTRY_BROWSER_SECTION,
     order: agentCtx.systemPrompt.getSectionOrder('TOOL_SCHEDULE') + 2,
-    text: ({ scope }) => browserGuidanceText(mode, agentCtx.tools.get(BROWSER_PROBE_TOOL, scope) !== undefined, agentCtx.tools.get(BROWSER_RECORDING_START, scope) !== undefined),
+    text: ({ scope }) => browserGuidanceText(mode, agentCtx.tools.get(BROWSER_PROBE_TOOL, scope) !== undefined, agentCtx.tools.get(BROWSER_RECORDING_START, scope) !== undefined, desktop),
   })
 }
 
 /** The section text for a chat `mode` and whether the browser tools (and the recording tools) are present. */
-export function browserGuidanceText(mode: 'sandbox' | 'local' | 'absent', hasTools: boolean, hasRecording = false): string {
-  if (hasTools) return hasRecording ? `${BROWSER_GUIDANCE}\n${BROWSER_RECORDING_GUIDANCE}` : BROWSER_GUIDANCE
+export function browserGuidanceText(mode: 'sandbox' | 'local' | 'absent', hasTools: boolean, hasRecording = false, desktop = false): string {
+  const guidance = desktop ? BROWSER_DESKTOP_GUIDANCE : BROWSER_GUIDANCE
+  if (hasTools) return hasRecording ? `${guidance}\n${BROWSER_RECORDING_GUIDANCE}` : guidance
   if (mode === 'absent') return BROWSER_ABSENT_NOTICE
   return mode === 'local' ? BROWSER_LOCAL_NOTICE : BROWSER_MISSING_NOTICE
 }

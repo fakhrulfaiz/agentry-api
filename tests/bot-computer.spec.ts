@@ -1,0 +1,243 @@
+/**
+ * Bot computers: the kind of an older bot, `own` and `desktop` made once and kept, a chat's override, the
+ * computers list and where its route sits.
+ */
+
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import { describe, expect, it } from 'vitest'
+import { ownerId } from '../src/auth/authenticator.ts'
+import { BotComputers, DESKTOP_TEMPLATE_ID, listBotComputers, resolveComputerNote, type ComputerOverview } from '../src/bot-computer.ts'
+import { botComputerOf, createBlankBot, updateBotProfile } from '../src/bot-records.ts'
+import { BUILTIN_TEMPLATES } from '../src/environment/builtin-templates.ts'
+import { createLocalProvider } from '../src/environment/local.ts'
+import { AgentsGateway } from '../src/gateway.ts'
+import { matchRoute } from '../src/http.ts'
+import { browserMcpTool } from '../src/mount-browser.ts'
+import { desktopMcpTool } from '../src/mount-desktop.ts'
+import { bridgeConfigFromEnv } from '../src/sandbox/remote/stdio-bridge.ts'
+import { createRoom, setRoomComputer } from '../src/room-routing.ts'
+import { SessionRegistry } from '../src/session-registry.ts'
+import type { BotProfile } from '../src/types.ts'
+import { openAuthenticator } from './open-auth.ts'
+import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
+import { MemoryStore } from './support/memory-store.ts'
+
+const alice = ownerId('alice')
+
+async function setup() {
+  const store = new MemoryStore()
+  await store.ensureOwner(alice)
+  const made: Array<{ body: Record<string, unknown>; metadata: Record<string, string> }> = []
+  const computers = new BotComputers({
+    store,
+    provision: async (owner, body, metadata) => {
+      made.push({ body, metadata })
+      const id = `env_${String(made.length)}`
+      await store.environments.create(owner, {
+        id, object: 'environment', provider: 'sandbox', status: 'connected', created_at: 1,
+        provider_metadata: { sandbox_id: `sbx_${String(made.length)}`, workspace_directory: '/workspace', name: String(body['name']), ...metadata },
+      })
+      return { id }
+    },
+  })
+  const bot = await createBlankBot(store, alice, { model: 'deepseek-chat', name: 'Wren' })
+  return { store, made, computers, bot }
+}
+
+async function sandboxEnv(store: MemoryStore, id: string): Promise<void> {
+  await store.environments.create(alice, { id, object: 'environment', provider: 'sandbox', status: 'connected', created_at: 1, provider_metadata: { sandbox_id: `sbx_${id}`, workspace_directory: '/workspace' } })
+}
+
+describe('bot computer kind', () => {
+  it('maps bots made before computers, and defaults new bots to own', async () => {
+    const { store, bot } = await setup()
+    expect(botComputerOf(bot)).toEqual({ kind: 'own', environment_id: null })
+    expect(botComputerOf({ environment_id: 'env_a' })).toEqual({ kind: 'sandbox', environment_id: 'env_a' })
+    expect(botComputerOf({})).toEqual({ kind: 'server', environment_id: null })
+    expect(botComputerOf({ environment_id: null })).toEqual({ kind: 'server', environment_id: null })
+
+    await sandboxEnv(store, 'env_a')
+    await expect(updateBotProfile(store, alice, bot.id, { computer: { kind: 'sandbox', environment_id: 'env_missing' } })).rejects.toThrow('sandbox environments')
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'sandbox', environment_id: 'env_a' } })
+    expect(botComputerOf((await store.bots.get(alice, bot.id))!)).toEqual({ kind: 'sandbox', environment_id: 'env_a' })
+    // The old field still works: setting it means sandbox, clearing it means server.
+    await updateBotProfile(store, alice, bot.id, { environment_id: null })
+    expect(botComputerOf((await store.bots.get(alice, bot.id))!)).toEqual({ kind: 'server', environment_id: null })
+    await updateBotProfile(store, alice, bot.id, { environment_id: 'env_a' })
+    expect((await store.bots.get(alice, bot.id))!.computer_kind).toBe('sandbox')
+    // A picked sandbox is never adopted as the bot's own computer.
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'own' } })
+    expect(botComputerOf((await store.bots.get(alice, bot.id))!)).toEqual({ kind: 'own', environment_id: null })
+  })
+})
+
+describe('own and desktop computers', () => {
+  it('creates an own computer once, names it after the bot, and reuses it', async () => {
+    const { store, made, computers, bot } = await setup()
+    const [first, second] = await Promise.all([computers.environmentFor(alice, bot.id), computers.environmentFor(alice, bot.id)])
+    expect(first).toBe('env_1')
+    expect(second).toBe('env_1')
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_1')
+    expect(made).toEqual([{ body: { name: "Wren's computer", profile_key: bot.id }, metadata: { bot_id: bot.id, computer: 'own' } }])
+    expect(botComputerOf((await store.bots.get(alice, bot.id))!)).toEqual({ kind: 'own', environment_id: 'env_1' })
+
+    // Deleted: a new one is made.
+    await store.environments.delete(alice, 'env_1')
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_2')
+    expect(made).toHaveLength(2)
+  })
+
+  it('makes a desktop computer from the Desktop template, and finds an earlier own one when switching back', async () => {
+    const { store, made, computers, bot } = await setup()
+    await computers.environmentFor(alice, bot.id)
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'desktop' } })
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_2')
+    expect(made[1]).toEqual({ body: { name: "Wren's computer", profile_key: bot.id, template_id: DESKTOP_TEMPLATE_ID }, metadata: { bot_id: bot.id, computer: 'desktop' } })
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'own' } })
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_1')
+    expect(made).toHaveLength(2)
+  })
+
+  it('has no environment on the server, and uses a picked sandbox as is', async () => {
+    const { store, made, computers, bot } = await setup()
+    await sandboxEnv(store, 'env_a')
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'server' } })
+    expect(await computers.environmentFor(alice, bot.id)).toBeUndefined()
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'sandbox', environment_id: 'env_a' } })
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_a')
+    expect(made).toHaveLength(0)
+  })
+
+  it('lets a chat override win over the bot, and null go back to the bot', async () => {
+    const { store, made, computers, bot } = await setup()
+    await sandboxEnv(store, 'env_b')
+    const room = await createRoom(store, alice, { member_bot_ids: [bot.id] })
+    await setRoomComputer(store, alice, room.id, { kind: 'sandbox', environment_id: 'env_b' })
+    expect(await computers.environmentFor(alice, bot.id, room.id)).toBe('env_b')
+    expect(made).toHaveLength(0)
+    await setRoomComputer(store, alice, room.id, { kind: 'server' })
+    expect(await computers.environmentFor(alice, bot.id, room.id)).toBeUndefined()
+    await setRoomComputer(store, alice, room.id, null)
+    expect(await computers.environmentFor(alice, bot.id, room.id)).toBe('env_1')
+    await expect(setRoomComputer(store, alice, room.id, { kind: 'sandbox', environment_id: 'env_nope' })).rejects.toThrow('sandbox environments')
+  })
+})
+
+describe('computers list', () => {
+  const overview = (state: string, available = true): ComputerOverview => ({
+    sandboxes: new Map([['sbx_1', { state, place: 'main', started_at: 100, last_used_at: 90 }]]),
+    places: new Map([['main', available]]),
+  })
+
+  it('gives each state, one row per bot plus one per differing chat, and asks the service once', async () => {
+    const { store, computers, bot } = await setup()
+    const other = await createBlankBot(store, alice, { model: 'deepseek-chat', name: 'Ember' })
+    await updateBotProfile(store, alice, other.id, { computer: { kind: 'server' } })
+    const byBot = async (): Promise<BotProfile['id'][]> => (await listBotComputers(store, alice, async () => undefined)).map(row => row.bot_id)
+    // Not created yet.
+    let rows = await listBotComputers(store, alice, async () => undefined)
+    expect(rows.find(row => row.bot_id === bot.id)).toMatchObject({ kind: 'own', environment_id: null, state: 'none', state_at: null, name: "Wren's computer" })
+    expect(rows.find(row => row.bot_id === other.id)).toMatchObject({ kind: 'server', state: 'none', name: 'This server' })
+    expect(await byBot()).toHaveLength(2)
+
+    await computers.environmentFor(alice, bot.id)
+    let calls = 0
+    const read = (value: ComputerOverview | undefined) => async () => { calls += 1; return value }
+    rows = await listBotComputers(store, alice, read(overview('running')))
+    expect(rows.find(row => row.bot_id === bot.id)).toMatchObject({ environment_id: 'env_1', name: "Wren's computer", place: 'main', state: 'ready', state_at: 100 })
+    expect(calls).toBe(1)
+    expect((await listBotComputers(store, alice, read(overview('stopped')))).find(row => row.bot_id === bot.id)).toMatchObject({ state: 'asleep', state_at: 90 })
+    expect((await listBotComputers(store, alice, read(overview('provisioning')))).find(row => row.bot_id === bot.id)?.state).toBe('starting')
+    expect((await listBotComputers(store, alice, read(overview('running', false)))).find(row => row.bot_id === bot.id)?.state).toBe('unreachable')
+    expect((await listBotComputers(store, alice, read(undefined))).find(row => row.bot_id === bot.id)?.state).toBe('unreachable')
+
+    const room = await createRoom(store, alice, { member_bot_ids: [bot.id] })
+    await setRoomComputer(store, alice, room.id, { kind: 'server' })
+    rows = await listBotComputers(store, alice, read(overview('running')))
+    expect(rows.filter(row => row.bot_id === bot.id)).toEqual([
+      expect.objectContaining({ kind: 'own', state: 'ready' }),
+      expect.objectContaining({ kind: 'server', room_id: room.id, state: 'none' }),
+    ])
+  })
+
+  it('is routed before any bot id pattern', () => {
+    const gateway = new AgentsGateway({} as unknown as Context, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-bot-computers')), new FakeSessionQuery()))
+    const first = gateway.routeTable().find(route => route.method === 'GET' && matchRoute(route.pattern, '/agents/bots/computers') !== null)
+    expect(first?.pattern).toBe('/agents/bots/computers')
+    const bots = gateway.routeTable().filter(route => route.method === 'GET' && matchRoute(route.pattern, '/bots/computers') !== null)
+    expect(bots.map(route => route.pattern)).toEqual(['/bots/:bot_id'])
+  })
+})
+
+describe('desktop template and browser', () => {
+  it('lists the Desktop template with its image and internet on', () => {
+    expect(BUILTIN_TEMPLATES.find(template => template.id === DESKTOP_TEMPLATE_ID)).toMatchObject({ name: 'Desktop', config: { image: 'ghcr.io/fakhrulfaiz/agentry-sandbox-desktop:1', network: { access: 'enabled' } } })
+  })
+
+  it('runs the browser headed on the screen in a desktop sandbox only', () => {
+    const base = { owner: 'alice', sandboxId: 'sbx', workspace: '/workspace', sessionId: 's1' }
+    const read = (desktop: boolean) => {
+      const transport = browserMcpTool({ ...base, desktop }, { url: 'http://x', key: 'k' }).transport as { env: Record<string, string> }
+      const values = Object.values(transport.env)
+      return { command: values.find(value => value.includes('playwright-mcp')) ?? '', programEnv: values.find(value => value.includes('PLAYWRIGHT_BROWSERS_PATH')) ?? '' }
+    }
+    expect(read(true).command).not.toContain('--headless')
+    // Desktop: attach to the persistent Chromium, never launch one or kill by its DevTools port.
+    expect(read(true).command).toContain('--cdp-endpoint')
+    expect(read(true).command).toContain('http://127.0.0.1:9222')
+    expect(read(true).command).not.toContain('--isolated')
+    expect(read(true).command).not.toContain('remote-debugging-port')
+    expect(read(false).command).not.toContain('--cdp-endpoint')
+    expect(read(true).programEnv).toContain('"DISPLAY":":99"')
+    expect(read(false).command).toContain('--headless')
+    expect(read(false).programEnv).not.toContain('DISPLAY')
+  })
+})
+
+describe('desktop MCP server', () => {
+  it('starts desktop-mcp on the screen through the bridge', () => {
+    const tool = desktopMcpTool({ owner: 'alice', sandboxId: 'sbx', workspace: '/workspace', sessionId: 's1', desktop: true }, { url: 'http://x', key: 'k' })
+    expect(tool).toMatchObject({ server_label: 'desktop', required: false })
+    const config = bridgeConfigFromEnv((tool.transport as { env: Record<string, string> }).env)
+    expect(config).toMatchObject({ cmd: 'node', args: ['/usr/local/lib/agentry/desktop-mcp.mjs'], env: { DISPLAY: ':99' } })
+  })
+})
+
+
+describe('Your computer section', () => {
+  const overview = async (): Promise<ComputerOverview> => ({
+    sandboxes: new Map([['sbx_1', { state: 'running', place: 'workshop-pc', started_at: 1, last_used_at: 1 }]]),
+    places: new Map([['workshop-pc', true]]),
+  })
+  const deps = (store: MemoryStore, allowed: string[]) => ({ store, overview, allowedBrowsers: async () => allowed })
+
+  it('tells a desktop bot its screen, the allowed browser, apps and that files stay', async () => {
+    const { store, computers, bot } = await setup()
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'desktop' } })
+    const id = await computers.environmentFor(alice, bot.id)
+    const record = (await store.environments.get(alice, id!))!
+    await store.environments.update(alice, id!, { ...record, provider_metadata: { ...record.provider_metadata, desktop_browser: 'edge', desktop_firefox: '1' } })
+    const text = await resolveComputerNote(deps(store, ['edge', 'firefox']), alice, bot.id, undefined, id!)
+    expect(text).toBe("Your computer: Wren's computer (a desktop with a screen, on workshop-pc). It is yours across all your chats: files in /workspace, software you installed and browser sign-ins stay between chats, so check what is there before reinstalling or recreating. This chat already runs on it; you don't need sandbox_create or sandbox_exec for it. Browser: Microsoft Edge (shown on the screen). Apps: terminal, files, editor, Firefox.")
+    // The admin no longer allows Edge or Firefox, or cannot be reached: Chromium, no Firefox.
+    expect(await resolveComputerNote(deps(store, []), alice, bot.id, undefined, id!)).toContain('Browser: Chromium (shown on the screen). Apps: terminal, files, editor.')
+  })
+
+  it('says a Linux sandbox for an own computer and nothing for a desktop line', async () => {
+    const { store, computers, bot } = await setup()
+    const id = await computers.environmentFor(alice, bot.id)
+    const text = await resolveComputerNote(deps(store, ['chrome']), alice, bot.id, undefined, id!)
+    expect(text).toContain('(a Linux sandbox, on workshop-pc)')
+    expect(text).not.toContain('Browser:')
+  })
+
+  it('shows nothing when the chat is not on the bot\'s computer', async () => {
+    const { store, computers, bot } = await setup()
+    await computers.environmentFor(alice, bot.id)
+    await sandboxEnv(store, 'env_other')
+    expect(await resolveComputerNote(deps(store, []), alice, bot.id, undefined, 'env_other')).toBeUndefined()
+    expect(await resolveComputerNote(deps(store, []), alice, 'bot_missing', undefined, 'env_other')).toBeUndefined()
+  })
+})

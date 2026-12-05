@@ -56,6 +56,12 @@ export interface GatewayOptions {
   sandboxPresets?: SandboxPresets
   /** Per-target presets for delegated children; absent means delegation cannot start a child. */
   delegatePresets?: DelegatePresets
+  /** Owner ids that are admins (`resolveAdmins`); absent means nobody. */
+  admins?: readonly string[]
+  /** The Agentry Sandbox service for machine management: base URL and its admin key (absent: 501 `machines_not_configured`). */
+  sandboxService?: { url: string; adminKey?: string }
+  /** Fetch for the sandbox service's admin routes (tests point it at a fake). */
+  adminFetch?: typeof fetch
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** The bundled runtime payload's `runtime.json`, for `GET /agents/environments/runtimes`; absent means none. */

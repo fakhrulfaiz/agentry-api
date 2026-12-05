@@ -4,18 +4,23 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
-import { BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
+import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, botComputerOf, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
 import { ensureAgentryBot } from '../agentry-bot.ts'
+import { listBotComputers } from '../bot-computer.ts'
+import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
-import type { BotPresence, BotProfile, BotUpdate } from '../types.ts'
+import type { BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** @returns the public bot shape, without the internal owner id. */
 function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
-  out.environment_id = bot.environment_id ?? null
+  delete out.computer_kind
+  const computer = botComputerOf(bot)
+  out.computer = computer
+  out.environment_id = computer.environment_id
   out.department_id = bot.department_id ?? null
   if (isCrownedBot(bot.id)) out.crowned = true
   return out as Omit<BotProfile, 'owner_id'>
@@ -80,6 +85,17 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     }
     patch.department_id = body.department_id
   }
+  if (body.computer !== undefined) {
+    const computer = body.computer as { kind?: unknown; environment_id?: unknown } | null
+    if (typeof computer !== 'object' || computer === null || Array.isArray(computer)) throw new BotInputError('computer must be an object')
+    if (typeof computer.kind !== 'string' || !BOT_COMPUTER_KINDS.some(kind => kind === computer.kind)) {
+      throw new BotInputError(`computer.kind must be one of: ${BOT_COMPUTER_KINDS.join(', ')}`)
+    }
+    if (computer.environment_id !== undefined && computer.environment_id !== null && typeof computer.environment_id !== 'string') {
+      throw new BotInputError('computer.environment_id must be a string or null')
+    }
+    patch.computer = { kind: computer.kind as BotComputerKind, ...(computer.environment_id !== undefined ? { environment_id: computer.environment_id } : {}) }
+  }
   if (body.environment_id !== undefined) {
     if (body.environment_id !== null && typeof body.environment_id !== 'string') {
       throw new BotInputError('environment_id must be a string or null')
@@ -91,7 +107,7 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 
 /** Bot profile CRUD. */
 export class BotRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes'>) {}
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
@@ -99,6 +115,13 @@ export class BotRoutes {
     const bots = await listBots(this.host.store, owner)
     bots.sort((a, b) => Number(isCrownedBot(b.id)) - Number(isCrownedBot(a.id)))
     json(res, 200, { object: 'list', data: bots.map(botWire) })
+  }
+
+  /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */
+  async computers(res: ServerResponse, owner: OwnerId): Promise<void> {
+    const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+    const data = await listBotComputers(this.host.store, owner, async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined)
+    json(res, 200, { object: 'list', now: Math.floor(Date.now() / 1000), data })
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

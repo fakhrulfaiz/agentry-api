@@ -3,6 +3,7 @@ import type { ActionOutcome } from './approvals/approval-bridge.ts'
 import { recordRoomActionOutcome } from './room-routing.ts'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Duplex } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentSetup } from '@deepseek-ai/dsh-agent'
 import type { ScheduleService, ScheduleTiming } from '@deepseek-ai/dsh-schedule'
@@ -76,13 +77,19 @@ import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { StoreUnavailableError, guardStore, type SessionIndexRow, type Store } from './store/store.ts'
 import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, SessionStatus, UpdateSessionParams } from './types.ts'
 import { requireAnyRole } from './auth/authenticator.ts'
+import { screenSocketHandler } from './gateway/screen-socket.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { BotRoutes } from './gateway/bots.ts'
+import { BotComputers } from './bot-computer.ts'
 import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
 import { RoomRoutes } from './gateway/rooms.ts'
 import { ChannelRoutes } from './gateway/channel-routes.ts'
+import { VaultRoutes } from './gateway/vault.ts'
+import { MachineRoutes } from './gateway/machines.ts'
+import { Vault } from './secrets/vault.ts'
+import { builtinAgent } from './builtin-agents.ts'
 import { RoomTurns, type RoomTurnsLike } from './room-turns.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
@@ -151,6 +158,9 @@ export class AgentsGateway {
   private readonly composioRelay: ComposioRelay | undefined
   private readonly composio: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string }
   private readonly ownerSecrets: OwnerSecrets
+  private readonly vault: Vault
+  private readonly vaultRoutes: VaultRoutes
+  private readonly machineRoutes: MachineRoutes
   /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
   private readonly connectWatcher = new ConnectWatcher()
   private readonly browserDefault: BrowserMode
@@ -179,6 +189,7 @@ export class AgentsGateway {
   private readonly roomRoutes: RoomRoutes
   private readonly channelRoutes: ChannelRoutes
   private readonly roomTurns: RoomTurnsLike
+  private readonly botComputers: BotComputers
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly sessionCreate: SessionCreate
@@ -219,6 +230,11 @@ export class AgentsGateway {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const g = this
     const host = this.makeHost()
+    this.botComputers = new BotComputers({
+      get store() { return g.store },
+      provision: (owner, body, metadata) => g.provisionEnvironment(owner, body, undefined, { metadata }),
+      logger: g.ctx.logger,
+    })
     this.roomTurns = options.roomTurns ?? new RoomTurns({
       get store() { return g.store },
       createSession: (owner, params) => g.createIdleSession(owner, params),
@@ -229,6 +245,7 @@ export class AgentsGateway {
       },
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
+      botEnvironment: (owner, botId, roomId) => g.botComputers.environmentFor(owner, botId, roomId),
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
       refreshSession: async (_owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
@@ -302,6 +319,9 @@ export class AgentsGateway {
       }),
     })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
+    this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined)
+    this.vaultRoutes = new VaultRoutes(this.vault, this.approvals, async (owner, sessionId) => (await this.store.sessions.get(sessionId, owner)) !== undefined)
+    this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch })
     const claudeCode = options.claudeCode
     const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
     this.claudeCodeApi = new ClaudeCodeApi({ enabled: claudeCode !== undefined, secrets: this.ownerSecrets, signIn: claudeSignIn })
@@ -406,6 +426,23 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.routes = [
+      { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
+      { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
+      { method: 'POST', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
+      { method: 'POST', pattern: '/agents/admin/machines/test', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places/test') },
+      { method: 'PUT', pattern: '/agents/admin/machines/:id', handler: (req, res, _url, params, p) => this.machineRoutes.forward(req, res, p.owner, `/v1/admin/places/${encodeURIComponent(routeParam(params, 'id'))}`) },
+      { method: 'DELETE', pattern: '/agents/admin/machines/:id', handler: (req, res, _url, params, p) => this.machineRoutes.forward(req, res, p.owner, `/v1/admin/places/${encodeURIComponent(routeParam(params, 'id'))}`) },
+      { method: 'GET', pattern: '/agents/admin/sandbox-limits', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/limits') },
+      { method: 'PUT', pattern: '/agents/admin/sandbox-limits', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/limits') },
+      { method: 'DELETE', pattern: '/agents/admin/sandbox-limits', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/limits') },
+      { method: 'GET', pattern: '/agents/desktop-options', handler: (_req, res) => this.machineRoutes.desktopOptions(res) },
+      { method: 'GET', pattern: '/agents/admin/desktop-settings', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/desktop') },
+      { method: 'PUT', pattern: '/agents/admin/desktop-settings', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/desktop') },
+      { method: 'GET', pattern: '/agents/admin/sandbox-overview', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/overview') },
+      { method: 'GET', pattern: '/agents/vault/secrets', handler: (_req, res, _url, _params, p) => this.vaultRoutes.list(res, p.owner) },
+      { method: 'PUT', pattern: '/agents/vault/secrets/:name', handler: (req, res, _url, params, p) => this.vaultRoutes.put(req, res, p.owner, routeParam(params, 'name')) },
+      { method: 'POST', pattern: '/agents/vault/requests/:action_id', handler: (req, res, _url, params, p) => this.vaultRoutes.answerRequest(req, res, p.owner, routeParam(params, 'action_id')) },
+      { method: 'DELETE', pattern: '/agents/vault/secrets/:name', handler: (_req, res, _url, params, p) => this.vaultRoutes.remove(res, p.owner, routeParam(params, 'name')) },
       { method: 'GET', pattern: '/agents/channels/catalog', handler: async (_req, res) => { json(res, 200, { object: 'list', data: await this.channelRoutes.catalog() }) } },
       { method: 'GET', pattern: '/agents/channels/config', handler: async (_req, res) => { json(res, 200, await this.channelRoutes.configStatus()) } },
       { method: 'POST', pattern: '/agents/channels/adapters/:provider', handler: (req, res, _url, params, p) => this.channelRoutes.saveConfig(req, res, routeParam(params, 'provider'), p) },
@@ -417,6 +454,8 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/bot-departments', handler: (req, res, _url, _params, p) => this.botDepartmentRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/bot-departments/:department_id', handler: (req, res, _url, params, p) => this.botDepartmentRoutes.rename(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/bot-departments/:department_id', handler: (_req, res, _url, params, p) => this.botDepartmentRoutes.delete(res, params, p.owner) },
+      // Before `/bots/:bot_id`-style patterns so `computers` is never read as a bot id.
+      { method: 'GET', pattern: '/agents/bots/computers', handler: (_req, res, _url, _params, p) => this.botRoutes.computers(res, p.owner) },
       { method: 'GET', pattern: '/bots', handler: (_req, res, url, _params, p) => this.botRoutes.list(res, url, p.owner) },
       { method: 'POST', pattern: '/bots', handler: (req, res, _url, _params, p) => this.botRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/bots/:bot_id/update', handler: (req, res, _url, params, p) => this.botRoutes.update(req, res, params, p.owner) },
@@ -465,6 +504,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/environments/:environment_id/reset', handler: (req, res, _url, params, p) => this.terminalRoutes.environmentAction(req, res, params, p.owner, 'reset') },
       { method: 'POST', pattern: '/agents/environments/:environment_id/snapshots', handler: (req, res, _url, params, p) => this.snapshotRoutes.saveSnapshot(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/snapshots', handler: (_req, res, _url, params, p) => this.snapshotRoutes.listEnvironmentSnapshots(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/environments/:environment_id/network-log', handler: (_req, res, url, params, p) => this.snapshotRoutes.networkLog(res, url, params, p.owner) },
       { method: 'POST', pattern: '/agents/environments/:environment_id/restore', handler: (req, res, _url, params, p) => this.snapshotRoutes.restoreSnapshot(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/ports', handler: (_req, res, _url, params, p) => this.terminalRoutes.listEnvironmentPorts(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/ports/:port', handler: (req, res, url, params, p) => this.terminalRoutes.proxyEnvironmentPort(req, res, url, params, p.owner) },
@@ -534,6 +574,7 @@ export class AgentsGateway {
       get artifacts() { return g.artifacts },
       attachFiles: ((...args: unknown[]) => Reflect.apply(g.attachFiles, g, args)) as GatewayHost['attachFiles'],
       get attachedStore() { return g.#store },
+      allowedDesktopBrowsers: () => g.machineRoutes.allowedBrowsers(),
       get browserBridgePath() { return g.browserBridgePath },
       get browserDefault() { return g.browserDefault },
       get browserLive() { return g.browserLive },
@@ -570,6 +611,7 @@ export class AgentsGateway {
       inlineFileRefs: ((...args: unknown[]) => Reflect.apply(g.inlineFileRefs, g, args)) as GatewayHost['inlineFileRefs'],
       get libraryApi() { return g.libraryApi },
       get ownerSecrets() { return g.ownerSecrets },
+      get vault() { return g.vault },
       get pendingBySession() { return g.pendingBySession },
       providerOr400: ((...args: unknown[]) => Reflect.apply(g.providerOr400, g, args)) as GatewayHost['providerOr400'],
       provisionEnvironment: ((...args: unknown[]) => Reflect.apply(g.provisionEnvironment, g, args)) as GatewayHost['provisionEnvironment'],
@@ -853,7 +895,7 @@ export class AgentsGateway {
   async createRoomSchedule(owner: OwnerId, input: RoomScheduleInput): Promise<{ id: string }> {
     const service = this.schedule()
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
-    const environmentId = (await this.store.bots.get(owner, input.delivery.bot_id))?.environment_id
+    const environmentId = await this.botComputers.environmentFor(owner, input.delivery.bot_id, input.delivery.room_id)
     const session = await this.createIdleSession(owner, {
       agent_id: input.delivery.bot_id,
       ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId } } : {}),
@@ -918,13 +960,24 @@ export class AgentsGateway {
   /** How a create that timed out waits for the service to finish a sandbox it kept making (tests shorten it). */
   environmentAdoption = { pollMs: 5000, maxMs: 15 * 60_000 }
 
-  async provisionEnvironment(owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts: { background?: boolean } = {}): Promise<SdkEnvironment> { return this.environmentRoutes.provisionEnvironment(owner, raw, inline, opts) }
+  async provisionEnvironment(owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts: { background?: boolean; metadata?: Record<string, string> } = {}): Promise<SdkEnvironment> { return this.environmentRoutes.provisionEnvironment(owner, raw, inline, opts) }
 
   private async getEnvironment(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> { return this.environmentRoutes.getEnvironment(res, params, owner) }
 
   private snapshotProvider(): AgentrySandboxProvider | undefined { return this.snapshotRoutes.snapshotProvider() }
 
   private async snapshotTarget(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<{ record: EnvironmentRecord; provider: AgentrySandboxProvider; sandboxId: string } | undefined> { return this.snapshotRoutes.snapshotTarget(res, params, owner) }
+
+  /** The `/agents/screen-socket` WebSocket upgrade (a desktop's VNC); registered by `index.ts`. */
+  screenSocket(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    return (this.#screenSocket ??= screenSocketHandler({
+      authenticator: this.authenticator,
+      environment: (owner, id) => this.store.environments.get(owner, id),
+      provider: () => this.snapshotRoutes.snapshotProvider(),
+    }))(req, socket, head)
+  }
+
+  #screenSocket: ReturnType<typeof screenSocketHandler> | undefined
 
   private sandboxFailure(res: ServerResponse, e: unknown): void { return this.snapshotRoutes.sandboxFailure(res, e) }
 

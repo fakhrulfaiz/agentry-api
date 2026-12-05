@@ -43,6 +43,7 @@ import type { ApprovalOutcome, ApprovalRequestEvent } from '@deepseek-ai/dsh-use
 import type { AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequestEvent } from '@deepseek-ai/dsh-user-questions/types'
 import { AgentsApiRequestError } from '../errors.ts'
 import type { OAIRequiredAction } from '../types.ts'
+import { takeSecretOutcome } from '../secrets/secret-outcomes.ts'
 
 /** Decisions a client may post for an `approval` action. */
 export type ApprovalDecision = 'approve' | 'deny' | 'answer'
@@ -81,6 +82,11 @@ export interface ApprovalBridge {
    * @param sessionId - Agents API session id.
    */
   cancelAll(sessionId: string): void
+  /**
+   * The pending request with this id, whichever session shows it.
+   * @returns the claimed session, the session that asked (a subagent's own id) and the action; undefined when none.
+   */
+  find(approvalId: string): { sessionId: string; source: string; action: ApprovalAction } | undefined
 }
 
 /** The Agents API session a request is shown on. */
@@ -142,6 +148,12 @@ interface Asked {
   id: string
   toolName: string
   callId: string | undefined
+}
+
+/** Tools whose card is not Allow/Deny: how their two answers read in the saved record ("Signed in", "Skipped"). */
+const OUTCOME_WORDS: Record<string, { approve: string; deny: string }> = {
+  request_sign_in: { approve: 'Signed in', deny: 'Skipped' },
+  secret_request: { approve: 'Saved to Vault', deny: 'Declined' },
 }
 
 /** Reason prefix written by `approveEscalation` in `dsh-sandbox`; a test pins it against the real function. */
@@ -309,6 +321,13 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
       notify(sessionId)
       return 'resolved'
     },
+    find(approvalId) {
+      for (const [sessionId, entries] of pending) {
+        const entry = entries.get(approvalId)
+        if (entry !== undefined) return { sessionId, source: entry.source, action: entry.action }
+      }
+      return undefined
+    },
     cancelAll(sessionId) {
       const entries = [...pending.get(sessionId)?.keys() ?? []]
       for (const id of entries) {
@@ -323,7 +342,13 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
 
 /** The outcome of an answer that {@link resolveEntry} already accepted. */
 function outcomeOf(entry: Entry, decision: ApprovalDecision, payload: unknown): ActionOutcome {
-  if (entry.kind === 'approval') return { status: decision === 'approve' ? 'approved' : 'denied' }
+  if (entry.kind === 'approval') {
+    const approved = decision === 'approve'
+    const words = entry.action.tool_name === undefined ? undefined : OUTCOME_WORDS[entry.action.tool_name]
+    const noted = approved && (entry.action.tool_name === 'secret_request' || entry.action.tool_name === 'request_sign_in') ? takeSecretOutcome(entry.action.id) : undefined
+    const answer = noted ?? (words === undefined ? undefined : approved ? words.approve : words.deny)
+    return { status: approved ? 'approved' : 'denied', ...(answer === undefined ? {} : { answer }) }
+  }
   if (decision === 'deny') return { status: 'skipped' }
   const answer = questionAnswer(entry.questions, payload).answers
     .map(row => [...row.selected, ...(row.custom === undefined ? [] : [row.custom])].join(', '))

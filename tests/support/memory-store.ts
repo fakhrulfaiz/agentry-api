@@ -206,9 +206,20 @@ export class MemoryStore implements Store {
       this.#requireOwner(owner)
       const id = `${owner}\0${name}`
       const now = Math.floor(Date.now() / 1000)
-      const row: SecretRow = { ...value, created_at: this.#secrets.get(id)?.created_at ?? now, updated_at: now }
+      const before = this.#secrets.get(id)
+      const row: SecretRow = { sealed: value.sealed, last4: value.last4, meta: value.meta ?? before?.meta ?? {}, created_at: before?.created_at ?? now, updated_at: now }
       this.#secrets.set(id, row)
       return { ...row }
+    }),
+    list: (owner, prefix) => this.#async(() => [...this.#secrets.entries()]
+      .filter(([id]) => id.startsWith(`${owner}\0${prefix}`))
+      .map(([id, row]) => ({ ...row, name: id.slice(owner.length + 1) }))
+      .sort((a, b) => b.updated_at - a.updated_at || a.name.localeCompare(b.name))),
+    setMeta: (owner, name, meta) => this.#async(() => {
+      const row = this.#secrets.get(`${owner}\0${name}`)
+      if (row === undefined) return false
+      this.#secrets.set(`${owner}\0${name}`, { ...row, meta, updated_at: Math.floor(Date.now() / 1000) })
+      return true
     }),
     delete: (owner, name) => this.#async(() => this.#secrets.delete(`${owner}\0${name}`)),
   }

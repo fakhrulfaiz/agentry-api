@@ -1,13 +1,19 @@
 /**
  * Items, turns, and wire events of a session, derived from its DSH Session log.
  *
- * Every call reads the log through `sessionQuery.readSession` (live sessions
- * from memory, others from persistence) and folds it through `WireProjector`.
- * Nothing is cached, so a read always reflects the log.
+ * Every call reads the log and folds it through `WireProjector`. A live session
+ * is read from memory (`sessionQuery.readSession`). A stored one, when the
+ * persistence seam is given, is read directly by id (`readColdSessionLog`):
+ * `readSession` would first list every stored session's header to find it,
+ * which made each history read cost ~0.6 s with ~180 sessions on disk.
+ * Concurrent reads of one session share a single read (opening a chat asks for
+ * items, turns and skills at once). Nothing is cached after a read settles, so
+ * a read always reflects the log.
  */
 
-import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
-import { SessionQueryError, type SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
+import { SessionId, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
+import { readColdSessionLog, SessionQueryError, type SessionQueryEngine } from '@deepseek-ai/dsh-session-query'
+import type SessionPersistence from '@deepseek-ai/dsh-session-persistence'
 import { paginate, type ListQuery } from '../http.ts'
 import type { OAIListResponse, OAISubagent, OAITurn } from '../types.ts'
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -95,22 +101,64 @@ export interface SessionHistory {
   events(sessionId: string): Promise<readonly SessionEvent[]>
 }
 
+/** Direct access to stored logs, so a stored session is read by id without listing every session. */
+export interface StoredLogAccess {
+  /**
+   * The mounted persistence service (`ctx.sessionPersistence`), looked up at read time: reading the
+   * service while the plugin applies held up the store's startup. `undefined` falls back to `readSession`.
+   */
+  persistence: () => SessionPersistence | undefined
+  /** Whether the session is live in this process (`ctx.sessions.get(id) !== undefined`); live ones are read from memory. */
+  isLive: (sessionId: string) => boolean
+}
+
+/** What `read` returns: the session's header and events, or `undefined` when it has no readable log. */
+type LogRead = { session: SessionHeader, inheritedEventCount: number, events: readonly SessionEvent[] } | undefined
+
 /**
- * @param sessionQuery - session-query service; only `readSession` is used.
+ * @param sessionQuery - session-query service; `readSession` (and `traceSession` for subagents) are used.
+ * @param stored - direct stored-log access; without it every read goes through `readSession`.
  * @returns the history reader.
  */
-export function createSessionHistory(sessionQuery: Pick<SessionQueryEngine, 'readSession'> & Partial<Pick<SessionQueryEngine, 'traceSession'>>): SessionHistory {
+export function createSessionHistory(
+  sessionQuery: Pick<SessionQueryEngine, 'readSession'> & Partial<Pick<SessionQueryEngine, 'traceSession'>>,
+  stored?: StoredLogAccess,
+): SessionHistory {
   /**
    * A session that has not logged an event yet may have no readable log; that
    * is an empty history, not an error.
    */
-  async function read(sessionId: string) {
+  async function readOnce(sessionId: string): Promise<LogRead> {
+    const persistence = stored?.persistence()
+    // Only a persistence with the handle seam (`open`) can be read directly; any other is read through `readSession`.
+    if (stored !== undefined && typeof persistence?.open === 'function' && !stored.isLive(sessionId)) {
+      try {
+        const log = await readColdSessionLog(persistence, SessionId(sessionId))
+        return { session: log.header, inheritedEventCount: log.inheritedEventCount, events: log.events }
+      } catch (error: unknown) {
+        // Not stored and not live (it may have gone live, unflushed, since the check): no history.
+        if (error instanceof Error && error.name === 'SessionPersistenceNotFoundError' && !stored.isLive(sessionId)) return undefined
+        // Anything else (a handle conflict, a backend error): the direct read is only a shortcut, so
+        // fall back to `readSession`, which also validates the log and maps errors as before.
+      }
+    }
     try {
       return await sessionQuery.readSession(SessionId(sessionId))
     } catch (error: unknown) {
       if (error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND') return undefined
       throw error
     }
+  }
+
+  /** Reads in flight, by session id: callers that ask while one runs share it. */
+  const inflight = new Map<string, Promise<LogRead>>()
+  function read(sessionId: string): Promise<LogRead> {
+    let pending = inflight.get(sessionId)
+    if (pending === undefined) {
+      pending = readOnce(sessionId).finally(() => inflight.delete(sessionId))
+      inflight.set(sessionId, pending)
+    }
+    return pending
   }
 
   /** Direct subagent children of a session, from one lineage trace. */

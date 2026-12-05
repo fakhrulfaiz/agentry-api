@@ -111,6 +111,49 @@ describe('SessionHistory', () => {
   })
 })
 
+describe('SessionHistory reads', () => {
+  it('shares one read between concurrent calls for a session (a chat open asks for items and turns at once)', async () => {
+    const query = new FakeSessionQuery()
+    for (const event of SAME_SECOND) query.append('sess_h', event)
+    let reads = 0
+    const history = createSessionHistory({ readSession: (id) => { reads += 1; return query.readSession(id) } })
+    const [items, turns] = await Promise.all([history.items(base, { limit: 100 }), history.turns(base, { limit: 100 })])
+    expect(reads).toBe(1)
+    expect(items.data).toHaveLength(6)
+    expect(turns.data).toHaveLength(3)
+    await history.items(base, { limit: 100 })
+    expect(reads).toBe(2)
+  })
+
+  it('reads a stored session by id from persistence, without readSession (which lists every session)', async () => {
+    const opened: string[] = []
+    const persistence = {
+      open: async (id: string) => {
+        opened.push(id)
+        if (id !== 'sess_h') throw Object.assign(new Error('not found'), { name: 'SessionPersistenceNotFoundError' })
+        return { header: { id, cwd: '/stored' }, inheritedEventCount: 0, read: async () => ({ events: SAME_SECOND, eventState: 'owned' }), close: async () => {} }
+      },
+    }
+    const history = createSessionHistory(
+      { readSession: () => Promise.reject(new Error('readSession must not be called for a stored session')) },
+      { persistence: () => persistence as never, isLive: () => false },
+    )
+    expect((await history.items(base, { limit: 100 })).data.map(item => item.id)).toContain('item_msg_32')
+    expect(await history.workspace('sess_h')).toBe('/stored')
+    expect((await history.items({ ...base, sessionId: 'sess_none' }, { limit: 100 })).data).toEqual([])
+    expect(opened).toEqual(['sess_h', 'sess_h', 'sess_none'])
+  })
+
+  it('falls back to readSession when the direct read fails or the persistence has no handle seam', async () => {
+    const query = new FakeSessionQuery()
+    for (const event of SAME_SECOND) query.append('sess_h', event)
+    const broken = createSessionHistory(query, { persistence: () => ({ open: () => Promise.reject(new Error('handle busy')) }) as never, isLive: () => false })
+    expect((await broken.items(base, { limit: 100 })).data).toHaveLength(6)
+    const noSeam = createSessionHistory(query, { persistence: () => ({}) as never, isLive: () => false })
+    expect((await noSeam.items(base, { limit: 100 })).data).toHaveLength(6)
+  })
+})
+
 describe('SessionHistory subagents', () => {
   /** Two events inherited from the parent (a fork seed), then the child's own work. */
   const INHERITED = [

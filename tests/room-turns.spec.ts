@@ -15,7 +15,7 @@ import { MemoryStore } from './support/memory-store.ts'
 
 type Listener = (event: RoomTurnEvent) => void
 
-async function harness() {
+async function harness(extra: Partial<RoomTurnDeps> = {}) {
   const store = new MemoryStore()
   const owner = ownerId('alice')
   await store.ensureOwner(owner)
@@ -100,6 +100,7 @@ async function harness() {
       }
     },
     logger: { warn: vi.fn() },
+    ...extra,
   }
   const turns = new RoomTurns(deps)
 
@@ -187,6 +188,41 @@ describe('room turns', () => {
     ]))
   })
 
+  it('lets a bot that keeps working run past the quiet limit, and stores its answer', async () => {
+    // A long computer task: frames keep coming for longer than the quiet limit, then the turn settles.
+    const h = await harness({ timeoutMs: 80, maxTurnMs: 5_000 })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'do the long thing')
+    h.setReply('Done after a while')
+    h.setDuringTurn(async () => {
+      for (let i = 0; i < 5; i++) {
+        await new Promise(resolve => setTimeout(resolve, 50))
+        h.emit({ type: 'agent.session.in_progress', session: { required_actions: [] } })
+      }
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.find(message => message.role === 'assistant')).toMatchObject({ text: 'Done after a while' })
+    expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
+  })
+
+  it('still ends a turn that goes quiet', async () => {
+    const h = await harness({ timeoutMs: 60, maxTurnMs: 5_000 })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'hang')
+    h.setDuringTurn(() => new Promise(resolve => setTimeout(resolve, 400)))
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(true)
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+  })
+
   it('ignores the setup idle frame before the first turn is triggered', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada')
@@ -201,6 +237,24 @@ describe('room turns', () => {
     expect(h.sent).toEqual(['first message'])
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     expect(messages.find(message => message.role === 'assistant')?.text).toBe('A reply from the bot')
+  })
+
+  it('keeps a mini app the bot showed as an app line before its reply', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'make a tip calculator')
+    h.setDuringTurn(() => {
+      h.emit({ type: 'agent.session.item.done', item: { id: 'item_call_1', type: 'function_call', call_id: 'c1', name: 'show_app', arguments: JSON.stringify({ title: 'Tip', html: '<p>tip</p>' }) } })
+      h.emit({ type: 'agent.session.item.done', item: { id: 'item_out_1', type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip' }) } })
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    const app = messages.find(message => message.role === 'app')
+    expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', html: '<p>tip</p>' })
+    expect(app).toMatchObject({ item_id: 'item_call_1', reply_to: trigger.id })
   })
 
   it('settles the turn once an approval is answered instead of waiting forever', async () => {

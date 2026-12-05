@@ -14,6 +14,7 @@ import {
   createRoom,
   deleteRoom,
   renameRoom,
+  setRoomComputer,
   getRoom,
   listRoomMessages,
   listRooms,
@@ -38,6 +39,7 @@ function rejectInput(res: ServerResponse, error: unknown): boolean {
 function roomWire(room: Room): Omit<Room, 'owner_id'> {
   const out: Record<string, unknown> = { ...room }
   delete out.owner_id
+  out.computer = room.computer ?? null
   return out as Omit<Room, 'owner_id'>
 }
 
@@ -51,12 +53,15 @@ export class RoomRoutes {
 
   async rename(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const body = await readBody(req)
-    if (typeof body.name !== 'string') {
+    if (typeof body.name !== 'string' && body.computer === undefined) {
       badRequest(res, 'Field "name" is required')
       return
     }
     try {
-      const room = await renameRoom(this.host.store, owner, routeParam(params, 'room_id'), body.name)
+      const id = routeParam(params, 'room_id')
+      let room: Room | undefined
+      if (body.computer !== undefined) room = await setRoomComputer(this.host.store, owner, id, body.computer)
+      if (typeof body.name === 'string') room = await renameRoom(this.host.store, owner, id, body.name)
       if (room === undefined) notFound(res, 'Room not found')
       else json(res, 200, this.#wire(room))
     } catch (error) {

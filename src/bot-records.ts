@@ -11,7 +11,7 @@ import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { AGENTRY_BOT_HANDLE, AGENTRY_BOT_ID, BOT_KIND, isBotAgent } from './agent-kind.ts'
 import { createSavedAgent } from './agent-service.ts'
 import type { Store } from './store/store.ts'
-import type { BotMascotBody, BotMascotFace, BotPresence, BotProfile, BotUpdate } from './types.ts'
+import type { BotComputer, BotComputerKind, BotMascotBody, BotMascotFace, BotPresence, BotProfile, BotUpdate } from './types.ts'
 
 export { BOT_KIND, isBotAgent } from './agent-kind.ts'
 
@@ -23,6 +23,7 @@ const SOCIAL_PROMPT_MAX = 2_000
 const NAME_MAX_BYTES = 120
 const GREETING_MAX_BYTES = 500
 const BOT_LIMIT = 100
+export const BOT_COMPUTER_KINDS: readonly BotComputerKind[] = ['own', 'desktop', 'sandbox', 'server']
 const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'working', 'needs_you', 'paused'])
 export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
 export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
@@ -66,6 +67,24 @@ export async function getBot(store: Store, owner: OwnerId, id: string): Promise<
   return store.bots.get(owner, id)
 }
 
+/**
+ * @returns the bot's computer. Bots made before computers have no stored kind:
+ * a set `environment_id` means `sandbox`, none means `server`.
+ */
+export function botComputerOf(bot: Pick<BotProfile, 'computer_kind' | 'environment_id'>): BotComputer {
+  const environmentId = bot.environment_id ?? null
+  const kind = bot.computer_kind ?? (environmentId === null ? 'server' : 'sandbox')
+  return { kind, environment_id: kind === 'server' ? null : environmentId }
+}
+
+/** @throws BotInputError unless `id` is one of the owner's sandbox environments. */
+export async function requireSandboxEnvironment(store: Store, owner: OwnerId, id: string): Promise<void> {
+  const environment = await store.environments.get(owner, id)
+  if (environment === undefined || environment.provider !== 'sandbox') {
+    throw new BotInputError('environment_id must be one of your sandbox environments')
+  }
+}
+
 /** @returns a bot profile built from a copied agent id. */
 function profile(input: {
   id: string; owner: OwnerId; sourceId: string | null; name: string; description: string | null
@@ -88,6 +107,7 @@ function profile(input: {
     ...(input.color !== undefined ? { color: input.color } : {}),
     presence: 'available',
     contact_scope: null,
+    computer_kind: 'own',
     created_at: at,
     updated_at: at,
   }
@@ -242,6 +262,17 @@ function validateBotPatch(patch: BotUpdate): void {
   if (patch.environment_id !== undefined && patch.environment_id !== null && typeof patch.environment_id !== 'string') {
     throw new BotInputError('environment_id must be a string or null')
   }
+  if (patch.computer !== undefined) {
+    const computer: unknown = patch.computer
+    if (typeof computer !== 'object' || computer === null || Array.isArray(computer)) throw new BotInputError('computer must be an object')
+    const { kind, environment_id: environmentId } = computer as { kind?: unknown; environment_id?: unknown }
+    if (typeof kind !== 'string' || !BOT_COMPUTER_KINDS.some(known => known === kind)) {
+      throw new BotInputError(`computer.kind must be one of: ${BOT_COMPUTER_KINDS.join(', ')}`)
+    }
+    if (environmentId !== undefined && environmentId !== null && typeof environmentId !== 'string') {
+      throw new BotInputError('computer.environment_id must be a string or null')
+    }
+  }
   validateAvatarPatch(patch)
 }
 
@@ -297,14 +328,25 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     }
     next.department_id = patch.department_id
   }
-  if (patch.environment_id !== undefined) {
-    if (patch.environment_id !== null) {
-      const environment = await store.environments.get(owner, patch.environment_id)
-      if (environment === undefined || environment.provider !== 'sandbox') {
-        throw new BotInputError('environment_id must be one of your sandbox environments')
-      }
+  if (patch.computer !== undefined) {
+    const { kind, environment_id: picked } = patch.computer
+    if (kind === 'sandbox') {
+      if (typeof picked !== 'string') throw new BotInputError('a sandbox computer needs environment_id')
+      await requireSandboxEnvironment(store, owner, picked)
+      next.environment_id = picked
+    } else if (kind === 'server') {
+      next.environment_id = null
+    } else {
+      // `own` and `desktop` are made on first use. Keep the bot's own computer only when the kind does not change;
+      // a picked sandbox is never adopted as the bot's own.
+      const current = botComputerOf(existing)
+      next.environment_id = current.kind === kind ? current.environment_id : null
     }
+    next.computer_kind = kind
+  } else if (patch.environment_id !== undefined) {
+    if (patch.environment_id !== null) await requireSandboxEnvironment(store, owner, patch.environment_id)
     next.environment_id = patch.environment_id
+    next.computer_kind = patch.environment_id === null ? 'server' : 'sandbox'
   }
   if (patch.icon !== undefined) next.icon = patch.icon
   if (patch.color !== undefined) next.color = patch.color

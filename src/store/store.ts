@@ -411,6 +411,8 @@ export interface AgentNoteCollection {
 export interface SecretRow {
   sealed: string
   last4: string
+  /** Vault note and grants; `{}` for connector keys. */
+  meta: Record<string, unknown>
   /** Epoch seconds. */
   created_at: number
   /** Epoch seconds. */
@@ -421,7 +423,11 @@ export interface SecretRow {
 export interface SecretCollection {
   get(owner: OwnerId, name: string): Promise<SecretRow | undefined>
   /** Insert or replace; `created_at` is kept on replace. */
-  put(owner: OwnerId, name: string, value: { sealed: string; last4: string }): Promise<SecretRow>
+  put(owner: OwnerId, name: string, value: { sealed: string; last4: string; meta?: Record<string, unknown> }): Promise<SecretRow>
+  /** Rows whose name starts with `prefix`, most recently updated first. */
+  list(owner: OwnerId, prefix: string): Promise<Array<SecretRow & { name: string }>>
+  /** Replace a row's meta. @returns false when the row does not exist. */
+  setMeta(owner: OwnerId, name: string, meta: Record<string, unknown>): Promise<boolean>
   /** @returns true when a row was removed. */
   delete(owner: OwnerId, name: string): Promise<boolean>
 }
@@ -809,6 +815,8 @@ export function guardStore(store: Store): Store {
     secrets: {
       get: guard(store.secrets.get.bind(store.secrets)),
       put: guard(store.secrets.put.bind(store.secrets)),
+      list: guard(store.secrets.list.bind(store.secrets)),
+      setMeta: guard(store.secrets.setMeta.bind(store.secrets)),
       delete: guard(store.secrets.delete.bind(store.secrets)),
     },
     audit: guard(store.audit.bind(store)),

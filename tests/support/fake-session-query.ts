@@ -126,6 +126,7 @@ export const inertApprovals: ApprovalBridge = {
   pending: () => [],
   answer: () => 'not_found',
   cancelAll: () => undefined,
+  find: () => undefined,
 }
 
 /**

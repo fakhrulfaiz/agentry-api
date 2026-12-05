@@ -36,6 +36,10 @@ export interface AgentrySandboxProvider extends SandboxProvider {
   api(owner: string): SandboxApi
   /** The service's download of a files-only snapshot, as the raw response (stream it; do not buffer). Throws SandboxApiError on a refusal. */
   downloadSnapshot(owner: string, snapshotId: string, signal?: AbortSignal): Promise<Response>
+  /** The service's network log for a sandbox (`sites` sandboxes only), as it answers (`?group=host`, `limit`, `since`). Throws SandboxApiError on a refusal. */
+  networkLog(owner: string, sandboxId: string, query: { limit?: string; since?: string; group?: string }): Promise<unknown>
+  /** Where the service serves a sandbox port, and the headers that authenticate to it (for a WebSocket upgrade, which `fetch` cannot make). */
+  portTarget(owner: string, sandboxId: string, port: number, target: string): { url: string; headers: Record<string, string> }
   /**
    * Sends a request to a port inside the sandbox through the service and answers the raw response, whatever its status
    * (stream it; do not buffer). Throws SandboxApiError only when the service cannot be reached.
@@ -53,6 +57,11 @@ export interface AgentrySandboxProvider extends SandboxProvider {
    * `sinceSeconds`, newest first). `undefined` when the service has none.
    */
   adopt(owner: OwnerId, environmentId: string, input: CreateEnvironmentInput, sinceSeconds: number): Promise<EnvironmentCreateResult | undefined>
+  /**
+   * Every sandbox of the owner by id and whether each place is up: two service calls however many rows ask.
+   * `undefined` when the service cannot be reached.
+   */
+  overview(owner: OwnerId): Promise<{ sandboxes: Map<string, WireSandbox>; places: Map<string, boolean> } | undefined>
   /** Live state, image and last use for the environment wire object. Never throws. */
   describe(record: EnvironmentRecord): Promise<SandboxSummary>
   /** Size of a workspace file, or `undefined` when there is no such file. */
@@ -80,6 +89,10 @@ export interface SandboxPlaceRow {
   reason?: string
   gpus?: { count: number; models: string[] }
   capabilities: { reset: boolean; keepFilesOnReset: boolean; isolated: boolean; gpu: boolean }
+  /** The internet choices a sandbox here can take (`sites` is absent on E2B places). */
+  network_modes: Array<'open' | 'sites' | 'off'>
+  /** The isolation levels a sandbox here can take (`strong` is gVisor, offered when the host has `runsc`). */
+  isolation: Array<'standard' | 'strong'>
   /** The snapshot levels a sandbox here can take (the service's `snapshots`; empty when none). */
   snapshot_levels: WireSnapshotLevel[]
 }
@@ -129,6 +142,21 @@ export async function copyIntoSandboxUploads(
   throw new Error(`Could not find a free name for "${name}" in uploads/`)
 }
 
+/**
+ * What a place offers beyond the typed client: `isolation` and `network` (or `network_modes`) lists, or a `sites` flag,
+ * read loosely because the service client's types may predate them. A place that says nothing offers the old behaviour.
+ */
+export function placeOptions(caps: unknown): { network_modes: Array<'open' | 'sites' | 'off'>; isolation: Array<'standard' | 'strong'> } {
+  const c = (typeof caps === 'object' && caps !== null ? caps : {}) as Record<string, unknown>
+  const list = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const modes = list(c['network_modes']).concat(list(c['network']))
+  const network_modes: Array<'open' | 'sites' | 'off'> = ['open']
+  if (modes.includes('sites') || c['sites'] === true) network_modes.push('sites')
+  network_modes.push('off')
+  const isolation: Array<'standard' | 'strong'> = list(c['isolation']).includes('strong') ? ['standard', 'strong'] : ['standard']
+  return { network_modes, isolation }
+}
+
 const AGENT = 'agent'
 const EXEC_TIMEOUT_MS = 30_000
 const EXEC_OUTPUT_CAP = 8 * 1024 * 1024
@@ -165,7 +193,12 @@ export function toServiceTemplate(t: EnvironmentTemplateConfig | undefined): Wir
     ...(!Array.isArray(t.packages) && t.packages?.npm?.length ? [`sudo npm install -g ${t.packages.npm.join(' ')}`] : []),
   ]
   if (setup.length > 0) out.setup_commands = setup
-  if (t.network) out.network = t.network.access !== 'disabled'
+  if (t.network) {
+    // Open and off go as the old boolean (every service version takes it); only `sites` needs the new form, which `WireTemplate` may predate.
+    if (t.network.access === 'restricted') Object.assign(out, { network: 'sites', allowed_sites: t.network.allowed_domains ?? [] })
+    else out.network = t.network.access !== 'disabled'
+  }
+  if (t.isolation) Object.assign(out, { isolation: t.isolation })
   if (t.resources !== undefined) out.resources = { ...t.resources }
   if (t.place) out.place = t.place
   if (t.gpus !== undefined) out.gpus = t.gpus
@@ -213,7 +246,7 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
 
   return {
     kind: 'sandbox',
-    capabilities: { templateFields: ['image', 'packages', 'setup_commands', 'env', 'network', 'files', 'resources', 'gpus'], files: true, exec: true },
+    capabilities: { templateFields: ['image', 'packages', 'setup_commands', 'env', 'network', 'files', 'resources', 'gpus', 'isolation'], files: true, exec: true },
 
     api,
 
@@ -221,6 +254,24 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
       const res = await fetch(`${opts.url.replace(/\/+$/, '')}/v1/snapshots/${encodeURIComponent(snapshotId)}/download`, { headers: serviceHeaders(owner), ...(signal ? { signal } : {}) })
       if (!res.ok) throw await serviceError(res)
       return res
+    },
+
+    async networkLog(owner, sandboxId, query) {
+      const qs = new URLSearchParams()
+      for (const [key, value] of Object.entries(query)) if (value !== undefined && value !== '') qs.set(key, value)
+      const url = `${opts.url.replace(/\/+$/, '')}/v1/sandboxes/${encodeURIComponent(sandboxId)}/network-log${qs.size > 0 ? `?${qs.toString()}` : ''}`
+      let res: Response
+      try {
+        res = await fetch(url, { headers: serviceHeaders(owner), signal: AbortSignal.timeout(QUICK_TIMEOUT_MS) })
+      } catch (e) {
+        throw new SandboxApiError(0, 'unreachable', `Agentry Sandbox is not reachable: ${(e as Error).message}`)
+      }
+      if (!res.ok) throw await serviceError(res)
+      return await res.json() as unknown
+    },
+
+    portTarget(owner, sandboxId, port, target) {
+      return { url: `${opts.url.replace(/\/+$/, '')}/v1/sandboxes/${encodeURIComponent(sandboxId)}/ports/${String(port)}/${target}`, headers: serviceHeaders(owner) }
     },
 
     async proxyPort(owner, sandboxId, port, target, init) {
@@ -269,6 +320,7 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
           ...(b.gpus ? { gpus: b.gpus } : {}),
           capabilities: { reset: b.capabilities.reset, keepFilesOnReset: b.capabilities.keepFilesOnReset, isolated: b.capabilities.isolated, gpu: b.capabilities.gpu },
           snapshot_levels: b.snapshots ?? [],
+          ...placeOptions(b.capabilities),
         }))
         const main = backends.find((b) => b.default) ?? backends[0]
         if (!main) return { available: false, reason: 'Agentry Sandbox has no place', places }
@@ -291,7 +343,7 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
       try {
         const place = input.place ?? input.template?.place
         const mount = (await sharesMachine(place)) ? dir : (opts.sharedWorkspace ?? '/workspace')
-        const s = await api(owner).create({ name: input.name ?? environmentId, template, workspace_path: mount, ...(place ? { place } : {}), ...(input.snapshot_id ? { snapshot: input.snapshot_id } : {}) })
+        const s = await api(owner).create({ name: input.name ?? environmentId, template, workspace_path: mount, ...(place ? { place } : {}), ...(input.snapshot_id ? { snapshot: input.snapshot_id } : {}), ...(input.profile_key ? { profile_key: input.profile_key } : {}) })
         return { status: statusOf(s.state), workspacePath: mount, handle: { sandbox_id: s.id, workspace_directory: mount, host_placeholder: dir, image: s.image, owner } }
       } catch (e) {
         return { status: 'failed' as const, workspacePath: dir, error: (e as Error).message }
@@ -311,6 +363,15 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
       if (found === undefined) return undefined
       const dir = join(opts.workspacesRoot, directorySegment(owner, 'owner'), `sandbox-${environmentId}`)
       return { status: statusOf(found.state), workspacePath: found.workspace_path, handle: { sandbox_id: found.id, workspace_directory: found.workspace_path, host_placeholder: dir, image: found.image, owner }, ...(found.error ? { error: found.error } : {}) }
+    },
+
+    async overview(owner) {
+      try {
+        const [sandboxes, backends] = await Promise.all([quickApi(owner).list(), quickApi('agentry').backends()])
+        return { sandboxes: new Map(sandboxes.map(sandbox => [sandbox.id, sandbox])), places: new Map(backends.map(backend => [backend.id, backend.available])) }
+      } catch {
+        return undefined
+      }
     },
 
     async describe(record) {

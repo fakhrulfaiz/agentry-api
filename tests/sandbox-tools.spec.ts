@@ -59,7 +59,7 @@ describe('sandbox tools', () => {
 
   it('lists the built-in templates for the sandbox provider', async () => {
     const res = await call('sandbox_templates') as { templates: { id: string; name: string; image?: string; packages: { python?: string[] } }[] }
-    expect(res.templates.map((t) => t.id)).toEqual(['tpl_builtin_data_science', 'tpl_builtin_web_scraping', 'tpl_builtin_web_browser', 'tpl_builtin_node_typescript', 'tpl_builtin_coding_agents', 'tpl_builtin_offline'])
+    expect(res.templates.map((t) => t.id)).toEqual(['tpl_builtin_data_science', 'tpl_builtin_web_scraping', 'tpl_builtin_web_browser', 'tpl_builtin_desktop', 'tpl_builtin_node_typescript', 'tpl_builtin_coding_agents', 'tpl_builtin_offline'])
     expect(res.templates[0]).toMatchObject({ name: 'Data science', packages: { python: ['matplotlib', 'seaborn', 'scipy', 'scikit-learn'] } })
     expect(res.templates.find((t) => t.id === 'tpl_builtin_web_browser')).toMatchObject({ name: 'Web and browser', image: BROWSER_SANDBOX_IMAGE })
   })
@@ -112,7 +112,7 @@ describe('sandbox tools', () => {
     const created = await call('sandbox_create', { name: 'Scraper test', python_packages: ['requests'], internet: false })
     expect(created).toMatchObject({ name: 'Scraper test', state: 'running' })
     const sbx = (await svc.service.list('owner-a'))[0]!
-    expect(sbx.template).toMatchObject({ network: false, setupCommands: [expect.stringContaining('--break-system-packages')] })
+    expect(sbx.template).toMatchObject({ network: 'off', setupCommands: [expect.stringContaining('--break-system-packages')] })
     expect((await call('sandbox_list')).sandboxes).toEqual([expect.objectContaining({ id: created.id, name: 'Scraper test', state: 'running' })])
     expect(await call('sandbox_stop', { id: created.id })).toMatchObject({ state: 'stopped' })
     expect(await call('sandbox_start', { id: created.id })).toMatchObject({ state: 'running' })

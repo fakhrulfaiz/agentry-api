@@ -300,6 +300,8 @@ export interface BotProfile {
   contact_scope: string[] | null
   /** Sandbox environment the bot works in; `null` or absent runs on this server. */
   environment_id?: string | null
+  /** How the bot gets its computer. Absent on bots made before computers: `sandbox` when `environment_id` is set, else `server`. */
+  computer_kind?: BotComputerKind
   /** Department folder; `null` or absent means the Bots section. */
   department_id?: string | null
   created_at: number
@@ -318,8 +320,25 @@ export interface BotDepartment {
   updated_at: number
 }
 
+/** `own` and `desktop` are made for the bot on first use; `sandbox` is one the owner picked; `server` has no sandbox. */
+export type BotComputerKind = 'own' | 'desktop' | 'sandbox' | 'server'
+
+/** A bot's computer on the wire. */
+export interface BotComputer {
+  kind: BotComputerKind
+  environment_id: string | null
+}
+
+/** A chat's computer override: a sandbox or the server. */
+export interface RoomComputer {
+  kind: 'sandbox' | 'server'
+  environment_id: string | null
+}
+
 /** Fields of `BotProfile` a caller may change. */
 export interface BotUpdate {
+  /** Sets the computer; `environment_id` is read only for `sandbox`. */
+  computer?: { kind: BotComputerKind; environment_id?: string | null }
   environment_id?: string | null
   department_id?: string | null
   name?: string
@@ -348,6 +367,8 @@ export interface Room {
   active_bot_id: string | null
   /** True while one bot turn owns the room; new lines are queued, not answered in parallel. */
   busy: boolean
+  /** The computer this chat uses instead of the bot's; absent or `null` uses the bot's. */
+  computer?: RoomComputer | null
   created_at: string
   updated_at: string
 }
@@ -356,7 +377,7 @@ export interface Room {
 export type RoomMessageAuthor = { kind: 'you' } | { kind: 'bot'; bot_id: string }
 
 /** Kinds of line kept in a room transcript. */
-export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval'
+export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval' | 'app'
 
 /** One durable line in a room transcript. */
 export interface RoomMessage {
@@ -365,6 +386,7 @@ export interface RoomMessage {
   room_id: string
   author: RoomMessageAuthor
   role: RoomMessageRole
+  /** On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed (`show_app`). */
   text: string
   session_id: string | null
   /** Source item id in the room session, used to reconcile a stored reply with a live stream. */

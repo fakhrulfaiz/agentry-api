@@ -91,6 +91,28 @@ export async function renameRoom(store: Store, owner: OwnerId, id: string, name:
   return store.rooms.update(owner, id, { ...room, name: title, updated_at: room.updated_at })
 }
 
+/**
+ * Set or clear a chat's own computer. `null` uses the bot's.
+ * @throws RoomInputError for a bad value or a sandbox that is not the owner's.
+ */
+export async function setRoomComputer(store: Store, owner: OwnerId, id: string, computer: unknown): Promise<Room | undefined> {
+  const room = await getRoom(store, owner, id)
+  if (room === undefined) return undefined
+  if (computer === null) {
+    const { computer: _cleared, ...rest } = room
+    return store.rooms.update(owner, id, { ...rest, computer: null })
+  }
+  const value = computer as { kind?: unknown; environment_id?: unknown }
+  if (typeof computer !== 'object' || Array.isArray(computer) || (value.kind !== 'sandbox' && value.kind !== 'server')) {
+    throw new RoomInputError('computer.kind must be sandbox or server')
+  }
+  if (value.kind === 'server') return store.rooms.update(owner, id, { ...room, computer: { kind: 'server', environment_id: null } })
+  if (typeof value.environment_id !== 'string') throw new RoomInputError('a sandbox computer needs environment_id')
+  const environment = await store.environments.get(owner, value.environment_id)
+  if (environment === undefined || environment.provider !== 'sandbox') throw new RoomInputError('environment_id must be one of your sandbox environments')
+  return store.rooms.update(owner, id, { ...room, computer: { kind: 'sandbox', environment_id: value.environment_id } })
+}
+
 /** Remove a chat with its transcript and waiting lines. The bot is not touched. */
 export async function deleteRoom(store: Store, owner: OwnerId, id: string): Promise<void> {
   for (const message of await store.roomMessages.forRoom(owner, id, Number.MAX_SAFE_INTEGER)) {

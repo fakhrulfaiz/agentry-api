@@ -9,8 +9,9 @@ export DSH_ROOT=${DSH_ROOT:-$HOME/code/dsh-pinned}
 
 set -a; source "$ROOT/.env"; set +a
 : "${AGENTRY_DEV_KEY:?set AGENTRY_DEV_KEY in $ROOT/.env}"
-# Only the sandbox service needs these; keep them out of the API's environment.
-unset AGENTRY_SANDBOX_SECRET AGENTRY_SANDBOX_ADMIN_KEY
+# Only the sandbox service needs its secret; keep it out of the API's environment. The admin key stays:
+# the API's admin-only machine routes (/v1/agents/admin/...) use it.
+unset AGENTRY_SANDBOX_SECRET
 
 if [ -z "${AGENTRY_DATABASE_URL:-}" ]; then
   PGPASS=$(docker inspect agentry-postgres --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^POSTGRES_PASSWORD=//p')
@@ -22,4 +23,5 @@ cd "$ROOT"
 echo "Building @agentry/api ..."
 pnpm build
 cd "$DSH_ROOT"
-exec pnpm dsh --profile agents
+# --no-open: never open the DSH web page in a browser on start (user's decision 2026-12-05).
+exec pnpm dsh --profile agents --no-open

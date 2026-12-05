@@ -34,6 +34,8 @@ export interface EnvironmentTemplateConfig {
   place?: string
   /** Extension: GPUs to give the sandbox (`sandbox` provider): a count, or `all`. */
   gpus?: number | 'all'
+  /** Extension: `strong` runs the sandbox under gVisor (`sandbox` provider; default `standard`). */
+  isolation?: 'standard' | 'strong'
   /** Legacy. */
   setup?: string
   /** Legacy. */

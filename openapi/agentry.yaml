@@ -28,8 +28,205 @@ tags:
   - name: Bots
   - name: Rooms
   - name: Channels
+  - name: Machines
   - name: Health
 paths:
+  /v1/agents/me:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The signed-in owner
+      description: "Extension. `is_admin` when the owner is in `auth.admins` (`AGENTRY_ADMIN_OWNERS`; in `development` mode the dev key's owner when unset). `can_manage_machines` is `is_admin` and the sandbox URL and admin key are configured."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: owner }
+                  id: { type: string }
+                  is_admin: { type: boolean }
+                  can_manage_machines: { type: boolean }
+  /v1/agents/admin/machines:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List machines (sandbox places)
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+    post:
+      summary: Add a machine
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/admin/machines/test:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Test a machine connection
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/admin/machines/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: id, in: path, required: true, schema: { type: string } }
+    put:
+      summary: Edit a machine
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+    delete:
+      summary: Remove a machine
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/admin/sandbox-limits:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Read the sandbox limits
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+    put:
+      summary: Change the sandbox limits
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+    delete:
+      summary: Reset the sandbox limits to defaults
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/desktop-options:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Which browsers the admin allows on desktops
+      description: "Extension. Any owner may read it (only this list of the admin's desktop setting). Chromium is always allowed; the list names the others (`chrome`, `edge`, `brave`, `firefox` as an extra app). Empty when the sandbox service is not configured or cannot be reached."
+      tags: [Machines]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: desktop_options }
+                  allowed_browsers:
+                    type: array
+                    items: { type: string, enum: [chrome, edge, brave, firefox] }
+  /v1/agents/admin/desktop-settings:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: "Read the desktop settings (allowed_browsers: the browsers desktops may use)"
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+    put:
+      summary: "Change the desktop settings (applies at each desktop's next start)"
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/admin/sandbox-overview:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Sandbox service overview
+      tags: [Machines]
+      responses:
+        "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
+        "403": { description: "`admin_only`: the caller is not an admin." }
+        "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/vault/secrets:
+    get:
+      summary: List the caller's Vault secrets (never their values)
+      description: "Extension. Keys and tokens agents use in sandbox chats without seeing them. `enabled` is false when the server has no `AGENTRY_SECRETS_KEY`."
+      responses:
+        "200":
+          description: "`{ object: list, enabled, data: VaultSecret[] }`, most recently updated first."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  enabled: { type: boolean }
+                  data: { type: array, items: { $ref: "#/components/schemas/VaultSecret" } }
+  /v1/agents/vault/secrets/{name}:
+    parameters:
+      - { name: name, in: path, required: true, schema: { type: string, pattern: "^[A-Z][A-Z0-9_]{0,63}$" } }
+    put:
+      summary: Create or change a Vault secret
+      description: "Extension. A new secret needs `value` (4 characters to 16 KiB; `***` is refused); `agents` defaults to `all`. Omitting `value` keeps the stored one. `kind: login` makes a login instead: `site` (a web address or host name, stored as the host name), `username` and `password` (4 characters or more) are all needed when it is new, and any of them may be omitted later to keep it; in a sandbox chat it is the files `NAME` (password), `NAME.username` and `NAME.site` and the variables `NAME` and `NAME_USERNAME`, and only the password is masked. Changing `kind` of an existing secret starts a new one. Errors never contain the value. In a sandbox chat a granted secret is a file in `$DSH_SECRETS_DIR` (`/tmp/.agentry-secrets/<session>`, plus an `env` file) and every granted value is shown as `[secret NAME]` in tool results and job output. Agents ask for a missing one with the `secret_request` tool, which arrives as a `tool_approval` with `tool_name: secret_request` and prompt `Wants a secret named NAME: reason`; save the value here, then approve."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kind: { enum: [value, login], description: "Default `value`, or the stored kind." }
+                value: { type: string, description: "For kind `value`." }
+                site: { type: string, description: "Login only." }
+                username: { type: string, description: "Login only; not secret." }
+                password: { type: string, description: "Login only." }
+                note: { type: [string, "null"], maxLength: 200 }
+                agents: { oneOf: [{ const: all }, { type: array, items: { type: string } }] }
+      responses:
+        "200": { description: The saved secret, without its value., content: { application/json: { schema: { $ref: "#/components/schemas/VaultSecret" } } } }
+        "400": { description: "`invalid_name`, `invalid_value`, `invalid_note`, `invalid_agents`, `invalid_site` or `invalid_username`." }
+        "501": { description: "`secrets_disabled`: the server has no `AGENTRY_SECRETS_KEY`." }
+    delete:
+      summary: Delete a Vault secret
+      responses:
+        "200": { description: "`{ object: vault.secret.deleted, name, deleted: true }`" }
+        "404": { description: No such secret. }
+  /v1/agents/vault/requests/{action_id}:
+    parameters:
+      - { name: action_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Answer a pending `secret_request` login card with its values
+      description: "Extension. For a pending approval with `tool_name: secret_request` and prompt `Wants a login named NAME for SITE[ (retry[, as USER])]: reason`. Body `{ scope: vault | chat, username, password }`; the site is the one asked for. `vault` saves (or, on a retry, updates) the Vault login, granted to the asking agent when the approval is approved; `chat` keeps it for the asking session only (memory, not listed in the Vault, removed when the chat is deleted or the API restarts). Values go only here, never in the approval answer, the tool result or the transcript; approve the action afterwards. The saved record's answer reads `Saved to Vault` or `For this chat` (`Declined` on deny). The tool result is `Saved NAME (login for SITE). Use type_secret.`, `... for this chat only. ...` or `The person declined.`"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scope: { enum: [vault, chat] }
+                username: { type: string }
+                password: { type: string }
+              required: [scope, username, password]
+      responses:
+        "200": { description: "`{ object: vault.request.answered, name, scope }`" }
+        "400": { description: "`invalid_value`, `invalid_username`, `invalid_site` (a bad scope or values)." }
+        "404": { description: No such pending login request of the caller's. }
   /v1/agents/channels/catalog:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -280,6 +477,43 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "404":
           $ref: "#/components/responses/NotFound"
+  /v1/agents/bots/computers:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Where every bot runs, and the state of its computer
+      description: >-
+        One row per bot, plus one per chat whose own computer differs from its bot's. States come from what the API
+        already holds (environment records, one overview of the sandbox service); nothing is probed per row.
+      tags:
+        - Bots
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  now:
+                    description: Unix seconds when the list was built.
+                    type: integer
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/BotComputerRow"
+                required:
+                  - object
+                  - now
+                  - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/bots:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -498,7 +732,8 @@ paths:
         "503":
           $ref: "#/components/responses/StoreUnavailable"
     post:
-      summary: Rename a chat
+      summary: Rename a chat, or set the computer it uses
+      description: "Send `name`, `computer`, or both. A null `computer` goes back to the bot's computer."
       tags: [Rooms]
       requestBody:
         required: true
@@ -506,9 +741,12 @@ paths:
           application/json:
             schema:
               type: object
-              required: [name]
               properties:
                 name: { type: string, minLength: 1, maxLength: 120 }
+                computer:
+                  oneOf:
+                    - $ref: "#/components/schemas/RoomComputer"
+                    - type: "null"
       responses:
         "200": { description: The renamed chat }
         "400": { description: Invalid name }
@@ -3692,7 +3930,15 @@ paths:
                                 type: array
                                 description: The snapshot levels a sandbox on this place can take.
                                 items: { $ref: "#/components/schemas/SnapshotLevel" }
-                            required: [id, name, kind, default, available, capabilities, snapshot_levels]
+                              network_modes:
+                                type: array
+                                description: The internet choices a sandbox here can take (`sites` is absent where the egress proxy is not available, such as E2B places).
+                                items: { type: string, enum: [open, sites, off] }
+                              isolation:
+                                type: array
+                                description: The isolation levels a sandbox here can take (`strong` is gVisor, offered when the host has `runsc`).
+                                items: { type: string, enum: [standard, strong] }
+                            required: [id, name, kind, default, available, capabilities, snapshot_levels, network_modes, isolation]
                         snapshot_levels:
                           type: array
                           description: Sandbox provider only. The levels any available place can take; empty means snapshots are off.
@@ -3965,8 +4211,8 @@ paths:
           $ref: "#/components/responses/StoreUnavailable"
       description: Reports status `failed` when the workspace directory is gone.
     post:
-      summary: Rename an environment
-      description: Extension. Sets the environment's `name`; an empty string clears it. Nothing else changes.
+      summary: Rename an environment, or choose a desktop's browser
+      description: Extension. Sets the environment's `name` (an empty string clears it) and/or, for a desktop, `desktop_browser` (`chromium`, `chrome`, `edge` or `brave`) and `desktop_firefox` (the extra Firefox app); they apply at its next start and only as far as the admin allows; `provider_metadata.desktop_browser` and `desktop_firefox` (`1`) show a choice. Nothing else changes.
       tags:
         - Environments
       requestBody:
@@ -3979,8 +4225,11 @@ paths:
                 name:
                   type: string
                   maxLength: 80
-              required:
-                - name
+                desktop_browser:
+                  type: string
+                  enum: [chromium, chrome, edge, brave]
+                desktop_firefox:
+                  type: boolean
       responses:
         "200":
           description: OK
@@ -4182,6 +4431,40 @@ paths:
                 properties:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/EnvironmentSnapshot" } }
+                required: [object, data]
+        "404": { description: Environment not found. }
+        "409": { description: "The environment has no sandbox (`environment_not_snapshotable`)." }
+  /v1/agents/environments/{environment_id}/network-log:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: environment_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      operationId: getEnvironmentNetworkLog
+      summary: What a sandbox reached (sites mode only)
+      description: "Extension. The service's log of requests made through the egress proxy (no paths, bodies or headers), kept 7 days or 5,000 entries. Only `sites` sandboxes are logged. The service's own status and message pass through."
+      tags: [Environments]
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: since, in: query, description: Only entries after this time (as the service defines it)., schema: { type: string } }
+        - { name: group, in: query, description: "`host` groups entries by host.", schema: { type: string, enum: [host] } }
+      responses:
+        "200":
+          description: Entries, or groups with `group=host`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      description: "An entry `{at, sandbox_id, host, port, allowed, bytes_in, bytes_out}`, or with `group=host` `{host, count, last_at, allowed}`."
+                      additionalProperties: true
                 required: [object, data]
         "404": { description: Environment not found. }
         "409": { description: "The environment has no sandbox (`environment_not_snapshotable`)." }
@@ -4571,6 +4854,33 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/screen-socket:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: environment_id
+        in: query
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Open a desktop's screen as a WebSocket carrying VNC (RFB)
+      description: >-
+        A WebSocket upgrade (Bearer auth like any request) piped to the Desktop sandbox's websockify (port 6080).
+        The environment must be the caller's and a desktop. Failures before the upgrade answer a plain HTTP response
+        with a JSON error: 401 unauthenticated, 404 environment_not_found, 409 not_a_desktop, 502 sandbox_unreachable.
+      tags:
+        - Environments
+      responses:
+        "101":
+          description: Switching protocols; the socket now carries VNC.
+        "401":
+          description: Not authenticated.
+        "404":
+          description: The environment is not yours.
+        "409":
+          description: The environment is not a desktop.
+        "502":
+          description: Agentry Sandbox could not open the screen.
   /v1/agents/environments/{environment_id}/ports:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -6376,6 +6686,21 @@ components:
         completed_at_ms:
           type: integer
           description: When the item finished (reply settled, tool answered, message logged).
+    VaultSecret:
+      type: object
+      description: "Extension. A Vault secret as shown; the value is never returned."
+      properties:
+        object: { const: vault.secret }
+        name: { type: string }
+        kind: { enum: [value, login] }
+        site: { type: [string, "null"], description: "A login's host name." }
+        username: { type: [string, "null"], description: "A login's username (not secret)." }
+        note: { type: [string, "null"] }
+        agents: { oneOf: [{ const: all }, { type: array, items: { type: string } }] }
+        last4: { type: string, description: "Empty for a login." }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+      required: [object, name, kind, site, username, note, agents, last4, created_at, updated_at]
     TokenUsage:
       type: object
       properties:
@@ -6911,6 +7236,11 @@ components:
               items:
                 type: string
             - type: "null"
+        computer:
+          $ref: "#/components/schemas/BotComputer"
+        environment_id:
+          description: Same as `computer.environment_id`; kept for older clients.
+          type: [string, "null"]
         created_at:
           type: integer
         updated_at:
@@ -6922,6 +7252,7 @@ components:
         - name
         - handle
         - presence
+        - computer
         - created_at
         - updated_at
     CreateBotRequest:
@@ -6943,6 +7274,18 @@ components:
     UpdateBotRequest:
       type: object
       properties:
+        computer:
+          description: "Sets the bot's computer. `sandbox` needs `environment_id` of one of the owner's sandbox environments; `own` and `desktop` are made on the bot's first turn; `server` has no sandbox. Wins over `environment_id`."
+          type: object
+          properties:
+            kind:
+              $ref: "#/components/schemas/BotComputerKind"
+            environment_id:
+              type: [string, "null"]
+          required: [kind]
+        environment_id:
+          description: Older clients. A sandbox id means kind `sandbox`; null means `server`.
+          type: [string, "null"]
         name:
           type: string
         handle:
@@ -6978,6 +7321,54 @@ components:
               items:
                 type: string
             - type: "null"
+    BotComputerKind:
+      type: string
+      enum: [own, desktop, sandbox, server]
+    BotComputer:
+      type: object
+      description: How a bot gets its computer. `own` and `desktop` are made for the bot on its first turn and kept (`environment_id` is null until then).
+      properties:
+        kind:
+          $ref: "#/components/schemas/BotComputerKind"
+        environment_id:
+          type: [string, "null"]
+      required: [kind, environment_id]
+    RoomComputer:
+      type: object
+      description: The computer one chat uses instead of its bot's.
+      properties:
+        kind:
+          type: string
+          enum: [sandbox, server]
+        environment_id:
+          type: [string, "null"]
+      required: [kind]
+    BotComputerRow:
+      type: object
+      properties:
+        bot_id:
+          type: string
+        room_id:
+          description: Present on a row for a chat whose own computer differs from its bot's.
+          type: string
+        kind:
+          $ref: "#/components/schemas/BotComputerKind"
+        environment_id:
+          type: [string, "null"]
+        name:
+          description: The environment's name; "This server" for `server`.
+          type: string
+        place:
+          description: Id of the place the sandbox runs on; null when unknown.
+          type: [string, "null"]
+        state:
+          description: "`ready` running, `asleep` stopped (wakes on the next message), `starting`, `unreachable` (its machine or sandbox cannot be reached), `none` (`server`, or not created yet)."
+          type: string
+          enum: [ready, asleep, starting, unreachable, none]
+        state_at:
+          description: Unix seconds the state began (when known); null for `none`.
+          type: [integer, "null"]
+      required: [bot_id, kind, environment_id, name, place, state, state_at]
     Room:
       type: object
       description: A 1:1 conversation or a group room shared by the human owner and bots.
@@ -7006,6 +7397,11 @@ components:
         busy:
           description: While true, new lines are queued instead of answered in parallel.
           type: boolean
+        computer:
+          description: The computer this chat uses instead of the bot's; null uses the bot's.
+          oneOf:
+            - $ref: "#/components/schemas/RoomComputer"
+            - type: "null"
         created_at:
           type: string
           format: date-time
@@ -7046,9 +7442,10 @@ components:
             - kind
         role:
           type: string
-          enum: [user, assistant, system, activity, approval]
+          enum: [user, assistant, system, activity, approval, app]
         text:
           type: string
+          description: "On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed with `show_app`."
         session_id:
           type: [string, "null"]
         action:
@@ -7424,6 +7821,18 @@ components:
               minimum: 0
             - const: all
           description: Extension (`sandbox` provider). GPUs to give the sandbox, a count or `all`.
+        network_mode:
+          type: string
+          enum: [open, sites, off]
+          description: "Extension. The internet choice: `open` (`network.access` `enabled`), `sites` (`restricted`: only `allowed_sites`) or `off` (`disabled`)."
+        allowed_sites:
+          type: array
+          items: { type: string }
+          description: Extension. The sites a `sites` template may reach (same list as `network.allowed_domains`).
+        isolation:
+          type: string
+          enum: [standard, strong]
+          description: Extension (`sandbox` provider). `strong` runs sandboxes under gVisor.
         unsupported_fields:
           type: array
           description: Extension. Template fields set to something the provider cannot apply; provisioning fails while any remain.
@@ -7464,7 +7873,8 @@ components:
           items:
             $ref: "#/components/schemas/TemplateFileInput"
         network:
-          type: object
+          type: [object, string, boolean]
+          description: "The SDK object, the mode name `open`, `sites` or `off`, or the earlier boolean (true is open, false is off). `sites` is `access: restricted`; its list is `allowed_sites`."
           properties:
             access:
               type: string
@@ -7527,6 +7937,15 @@ components:
               minimum: 0
             - const: all
           description: Extension (`sandbox` provider). GPUs to give the sandbox, a count or `all`.
+        allowed_sites:
+          type: array
+          maxItems: 200
+          items: { type: string }
+          description: "Extension (`sandbox` provider). The sites a `sites` template may reach: `github.com`, `*.github.com` (subdomains), `host:port` (default ports 80 and 443). Sets `network.allowed_domains`."
+        isolation:
+          type: string
+          enum: [standard, strong]
+          description: "Extension (`sandbox` provider). `strong` runs the sandbox under gVisor; a place without it refuses the create."
     UpdateTemplateRequest:
       description: Fields to replace on a template; omitted fields keep their values.
       type: object
@@ -7548,7 +7967,8 @@ components:
           items:
             $ref: "#/components/schemas/TemplateFileInput"
         network:
-          type: object
+          type: [object, string, boolean]
+          description: "The SDK object, the mode name `open`, `sites` or `off`, or the earlier boolean (true is open, false is off). `sites` is `access: restricted`; its list is `allowed_sites`."
           properties:
             access:
               type: string
@@ -7611,6 +8031,15 @@ components:
               minimum: 0
             - const: all
           description: Extension (`sandbox` provider). GPUs to give the sandbox, a count or `all`.
+        allowed_sites:
+          type: array
+          maxItems: 200
+          items: { type: string }
+          description: "Extension (`sandbox` provider). The sites a `sites` template may reach: `github.com`, `*.github.com` (subdomains), `host:port` (default ports 80 and 443). Sets `network.allowed_domains`."
+        isolation:
+          type: string
+          enum: [standard, strong]
+          description: "Extension (`sandbox` provider). `strong` runs the sandbox under gVisor; a place without it refuses the create."
     EnvironmentStatus:
       type: string
       description: The OpenAI Agents API environment statuses. Internally we also track `cleanup` (reported as `disconnected`) and `deleted` (reported as `expired`).

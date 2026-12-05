@@ -47,6 +47,7 @@ import { createStaticKeyAuthenticator } from './auth/static-key.ts'
 import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.ts'
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
+import { resolveAdmins } from './gateway/machines.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { setClaudeCodeHost } from './claude-code/host.ts'
 import { claudeCodeConfig } from './claude-code/service.ts'
@@ -54,7 +55,8 @@ import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCred
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
-import { createSandboxApi } from '@agentry/sandbox/client'
+import { invalidateSandbox, setVaultSandboxRunner } from './secrets/vault-session.ts'
+import { createSandboxApi, runInEnvd } from '@agentry/sandbox/client'
 import { SandboxRegistry } from './sandbox/registry.ts'
 import { DEFAULT_ALLOWED_MEDIA_TYPES, stagingDirectory, validateUploads, type UploadsConfig } from './files/config.ts'
 import { createFilesystemFileStore, type FileStore } from './files/file-store.ts'
@@ -149,6 +151,8 @@ export interface ResolvedAuthConfig {
   keycloak?: ResolvedKeycloakConfig
   devKey?: { key: string; owner: string; admin: boolean }
   apiKeys?: ApiKeyEntry[]
+  /** Owner ids that may manage machines (`AGENTRY_ADMIN_OWNERS` when unset). */
+  admins?: string[]
 }
 
 /** JWS algorithms accepted in `auth.keycloak.algorithms`. */
@@ -181,6 +185,8 @@ export interface Config extends RuntimeConfigInput {
     }
     /** Named API keys for simple self-hosting (mode `apiKeys`). Config holds hashes only; create entries with `pnpm keys:create`. */
     apiKeys?: ApiKeyEntry[]
+    /** Owner ids that may manage machines (`GET /agents/me` `is_admin`, `/agents/admin/...`); env `AGENTRY_ADMIN_OWNERS` (comma-separated) when unset. Unset everywhere: in `development` mode the dev key's owner is the only admin, else nobody. */
+    admins?: string[]
     /** Fixed development bearer key. */
     devKey?: {
       key: string
@@ -307,6 +313,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
       owner: z.string().required(),
       admin: z.boolean().default(true),
     }).default(ABSENT),
+    admins: z.array(z.string()).default(ABSENT),
   }).default(ABSENT),
   skills: z.object({
     cacheTtlSeconds: z.number().default(60),
@@ -372,6 +379,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   sandbox: z.object({
     url: z.string(),
     key: z.string(),
+    adminKey: z.string().default(ABSENT),
   }).default(ABSENT),
 }), (config) => {
   validateAuth(config.auth as ResolvedAuthConfig | undefined)
@@ -505,8 +513,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     sandboxes.register(createAgentrySandboxProvider({ ...sandboxConfig, workspacesRoot: runtime.workspacesRoot }))
     setSandboxCredentials(sandboxConfig)
     ctx.effect(() => () => { setSandboxCredentials(undefined) })
+    // Vault files are written through envd; values travel in the process environment, never in the script.
+    setVaultSandboxRunner(async (owner, sandboxId, user, script, env) => await runInEnvd(createSandboxApi({ ...sandboxConfig, owner }).envd(sandboxId), user, script, { env, timeoutMs: 30_000 }))
+    ctx.effect(() => () => { setVaultSandboxRunner(undefined) })
     // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
     setSandboxPrepare(async (owner, sandboxId) => {
+      invalidateSandbox(sandboxId)
       const api = createSandboxApi({ ...sandboxConfig, owner })
       const copied = await copySkillsInto(api, sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
       ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
@@ -535,9 +547,15 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
     delegatePresets,
+    admins: resolveAdmins(config.auth),
+    ...(runtime.sandbox === undefined ? {} : { sandboxService: { url: runtime.sandbox.url, ...(runtime.sandbox.adminKey === undefined ? {} : { adminKey: runtime.sandbox.adminKey }) } }),
     workspacesRoot: runtime.workspacesRoot,
     runtimeInfoPath: `${process.env['AGENTRY_OFFICE_RUNTIME'] ?? `${process.env['HOME'] ?? ''}/.dsh/office-runtime/primary-runtime`}/runtime.json`,
-    history: createSessionHistory(ctx.sessionQuery),
+    history: createSessionHistory(ctx.sessionQuery, {
+      persistence: () => ctx.sessionPersistence,
+      // Session ids are branded strings; the registry keys them by the plain id.
+      isLive: id => ctx.sessions.get(id as Parameters<typeof ctx.sessions.get>[0]) !== undefined,
+    }),
     approvals,
     schedule: () => ctx.get('schedule'),
     skills: () => ctx.get('skills'),
@@ -600,9 +618,30 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         ? await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
         : async () => undefined
     }
-    await reloadChannels()
+    // Channels are optional and start in the background. A failure to start them (e.g. a network
+    // error calling Telegram during `chat.initialize()`) used to throw out of onAttach: the store was
+    // detached and every route answered 503 "agents store is opening" until a restart. A Telegram
+    // that never answers also held up session recovery and the sweeper, which run after onAttach.
+    // Now the store stays up, the failure is logged, and the start is retried with backoff
+    // (30 s doubling to 5 min) until it succeeds.
+    let disposed = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const startChannels = async (delayMs: number): Promise<void> => {
+      try {
+        await reloadChannels()
+        // Disposed while starting: stop the runtime that just came up instead of leaking it.
+        if (disposed) await stopChannels()
+      } catch (error: unknown) {
+        if (disposed) return
+        ctx.logger.warn(`agents-api: channels did not start (${errorMessage(error)}); retrying in ${String(Math.round(delayMs / 1000))} s`)
+        retry = setTimeout(() => { void startChannels(Math.min(delayMs * 2, 300_000)) }, delayMs)
+      }
+    }
+    void startChannels(30_000)
     restartChannelRuntime = reloadChannels
     return async () => {
+      disposed = true
+      clearTimeout(retry)
       restartChannelRuntime = undefined
       sessionStore = undefined
       await stopChannels()
@@ -706,6 +745,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       'agents-api: composio relay',
     )
   }
+
+  // A desktop's screen (VNC over WebSocket), piped to Agentry Sandbox.
+  ctx.effect(
+    // `registerUpgrade` is optional only for test doubles of the web server.
+    () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({
+      path: `${prefix}/agents/screen-socket`,
+      handler: (req, socket, head) => gateway.screenSocket(req, socket, head),
+    }) ?? (() => {}),
+    'agents-api: screen socket',
+  )
 
   ctx.effect(
     () => ctx.webServer.register({

@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { updateBotProfile } from './bot-records.ts'
 import { textFromContent } from './input.ts'
+import { runShowApp, ShowAppError, SHOW_APP_TOOL } from './mount-show-app.ts'
 import { drainRoomQueue, queueRoomLine } from './room-queue.ts'
 import {
   appendRoomMessage,
@@ -33,6 +34,11 @@ export interface RoomTurnEvent {
     type?: string
     role?: string
     content?: unknown
+    /** `function_call`: the tool and its arguments; `function_call_output`: the result text. */
+    name?: string
+    call_id?: string
+    arguments?: unknown
+    output?: unknown
   }
   session?: {
     required_actions?: Array<{
@@ -60,10 +66,21 @@ export interface RoomTurnDeps {
   refreshSession?: ((owner: OwnerId, sessionId: string) => void | Promise<void>) | undefined
   subscribe: (sessionId: string, listener: (event: RoomTurnEvent) => void) => () => void
   logger?: { warn: (message: string) => void } | undefined
-  /** Test hook; a turn that emits no settle frame must not hold the room forever. */
+  /**
+   * How long a turn may go without any frame from its session (default 5 minutes). Every frame (an item, a
+   * status) starts it over, so a bot that keeps working (a long computer task) is never cut off; a turn that
+   * goes quiet without settling does not hold the room forever.
+   */
   timeoutMs?: number | undefined
+  /** The most a whole turn may take, however busy it stays (default 1 hour). */
+  maxTurnMs?: number | undefined
   /** How long a turn waits while an approval card is open. */
   approvalTimeoutMs?: number | undefined
+  /**
+   * The environment a bot's turn in this chat runs in: the chat's own computer, else the bot's (made on first use for
+   * `own` and `desktop`). `undefined` runs on the server. Without it the bot's `environment_id` is used.
+   */
+  botEnvironment?: ((owner: OwnerId, botId: string, roomId: string) => Promise<string | undefined>) | undefined
   /** Used to create the crowned Agentry when contacts are resolved. */
   defaultModel?: string | undefined
 }
@@ -81,6 +98,8 @@ interface Settled {
   text: string
   itemId?: string
   approvals: Array<{ id: string; prompt: string }>
+  /** `show_app` calls of the turn, in order (`appId` once the tool's result named it). */
+  apps: Array<{ itemId?: string; callId: string; title: string; html: string; appId?: string }>
 }
 
 /** The live frames for one turn, disposed when it settles or fails. */
@@ -97,6 +116,35 @@ function assistantItem(event: RoomTurnEvent): { text: string; itemId?: string } 
   return {
     text,
     ...(typeof event.item.id === 'string' && event.item.id !== '' ? { itemId: event.item.id } : {}),
+  }
+}
+
+/** Remember a `show_app` call, and its result's id, so the turn can leave the app in the transcript. */
+function collectApp(result: Settled, event: RoomTurnEvent): void {
+  const item = event.item
+  if (item === undefined || typeof item.call_id !== 'string') return
+  if (item.type === 'function_call' && item.name === SHOW_APP_TOOL) {
+    let args: unknown = item.arguments
+    if (typeof args === 'string') { try { args = JSON.parse(args) } catch { return } }
+    try {
+      const shown = runShowApp((args ?? {}) as Record<string, unknown>)
+      result.apps.push({
+        callId: item.call_id,
+        title: shown.title,
+        html: (args as { html: string }).html,
+        ...(typeof (args as { app_id?: unknown }).app_id === 'string' ? { appId: (args as { app_id: string }).app_id } : {}),
+        ...(typeof item.id === 'string' && item.id !== '' ? { itemId: item.id } : {}),
+      })
+    } catch (error) {
+      if (!(error instanceof ShowAppError)) throw error
+    }
+  } else if (item.type === 'function_call_output') {
+    const app = result.apps.find(entry => entry.callId === item.call_id)
+    if (app === undefined) return
+    try {
+      const out = typeof item.output === 'string' ? JSON.parse(item.output) as { app_id?: unknown } : undefined
+      if (typeof out?.app_id === 'string') app.appId = out.app_id
+    } catch { /* keep the id from the call, if any */ }
   }
 }
 
@@ -150,13 +198,14 @@ export class RoomTurns implements RoomTurnsLike {
   async #sessionFor(owner: OwnerId, roomId: string, botId: string): Promise<OAIAgentSession> {
     const profile = await getBot(this.#deps.store, owner, botId)
     const agent = await this.#deps.store.agents.get(owner, botId)
+    const environment = this.#deps.botEnvironment === undefined ? profile?.environment_id : await this.#deps.botEnvironment(owner, botId, roomId)
     const metadata = {
       room_id: roomId,
       bot_id: botId,
       kind: 'room_chat',
       bot_agent_revision: String(agent?.updated_at ?? ''),
       bot_social_revision: socialRevision(profile?.social_prompt),
-      bot_environment_id: profile?.environment_id ?? '',
+      bot_environment_id: environment ?? '',
       bot_roster_revision: await this.#rosterRevision(owner, botId),
     }
     const page = await this.#deps.store.sessions.list({ owner, metadata: { room_id: roomId, bot_id: botId }, limit: 50 })
@@ -307,22 +356,31 @@ export class RoomTurns implements RoomTurnsLike {
 
   /** Captures assistant text and approval cards from a turn's live frames. */
   #waitForTurn(sessionId: string, prompt: string, onApproval: (approval: { id: string; prompt: string }) => Promise<void>): TurnWait {
-    const result: Settled = { text: '', approvals: [] }
+    const result: Settled = { text: '', approvals: [], apps: [] }
     let pending = 0
     /** Approval ids already written to the room, so a repeated status frame cannot duplicate the card line. */
     const seen = new Set<string>()
     let done!: (value: Settled) => void
     let fail!: (error: unknown) => void
     const promise = new Promise<Settled>((resolve, reject) => { done = resolve; fail = reject })
+    // The limit can expire while the turn is still being sent, before anyone awaits this; the caller still sees it.
+    promise.catch(() => undefined)
     const expire = (): void => {
+      stopTimers()
       dispose()
       fail(new Error(`room turn for session ${sessionId} timed out`))
     }
-    let timer = setTimeout(expire, this.#deps.timeoutMs ?? 300_000)
+    const quietMs = this.#deps.timeoutMs ?? 300_000
+    let timer = setTimeout(expire, quietMs)
+    const cap = setTimeout(expire, this.#deps.maxTurnMs ?? 3_600_000)
+    function stopTimers(): void { clearTimeout(timer); clearTimeout(cap) }
     // An open approval card is the user's to answer: wait longer, and start over when it is answered.
     const restart = (ms: number): void => { clearTimeout(timer); timer = setTimeout(expire, ms) }
     const onEvent = (event: RoomTurnEvent): void => {
+      // Any frame is a sign of life: the quiet limit starts over (an open card keeps its longer wait).
+      if (pending === 0) restart(quietMs)
       if (event.type === 'agent.session.item.done' || event.type === 'agent.session.turn.item.done') {
+        collectApp(result, event)
         const item = assistantItem(event)
         if (item !== undefined && item.text.length > 0) {
           result.text = item.text
@@ -347,12 +405,13 @@ export class RoomTurns implements RoomTurnsLike {
       }
       // Idle while a card is open is a pause, not the end of the turn.
       if (settles(event) && !(pending > 0 && (event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed'))) {
+        stopTimers()
         dispose()
         done(result)
       }
     }
     const dispose = this.#deps.subscribe(sessionId, onEvent)
-    const wrappedDispose = (): void => { clearTimeout(timer); dispose() }
+    const wrappedDispose = (): void => { stopTimers(); dispose() }
     // Keep the prompt referenced: tests assert that the runner sent it, and a
     // future transport may need it to correlate frames with a turn.
     void prompt
@@ -361,6 +420,18 @@ export class RoomTurns implements RoomTurnsLike {
 
   /** Writes the turn's assistant reply to the transcript, tied to the line it answers. */
   async #storeTurn(owner: OwnerId, roomId: string, botId: string, sessionId: string, result: Settled, triggerMessageId: string): Promise<void> {
+    // Mini apps the bot showed stay in the chat: one `app` line each, before the reply.
+    for (const app of result.apps) {
+      if (app.appId === undefined) continue
+      await appendRoomMessage(this.#deps.store, owner, roomId, {
+        author: { kind: 'bot', bot_id: botId },
+        role: 'app',
+        text: JSON.stringify({ app_id: app.appId, title: app.title, html: app.html }),
+        session_id: sessionId,
+        reply_to: triggerMessageId,
+        ...(app.itemId !== undefined ? { item_id: app.itemId } : {}),
+      })
+    }
     if (result.text.length > 0) {
       await appendRoomMessage(this.#deps.store, owner, roomId, {
         author: { kind: 'bot', bot_id: botId },

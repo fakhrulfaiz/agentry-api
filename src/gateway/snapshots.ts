@@ -103,6 +103,22 @@ export class SnapshotRoutes {
     }
   }
 
+  /** `GET /agents/environments/{id}/network-log`: what a `sites` sandbox reached (the service's log; `limit`, `since`, `group=host` pass through). */
+  async networkLog(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const target = await this.snapshotTarget(res, params, owner)
+    if (target === undefined) return
+    const query: { limit?: string; since?: string; group?: string } = {}
+    for (const key of ['limit', 'since', 'group'] as const) {
+      const value = url.searchParams.get(key)
+      if (value !== null) query[key] = value
+    }
+    try {
+      json(res, 200, await target.provider.networkLog(owner, target.sandboxId, query))
+    } catch (e: unknown) {
+      this.sandboxFailure(res, e)
+    }
+  }
+
   /** `GET /agents/environments/snapshots`: every snapshot of the owner, including ones whose environment was deleted. */
   async listAllSnapshots(res: ServerResponse, owner: OwnerId): Promise<void> {
     const provider = this.snapshotProvider()

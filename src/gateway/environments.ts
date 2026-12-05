@@ -20,11 +20,12 @@ import { browserPorts } from '../mount-browser.ts'
 import type { ServedFile } from '../files/content.ts'
 import type { CreateEnvironmentInput, EnvironmentCreateResult } from '../environment/provider.ts'
 import { toSdkEnvironment, type SdkEnvironment } from '../environment/environment-compat.ts'
-import { normalizeTemplateConfig, parseTemplateInput, toSdkTemplate, unsupportedFields } from '../environment/template-compat.ts'
+import { normalizeTemplateConfig, parseTemplateInput, toSdkTemplate, unsupportedFields, withDesktopChoice } from '../environment/template-compat.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { EnvironmentRecord, EnvironmentStatus, EnvironmentTemplate, EnvironmentTemplateConfig, TemplateFileInput } from '../environment-types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+import { isDesktopEnvironment } from '../environment/browser-image.ts'
 
 /** Environment templates and environments: create, update, list, delete and provisioning. */
 export class EnvironmentRoutes {
@@ -49,7 +50,7 @@ export class EnvironmentRoutes {
       object: 'environment.template',
       name: parsed.name ?? '',
       provider: provider.kind,
-      config: parsed.config,
+      config: parsed.desktop === undefined ? parsed.config : { ...parsed.config, env: withDesktopChoice(parsed.config.env, parsed.desktop) },
       created_at: Math.floor(Date.now() / 1000),
     }
     json(res, 201, toSdkTemplate(await this.host.store.templates.create(owner, template), provider))
@@ -110,7 +111,12 @@ export class EnvironmentRoutes {
       ...existing,
       ...(parsed.name !== undefined ? { name: parsed.name ?? '' } : {}),
       ...(provider !== undefined ? { provider: provider.kind } : {}),
-      config: { ...normalizeTemplateConfig(existing.config), ...parsed.config },
+      config: (() => {
+        const merged = { ...normalizeTemplateConfig(existing.config), ...parsed.config }
+        if (parsed.desktop === undefined) return merged
+        // The browser choice changes its own two variables only; the template's other variables stay.
+        return { ...merged, env: withDesktopChoice(merged.env, parsed.desktop) }
+      })(),
       updated_at: Math.floor(Date.now() / 1000),
     })
     if (!updated) {
@@ -146,15 +152,17 @@ export class EnvironmentRoutes {
   }
 
   /**
+   * @param opts.metadata - extra `provider_metadata` kept on the record (a bot's computer carries `bot_id`).
    * @param opts.background - answer as soon as the record is stored as `pending` and run the provider's create afterwards
    *   (sandbox providers only; the local provider's create is instant). The caller of an in-chat provision leaves it off and gets a ready environment.
    */
-  async provisionEnvironment(owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts: { background?: boolean } = {}): Promise<SdkEnvironment> {
+  async provisionEnvironment(owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts: { background?: boolean; metadata?: Record<string, string> } = {}): Promise<SdkEnvironment> {
     const fail = (message: string, code = 'bad_request'): never => { throw new AgentsApiRequestError(message, 400, code) }
-    const body = raw as { template_id?: string; session_id?: string; image?: string; provider?: string; name?: unknown; place?: unknown; snapshot_id?: unknown }
+    const body = raw as { template_id?: string; session_id?: string; image?: string; provider?: string; name?: unknown; place?: unknown; snapshot_id?: unknown; profile_key?: unknown }
     if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 80)) fail('Field "name" must be a string of at most 80 characters')
     if (body.place !== undefined && (typeof body.place !== 'string' || body.place.trim() === '')) fail('Field "place" must be a non-empty string')
     if (body.snapshot_id !== undefined && (typeof body.snapshot_id !== 'string' || !/^snap_[0-9a-f]{32}$/.test(body.snapshot_id))) fail('Field "snapshot_id" must be a snapshot id')
+    if (body.profile_key !== undefined && (typeof body.profile_key !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.profile_key))) fail('Field "profile_key" must be 1 to 64 letters, digits, - or _')
     const input: CreateEnvironmentInput = {
       ...(typeof body.place === 'string' ? { place: body.place.trim() } : {}),
       ...(typeof body.template_id === 'string' ? { template_id: body.template_id } : {}),
@@ -162,6 +170,7 @@ export class EnvironmentRoutes {
       ...(typeof body.image === 'string' ? { image: body.image } : {}),
       ...(typeof body.name === 'string' && body.name.trim() !== '' ? { name: body.name.trim() } : {}),
       ...(typeof body.snapshot_id === 'string' ? { snapshot_id: body.snapshot_id } : {}),
+      ...(typeof body.profile_key === 'string' ? { profile_key: body.profile_key } : {}),
     }
     let templateProvider: string | undefined
     if (input.template_id !== undefined) {
@@ -209,7 +218,8 @@ export class EnvironmentRoutes {
       ...(input.template_id !== undefined ? { template_id: input.template_id } : {}),
       ...(input.session_id !== undefined ? { session_id: input.session_id } : {}),
     }
-    const named = input.name !== undefined ? { name: input.name } : {}
+    // A desktop made with its browser or Firefox chosen (the template's env) remembers it for the page; the sandbox keeps the real setting.
+    const named = { ...opts.metadata, ...(input.name !== undefined ? { name: input.name } : {}), ...(['chrome', 'edge', 'brave'].includes(input.template?.env?.['AGENTRY_DESKTOP_BROWSER'] ?? '') ? { desktop_browser: input.template!.env!['AGENTRY_DESKTOP_BROWSER']! } : {}), ...(input.template?.env?.['AGENTRY_DESKTOP_FIREFOX'] === '1' ? { desktop_firefox: '1' } : {}) }
     if (opts.background === true && provider.kind === 'sandbox') {
       const pending: EnvironmentRecord = { ...base, status: 'pending', provider_metadata: { ...named } }
       await this.host.store.environments.create(owner, pending)
@@ -305,25 +315,62 @@ export class EnvironmentRoutes {
     json(res, 200, { ...page, data: await Promise.all(page.data.map(async record => this.environmentJson(owner, await this.settleInterrupted(owner, record)))) })
   }
 
-  /** Rename an environment (`name`; empty clears it). Nothing else about an environment changes after it is made. */
+  /**
+   * Update an environment: `name` (empty clears it) and/or, for a desktop, `desktop_browser` (`chromium` | `chrome` | `edge` |
+   * `brave`) and `desktop_firefox` (the extra Firefox app). They are kept in the sandbox's template env and in
+   * `provider_metadata` (`desktop_browser` unless chromium, `desktop_firefox` = `1`); they apply at the next start, and only
+   * what the admin allows. Nothing else about an environment changes after it is made.
+   */
   async updateEnvironment(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const record = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
     if (!record) {
       notFound(res, 'environment not found')
       return
     }
-    const body = await readBody(req) as { name?: unknown }
-    if (typeof body.name !== 'string' || body.name.trim().length > 80) {
+    const body = await readBody(req) as { name?: unknown; desktop_browser?: unknown; desktop_firefox?: unknown }
+    if (body.name === undefined && body.desktop_browser === undefined && body.desktop_firefox === undefined) {
+      badRequest(res, 'Send "name", "desktop_browser" or "desktop_firefox"')
+      return
+    }
+    if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 80)) {
       badRequest(res, 'Field "name" must be a string of at most 80 characters')
       return
     }
-    const name = body.name.trim()
-    const { name: _old, ...metadata } = record.provider_metadata
-    const next: EnvironmentRecord = {
-      ...record,
-      provider_metadata: { ...metadata, ...(name !== '' ? { name } : {}) },
-      updated_at: Math.floor(Date.now() / 1000),
+    if (body.desktop_browser !== undefined && !['chromium', 'chrome', 'edge', 'brave'].includes(body.desktop_browser as string)) {
+      badRequest(res, 'Field "desktop_browser" must be "chromium", "chrome", "edge" or "brave"')
+      return
     }
+    if (body.desktop_firefox !== undefined && typeof body.desktop_firefox !== 'boolean') {
+      badRequest(res, 'Field "desktop_firefox" must be true or false')
+      return
+    }
+    let metadata = { ...record.provider_metadata }
+    if (body.desktop_browser !== undefined || body.desktop_firefox !== undefined) {
+      const provider = this.host.sandboxes.get(record.provider) as Partial<AgentrySandboxProvider> | undefined
+      const sandboxId = record.provider_metadata['sandbox_id']
+      if (!isDesktopEnvironment(record) || sandboxId === undefined || typeof provider?.api !== 'function') {
+        badRequest(res, 'Only a desktop has a browser to choose')
+        return
+      }
+      try {
+        await provider.api(owner).desktopBrowser(sandboxId, { ...(body.desktop_browser !== undefined ? { browser: body.desktop_browser as 'chromium' | 'chrome' | 'edge' | 'brave' } : {}), ...(body.desktop_firefox !== undefined ? { firefox: body.desktop_firefox } : {}) })
+      } catch (error: unknown) {
+        badRequest(res, errorMessage(error))
+        return
+      }
+      if (body.desktop_browser !== undefined) {
+        if (body.desktop_browser === 'chromium') delete metadata['desktop_browser']
+        else metadata['desktop_browser'] = body.desktop_browser as string
+      }
+      if (body.desktop_firefox === true) metadata['desktop_firefox'] = '1'
+      else if (body.desktop_firefox === false) delete metadata['desktop_firefox']
+    }
+    if (typeof body.name === 'string') {
+      const name = body.name.trim()
+      const { name: _old, ...rest } = metadata
+      metadata = { ...rest, ...(name !== '' ? { name } : {}) }
+    }
+    const next: EnvironmentRecord = { ...record, provider_metadata: metadata, updated_at: Math.floor(Date.now() / 1000) }
     json(res, 200, await this.environmentJson(owner, await this.host.store.environments.update(owner, record.id, next) ?? next))
   }
 

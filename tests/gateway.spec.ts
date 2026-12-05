@@ -841,7 +841,7 @@ describe('AgentsGateway', () => {
         },
       }),
     })).json() as { id: string }
-    expect(registeredTools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
+    expect(registeredTools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && name !== 'show_app' && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
 
     feed(created.id, logEvent('turn/start', { turn: 1 }, 1))
     const events: unknown[] = []
@@ -1585,7 +1585,7 @@ describe('built-in templates', () => {
       const call = await serve(withSandbox)
       const mine = (await (await call('/agents/environments/templates', { method: 'POST', body: JSON.stringify({ name: 'mine', provider: 'sandbox', config: {} }) })).json()) as { id: string }
       const listed = (await (await call('/agents/environments/templates')).json()) as { data: { id: string; name: string; provider: string; image?: string; built_in?: boolean }[] }
-      expect(listed.data.map((t) => t.name)).toEqual(['Data science', 'Web and scraping', 'Web and browser', 'Node and TypeScript', 'Coding agents', 'Offline', 'mine'])
+      expect(listed.data.map((t) => t.name)).toEqual(['Data science', 'Web and scraping', 'Web and browser', 'Desktop', 'Node and TypeScript', 'Coding agents', 'Offline', 'mine'])
       expect(listed.data.find((t) => t.id === 'tpl_builtin_web_browser')).toMatchObject({ name: 'Web and browser', image: 'ghcr.io/fakhrulfaiz/agentry-sandbox-browser:1' })
       expect(listed.data.filter((t) => t.built_in).every((t) => t.provider === 'sandbox')).toBe(true)
       expect(listed.data.find((t) => t.id === mine.id)?.built_in).toBeUndefined()

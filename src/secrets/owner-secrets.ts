@@ -87,11 +87,33 @@ export class OwnerSecrets {
    * Seal and save, replacing an earlier value.
    * @throws SecretsDisabledError without `secrets.key`.
    */
-  async set(owner: OwnerId, name: string, value: string): Promise<SecretStatus> {
+  async set(owner: OwnerId, name: string, value: string, meta?: Record<string, unknown>): Promise<SecretStatus> {
     if (this.#key === undefined) throw new SecretsDisabledError()
-    const row = await this.#store().secrets.put(owner, name, { sealed: sealSecret(this.#key, owner, name, value), last4: last4(value) })
+    const row = await this.#store().secrets.put(owner, name, { sealed: sealSecret(this.#key, owner, name, value), last4: last4(value), ...(meta === undefined ? {} : { meta }) })
     this.#warned.delete(`${owner}\0${name}`)
     return { configured: true, last4: row.last4, updated_at: row.updated_at }
+  }
+
+  /**
+   * Rows whose name starts with `prefix`, without values; rows that cannot be opened are skipped (warned once).
+   * @returns most recently updated first; empty when off.
+   */
+  async list(owner: OwnerId, prefix: string): Promise<Array<{ name: string; last4: string; meta: Record<string, unknown>; created_at: number; updated_at: number }>> {
+    if (this.#key === undefined) return []
+    const rows = await this.#store().secrets.list(owner, prefix)
+    return rows
+      .filter(row => this.#open(owner, row.name, row.sealed) !== undefined)
+      .map(row => ({ name: row.name, last4: row.last4, meta: row.meta, created_at: row.created_at, updated_at: row.updated_at }))
+  }
+
+  /**
+   * Replace a row's meta, keeping its value.
+   * @returns false when the row does not exist.
+   * @throws SecretsDisabledError without `secrets.key`.
+   */
+  async setMeta(owner: OwnerId, name: string, meta: Record<string, unknown>): Promise<boolean> {
+    if (this.#key === undefined) throw new SecretsDisabledError()
+    return await this.#store().secrets.setMeta(owner, name, meta)
   }
 
   /** @throws SecretsDisabledError without `secrets.key`. */

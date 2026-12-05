@@ -38,11 +38,29 @@ export interface SdkTemplate {
   place?: string
   /** Extension: GPUs for sandboxes from this template. */
   gpus?: number | 'all'
+  /** Extension: how the template's internet is set: `open`, `sites` (only `allowed_sites`) or `off`. Same choice as `network.access` (`enabled`, `restricted`, `disabled`). */
+  network_mode: NetworkMode
+  /** Extension: the sites a `sites` template may reach (same list as `network.allowed_domains`). */
+  allowed_sites: string[]
+  /** Extension: `strong` runs sandboxes under gVisor. */
+  isolation: 'standard' | 'strong'
+  /** Extension: a desktop template's own browser (`chromium` unless the template sets another; from its env, which is never returned otherwise). */
+  desktop_browser?: 'chromium' | 'chrome' | 'edge' | 'brave'
+  /** Extension: `true` when the template adds Firefox as an extra app. */
+  desktop_firefox?: boolean
   /** Extension: template fields set to something the provider cannot apply; provisioning fails while any remain. */
   unsupported_fields: TemplateField[]
 }
 
 const NETWORK_ACCESS = ['enabled', 'disabled', 'restricted'] as const
+
+/** The three internet choices of a sandbox template. */
+export type NetworkMode = 'open' | 'sites' | 'off'
+const MODE_OF_ACCESS: Record<(typeof NETWORK_ACCESS)[number], NetworkMode> = { enabled: 'open', restricted: 'sites', disabled: 'off' }
+const ACCESS_OF_MODE: Record<NetworkMode, (typeof NETWORK_ACCESS)[number]> = { open: 'enabled', sites: 'restricted', off: 'disabled' }
+
+/** The internet choice of a stored config (absent means open). */
+export const networkMode = (config: EnvironmentTemplateConfig): NetworkMode => MODE_OF_ACCESS[config.network?.access ?? 'enabled']
 
 const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [])
 
@@ -88,6 +106,7 @@ export function requestedFields(config: EnvironmentTemplateConfig): TemplateFiel
   if (c.image !== undefined && c.image !== '') fields.push('image')
   if (c.resources !== undefined && (c.resources.cpus !== undefined || c.resources.memory_mb !== undefined)) fields.push('resources')
   if (c.gpus !== undefined && c.gpus !== 0) fields.push('gpus')
+  if (c.isolation === 'strong') fields.push('isolation')
   return fields
 }
 
@@ -123,6 +142,9 @@ export function toSdkTemplate(stored: EnvironmentTemplate, provider: SandboxProv
       access: config.network?.access ?? 'enabled',
       allowed_domains: strings(config.network?.allowed_domains),
     },
+    network_mode: networkMode(config),
+    allowed_sites: strings(config.network?.allowed_domains),
+    isolation: config.isolation ?? 'standard',
     packages: { npm: strings(packages.npm), python: strings(packages.python), system: strings(packages.system) },
     // Archives are not unpacked here, so inline plugin and skill names come from what the client supplied.
     plugins: (config.plugins ?? []).map(plugin => ({
@@ -146,6 +168,8 @@ export function toSdkTemplate(stored: EnvironmentTemplate, provider: SandboxProv
     ...(config.resources !== undefined ? { resources: config.resources } : {}),
     ...(config.place !== undefined && config.place !== '' ? { place: config.place } : {}),
     ...(config.gpus !== undefined ? { gpus: config.gpus } : {}),
+    ...(config.env?.['AGENTRY_DESKTOP_BROWSER'] !== undefined && ['chrome', 'edge', 'brave'].includes(config.env['AGENTRY_DESKTOP_BROWSER']) ? { desktop_browser: config.env['AGENTRY_DESKTOP_BROWSER'] as 'chrome' | 'edge' | 'brave' } : {}),
+    ...(config.env?.['AGENTRY_DESKTOP_FIREFOX'] === '1' ? { desktop_firefox: true } : {}),
     unsupported_fields: unsupportedFields(config, provider),
   }
 }
@@ -159,12 +183,34 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
  * @param body - parsed JSON body.
  * @returns the fields that were present, or an error message.
  */
-export function parseTemplateInput(raw: unknown): { name?: string | null; provider?: string; config: EnvironmentTemplateConfig } | { error: string } {
+export const DESKTOP_BROWSERS = ['chromium', 'chrome', 'edge', 'brave'] as const
+
+/** A desktop template's browser choice folded into its env (`AGENTRY_DESKTOP_BROWSER`, `AGENTRY_DESKTOP_FIREFOX=1`), leaving the other variables alone. */
+export function withDesktopChoice(env: Record<string, string> | undefined, choice: { desktop_browser?: string; desktop_firefox?: boolean }): Record<string, string> {
+  const next = { ...env }
+  if (choice.desktop_browser !== undefined) {
+    if (choice.desktop_browser === 'chromium') delete next['AGENTRY_DESKTOP_BROWSER']
+    else next['AGENTRY_DESKTOP_BROWSER'] = choice.desktop_browser
+  }
+  if (choice.desktop_firefox === true) next['AGENTRY_DESKTOP_FIREFOX'] = '1'
+  else if (choice.desktop_firefox === false) delete next['AGENTRY_DESKTOP_FIREFOX']
+  return next
+}
+
+export function parseTemplateInput(raw: unknown): { name?: string | null; provider?: string; config: EnvironmentTemplateConfig; desktop?: { desktop_browser?: string; desktop_firefox?: boolean } } | { error: string } {
   if (!isRecord(raw)) return { error: 'request body must be a JSON object' }
   // The earlier nested form `{ name, config: { ... } }` is still accepted; top-level fields win.
   const body: Record<string, unknown> = isRecord(raw['config']) ? { ...raw['config'], ...raw } : raw
   const config: EnvironmentTemplateConfig = {}
-  const out: { name?: string | null; provider?: string; config: EnvironmentTemplateConfig } = { config }
+  const out: { name?: string | null; provider?: string; config: EnvironmentTemplateConfig; desktop?: { desktop_browser?: string; desktop_firefox?: boolean } } = { config }
+  if (body['desktop_browser'] !== undefined) {
+    if (!(DESKTOP_BROWSERS as readonly unknown[]).includes(body['desktop_browser'])) return { error: 'Field "desktop_browser" must be "chromium", "chrome", "edge" or "brave"' }
+    out.desktop = { ...out.desktop, desktop_browser: body['desktop_browser'] as string }
+  }
+  if (body['desktop_firefox'] !== undefined) {
+    if (typeof body['desktop_firefox'] !== 'boolean') return { error: 'Field "desktop_firefox" must be true or false' }
+    out.desktop = { ...out.desktop, desktop_firefox: body['desktop_firefox'] }
+  }
   if (body['name'] !== undefined) {
     if (body['name'] !== null && typeof body['name'] !== 'string') return { error: 'Field "name" must be a string' }
     out.name = body['name']
@@ -197,10 +243,30 @@ export function parseTemplateInput(raw: unknown): { name?: string | null; provid
     }
     config.files = parsed
   }
+  // `network` is the SDK object ({access, allowed_domains}), the mode name (open, sites, off) or the earlier boolean;
+  // `allowed_sites` is the list for `sites` (it wins over `network.allowed_domains`).
   if (body['network'] !== undefined && body['network'] !== null) {
     const network = body['network']
-    if (!isRecord(network) || !NETWORK_ACCESS.includes(network['access'] as (typeof NETWORK_ACCESS)[number])) return { error: 'Field "network.access" must be "enabled", "disabled" or "restricted"' }
-    config.network = { access: network['access'] as (typeof NETWORK_ACCESS)[number], allowed_domains: strings(network['allowed_domains']) }
+    let access: (typeof NETWORK_ACCESS)[number] | undefined
+    let domains: string[] = []
+    if (typeof network === 'boolean') access = network ? 'enabled' : 'disabled'
+    else if (typeof network === 'string') access = network in ACCESS_OF_MODE ? ACCESS_OF_MODE[network as NetworkMode] : undefined
+    else if (isRecord(network) && NETWORK_ACCESS.includes(network['access'] as (typeof NETWORK_ACCESS)[number])) {
+      access = network['access'] as (typeof NETWORK_ACCESS)[number]
+      domains = strings(network['allowed_domains'])
+    }
+    if (access === undefined) return { error: 'Field "network" must be "open", "sites" or "off", true or false, or an object whose "network.access" is "enabled", "disabled" or "restricted"' }
+    config.network = { access, allowed_domains: domains }
+  }
+  if (body['allowed_sites'] !== undefined && body['allowed_sites'] !== null) {
+    const sites = body['allowed_sites']
+    if (!Array.isArray(sites) || !sites.every(item => typeof item === 'string')) return { error: 'Field "allowed_sites" must be an array of strings' }
+    if (sites.length > 200) return { error: 'Field "allowed_sites" takes at most 200 entries' }
+    config.network = { access: config.network?.access ?? 'restricted', allowed_domains: sites.map(site => site.trim()).filter(site => site !== '') }
+  }
+  if (body['isolation'] !== undefined && body['isolation'] !== null) {
+    if (body['isolation'] !== 'standard' && body['isolation'] !== 'strong') return { error: 'Field "isolation" must be "standard" or "strong"' }
+    config.isolation = body['isolation']
   }
   if (body['packages'] !== undefined && body['packages'] !== null) {
     const packages = body['packages']

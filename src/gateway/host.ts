@@ -1,5 +1,6 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { Vault } from '../secrets/vault.ts'
 import type { ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentHandle, AgentSetup } from '@deepseek-ai/dsh-agent'
@@ -54,6 +55,7 @@ export interface GatewayHost {
   readonly artifacts: ArtifactS3Config | undefined
   readonly attachFiles: (owner: OwnerId, sessionId: string, fileIds: readonly string[], agent: OAIAgent) => Promise<AttachedFiles>
   readonly attachedStore: Store | undefined
+  readonly allowedDesktopBrowsers: () => Promise<readonly string[]>
   readonly browserBridgePath: string | undefined
   readonly browserDefault: BrowserMode
   readonly browserLive: BrowserLiveHub
@@ -90,9 +92,11 @@ export interface GatewayHost {
   readonly inlineFileRefs: <T extends EnvironmentTemplateConfig>(owner: OwnerId, config: T) => Promise<T>
   readonly libraryApi: LibrarySourcesApi
   readonly ownerSecrets: OwnerSecrets
+  /** The owner's Vault of keys and tokens for agents. */
+  readonly vault: Vault
   readonly pendingBySession: Map<string, PendingFunctionCalls>
   readonly providerOr400: (res: ServerResponse, record: EnvironmentRecord) => SandboxProvider | undefined
-  readonly provisionEnvironment: (owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts?: { background?: boolean; }) => Promise<SdkEnvironment>
+  readonly provisionEnvironment: (owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts?: { background?: boolean; metadata?: Record<string, string>; }) => Promise<SdkEnvironment>
   readonly provisioning: Map<string, { deleted: boolean; }>
   readonly recordStatus: (sessionId: string, status: SessionStatus, error: string | null) => void
   readonly requireSession: (res: ServerResponse, owner: OwnerId, sessionId: string) => Promise<SessionIndexRow | undefined>

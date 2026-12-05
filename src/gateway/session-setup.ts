@@ -26,7 +26,10 @@ import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from '../mount-owner-compos
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import type { AppToolRecord } from '../app-tools.ts'
 import { listInventory } from '../connectors/composio-status.ts'
+import { isDesktopEnvironment } from '../environment/browser-image.ts'
+import { desktopMcpTool, mountDesktopGuidance, mountSignInRequest } from '../mount-desktop.ts'
 import { BRIDGE_HOST_CWD, browserPorts, browserMcpTool, browserMode, mountBrowserGuidance, type BrowserSandbox } from '../mount-browser.ts'
+import { resolveComputerNote } from '../bot-computer.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { buildAgentSetup, type AgentSetupHost } from '../agent-setup.ts'
 import { resolveDelegateTargets } from '../delegate-catalog.ts'
@@ -59,7 +62,7 @@ async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -130,7 +133,7 @@ export class SessionSetup {
     const lease = await this.host.sandboxPresets.acquire(owner, sandboxId, workspace)
     ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { void lease[Symbol.asyncDispose]() })
     await mountDefaultPreset(agentCtx, lease.presetId)
-    return { owner, sandboxId, workspace, provider: record.provider, environmentId: record.id }
+    return { owner, sandboxId, workspace, provider: record.provider, environmentId: record.id, ...(isDesktopEnvironment(record) ? { desktop: true } : {}) }
   }
 
   /** Whether the sandbox has the browser, checked once and cached; a failed check counts as no and is not cached. */
@@ -157,8 +160,10 @@ export class SessionSetup {
    */
   async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined): Promise<void> {
     const mode = browserMode(resolved, this.host.browserDefault)
-    if (mode === 'off') return
     const credentials = sandboxCredentials()
+    // A desktop session always gets the desktop tools (the screen is the point of a desktop), even with the browser off.
+    if (sandbox?.desktop === true && credentials !== undefined) await this.mountDesktop(agentCtx, sandbox, credentials, resolved.name ?? 'The agent', resolved.id)
+    if (mode === 'off') return
     if (sandbox === undefined || credentials === undefined) {
       if (mode === 'on') mountBrowserGuidance(agentCtx, 'local')
       return
@@ -167,13 +172,24 @@ export class SessionSetup {
       mountBrowserGuidance(agentCtx, 'absent')
       return
     }
-    mountBrowserGuidance(agentCtx, 'sandbox')
+    mountBrowserGuidance(agentCtx, 'sandbox', sandbox.desktop === true)
     try {
       await mountMcpTools(agentCtx, [browserMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
       this.mountBrowserRecording(agentCtx, sandbox)
     } catch (error: unknown) {
       // `required: false` already tolerates a server that fails to start; this covers the client itself.
       this.host.ctx.logger.warn(`agents-api: the web browser did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
+    }
+  }
+
+  /** `desktop-mcp` and its guidance for a chat on a Desktop sandbox. */
+  async mountDesktop(agentCtx: Context, sandbox: BrowserSandbox, credentials: { url: string; key: string }, agentName: string, agentId?: string): Promise<void> {
+    mountDesktopGuidance(agentCtx)
+    mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
+    try {
+      await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: the desktop tools did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
     }
   }
 
@@ -308,6 +324,7 @@ export class SessionSetup {
     return {
       ctx: this.host.ctx,
       store: this.host.store,
+      vault: this.host.vault,
       sandboxes: this.host.sandboxes,
       ...(this.host.composioRelay === undefined ? {} : { composioRelay: this.host.composioRelay }),
       composio: this.host.composio,
@@ -343,6 +360,14 @@ export class SessionSetup {
       ownerComposioKey: (owner) => this.ownerComposioKey(owner),
       mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
       mountBrowser: (agentCtx, agent, sandbox) => this.mountBrowser(agentCtx, agent, sandbox),
+      botComputerNote: (owner, botId, roomId, environmentId) => {
+        const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+        return resolveComputerNote({
+          store: this.host.store,
+          overview: async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined,
+          allowedBrowsers: () => this.host.allowedDesktopBrowsers(),
+        }, owner, botId, roomId, environmentId)
+      },
       storedAppTools: (owner) => this.storedAppTools(owner),
       isComposioWrite: (slug) => this.isComposioWrite(slug),
       hostToolCatalog: () => this.host.hostToolCatalog(),
