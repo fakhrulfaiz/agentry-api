@@ -543,6 +543,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   let restartChannelRuntime: (() => Promise<void>) | undefined
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     channels: config.channels,
+    ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),
     restartChannelRuntime: async () => { await restartChannelRuntime?.() },
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
@@ -658,12 +659,19 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   }, 'agents-api: staged skill sweep')
 
-  installScheduleResolver(ctx, sessionId => gateway.agentFor(sessionId))
+  installScheduleResolver(ctx, sessionId => gateway.agentForSchedule(sessionId))
+
+  ctx.effect(() => {
+    // Stalled sessions and long-waiting requests become Problems.
+    const timer = setInterval(() => { void gateway.sweepProblems() }, 60_000)
+    return () => { clearInterval(timer) }
+  }, 'agents-api: problem sweep')
 
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
     const parent = session.header?.parentSession
     if (session.header?.origin === 'subagent' && parent && sessionRegistry.get(parent)) {
       bridgeChildSessionEvent(parent, session.id, event, sessionRegistry, session.header.createdAt)
+      gateway.touchSession(parent)
       return
     }
     gateway.applySessionEvent(session.id, event)

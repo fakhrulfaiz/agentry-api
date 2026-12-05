@@ -46,6 +46,12 @@ export interface Route {
 
 /** Backends wired by plugin apply. */
 export interface GatewayOptions {
+  /** Minutes a running session may go without an event before it is a `stalled` problem (default 10; `AGENTRY_STALL_MINUTES`). */
+  stallMinutes?: number
+  /** Clock in milliseconds, for tests of usage periods and stall checks. */
+  clock?: () => number
+  /** The model price lookup; default reads the DSH catalog. Tests pass their own. */
+  catalogPrice?: () => Promise<import('../usage/catalog-price.ts').CatalogPrice | undefined>
   /** Chat SDK adapter availability exposed without credentials. */
   channels?: ResolvedChannelsConfig
   /** Rebuilds configured Chat SDK adapters after an admin updates channel credentials. */

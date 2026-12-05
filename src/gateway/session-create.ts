@@ -97,7 +97,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -107,6 +107,11 @@ export class SessionCreate {
     try {
       fileIds = fileIdsFromInput(body.input)
       await this.host.ingest.validate(owner, fileIds)
+      if ((userText !== undefined && userText !== '') || fileIds.length > 0) {
+        // A new chat is refused up front when a limit is reached, before anything is created.
+        const saved = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
+        await this.host.usage.assertCanStart({ owner, agentId: saved, botId: body.metadata?.['bot_id'] ?? null })
+      }
       provisioned = await this.provisionSession(owner, body, { queued: (userText !== undefined && userText !== '') || fileIds.length > 0 })
     } catch (error: unknown) {
       if (error instanceof AgentsApiRequestError) {

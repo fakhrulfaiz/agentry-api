@@ -21,10 +21,14 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 import { deliverRoomScheduleResult, roomScheduleResultOf } from './rooms.ts'
 import { sessionProjectId, lookUpModel } from './util.ts'
+import { stepUsagesOf } from '../history/projector.ts'
+import type { OAITurn } from '../types.ts'
+import type { ReplayFrame } from '../history/projector.ts'
+import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'agentOptionsFor'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -296,6 +300,7 @@ export class SessionRoutes {
    * @param actions - all pending `approval` actions.
    */
   setInteractionActions(sessionId: string, actions: readonly OAIRequiredAction[]): void {
+    this.host.problems.noteWaiting(sessionId, actions.length)
     const change = this.host.sessionRegistry.setInteractionActions(sessionId, actions)
     if (change !== undefined) this.recordStatus(sessionId, change.status, change.error)
   }
@@ -327,6 +332,8 @@ export class SessionRoutes {
     }
     const step = this.host.sessionRegistry.apply(sessionId, event)
     if (step?.status) this.recordStatus(sessionId, step.status.status, step.status.error)
+    this.host.problems.touch(sessionId)
+    if (step !== undefined && event.type === 'turn/end') this.#turnEnded(sessionId, step.frames)
     // The turn's end cleared the shown actions; a subagent's requests outlive it.
     if (step !== undefined && event.type === 'turn/end') {
       const pending = this.host.approvals.pending(sessionId)
@@ -334,6 +341,50 @@ export class SessionRoutes {
       void this.#postScheduleResult(sessionId, turnId).catch((error: unknown) => {
         this.host.ctx.logger.warn(`room schedule delivery failed for session ${sessionId}: ${String(error)}`)
       })
+    }
+  }
+
+  /**
+   * A turn ended: write its usage to the ledger and update the session's problems. Both run in the background.
+   * @param sessionId - session id.
+   * @param frames - the frames the turn's end produced.
+   */
+  #turnEnded(sessionId: string, frames: readonly ReplayFrame[]): void {
+    const turn = frames.map(frame => frame.event).find((event): event is Extract<typeof event, { turn: OAITurn }> => 'turn' in event && /^agent\.session\.turn\.(completed|failed|cancelled)$/u.test(event.type))?.turn
+    const state = this.host.sessionRegistry.get(sessionId)
+    if (turn === undefined || state === undefined) return
+    const items = state.projector.items
+    this.host.problems.turnEnded(sessionId, turn, items)
+    this.host.usage.recordInBackground(this.#usageOf(sessionId, turn, items))
+  }
+
+  /** @returns what the ledger records for `turn`: tokens summed over its steps (each step re-sends the conversation), model, provider and source. */
+  async #usageOf(sessionId: string, turn: OAITurn, items: Parameters<typeof stepUsagesOf>[0]): Promise<RecordTurnInput | undefined> {
+    const steps = stepUsagesOf(items, turn.id)
+    const usage = steps.length > 0
+      ? {
+          input: steps.reduce((sum, step) => sum + step.input_tokens, 0),
+          cached: steps.reduce((sum, step) => sum + step.input_tokens_details.cached_tokens, 0),
+          output: steps.reduce((sum, step) => sum + step.output_tokens, 0),
+          reasoning: steps.reduce((sum, step) => sum + step.output_tokens_details.reasoning_tokens, 0),
+        }
+      : turn.usage == null ? undefined : { input: turn.usage.input_tokens, cached: turn.usage.input_tokens_details.cached_tokens, output: turn.usage.output_tokens, reasoning: turn.usage.output_tokens_details.reasoning_tokens }
+    const store = this.host.attachedStore
+    if (usage === undefined || store === undefined) return undefined
+    const row = await store.sessions.get(sessionId, 'any')
+    if (row === undefined) return undefined
+    const metadata = row.body?.metadata ?? {}
+    const botId = metadata['bot_id'] ?? null
+    let provider = ''
+    try {
+      if (row.body !== null) provider = (await this.host.agentOptionsFor(row.body.agent)).provider
+    } catch {
+      // An unknown route stays unpriced unless the catalog knows the model by name.
+    }
+    const scheduled = metadata['schedule'] === 'true' || items.some(item => item.type === 'message' && item.role === 'user' && item.source === 'schedule' && item.turn_id === turn.id)
+    return {
+      owner: row.ownerId, sessionId, turnId: turn.id, agentId: row.agentId, botId, model: row.model, provider, usage,
+      source: scheduled ? 'schedule' : botId === null ? 'chat' : 'bot',
     }
   }
 

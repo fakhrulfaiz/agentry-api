@@ -46,7 +46,7 @@ function inputEventsFromBody(body: Record<string, unknown>): OAIInputEvent[] {
 
 /** Session input events, the event stream, commands, items and turns. */
 export class SessionEvents {
-  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'store'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'store' | 'usage'>) {}
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -447,7 +447,22 @@ export class SessionEvents {
     })
   }
 
-  triggerTurn(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+  async triggerTurn(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+    const running = this.host.sessionRegistry.get(sessionId)?.projector.status
+    if (running !== 'in_progress' && running !== 'requires_action') {
+      // A new turn only starts under the spending limits; a message steering a running turn is not refused.
+      try {
+        const bot = (await this.host.store.sessions.get(sessionId, 'any'))?.body?.metadata['bot_id'] !== undefined
+        await this.host.usage.checkSession(sessionId, { problem: bot })
+      } catch (error: unknown) {
+        await attached?.rollback()
+        throw error
+      }
+    }
+    return this.#send(sessionId, userText, attached)
+  }
+
+  #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
     return new Promise((resolve, reject) => {
       try {
         const agent = this.host.ctx.agents.get(SessionId(sessionId))

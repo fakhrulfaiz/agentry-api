@@ -227,6 +227,149 @@ paths:
         "200": { description: "`{ object: vault.request.answered, name, scope }`" }
         "400": { description: "`invalid_value`, `invalid_username`, `invalid_site` (a bad scope or values)." }
         "404": { description: No such pending login request of the caller's. }
+  /v1/agents/usage:
+    get:
+      summary: Usage and cost, grouped
+      description: "Extension. One ledger row per finished turn (chat, bot and scheduled turns of the caller; subagent and self-learning model calls are not recorded). Cost is tokens times the price at the time (owner override, then the DSH model catalog, else none: `cost_usd` null and the turn counted in `unpriced_turns`). `from` and `to` are unix seconds, `YYYY-MM-DD` (in `tz`; `to` is inclusive) or an ISO time; default range is this calendar month in `tz` (default UTC) until now. `group=day` returns every day of the range, oldest first (`key` is `YYYY-MM-DD` in `tz`); other groups are ordered by cost. Rows are kept 400 days."
+      parameters:
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: group, in: query, schema: { enum: [day, model, agent, bot, session], default: day } }
+        - { name: tz, in: query, schema: { type: string, default: UTC }, description: IANA time zone for day boundaries. }
+      responses:
+        "200":
+          description: "`{ object: list, from, to, total, data }` (`from` and `to` in unix seconds)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  from: { type: integer }
+                  to: { type: integer }
+                  total:
+                    type: object
+                    properties:
+                      cost_usd: { type: number }
+                      input_tokens: { type: integer }
+                      output_tokens: { type: integer }
+                      cached_tokens: { type: integer }
+                      turns: { type: integer }
+                      unpriced_turns: { type: integer }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        key: { type: string }
+                        label: { type: string }
+                        cost_usd: { type: [number, "null"], description: "Null when every turn of the row is unpriced." }
+                        input_tokens: { type: integer }
+                        output_tokens: { type: integer }
+                        cached_tokens: { type: integer }
+                        turns: { type: integer }
+                        unpriced_turns: { type: integer }
+        "400": { description: "`invalid_value`: a bad `group`, `tz`, `from` or `to`." }
+  /v1/agents/usage/prices:
+    get:
+      summary: Model prices
+      description: "Extension. Every model the caller has used, configured on an agent, or priced by hand. USD per million tokens; `source` is `custom` (the caller's override), `catalog` (the DSH model catalog) or `none` (values null)."
+      responses:
+        "200":
+          description: "`{ object: list, data: [{ model, provider, input, output, cached_input, source }] }`"
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsagePriceList" }
+    put:
+      summary: Set or clear a model price
+      description: "Extension. `{ model, input, output, cached_input }` in USD per million tokens. A custom price needs `input` and `output`; `cached_input` null means the input price. All three null clears the override. Answers the updated list. Applies to later turns; recorded costs are not rewritten."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                model: { type: string }
+                input: { type: [number, "null"] }
+                output: { type: [number, "null"] }
+                cached_input: { type: [number, "null"] }
+              required: [model]
+      responses:
+        "200":
+          description: The updated list, as `GET`.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsagePriceList" }
+        "400": { description: "`invalid_value`." }
+  /v1/agents/usage/limits:
+    get:
+      summary: Spending limits
+      description: "Extension. USD limits (null = none). Daily limits reset at midnight UTC, the monthly one on the 1st (UTC). Checked before a turn starts (new message, scheduled run, bot turn, channel message): over a limit the turn is not started and the API answers 429 `usage_limit_reached` with a message naming the limit. A turn already running finishes. Unpriced usage does not count. Crossing `warn_at` of a limit raises a `limit_warning` problem once per period."
+      responses:
+        "200":
+          description: The limits.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsageLimits" }
+    put:
+      summary: Change spending limits
+      description: "Extension. Fields present replace the stored ones (`per_bot` and `per_agent` replace the whole map; an entry with null `daily_usd` is dropped); omitted fields stay. Open `limit_reached` problems close; the next turn is checked against the new limits."
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/UsageLimits" }
+      responses:
+        "200":
+          description: The limits now in force.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/UsageLimits" }
+        "400": { description: "`invalid_value`." }
+  /v1/agents/problems:
+    get:
+      summary: List problems
+      description: "Extension. Things that need the caller: a failed turn, a stalled session (no event for `AGENTRY_STALL_MINUTES`, default 10), a request that waited over 2 hours, a failed or refused scheduled run, a spending limit reached or nearly reached. One open problem per (kind, chat or task); it closes by itself when the cause clears. `state=open` (default) or `all` (adds dismissed and resolved, newest 200). There is no owner-level event stream; clients poll."
+      parameters:
+        - { name: state, in: query, schema: { enum: [open, all], default: open } }
+      responses:
+        "200":
+          description: "`{ object: list, data: Problem[] }`, newest first."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { $ref: "#/components/schemas/Problem" } }
+  /v1/agents/problems/{problem_id}/dismiss:
+    parameters:
+      - { name: problem_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Dismiss a problem
+      description: "Extension. Idempotent; a later repeat of the same cause makes a new problem."
+      responses:
+        "200":
+          description: The problem.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "404": { description: No such problem of the caller's. }
+  /v1/agents/problems/{problem_id}/retry:
+    parameters:
+      - { name: problem_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Retry a problem
+      description: "Extension. `turn_failed`: sends the failed turn's text again as a new turn in the same chat (attachments are not resent; not offered for bot chats). `schedule_failed` with a task: runs the task now. Either closes the problem. Subject to spending limits (429 `usage_limit_reached`)."
+      responses:
+        "200":
+          description: The problem, now resolved.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Problem" }
+        "400": { description: "`not_retryable`." }
+        "404": { description: No such problem, or its chat no longer exists. }
+        "409": { description: "`problem_closed`, `session_busy`-like conflicts, or `schedule_execution_pending`." }
+        "429": { description: "`usage_limit_reached`." }
   /v1/agents/channels/catalog:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -6437,6 +6580,57 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    UsagePriceList:
+      type: object
+      properties:
+        object: { const: list }
+        data:
+          type: array
+          items:
+            type: object
+            properties:
+              model: { type: string }
+              provider: { type: string }
+              input: { type: [number, "null"] }
+              output: { type: [number, "null"] }
+              cached_input: { type: [number, "null"] }
+              source: { enum: [catalog, custom, none] }
+    UsageLimits:
+      type: object
+      properties:
+        daily_usd: { type: [number, "null"] }
+        monthly_usd: { type: [number, "null"] }
+        per_bot:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              daily_usd: { type: [number, "null"] }
+        per_agent:
+          type: object
+          additionalProperties:
+            type: object
+            properties:
+              daily_usd: { type: [number, "null"] }
+        warn_at: { type: number, exclusiveMinimum: 0, maximum: 1, default: 0.8 }
+    Problem:
+      type: object
+      properties:
+        id: { type: string }
+        object: { const: agent.problem }
+        kind: { enum: [turn_failed, stalled, waiting_long, schedule_failed, limit_reached, limit_warning] }
+        state: { enum: [open, dismissed, resolved] }
+        created_at: { type: integer }
+        title: { type: string, description: Plain words naming the agent or task and the cause. }
+        detail: { type: string, description: "The raw error, for a Details disclosure; may be empty." }
+        session_id: { type: [string, "null"] }
+        agent_id: { type: [string, "null"] }
+        bot_id: { type: [string, "null"] }
+        task_id: { type: [string, "null"] }
+        actions:
+          type: array
+          items: { enum: [retry, open, stop, run_now, change_limit, dismiss] }
+      required: [id, object, kind, state, created_at, title, detail, actions]
     ConnectorKeyStatus:
       type: object
       properties:

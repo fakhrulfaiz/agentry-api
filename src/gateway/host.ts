@@ -42,6 +42,8 @@ import type { EnvironmentRecord, EnvironmentTemplate, EnvironmentTemplateConfig 
 import { type SessionIndexRow, type Store } from '../store/store.ts'
 import type { OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIProject, SessionStatus, UpdateSessionParams } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
+import type { UsageService } from '../usage/service.ts'
+import type { ProblemsService } from '../usage/problems.ts'
 import type { RoomScheduleInput } from '../mount-bot-tools.ts'
 import { type SetupJob } from './types.ts'
 import type { DelegateSandbox, DelegatePresetLease } from '../delegate/presets.ts'
@@ -49,6 +51,10 @@ import type { SandboxPresetLease } from '../sandbox/presets.ts'
 
 /** Services every gateway module reaches through; the gateway supplies closures over its own state. */
 export interface GatewayHost {
+  /** Usage ledger, prices and spending limits. */
+  readonly usage: UsageService
+  /** Problems for the Inbox. */
+  readonly problems: ProblemsService
   readonly activeProject: (owner: OwnerId, id: string) => Promise<OAIProject>
   readonly agentOptionsFor: (agent: OAIAgent) => Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context["agentDefaultModel"]["currentSelection"]>["reasoningEffort"]>; }>
   readonly approvals: ApprovalBridge

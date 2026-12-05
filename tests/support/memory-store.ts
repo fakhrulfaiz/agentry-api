@@ -23,6 +23,8 @@ import {
   type SecretCollection,
   type ExternalRunCollection,
   type SecretRow,
+  type UsageCollection,
+  type ProblemCollection,
   type SkillRow,
   type FileCollection,
   type FileRow,
@@ -39,6 +41,7 @@ import {
 } from '../../src/store/store.ts'
 import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
 import type { ChannelBinding, ChannelPairCode } from '../../src/channels/types.ts'
+import type { PriceOverride, ProblemRow, UsageEventRow, UsageSettings } from '../../src/usage/types.ts'
 
 interface Entry<T> {
   owner: OwnerId
@@ -195,6 +198,96 @@ export class MemoryStore implements Store {
   readonly externalRuns: ExternalRunCollection = {
     put: (owner, run) => this.#async(() => { this.#runs.set(run.id, { owner, run: structuredClone(run), seq: this.#runs.get(run.id)?.seq ?? this.#seq++ }) }),
     list: (owner, sessionId) => this.#async(() => [...this.#runs.values()].filter(e => e.owner === owner && e.run.session_id === sessionId).sort((a, b) => a.seq - b.seq).map(e => structuredClone(e.run))),
+  }
+
+  readonly #usageEvents = new Map<string, UsageEventRow>()
+  readonly #usageSettings = new Map<string, UsageSettings>()
+  readonly #usagePrices = new Map<string, PriceOverride>()
+  readonly usage: UsageCollection = {
+    record: row => this.#async(() => {
+      const key = `${row.owner}\0${row.sessionId}\0${row.turnId}`
+      if (this.#usageEvents.has(key)) return false
+      this.#usageEvents.set(key, { ...row })
+      return true
+    }),
+    list: (owner, from, to) => this.#async(() => [...this.#usageEvents.values()].filter(row => row.owner === owner && row.at >= from && row.at < to).sort((a, b) => a.at - b.at).map(row => ({ ...row }))),
+    spend: (owner, from, scope) => this.#async(() => [...this.#usageEvents.values()]
+      .filter(row => row.owner === owner && row.at >= from && (scope?.botId === undefined || row.botId === scope.botId) && (scope?.agentId === undefined || row.agentId === scope.agentId))
+      .reduce((sum, row) => sum + (row.costUsd ?? 0), 0)),
+    models: owner => this.#async(() => {
+      const found = new Map<string, string>()
+      for (const row of [...this.#usageEvents.values()].filter(r => r.owner === owner).sort((a, b) => a.at - b.at)) found.set(row.model, row.provider)
+      return [...found].map(([model, provider]) => ({ model, provider }))
+    }),
+    prune: before => this.#async(() => {
+      let removed = 0
+      for (const [key, row] of this.#usageEvents) if (row.at < before) { this.#usageEvents.delete(key); removed += 1 }
+      return removed
+    }),
+    getSettings: owner => this.#async(() => structuredClone(this.#usageSettings.get(owner) ?? { limits: { daily_usd: null, monthly_usd: null, per_bot: {}, per_agent: {}, warn_at: 0.8 }, warned: {} })),
+    putSettings: (owner, settings) => this.#async(() => { this.#usageSettings.set(owner, structuredClone(settings)) }),
+    listPrices: owner => this.#async(() => [...this.#usagePrices].filter(([key]) => key.startsWith(`${owner}\0`)).map(([, price]) => ({ ...price })).sort((a, b) => a.model.localeCompare(b.model))),
+    putPrice: (owner, price) => this.#async(() => { this.#usagePrices.set(`${owner}\0${price.model}`, { ...price }) }),
+    deletePrice: (owner, model) => this.#async(() => { this.#usagePrices.delete(`${owner}\0${model}`) }),
+  }
+
+  readonly #problems: ProblemRow[] = []
+  #problemSeq = 0
+  readonly problems: ProblemCollection = {
+    upsertOpen: (owner, input, at) => this.#async(() => {
+      const open = this.#problems.find(row => row.owner === owner && row.kind === input.kind && row.key === input.key && row.dismissedAt === null && row.resolvedAt === null)
+      if (open !== undefined) {
+        open.title = input.title
+        open.detail = input.detail
+        if (input.data !== undefined && input.data !== null) open.data = structuredClone(input.data)
+        open.sessionId = input.sessionId ?? open.sessionId
+        open.agentId = input.agentId ?? open.agentId
+        open.botId = input.botId ?? open.botId
+        open.taskId = input.taskId ?? open.taskId
+        return structuredClone(open)
+      }
+      this.#problemSeq += 1
+      const row: ProblemRow = {
+        id: `prb_${String(this.#problemSeq)}`, owner, kind: input.kind, key: input.key, createdAt: at, sessionId: input.sessionId ?? null, agentId: input.agentId ?? null,
+        botId: input.botId ?? null, taskId: input.taskId ?? null, title: input.title, detail: input.detail, data: input.data === undefined || input.data === null ? null : structuredClone(input.data),
+        dismissedAt: null, resolvedAt: null,
+      }
+      this.#problems.push(row)
+      return structuredClone(row)
+    }),
+    list: (owner, state) => this.#async(() => this.#problems
+      .filter(row => row.owner === owner && (state === 'all' || (row.dismissedAt === null && row.resolvedAt === null)))
+      .sort((a, b) => b.createdAt - a.createdAt || (a.id < b.id ? 1 : -1)).map(row => structuredClone(row))),
+    get: (owner, id) => this.#async(() => {
+      const row = this.#problems.find(r => r.owner === owner && r.id === id)
+      return row === undefined ? undefined : structuredClone(row)
+    }),
+    dismiss: (owner, id, at) => this.#async(() => {
+      const row = this.#problems.find(r => r.owner === owner && r.id === id)
+      if (row === undefined) return undefined
+      if (row.dismissedAt === null && row.resolvedAt === null) row.dismissedAt = at
+      return structuredClone(row)
+    }),
+    resolve: (owner, match, at) => this.#async(() => {
+      let closed = 0
+      for (const row of this.#problems) {
+        if (row.owner !== owner || row.dismissedAt !== null || row.resolvedAt !== null) continue
+        if (match.kinds !== undefined && !match.kinds.includes(row.kind)) continue
+        if (match.key !== undefined && row.key !== match.key) continue
+        if (match.sessionId !== undefined && row.sessionId !== match.sessionId) continue
+        if (match.taskId !== undefined && row.taskId !== match.taskId) continue
+        row.resolvedAt = at
+        closed += 1
+      }
+      return closed
+    }),
+    openOfKind: kinds => this.#async(() => this.#problems.filter(row => kinds.includes(row.kind) && row.dismissedAt === null && row.resolvedAt === null).map(row => structuredClone(row))),
+    prune: before => this.#async(() => {
+      const keep = this.#problems.filter(row => (row.dismissedAt ?? row.resolvedAt ?? Infinity) >= before)
+      const removed = this.#problems.length - keep.length
+      this.#problems.splice(0, this.#problems.length, ...keep)
+      return removed
+    }),
   }
   readonly #secrets = new Map<string, SecretRow>()
   readonly secrets: SecretCollection = {

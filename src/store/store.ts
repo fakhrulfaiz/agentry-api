@@ -15,6 +15,7 @@ import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-type
 import type { ListQuery } from '../http.ts'
 import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
 import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
+import type { PriceOverride, ProblemInput, ProblemKind, ProblemMatch, ProblemRow, UsageEventRow, UsageSettings } from '../usage/types.ts'
 
 /** One row of the session index. Model-visible history stays in the DSH Session log. */
 export interface SessionIndexRow {
@@ -496,6 +497,42 @@ export interface LearningLedgerCollection {
   deleteAgent(owner: OwnerId, agentId: string): Promise<void>
 }
 
+/** The usage ledger, owner price overrides and spending limits. Every call is owner scoped. */
+export interface UsageCollection {
+  /** Insert one event; a repeat of the same (owner, session, turn) is ignored. @returns whether a row was added. */
+  record(row: UsageEventRow): Promise<boolean>
+  /** Events with `from <= at < to`, oldest first. */
+  list(owner: OwnerId, from: number, to: number): Promise<UsageEventRow[]>
+  /** Priced USD since `from`, optionally for one bot or one agent. Unpriced turns count nothing. */
+  spend(owner: OwnerId, from: number, scope?: { botId?: string; agentId?: string }): Promise<number>
+  /** Every (model, provider) the owner has recorded. */
+  models(owner: OwnerId): Promise<Array<{ model: string; provider: string }>>
+  /** Delete events older than `before`. @returns the number deleted. */
+  prune(before: number): Promise<number>
+  getSettings(owner: OwnerId): Promise<UsageSettings>
+  putSettings(owner: OwnerId, settings: UsageSettings): Promise<void>
+  listPrices(owner: OwnerId): Promise<PriceOverride[]>
+  putPrice(owner: OwnerId, price: PriceOverride): Promise<void>
+  deletePrice(owner: OwnerId, model: string): Promise<void>
+}
+
+/** Problems for the Inbox and Overview. Every call is owner scoped except `openOfKind` and `prune`. */
+export interface ProblemCollection {
+  /** Create the open problem for (kind, key), or update the open one's title, detail and data. */
+  upsertOpen(owner: OwnerId, input: ProblemInput, at: number): Promise<ProblemRow>
+  /** Newest first; `open` hides dismissed and resolved. */
+  list(owner: OwnerId, state: 'open' | 'all'): Promise<ProblemRow[]>
+  get(owner: OwnerId, id: string): Promise<ProblemRow | undefined>
+  /** Mark dismissed (an already closed problem is returned unchanged). */
+  dismiss(owner: OwnerId, id: string, at: number): Promise<ProblemRow | undefined>
+  /** Close the matching open problems. @returns how many were closed. */
+  resolve(owner: OwnerId, match: ProblemMatch, at: number): Promise<number>
+  /** Open problems of these kinds, all owners (for the sweep). */
+  openOfKind(kinds: readonly ProblemKind[]): Promise<ProblemRow[]>
+  /** Delete problems closed before `before`. */
+  prune(before: number): Promise<number>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -530,6 +567,10 @@ export interface Store {
   channelCodes: ChannelCodeStore
   channelConfigs: ChannelConfigStore
   externalRuns: ExternalRunCollection
+  /** Usage ledger, prices and limits. */
+  usage: UsageCollection
+  /** Problems shown in the Inbox. */
+  problems: ProblemCollection
   sessions: {
     /**
      * @param row - new index row; its owner must exist.
@@ -781,6 +822,14 @@ export function guardStore(store: Store): Store {
       put: guard(store.externalRuns.put.bind(store.externalRuns)),
       list: guard(store.externalRuns.list.bind(store.externalRuns)),
     },
+    usage: Object.fromEntries(
+      (Object.keys(store.usage) as Array<keyof UsageCollection>)
+        .map(key => [key, guard((store.usage[key] as (...args: never[]) => Promise<unknown>).bind(store.usage))]),
+    ) as unknown as UsageCollection,
+    problems: Object.fromEntries(
+      (Object.keys(store.problems) as Array<keyof ProblemCollection>)
+        .map(key => [key, guard((store.problems[key] as (...args: never[]) => Promise<unknown>).bind(store.problems))]),
+    ) as unknown as ProblemCollection,
     projects: guardProjects(store.projects),
     sessions: {
       insert: guard(sessions.insert.bind(sessions)),

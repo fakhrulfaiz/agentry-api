@@ -87,9 +87,13 @@ import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
 import { RoomRoutes } from './gateway/rooms.ts'
 import { ChannelRoutes } from './gateway/channel-routes.ts'
 import { VaultRoutes } from './gateway/vault.ts'
+import { UsageRoutes } from './gateway/usage.ts'
+import { ProblemsService } from './usage/problems.ts'
+import { UsageLimitError, UsageService } from './usage/service.ts'
+import { loadCatalogPrice } from './usage/catalog-price.ts'
 import { MachineRoutes } from './gateway/machines.ts'
 import { Vault } from './secrets/vault.ts'
-import { builtinAgent } from './builtin-agents.ts'
+import { builtinAgent, builtinAgents } from './builtin-agents.ts'
 import { RoomTurns, type RoomTurnsLike } from './room-turns.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
@@ -160,6 +164,9 @@ export class AgentsGateway {
   private readonly ownerSecrets: OwnerSecrets
   private readonly vault: Vault
   private readonly vaultRoutes: VaultRoutes
+  private readonly usage: UsageService
+  private readonly problems: ProblemsService
+  private readonly usageRoutes: UsageRoutes
   private readonly machineRoutes: MachineRoutes
   /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
   private readonly connectWatcher = new ConnectWatcher()
@@ -321,6 +328,45 @@ export class AgentsGateway {
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
     this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined)
     this.vaultRoutes = new VaultRoutes(this.vault, this.approvals, async (owner, sessionId) => (await this.store.sessions.get(sessionId, owner)) !== undefined)
+    this.problems = new ProblemsService({
+      store: () => this.store,
+      ...(options.clock === undefined ? {} : { now: options.clock }),
+      ...(options.stallMinutes === undefined ? {} : { stallMinutes: options.stallMinutes }),
+      liveStatus: sessionId => this.sessionRegistry.get(sessionId)?.projector.status,
+      pendingCount: sessionId => this.approvals.pending(sessionId).length,
+      taskTitle: async (taskId) => (await this.schedule()?.catalog())?.find(entry => String(entry.id) === taskId)?.title,
+      warn: message => this.ctx.logger.warn(message),
+    })
+    this.usage = new UsageService({
+      store: () => this.store,
+      problems: this.problems,
+      catalog: options.catalogPrice ?? loadCatalogPrice,
+      ...(options.clock === undefined ? {} : { now: options.clock }),
+      warn: message => this.ctx.logger.warn(message),
+    })
+    this.usageRoutes = new UsageRoutes({
+      usage: this.usage,
+      problems: this.problems,
+      store: () => this.store,
+      ensureLive: async (sessionId) => {
+        const row = await this.store.sessions.get(sessionId, 'any')
+        if (row !== undefined) await this.sessionCreate.ensureLive(row)
+      },
+      triggerTurn: (sessionId, text) => this.triggerTurn(sessionId, text),
+      schedule: () => this.schedule(),
+      configuredModels: async (owner) => {
+        const models = new Map<string, string>()
+        const agents = await this.store.agents.list(owner, { limit: 100, order: 'desc' })
+        for (const agent of [...agents.data, ...builtinAgents(this.defaultModelName())]) {
+          try {
+            models.set(agent.model, (await this.agentOptionsFor(agent)).provider)
+          } catch {
+            models.set(agent.model, '')
+          }
+        }
+        return [...models].map(([model, provider]) => ({ model, provider }))
+      },
+    })
     this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch })
     const claudeCode = options.claudeCode
     const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
@@ -443,6 +489,14 @@ export class AgentsGateway {
       { method: 'PUT', pattern: '/agents/vault/secrets/:name', handler: (req, res, _url, params, p) => this.vaultRoutes.put(req, res, p.owner, routeParam(params, 'name')) },
       { method: 'POST', pattern: '/agents/vault/requests/:action_id', handler: (req, res, _url, params, p) => this.vaultRoutes.answerRequest(req, res, p.owner, routeParam(params, 'action_id')) },
       { method: 'DELETE', pattern: '/agents/vault/secrets/:name', handler: (_req, res, _url, params, p) => this.vaultRoutes.remove(res, p.owner, routeParam(params, 'name')) },
+      { method: 'GET', pattern: '/agents/usage', handler: (_req, res, url, _params, p) => this.usageRoutes.report(res, url, p.owner) },
+      { method: 'GET', pattern: '/agents/usage/prices', handler: (_req, res, _url, _params, p) => this.usageRoutes.prices(res, p.owner) },
+      { method: 'PUT', pattern: '/agents/usage/prices', handler: (req, res, _url, _params, p) => this.usageRoutes.putPrice(req, res, p.owner) },
+      { method: 'GET', pattern: '/agents/usage/limits', handler: (_req, res, _url, _params, p) => this.usageRoutes.limits(res, p.owner) },
+      { method: 'PUT', pattern: '/agents/usage/limits', handler: (req, res, _url, _params, p) => this.usageRoutes.putLimits(req, res, p.owner) },
+      { method: 'GET', pattern: '/agents/problems', handler: (_req, res, url, _params, p) => this.usageRoutes.list(res, url, p.owner) },
+      { method: 'POST', pattern: '/agents/problems/:problem_id/dismiss', handler: (_req, res, _url, params, p) => this.usageRoutes.dismiss(res, p.owner, routeParam(params, 'problem_id')) },
+      { method: 'POST', pattern: '/agents/problems/:problem_id/retry', handler: (_req, res, _url, params, p) => this.usageRoutes.retry(res, p.owner, routeParam(params, 'problem_id')) },
       { method: 'GET', pattern: '/agents/channels/catalog', handler: async (_req, res) => { json(res, 200, { object: 'list', data: await this.channelRoutes.catalog() }) } },
       { method: 'GET', pattern: '/agents/channels/config', handler: async (_req, res) => { json(res, 200, await this.channelRoutes.configStatus()) } },
       { method: 'POST', pattern: '/agents/channels/adapters/:provider', handler: (req, res, _url, params, p) => this.channelRoutes.saveConfig(req, res, routeParam(params, 'provider'), p) },
@@ -612,6 +666,8 @@ export class AgentsGateway {
       get libraryApi() { return g.libraryApi },
       get ownerSecrets() { return g.ownerSecrets },
       get vault() { return g.vault },
+      get usage() { return g.usage },
+      get problems() { return g.problems },
       get pendingBySession() { return g.pendingBySession },
       providerOr400: ((...args: unknown[]) => Reflect.apply(g.providerOr400, g, args)) as GatewayHost['providerOr400'],
       provisionEnvironment: ((...args: unknown[]) => Reflect.apply(g.provisionEnvironment, g, args)) as GatewayHost['provisionEnvironment'],
@@ -949,6 +1005,32 @@ export class AgentsGateway {
   private async ensureLive(row: SessionIndexRow): Promise<void> { return this.sessionCreate.ensureLive(row) }
 
   async agentFor(sessionId: string): Promise<Agent | undefined> { return this.sessionCreate.agentFor(sessionId) }
+
+  /**
+   * The agent a scheduled delivery runs on. A delivery is refused when a spending limit is reached (a `limit_reached`
+   * problem) or when the session cannot resume (a `schedule_failed` problem), so the run is not silently skipped.
+   */
+  async agentForSchedule(sessionId: string): Promise<Agent | undefined> {
+    try {
+      await this.usage.checkSession(sessionId, { problem: true })
+      return await this.agentFor(sessionId)
+    } catch (error: unknown) {
+      if (!(error instanceof UsageLimitError) && !(error instanceof StoreUnavailableError)) this.problems.scheduleRefused(sessionId, error)
+      throw error
+    }
+  }
+
+  /** Note an event of a session whose events do not pass through `applySessionEvent` (a subagent's), so a busy parent is not stalled. */
+  touchSession(sessionId: string): void { this.problems.touch(sessionId) }
+
+  /** The time-based problem checks (stalled sessions, long waits); the plugin runs it about once a minute. */
+  async sweepProblems(): Promise<void> {
+    try {
+      await this.problems.sweep()
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`agents-api: problem sweep failed: ${errorMessage(error)}`)
+    }
+  }
 
   private async templateFor(owner: OwnerId, id: string): Promise<EnvironmentTemplate | undefined> { return this.environmentRoutes.templateFor(owner, id) }
 
