@@ -39,7 +39,7 @@ Call `agent_tools`. It returns the tools you can offer and an `mcp_servers` list
 
 Work out what is connected, then tell the user in three groups.
 
-1. **Composio apps** (Gmail, GitHub, Google Drive, and so on). If `mcp_servers` includes `composio`, call `COMPOSIO_MANAGE_CONNECTIONS` with action `list` for the apps that could matter for this agent (name them yourself from the job, for example `gmail` for an inbox agent). Only `list` is safe here: never use the default `add` action to check status, because it creates a connection link.
+1. **Composio apps** (Gmail, GitHub, Google Drive, and so on). Call `apps_list` to see which apps that could matter for this agent are connected (name them yourself from the job, for example `gmail` for an inbox agent).
 2. **Other MCP servers.** List each by name with what it offers (tool count and two or three tool names).
 3. **Nothing connected.** If there are no MCP servers at all, say so: apps cannot be listed from this chat. Tell the user they can connect apps in Settings, Connectors, and ask you again.
 
@@ -53,7 +53,7 @@ Report three short lists:
 
 For each connected app or MCP server that could help, ask whether to include it, with a multi-select question. Be honest about what "include" means: the agent is told to prefer those apps. It is a strong hint, not a lock, and it does not disconnect anything for other chats.
 
-For an app that would help but is not connected, offer to connect it. Only after the user says yes, call `COMPOSIO_MANAGE_CONNECTIONS` for that app to get the connection link and give it to them. Ask them to tell you when they are done, then check again with action `list` before including it. If they decline, carry on without it.
+For an app that would help but is not connected, offer to connect it. Only after the user says yes, call `apps_connect` for that app: the user gets a Connect button, and a message arrives in this chat by itself once they finish. Then check again with `apps_list` before including it. If they decline, carry on without it.
 
 ## Step 4: Choose the tools
 

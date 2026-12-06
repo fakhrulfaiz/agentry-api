@@ -30,7 +30,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -74,7 +74,8 @@ export class SessionRoutes {
   async getSession(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const row = await this.requireSession(res, owner, routeParam(params, 'session_id'))
     if (!row) return
-    json(res, 200, await this.withMode(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), row))
+    const session = await this.withMode(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), row)
+    json(res, 200, { ...session, ...await this.host.toolRoutes.sessionSummary(owner, configOf(row).agent) })
   }
 
   /** The session with its effective approval level (this chat's own override, else the agent's or bot's). */

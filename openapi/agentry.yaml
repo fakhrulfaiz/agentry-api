@@ -1392,6 +1392,216 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/tool_groups:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List tool groups
+      description: "Every tool group with its tools, each tool's description and estimated tokens, and the server default mode per kind of agent. Sizes are the DSH token-meter heuristic (characters / 4). Use it to build a picker or a budget."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ToolGroup"
+                  estimator:
+                    type: string
+                  default_preset:
+                    type: string
+                required: [object, data, estimator, default_preset]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/{agent_id}/tools:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/AgentId"
+    get:
+      summary: The tools a new chat with this agent would get
+      description: "Settles the agent's tool groups (server default, preset, the agent's own changes, then `session_overrides`) and lists the tools they load in the order they are sent, with per-tool and total token estimates. Works for saved agents, bots and built-in agents."
+      tags:
+        - Agents
+      parameters:
+        - name: session_overrides
+          in: query
+          description: 'JSON object `{ "preset": "<id>", "tool_groups": { "<group>": "loaded" | "off" } }`, the same fields as session create.'
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentTools"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/presets:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List Agentry presets
+      description: "The presets shipped in the server configuration (`built_in: true`) followed by the caller's own, each with its estimated first-message tool tokens. These are not DSH agent presets."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AgentryPreset"
+                  default_preset:
+                    type: string
+                  estimator:
+                    type: string
+                required: [object, data, default_preset, estimator]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Create an owner preset
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PresetRequest"
+      responses:
+        "200":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentryPreset"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/presets/{preset_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: preset_id
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Get a preset
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentryPreset"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Update an owner preset
+      description: "Changes reach every agent that follows the preset on its next chat (live chats keep the tool list they started with). A shipped preset answers 409 `preset_built_in`."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/PresetRequest"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentryPreset"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    delete:
+      summary: Delete an owner preset
+      description: "Agents that followed it fall back to the default preset and keep their own `tool_groups`. A shipped preset answers 409 `preset_built_in`."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  object:
+                    const: agent.preset.deleted
+                  deleted:
+                    const: true
+                required: [id, object, deleted]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/app-tools:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7770,6 +7980,16 @@ components:
           oneOf:
             - $ref: "#/components/schemas/HostToolsConfig"
             - type: "null"
+        tool_groups:
+          description: "Agentry extension: tool groups this agent changes from its preset or the server default (group id to `loaded` or `off`; ids from `GET /v1/agents/tool_groups`). A group not named follows the preset, then the server default for the agent's kind. On update, the map sent replaces the stored one (`{}` or `null` clears it; omit it to keep it). Unknown group ids answer 400; `listed` and `searchable` are not yet supported (400). Groups only hide tools: app grants, approvals and always-ask tools are never changed by them."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        preset:
+          description: "Agentry extension: the Agentry preset this agent starts from (a shipped id such as `standard`, `general`, `coding`, or one of the owner's `preset_...`). Not a DSH agent preset. Absent or null follows the server default preset (`standard`: the tools agents always had; plain agents leave out the bot-only tools). A deleted preset falls back to the default and the agent keeps its own `tool_groups`. Unknown ids answer 400."
+          oneOf:
+            - type: string
+            - type: "null"
         apps:
           description: "Agentry extension: Composio app grants, app slug to `all` or exact tool slugs. Absent or null is unrestricted; the legacy `metadata.connectors` list still means `all` per app. Every Composio call, including each call in a multi-execute batch, is checked."
           oneOf:
@@ -7918,6 +8138,14 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        preset:
+          description: "Agentry extension: the Agentry preset the bot follows (stored on its agent row); `null` follows the server default."
+          oneOf:
+            - type: string
+            - type: "null"
+        tool_groups:
+          description: "Agentry extension: the bot's own tool-group changes (empty object when none)."
+          $ref: "#/components/schemas/ToolGroupModes"
         environment_id:
           description: Same as `computer.environment_id`; kept for older clients.
           type: [string, "null"]
@@ -7955,6 +8183,16 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        preset:
+          description: "Agentry preset id for the bot; null returns to the server default."
+          oneOf:
+            - type: string
+            - type: "null"
+        tool_groups:
+          description: "Tool groups (group id to `loaded` or `off`); replaces the stored map, `{}` or `null` clears it."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
     UpdateBotRequest:
       type: object
       properties:
@@ -7967,6 +8205,16 @@ components:
             environment_id:
               type: [string, "null"]
           required: [kind]
+        preset:
+          description: "Agentry preset id for the bot; null returns to the server default."
+          oneOf:
+            - type: string
+            - type: "null"
+        tool_groups:
+          description: "Tool groups (group id to `loaded` or `off`); replaces the stored map, `{}` or `null` clears it."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
         environment_id:
           description: Older clients. A sandbox id means kind `sandbox`; null means `server`.
           type: [string, "null"]
@@ -8271,6 +8519,16 @@ components:
           oneOf:
             - $ref: "#/components/schemas/HostToolsConfig"
             - type: "null"
+        tool_groups:
+          description: "Agentry extension: tool groups this agent changes from its preset or the server default (group id to `loaded` or `off`; ids from `GET /v1/agents/tool_groups`). A group not named follows the preset, then the server default for the agent's kind. On update, the map sent replaces the stored one (`{}` or `null` clears it; omit it to keep it). Unknown group ids answer 400; `listed` and `searchable` are not yet supported (400). Groups only hide tools: app grants, approvals and always-ask tools are never changed by them."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        preset:
+          description: "Agentry extension: the Agentry preset this agent starts from (a shipped id such as `standard`, `general`, `coding`, or one of the owner's `preset_...`). Not a DSH agent preset. Absent or null follows the server default preset (`standard`: the tools agents always had; plain agents leave out the bot-only tools). A deleted preset falls back to the default and the agent keeps its own `tool_groups`. Unknown ids answer 400."
+          oneOf:
+            - type: string
+            - type: "null"
         apps:
           description: "Agentry extension: Composio app grants, app slug to `all` or exact tool slugs. Absent or null is unrestricted; the legacy `metadata.connectors` list still means `all` per app. Every Composio call, including each call in a multi-execute batch, is checked."
           oneOf:
@@ -8345,6 +8603,166 @@ components:
           properties:
             model:
               type: string
+    ToolMode:
+      description: "How a tool group is loaded. `loaded`: its tools are in the prompt; `off`: they are not. (`listed` and `searchable` are planned and answer 400 until then.)"
+      type: string
+      enum: [loaded, off]
+    ToolGroupModes:
+      description: "Mode per tool group id (see `GET /v1/agents/tool_groups` for the ids). A group that is absent follows the layer below: chat over agent over preset over server default."
+      type: object
+      additionalProperties:
+        $ref: "#/components/schemas/ToolMode"
+    ToolRow:
+      type: object
+      properties:
+        name:
+          type: string
+        description:
+          oneOf:
+            - type: string
+            - type: "null"
+        tokens:
+          description: "Estimated tokens of the tool's schema; null when the API has no schema for it."
+          oneOf:
+            - type: integer
+            - type: "null"
+      required: [name, description, tokens]
+    ToolGroup:
+      type: object
+      properties:
+        id:
+          type: string
+        object:
+          const: agent.tool_group
+        label:
+          type: string
+        summary:
+          type: string
+        locked:
+          description: "`true` for Core: it cannot be turned off (hide single tools with `host_tools.deny`)."
+          type: boolean
+        block:
+          description: "Place in the tool list, for prompt-cache sharing: `shared` (every agent), `kind` (differs by kind of agent or setting), `agent` (differs per agent)."
+          type: string
+          enum: [shared, kind, agent]
+        modes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolMode"
+        defaults:
+          description: "The server default mode per kind of agent (`agent`, `bot`, `builtin`)."
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ToolMode"
+        tools:
+          type: array
+          items:
+            $ref: "#/components/schemas/ToolRow"
+        tokens:
+          type: integer
+          description: Sum of the known tool sizes.
+      required: [id, object, label, summary, locked, block, modes, defaults, tools, tokens]
+    AgentTools:
+      description: "The tools a new chat with this agent would get from its groups, in the order they are sent."
+      type: object
+      properties:
+        object:
+          const: agent.tools
+        agent_id:
+          type: string
+        kind:
+          type: string
+          enum: [agent, bot, builtin]
+        preset:
+          type: object
+          properties:
+            id:
+              type: string
+            name:
+              type: string
+          required: [id, name]
+        groups:
+          type: array
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              mode:
+                $ref: "#/components/schemas/ToolMode"
+              source:
+                description: Which layer set the mode.
+                type: string
+                enum: [server, preset, agent, chat]
+              tokens:
+                type: integer
+            required: [id, mode, source, tokens]
+        tools:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/ToolRow"
+              - type: object
+                properties:
+                  group:
+                    oneOf:
+                      - type: string
+                      - type: "null"
+        tokens:
+          type: integer
+        estimator:
+          type: string
+        note:
+          type: string
+      required: [object, agent_id, kind, preset, groups, tools, tokens, estimator]
+    AgentryPreset:
+      description: "An Agentry preset: a named bundle of tool-group modes an agent starts from. Not a DSH agent preset (which picks the plugins a session mounts)."
+      type: object
+      properties:
+        id:
+          type: string
+        object:
+          const: agent.preset
+        name:
+          type: string
+        description:
+          type: string
+        tool_groups:
+          $ref: "#/components/schemas/ToolGroupModes"
+        kind_groups:
+          description: "Modes that differ by kind of agent, applied over `tool_groups`. Shipped presets only (server configuration)."
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ToolGroupModes"
+        built_in:
+          description: "`true` for presets shipped in the server configuration (`tools.presets`): read-only."
+          type: boolean
+        tool_tokens:
+          description: "Estimated tokens of the tools the preset loads, for a plain agent and for a bot (all tools of the loaded groups)."
+          type: object
+          properties:
+            agent:
+              type: integer
+            bot:
+              type: integer
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+      required: [id, object, name, description, tool_groups, built_in, created_at, updated_at]
+    PresetRequest:
+      type: object
+      properties:
+        name:
+          description: "Required on create (1 to 60 characters)."
+          type: string
+          maxLength: 60
+        description:
+          type: string
+          maxLength: 300
+        tool_groups:
+          description: "On update this replaces the stored map."
+          $ref: "#/components/schemas/ToolGroupModes"
     HostToolCatalogEntry:
       type: object
       properties:
@@ -9244,6 +9662,14 @@ components:
         approval_mode:
           description: "Agentry extension: the chat's effective approval level: its own override (`POST .../approval_mode`), else its agent's or bot's."
           $ref: "#/components/schemas/ApprovalMode"
+        tool_groups:
+          description: "Agentry extension, on `GET /v1/agents/sessions/{session_id}` only: the mode of every tool group this chat gets (server default, preset, agent and chat settings settled when the chat was created)."
+          type: object
+          additionalProperties:
+            $ref: "#/components/schemas/ToolMode"
+        tool_tokens:
+          description: "Agentry extension, on `GET /v1/agents/sessions/{session_id}` only: estimated tokens of the tools the chat's loaded groups add (DSH token-meter heuristic, characters / 4; tools of the agent's own MCP servers and DSH tools the Host did not list are not counted)."
+          type: integer
       required:
         - id
         - object
@@ -9352,6 +9778,16 @@ components:
         stream:
           type: boolean
           description: Answer with `text/event-stream` instead of JSON.
+        tool_groups:
+          description: "Agentry extension: tool groups for this chat only, over the agent's own (group id to `loaded` or `off`). A group not named keeps the agent's mode. Checked like the agent's field; the chat cannot add what the agent's rights do not allow."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        preset:
+          description: "Agentry extension: start this chat from another Agentry preset. The agent's own preset and `tool_groups` are not used for it; `tool_groups` of this request are applied over the preset."
+          oneOf:
+            - type: string
+            - type: "null"
     UpdateSessionRequest:
       type: object
       properties:

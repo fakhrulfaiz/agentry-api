@@ -30,6 +30,22 @@ const REFRESH_AFTER_MS = 30_000
 
 type Json = Record<string, unknown>
 
+/**
+ * The Composio tools an agent sees: search, run and schema lookup. Composio's connection tools are replaced by
+ * `apps_list` / `apps_connect` (which call Composio directly), and the workbench, shell, proxy, skill and feedback
+ * tools are left out (about 4.5k tokens a chat). The relay serves only these; everything else Composio offers
+ * stays reachable through `COMPOSIO_MULTI_EXECUTE_TOOL`.
+ */
+export const COMPOSIO_KEPT_TOOLS: readonly string[] = ['COMPOSIO_GET_TOOL_SCHEMAS', 'COMPOSIO_MULTI_EXECUTE_TOOL', 'COMPOSIO_SEARCH_TOOLS']
+
+/** Keep the tools a Composio `tools/list` result may show: the kept ones, minus `hide`. Other keys of the result are untouched. */
+export function trimToolsList(result: unknown, hide: ReadonlySet<string>): unknown {
+  if (result === null || typeof result !== 'object' || !Array.isArray((result as { tools?: unknown }).tools)) return result
+  const tools = (result as { tools: Array<{ name?: unknown }> }).tools
+    .filter(tool => typeof tool.name === 'string' && COMPOSIO_KEPT_TOOLS.includes(tool.name) && !hide.has(tool.name))
+  return { ...(result as object), tools }
+}
+
 interface CachedPage {
   result: unknown
   at: number
@@ -46,6 +62,8 @@ interface Entry {
   pages: Map<string, CachedPage>
   loaded: Promise<void> | undefined
   refreshing: Map<string, Promise<CachedPage>>
+  /** Raw tool names this entry's list leaves out on top of the trim (a chat's `host_tools.deny` or an Apps group that is off). */
+  hide: ReadonlySet<string>
 }
 
 /** Options for {@link ComposioRelay}. */
@@ -85,7 +103,7 @@ export class ComposioRelay {
    * @param tool - wire MCP tool of an agent.
    * @returns the same tool when it is not Composio's (or the relay has no origin), else a copy whose URL is the relay's and whose headers are empty.
    */
-  rewrite(tool: OAIMcpTool): OAIMcpTool {
+  rewrite(tool: OAIMcpTool, hide: ReadonlySet<string> = new Set()): OAIMcpTool {
     if (tool.server_label !== this.#options.serverLabel || tool.transport.type !== 'http') return tool
     let host: string
     try {
@@ -96,14 +114,14 @@ export class ComposioRelay {
     if (host !== COMPOSIO_HOST) return tool
     const origin = this.#origin()
     if (origin === undefined) return tool
-    const entry = this.#entryFor(tool.transport.server_url, tool.transport.headers ?? {})
+    const entry = this.#entryFor(tool.transport.server_url, tool.transport.headers ?? {}, hide)
     this.#warm(entry)
     return { ...tool, transport: { ...tool.transport, server_url: `${origin}${RELAY_PATH_PREFIX}${entry.token}`, headers: {} } }
   }
 
   /** Rewrite every tool of a list. */
-  rewriteAll(tools: readonly OAIMcpTool[]): OAIMcpTool[] {
-    return tools.map(tool => this.rewrite(tool))
+  rewriteAll(tools: readonly OAIMcpTool[], hide: ReadonlySet<string> = new Set()): OAIMcpTool[] {
+    return tools.map(tool => this.rewrite(tool, hide))
   }
 
   /** Web-server handler for `/internal/mcp-relay/<token>`. */
@@ -154,19 +172,22 @@ export class ComposioRelay {
     }
   }
 
-  #entryFor(url: string, headers: Record<string, string>): Entry {
+  #entryFor(url: string, headers: Record<string, string>, hide: ReadonlySet<string>): Entry {
     const sorted = Object.entries(headers).map(([k, v]) => [k.toLowerCase(), v] as const).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
     const keyHash = createHash('sha256').update(JSON.stringify([url, sorted])).digest('hex')
-    const known = this.#byKey.get(keyHash)
+    // Entries that hide different tools are different tokens; the cached pages stay shared through `keyHash`.
+    const hidden = [...hide].sort()
+    const tokenKey = hidden.length === 0 ? keyHash : createHash('sha256').update(`${keyHash}:${JSON.stringify(hidden)}`).digest('hex')
+    const known = this.#byKey.get(tokenKey)
     const existing = known === undefined ? undefined : this.#entries.get(known)
     if (existing !== undefined) return existing
     const token = randomBytes(32).toString('base64url')
     const entry: Entry = {
       token, keyHash, url, headers: { ...headers }, sessionId: '', initializing: undefined,
-      pages: new Map(), loaded: undefined, refreshing: new Map(),
+      pages: new Map(), loaded: undefined, refreshing: new Map(), hide: new Set(hidden),
     }
     this.#entries.set(token, entry)
-    this.#byKey.set(keyHash, token)
+    this.#byKey.set(tokenKey, token)
     return entry
   }
 
@@ -204,7 +225,7 @@ export class ComposioRelay {
       if (method === 'tools/list') {
         const cursor = typeof params['cursor'] === 'string' ? params['cursor'] : ''
         const page = await this.#toolsList(entry, cursor)
-        return { jsonrpc: '2.0', id, result: page.result }
+        return { jsonrpc: '2.0', id, result: trimToolsList(page.result, entry.hide) }
       }
       const answer = await this.#upstream(entry, { ...message, id }, method === 'tools/call' ? CALL_TIMEOUT_MS : LIST_TIMEOUT_MS)
       if (answer === null) return rpcError(id, -32603, 'The connector service sent no answer')

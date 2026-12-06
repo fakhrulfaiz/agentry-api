@@ -27,14 +27,17 @@ export function grantsAllowNoApps(grants: AgentAppGrants | null): boolean {
  * @param key - the owner's Composio consumer key, or `undefined` when none is stored.
  * @param url - Composio's MCP endpoint.
  * @param serverLabel - label of the Composio tools (`composio.serverLabel`).
+ * @param allowedTools - raw Composio tool names the agent may run; omit for all.
  * @returns the wire tool to mount, or `undefined` when there is no key or the session already has a tool with that label.
  */
-export function ownerComposioTool(tools: readonly OAIMcpTool[], key: string | undefined, url: string, serverLabel = 'composio'): OAIMcpTool | undefined {
+export function ownerComposioTool(tools: readonly OAIMcpTool[], key: string | undefined, url: string, serverLabel = 'composio', allowedTools?: readonly string[]): OAIMcpTool | undefined {
   if (key === undefined || key === '') return undefined
   if (tools.some(tool => tool.server_label === serverLabel)) return undefined
   return {
     type: 'mcp',
     server_label: serverLabel,
+    // Only these Composio tools run (the relay also leaves the rest out of the list the model sees).
+    ...(allowedTools === undefined ? {} : { allowed_tools: [...allowedTools] }),
     // A Composio outage must not fail the session: it starts without the tools instead.
     required: false,
     transport: { type: 'http', server_url: url, headers: { 'x-consumer-api-key': key } },

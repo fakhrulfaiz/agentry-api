@@ -11,11 +11,13 @@ import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider
 import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
 import { cleanAlwaysAllow, validateApprovalFields } from '../approvals/levels.ts'
-import type { ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
+import { AgentInputError, updateSavedAgent } from '../agent-service.ts'
+import { validateToolFields } from '../tool-presets.ts'
+import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** @returns the public bot shape, without the internal owner id. */
-function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
+function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups'>): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   delete out.computer_kind
@@ -27,6 +29,9 @@ function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
   out.approval_mode = bot.approval_mode ?? 'ask'
   out.always_allow = bot.always_allow ?? []
   if (isCrownedBot(bot.id)) out.crowned = true
+  // The tool settings live on the bot's agent row (a bot is an agent).
+  out.preset = agent?.preset ?? null
+  out.tool_groups = agent?.tool_groups ?? {}
   return out as Omit<BotProfile, 'owner_id'>
 }
 
@@ -119,14 +124,14 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 
 /** Bot profile CRUD. */
 export class BotRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>) {}
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
     await ensureAgentryBot(this.host.store, owner, String(this.host.ctx.agentDefaultModel.currentSelection().model))
     const bots = await listBots(this.host.store, owner)
     bots.sort((a, b) => Number(isCrownedBot(b.id)) - Number(isCrownedBot(a.id)))
-    json(res, 200, { object: 'list', data: bots.map(botWire) })
+    json(res, 200, { object: 'list', data: await Promise.all(bots.map(async bot => botWire(bot, await this.host.store.agents.get(owner, bot.id)))) })
   }
 
   /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */
@@ -143,12 +148,12 @@ export class BotRoutes {
       notFound(res, `Bot "${id}" not found`)
       return
     }
-    json(res, 200, botWire(bot))
+    json(res, 200, botWire(bot, await this.host.store.agents.get(owner, id)))
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
-    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown }
-    const accessError = validateApprovalFields(body)
+    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown; preset?: unknown; tool_groups?: unknown }
+    const accessError = validateApprovalFields(body) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body)
     if (accessError !== undefined) {
       badRequest(res, accessError)
       return
@@ -159,7 +164,7 @@ export class BotRoutes {
           model: String(this.host.ctx.agentDefaultModel.currentSelection().model),
           ...(typeof body.name === 'string' ? { name: body.name } : {}),
         })
-        json(res, 200, botWire(await this.withAccess(owner, bot, body)))
+        json(res, 200, await this.created(owner, bot, body))
       } catch (error) {
         rejectInput(res, error)
       }
@@ -177,10 +182,26 @@ export class BotRoutes {
         ...(typeof body.greeting === 'string' ? { greeting: body.greeting } : {}),
         ...(typeof body.social_prompt === 'string' ? { social_prompt: body.social_prompt } : {}),
       })
-      json(res, 200, botWire(await this.withAccess(owner, bot, body)))
+      json(res, 200, await this.created(owner, bot, body))
     } catch (error) {
       rejectInput(res, error)
     }
+  }
+
+  /** Apply a create body's tool settings to the bot's agent row, then answer with the bot. */
+  private async created(owner: OwnerId, bot: BotProfile, body: object): Promise<Omit<BotProfile, 'owner_id'>> {
+    const done = await this.withAccess(owner, bot, body)
+    const { preset, tool_groups: groups } = body as { preset?: unknown; tool_groups?: unknown }
+    let agent
+    try {
+      agent = preset === undefined && groups === undefined
+        ? await this.host.store.agents.get(owner, bot.id)
+        : await updateSavedAgent(this.host.store, owner, bot.id, { ...(preset === undefined ? {} : { preset: preset as string | null }), ...(groups === undefined ? {} : { tool_groups: groups as never }) })
+    } catch (error) {
+      if (error instanceof AgentInputError) throw new BotInputError(error.message)
+      throw error
+    }
+    return botWire(done, agent)
   }
 
   /** Apply `approval_mode` and `always_allow` of a create body (they are validated before anything is made). */
@@ -194,13 +215,16 @@ export class BotRoutes {
   async update(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const id = routeParam(params, 'bot_id')
     try {
-      const patch = parseBotUpdateBody(await readBody(req))
+      const raw = await readBody(req)
+      const patch = parseBotUpdateBody(raw)
+      const toolError = await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw)
+      if (toolError !== undefined) throw new BotInputError(toolError)
       const bot = await updateBotProfile(this.host.store, owner, id, patch)
       if (bot === undefined) {
         notFound(res, `Bot "${id}" not found`)
         return
       }
-      json(res, 200, botWire(bot))
+      json(res, 200, await this.created(owner, bot, { preset: raw['preset'], tool_groups: raw['tool_groups'] }))
     } catch (error) {
       rejectInput(res, error)
     }

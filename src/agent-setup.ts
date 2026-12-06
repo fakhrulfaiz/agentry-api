@@ -15,7 +15,13 @@ import { mountBotComputerNote } from './bot-computer.ts'
 import { mountVaultSession } from './secrets/vault-session.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
-import { applyHostToolsRestrict, withToolFilter } from './host-tools.ts'
+import { applyHostToolsRestrict, flushRegistrations, withToolFilter, type RegistrationSink } from './host-tools.ts'
+import { hiddenToolNames } from './tool-groups.ts'
+import { compareToolKeys, planTools, toolOrderKey } from './tool-plan.ts'
+import { resolveToolsConfig, type ToolsConfig } from './tool-presets.ts'
+import { toolTokens, type CatalogTool } from './tool-catalog.ts'
+import { COMPOSIO_KEPT_TOOLS } from './composio-relay.ts'
+import { groupOfTool } from './tool-groups.ts'
 import { BotInputError, getBot, isBotAgent } from './bot-records.ts'
 import { MAKER_AGENT_ID } from './builtin-agents.ts'
 import { BOT_TOOL_NAMES, mountBotTools, type RoomScheduleInput } from './mount-bot-tools.ts'
@@ -137,6 +143,8 @@ export interface AgentSetupHost {
   publish?: PublishService | undefined
   /** Tell the chat when an app the user was asked to connect turns connected. */
   watchConnection: (owner: OwnerId, sessionId: string, app: string) => void
+  /** Tool groups and presets from server config (default: the shipped ones). */
+  tools?: ToolsConfig | undefined
 }
 
 export interface AgentSetupOptions {
@@ -218,6 +226,7 @@ async function seedBotMemory(host: AgentSetupHost, owner: OwnerId, sourceAgentId
 export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions): (agentCtx: Context) => Promise<void> {
   const { agent, owner, pending, sessionId, inheritedSandbox, extraTools } = options
   const functionTools = options.functionTools ?? []
+  const toolsConfig = host.tools ?? resolveToolsConfig()
   const cwd = inheritedSandbox?.workspace ?? options.cwd
   const environment = inheritedSandbox === undefined
     ? options.environment
@@ -258,10 +267,21 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     await mountAgentNotes(agentCtx, host.store, owner, agent)
     // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them
     // here, and a built-in agent's `allow` keeps only the ones it lists (saved agents keep them all).
+    //
+    // Tool groups (`src/tool-groups.ts`) only add names to the hidden set: they compile to this same mask. The chat's
+    // tools are registered in one fixed order (shared tools, then kind groups, then per-agent ones, by name) so the
+    // model request's cached prefix is as long as it can be; nothing here depends on the turn.
+    const plan = await planTools(host.store, owner, toolsConfig, agent)
+    const groupHidden = hiddenToolNames(plan.modes)
     const scopeNames = new Set<string>()
-    const denied = new Set(agent.host_tools?.deny ?? [])
+    const denied = new Set([...(agent.host_tools?.deny ?? []), ...groupHidden])
     const allowed = agent.built_in === true && agent.host_tools?.allow != null ? new Set(agent.host_tools.allow) : undefined
-    const scopeCtx = withToolFilter(agentCtx, name => !denied.has(name) && (allowed === undefined || allowed.has(name)), scopeNames)
+    const keep = (name: string): boolean => !denied.has(name) && (allowed === undefined || allowed.has(name))
+    const sink: RegistrationSink = []
+    const appToolNames = new Map<string, string>()
+    const scopeCtx = withToolFilter(agentCtx, keep, scopeNames, sink)
+    // Saved app tools and the Gmail and Calendar tools: the Apps group and `host_tools.deny` hide them too (a built-in agent's `allow` list never covered them).
+    const appsCtx = withToolFilter(agentCtx, name => !denied.has(name), scopeNames, sink)
     mountAgentTools(scopeCtx, {
       owner,
       store: host.store,
@@ -374,37 +394,56 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       ...(host.skillsGithub === undefined ? {} : { github: host.skillsGithub }),
     })
     if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx)
+    // The owner's Composio tool and the app wrappers that ride on it (decided here so the wrappers join the ordered flush).
+    const composioPrefix = `mcp__${host.composio.serverLabel}__`
+    let mcpTools = mcpToolsFrom(agent.tools).filter(tool => plan.modes['apps'] !== 'off' || tool.server_label !== host.composio.serverLabel)
+    // `{{vault.NAME}}` in a header or env value becomes the secret granted to this agent, only here at mount time.
+    if (usesVaultRefs(mcpTools)) {
+      const granted = host.vault?.enabled === true ? await host.vault.granted(owner, agent.id, sessionId) : []
+      mcpTools = resolveMcpVaultRefs(mcpTools, granted, message => new AgentsApiMcpConfigError(message), message => { host.ctx.logger.warn(message) })
+    }
+    // Raw Composio tool names this chat does not see: `host_tools.deny` names such as `mcp__composio__COMPOSIO_SEARCH_TOOLS`.
+    const composioHide = new Set([...denied].filter(name => name.startsWith(composioPrefix)).map(name => name.slice(composioPrefix.length)))
+    const keptComposio = COMPOSIO_KEPT_TOOLS.filter(name => !composioHide.has(name))
+    // The owner's stored Composio key: built here on every create and resume, never saved with the session.
+    // Agents that allow no app (or whose Apps group is off) skip it, so they start without contacting Composio.
+    const ownerTool = plan.modes['apps'] === 'off' || grantsAllowNoApps(effectiveGrants(agent)) ? undefined : ownerComposioTool(mcpTools, await host.ownerComposioKey(owner), host.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL, host.composio.serverLabel, keptComposio)
+    if (ownerTool !== undefined) mcpTools.push(ownerTool)
+    // The owner's stored wrapper tools ride on the same Composio connection; the built-in assistant gets none.
+    const hasComposio = mcpTools.some(tool => tool.server_label === host.composio.serverLabel)
+    const stored = hasComposio && agent.built_in !== true && plan.modes['apps'] !== 'off' ? await host.storedAppTools(owner) : undefined
+    for (const record of stored ?? []) appToolNames.set(record.name, 'apps')
+    if (plan.modes['apps'] !== 'off') {
+      mountComposioAppTools(appsCtx, {
+        serverLabel: host.composio.serverLabel,
+        grants: effectiveGrants(agent),
+        ...(stored === undefined ? {} : { stored }),
+        isWrite: slug => host.isComposioWrite(slug),
+        sendPolicy: agent.send_policy ?? 'ask',
+      })
+    }
+    // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
+    // Loaded only with a Host schedule service: the schedule packages are optional peers.
+    if (host.schedule?.() !== undefined) {
+      const { mountScheduleTools } = await import('./mount-schedule-tools.ts')
+      mountScheduleTools(withToolFilter(agentCtx, () => true, new Set(), sink), {
+        schedule: host.schedule!,
+        ownersOf: ids => host.store.sessions.ownersOf(ids),
+        owner,
+        hostTools: { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), ...groupHidden] },
+      })
+    }
+    flushRegistrations(agentCtx, sink, (a, b) => compareToolKeys(toolOrderKey(a, appToolNames), toolOrderKey(b, appToolNames)))
     // Our scope tools are registered only when they apply (find_agent above 20 targets, sandbox tools with a sandbox
     // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
     // which refuses names it does not know and fails the whole session.
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
     // Claude Code is a preset tool of the sandbox's group: an agent that does not hand tasks to it has it masked.
     const claudeMasked = claudeCodeHost() !== undefined && sandbox !== undefined && !(sessionId !== undefined && agentUsesClaudeCode(agent))
-    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames, agent.built_in === true || sessionId === undefined)
-    // Owner-scoped copies of DSH's schedule tools shadow the preset's, which see every user's tasks.
-    // Loaded only with a Host schedule service: the schedule packages are optional peers.
-    if (host.schedule?.() !== undefined) {
-      const { mountScheduleTools } = await import('./mount-schedule-tools.ts')
-      mountScheduleTools(agentCtx, {
-        schedule: host.schedule!,
-        ownersOf: ids => host.store.sessions.ownersOf(ids),
-        owner,
-        hostTools: agent.host_tools,
-      })
-    }
+    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
-    let mcpTools = mcpToolsFrom(agent.tools)
-    // `{{vault.NAME}}` in a header or env value becomes the secret granted to this agent, only here at mount time.
-    if (usesVaultRefs(mcpTools)) {
-      const granted = host.vault?.enabled === true ? await host.vault.granted(owner, agent.id, sessionId) : []
-      mcpTools = resolveMcpVaultRefs(mcpTools, granted, message => new AgentsApiMcpConfigError(message), message => { host.ctx.logger.warn(message) })
-    }
-    // The owner's stored Composio key: built here on every create and resume, never saved with the session.
-    // Agents that allow no app skip it, so they start without contacting Composio.
-    const ownerTool = grantsAllowNoApps(effectiveGrants(agent)) ? undefined : ownerComposioTool(mcpTools, await host.ownerComposioKey(owner), host.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL, host.composio.serverLabel)
-    if (ownerTool !== undefined) mcpTools.push(ownerTool)
-    await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools), cwd)
+    await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)
     // A sandbox child has no browser relay of its own: that state belongs to the parent session.
     // A local child still gets the ordinary "no browser here" guidance.
     if (sessionId === undefined) {
@@ -417,15 +456,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       sendPolicy: agent.send_policy ?? 'ask',
       serverLabel: host.composio.serverLabel,
     })
-    // The owner's stored wrapper tools ride on the same Composio connection; the built-in assistant gets none.
-    const hasComposio = mcpTools.some(tool => tool.server_label === host.composio.serverLabel)
-    mountComposioAppTools(agentCtx, {
-      serverLabel: host.composio.serverLabel,
-      grants: effectiveGrants(agent),
-      ...(hasComposio && agent.built_in !== true ? { stored: await host.storedAppTools(owner) } : {}),
-      isWrite: slug => host.isComposioWrite(slug),
-      sendPolicy: agent.send_policy ?? 'ask',
-    })
+    logPromptSize(host, agentCtx, agent, plan.modes, appToolNames)
   }
 }
 
@@ -442,4 +473,31 @@ function maskHostCatalog<T extends { name: string }>(rows: T[], hostTools: OAIHo
     out = out.filter(row => !deny.has(row.name))
   }
   return out
+}
+
+/**
+ * `AGENTRY_DEBUG_PROMPT_SIZE=1`: one line per tool group with its estimated tokens, and the total, for the tools this
+ * chat's agent can see once it is built (labels and numbers only; characters / 4 through DSH's token meter).
+ */
+function logPromptSize(host: AgentSetupHost, agentCtx: Context, agent: OAIAgent, modes: Readonly<Record<string, string>>, extra: ReadonlyMap<string, string>): void {
+  if (process.env['AGENTRY_DEBUG_PROMPT_SIZE'] !== '1') return
+  try {
+    const rows = host.schemasForAgent(agentCtx) as unknown as CatalogTool[]
+    const perGroup = new Map<string, { tools: number; tokens: number }>()
+    for (const row of rows) {
+      const label = groupOfTool(row.name, extra) ?? (row.name.startsWith('mcp__') ? 'mcp' : 'other')
+      const entry = perGroup.get(label) ?? { tools: 0, tokens: 0 }
+      entry.tools += 1
+      entry.tokens += toolTokens({ name: row.name, description: row.description ?? '', parameters: row.parameters ?? {} })
+      perGroup.set(label, entry)
+    }
+    let total = 0
+    for (const [label, entry] of perGroup) {
+      total += entry.tokens
+      process.stderr.write(`[agentry-prompt] agent=${agent.id} group=${label} mode=${modes[label] ?? '-'} tools=${String(entry.tools)} tokens=${String(entry.tokens)}\n`)
+    }
+    process.stderr.write(`[agentry-prompt] agent=${agent.id} total tools=${String(rows.length)} tokens=${String(total)}\n`)
+  } catch (error: unknown) {
+    host.ctx.logger.warn(`agents-api: prompt size log failed: ${error instanceof Error ? error.message : String(error)}`)
+  }
 }

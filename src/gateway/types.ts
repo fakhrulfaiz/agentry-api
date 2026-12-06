@@ -15,6 +15,7 @@ import { type RelayProcess } from '../sandbox/browser-live.ts'
 import { type GithubDeps } from '../skills/github.ts'
 import { type BuiltinSkill } from '../skills/resolve.ts'
 import type { ComposioRelay } from '../composio-relay.ts'
+import type { ToolsConfig } from '../tool-presets.ts'
 import { type BrowserMode } from '../mount-browser.ts'
 import type { DelegatePresets } from '../delegate/presets.ts'
 import { type CommandService } from '../commands.ts'
@@ -114,6 +115,8 @@ export interface GatewayOptions {
   composioFetch?: typeof fetch
   /** Relay that Composio MCP tools are pointed at so agent setup does not wait for the connector (`composio-relay.ts`). */
   composioRelay?: ComposioRelay
+  /** Tool groups and presets, validated (`resolveToolsConfig`); absent means the shipped ones. */
+  tools?: ToolsConfig
   /** What agents without a `browser` value do (`browser.default`: auto, on or off; `true`/`false` mean on/off; default auto). */
   browserDefault?: BrowserMode | boolean
   /** Whether the sandbox behind `envd` has the browser (default: runs `command -v playwright-mcp` as `agent`). */

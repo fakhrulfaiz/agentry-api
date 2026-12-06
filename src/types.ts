@@ -16,6 +16,7 @@ import type {
 import type { OwnerId } from './auth/authenticator.ts'
 
 import type { ConnectRequest } from './connect-request.ts'
+import type { ToolGroupModes, ToolMode } from './tool-groups.ts'
 
 /** Conversation roles accepted on input messages. */
 export type Role = 'user' | 'assistant' | 'system'
@@ -258,6 +259,10 @@ export interface OAIAgent {
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
+  /** Agentry extension: tool groups this agent changes from its preset or the server default (`src/tool-groups.ts`); absent or `{}` changes nothing. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: the Agentry preset (not a DSH agent preset) this agent starts from; absent or `null` follows the server default for its kind. */
+  preset?: string | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
   delegation?: AgentDelegation
@@ -446,6 +451,10 @@ export interface CreateAgentParams {
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
+  /** Agentry extension: tool groups to change from the preset or server default; on update, supplied groups merge into the stored ones and `null` clears them all. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
+  preset?: string | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
   delegation?: AgentDelegation
@@ -477,6 +486,10 @@ export interface UpdateAgentParams {
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
+  /** Agentry extension: tool groups to change from the preset or server default; on update, supplied groups merge into the stored ones and `null` clears them all. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
+  preset?: string | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
   delegation?: AgentDelegation
@@ -578,6 +591,10 @@ export interface OAIAgentSession {
   usage: OAITokenUsage | null
   /** Agentry extension: the effective approval level (this chat's own override, else the agent's or bot's). */
   approval_mode?: ApprovalMode
+  /** Agentry extension, single-session read only: the mode of every tool group this chat gets. */
+  tool_groups?: Record<string, ToolMode>
+  /** Agentry extension, single-session read only: estimated tokens of this chat's tool list (characters / 4 over the tool schemas Agentry knows; tools it has no schema for are not counted). */
+  tool_tokens?: number
 }
 
 /**
@@ -612,6 +629,10 @@ export interface CreateSessionParams {
   vault_ids?: string[]
   input?: string | OAIInputMessage[]
   stream?: boolean
+  /** Agentry extension: tool groups for this chat only, over the agent's own; a group not named keeps the agent's mode. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: start this chat from another Agentry preset; the agent's own preset and group changes are not used for it. */
+  preset?: string | null
 }
 
 /**
@@ -1121,4 +1142,20 @@ export interface UpdateScheduleParams {
   notify_on_finish?: boolean
   /** `revision` the client read; a different stored value answers 409 `schedule_conflict`. */
   revision?: string
+}
+
+/** An Agentry preset: a named bundle of tool-group modes an agent starts from. Not a DSH agent preset (which picks the plugins a session mounts). */
+export interface AgentryPreset {
+  id: string
+  object: 'agent.preset'
+  name: string
+  description: string
+  /** Mode per group; a group not named follows the server default for the agent's kind. */
+  tool_groups: ToolGroupModes
+  /** Modes that differ by kind of agent (`agent`, `bot`, `builtin`), applied over `tool_groups`; set in server config only. */
+  kind_groups?: Partial<Record<'agent' | 'bot' | 'builtin', ToolGroupModes>>
+  /** `true` for the presets shipped in server config (`tools.presets`); read-only. */
+  built_in: boolean
+  created_at: number
+  updated_at: number
 }

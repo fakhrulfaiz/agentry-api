@@ -32,6 +32,7 @@ import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
 import type { ComposioRelay } from './composio-relay.ts'
+import { resolveToolsConfig, type ToolsConfig } from './tool-presets.ts'
 import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
@@ -81,6 +82,7 @@ import { screenSocketHandler } from './gateway/screen-socket.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
+import { ToolRoutes } from './gateway/tools.ts'
 import { BotRoutes } from './gateway/bots.ts'
 import { BotComputers } from './bot-computer.ts'
 import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
@@ -170,6 +172,7 @@ export class AgentsGateway {
   private readonly watchHub = new WatchHub()
   private readonly skillsGithub: GithubDeps | undefined
   private readonly composioRelay: ComposioRelay | undefined
+  private readonly toolsConfig: ToolsConfig
   private readonly composio: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string }
   private readonly ownerSecrets: OwnerSecrets
   private readonly vault: Vault
@@ -212,6 +215,7 @@ export class AgentsGateway {
   /** Sessions with a command executing, so a second one is refused instead of interleaving. */
   private readonly commandsRunning = new Set<string>()
   private readonly agentRoutes: AgentRoutes
+  private readonly toolRoutes: ToolRoutes
   private readonly botRoutes: BotRoutes
   private readonly botDepartmentRoutes: BotDepartmentRoutes
   private readonly roomRoutes: RoomRoutes
@@ -283,6 +287,7 @@ export class AgentsGateway {
       logger: g.ctx.logger,
     })
     this.agentRoutes = new AgentRoutes(host)
+    this.toolRoutes = new ToolRoutes(host)
     this.botRoutes = new BotRoutes(host)
     this.botDepartmentRoutes = new BotDepartmentRoutes(host)
     this.roomRoutes = new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId))
@@ -324,6 +329,7 @@ export class AgentsGateway {
     this.skillsRoot = options.skillsRoot ?? ''
     this.skillsGithub = options.skillsGithub
     this.composioRelay = options.composioRelay
+    this.toolsConfig = options.tools ?? resolveToolsConfig()
     this.composio = options.composio ?? { serverLabel: 'composio', approvalVerbs: DEFAULT_APPROVAL_VERBS, approvalSlugs: [] }
     this.browserDefault = normalizeBrowserDefault(options.browserDefault)
     this.sandboxHasBrowser = options.sandboxHasBrowser ?? (async (envd) => {
@@ -627,6 +633,12 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => this.roomRoutes.stop(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
+      { method: 'GET', pattern: '/agents/tool_groups', handler: (_req, res) => this.toolRoutes.listGroups(res) },
+      { method: 'GET', pattern: '/agents/presets', handler: (_req, res, _url, _params, p) => this.toolRoutes.listPresets(res, p.owner) },
+      { method: 'POST', pattern: '/agents/presets', handler: (req, res, _url, _params, p) => this.toolRoutes.createPreset(req, res, p.owner) },
+      { method: 'GET', pattern: '/agents/presets/:preset_id', handler: (_req, res, _url, params, p) => this.toolRoutes.getPreset(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/presets/:preset_id', handler: (req, res, _url, params, p) => this.toolRoutes.updatePreset(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/presets/:preset_id', handler: (_req, res, _url, params, p) => this.toolRoutes.deletePreset(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/tools', handler: (_req, res, url, _params, p) => this.agentRoutes.listHostTools(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/app-tools', handler: (_req, res, _url, _params, p) => this.appToolRoutes.listAppTools(res, p.owner) },
       { method: 'DELETE', pattern: '/agents/app-tools/:app_tool_id', handler: (_req, res, _url, params, p) => this.appToolRoutes.deleteAppTool(res, params, p.owner) },
@@ -717,6 +729,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/mcp_servers', handler: (req, res, _url, params, p) => this.agentRoutes.addMcpServer(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/mcp_servers/:server_label', handler: (_req, res, _url, params, p) => this.agentRoutes.removeMcpServer(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/:agent_id/tools', handler: (_req, res, url, params, p) => this.toolRoutes.agentTools(res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.getAgent(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id', handler: (req, res, _url, params, p) => this.agentRoutes.updateAgent(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.deleteAgent(res, params, p.owner) },
@@ -772,6 +785,8 @@ export class AgentsGateway {
       get libraryApi() { return g.libraryApi },
       get ownerSecrets() { return g.ownerSecrets },
       get vault() { return g.vault },
+      get toolsConfig() { return g.toolsConfig },
+      get toolRoutes() { return g.toolRoutes },
       get usage() { return g.usage },
       get problems() { return g.problems },
       get notifier() { return g.notifier },

@@ -57,6 +57,9 @@ export function materializeAgent(params: CreateAgentParams): OAIAgent {
     metadata: params.metadata ?? {},
     tools: params.tools ?? [],
     delegation: params.delegation ?? defaultDelegation(),
+    // A new agent starts with no preset and no group changes (it follows the server default); null means the same.
+    ...(params.tool_groups != null && Object.keys(params.tool_groups).length > 0 ? { tool_groups: params.tool_groups } : {}),
+    ...(params.preset != null ? { preset: params.preset } : {}),
     ...optionalAgentFields(params),
   }
 }
@@ -69,8 +72,15 @@ export function materializeAgent(params: CreateAgentParams): OAIAgent {
  * @returns the replacement record with a new `updated_at`.
  */
 export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAIAgent {
+  const { tool_groups: oldGroups, preset: oldPreset, ...rest } = existing
+  // A sent `tool_groups` replaces the stored overrides (`{}` or `null` clears them, so Reset to preset works);
+  // omitted keeps them. `preset: null` returns to the server default.
+  const groups = params.tool_groups === undefined ? (oldGroups ?? undefined) : params.tool_groups === null ? undefined : { ...params.tool_groups }
+  const preset = params.preset === undefined ? oldPreset : params.preset
   return {
-    ...existing,
+    ...rest,
+    ...(groups !== undefined && Object.keys(groups).length > 0 ? { tool_groups: groups } : {}),
+    ...(preset != null ? { preset } : {}),
     updated_at: Math.floor(Date.now() / 1000),
     name: params.name !== undefined ? params.name : existing.name,
     ...(params.description !== undefined ? { description: params.description } : {}),

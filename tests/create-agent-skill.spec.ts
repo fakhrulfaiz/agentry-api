@@ -12,14 +12,14 @@ describe('create-agent skill', () => {
   })
 
   it('names the tools it relies on', () => {
-    for (const name of ['ask_user_question', 'agent_tools', 'mcp_servers', 'agent_list', 'agent_get', 'agent_create', 'agent_update', 'COMPOSIO_MANAGE_CONNECTIONS']) {
+    for (const name of ['ask_user_question', 'agent_tools', 'mcp_servers', 'agent_list', 'agent_get', 'agent_create', 'agent_update', 'apps_list', 'apps_connect']) {
       expect(body, name).toContain(name)
     }
   })
 
-  it('checks app status with list, never the default add action', () => {
-    expect(body).toMatch(/action `list`/)
-    expect(body).toMatch(/never use the default `add` action/i)
+  it('checks app status with apps_list and connects with apps_connect, not the removed Composio connection tool', () => {
+    expect(body).not.toMatch(/COMPOSIO_MANAGE_CONNECTIONS/)
+    expect(body).toMatch(/`apps_connect`/)
   })
 
   it('reports connected, unneeded and missing apps, and covers the no-MCP case', () => {

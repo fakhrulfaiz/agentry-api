@@ -23,6 +23,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
+import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { validateSecretsKey } from './secrets/owner-secrets.ts'
@@ -219,6 +220,13 @@ export interface Config extends RuntimeConfigInput {
     /** Composio's MCP endpoint, for owners' stored keys (default `https://connect.composio.dev/mcp`). */
     mcpUrl?: string
   }
+  /**
+   * Tool groups and Agentry presets (not DSH agent presets). Server defaults per kind of agent, then the preset an agent
+   * follows, then the agent's own changes, then the chat's. Every group is `loaded` or `off`.
+   * `defaults.<agent|bot|builtin>` maps group id to mode; `presets` adds to the shipped ones (an entry with a shipped id
+   * replaces it); `defaultPreset` is what an agent with no `preset` follows (default `standard`).
+   */
+  tools?: ToolsConfigInput
   /** Agent import (`POST /agents/import`). */
   agents?: {
     /** Hosts import links may point at, https only (default github.com, raw.githubusercontent.com, gist.github.com, gist.githubusercontent.com). */
@@ -331,6 +339,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     liveFps: z.number().default(10),
   }).default({ default: 'auto', liveFps: 10 }),
   channels: z.any().default(ABSENT),
+  tools: z.any().default(ABSENT),
   composio: z.object({
     serverLabel: z.string().default('composio'),
     approvalVerbs: z.array(z.string()).default([...DEFAULT_APPROVAL_VERBS]),
@@ -589,6 +598,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     builtinSkills: () => builtinSkills,
     skillsRoot: config.skills.dir,
     composio: config.composio,
+    tools: resolveToolsConfig(config.tools ?? undefined),
     secretsKey: config.secrets?.key ?? undefined,
     claudeCode,
     importHosts: config.agents?.importHosts ?? DEFAULT_IMPORT_HOSTS,

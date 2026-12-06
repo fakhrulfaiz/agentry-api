@@ -47,18 +47,24 @@ export function applyHostToolsRestrict(
   scopeNames: ReadonlySet<string> = new Set(),
   /** Drop names this setup does not have instead of failing (built-in agents and delegated helpers, whose lists are ours). */
   lenient = false,
+  /** Names a tool group that is off hides: dropped, never an error, when this setup has no such tool (a group lists tools of optional plugins). */
+  groupDeny: readonly string[] = [],
 ): void {
   let allow = hostTools?.allow?.filter(name => !scopeNames.has(name))
-  let deny = [...new Set([...(hostTools?.deny ?? []), ...ALWAYS_DENIED_HOST_TOOLS])].filter(name => !scopeNames.has(name))
+  let deny = [...new Set([...(hostTools?.deny ?? []), ...ALWAYS_DENIED_HOST_TOOLS, ...groupDeny])].filter(name => !scopeNames.has(name))
+  const soft = new Set(groupDeny)
   try {
     agentCtx.tools.restrict({ ...(allow != null ? { allow } : {}), deny })
   } catch (error: unknown) {
     // A setup without some of the listed tools (a delegated helper's preset has fewer) must still start: DSH refuses
     // the whole mask when it names a tool it does not know, so drop exactly the names it reports and apply the rest.
-    const unknown = lenient ? unknownRestrictNames(error) : undefined
+    // Group names are always dropped; the names a caller listed only when `lenient`.
+    const unknown = unknownRestrictNames(error)
     if (unknown === undefined) throw error
-    allow = allow?.filter(name => !unknown.has(name))
-    deny = deny.filter(name => !unknown.has(name))
+    const droppable = new Set([...unknown].filter(name => lenient || soft.has(name)))
+    if (droppable.size < unknown.size) throw error
+    allow = allow?.filter(name => !droppable.has(name))
+    deny = deny.filter(name => !droppable.has(name))
     agentCtx.tools.restrict({ ...(allow != null ? { allow } : {}), deny })
   }
 }
@@ -71,6 +77,20 @@ export function unknownRestrictNames(error: unknown): ReadonlySet<string> | unde
   return new Set([...match[1]!.matchAll(/"([^"]+)"/gu)].map(m => m[1]!))
 }
 
+/** A tool registration held back by {@link withToolFilter} until it can be registered in order. */
+export type RegistrationSink = Array<{ definition: { name: string }; rest: unknown[] }>
+
+/**
+ * Register held-back tools on the real scope in a fixed order.
+ * @param agentCtx - the real agent scope.
+ * @param sink - what `withToolFilter` collected; emptied.
+ * @param compare - total order over tool names.
+ */
+export function flushRegistrations(agentCtx: Context, sink: RegistrationSink, compare: (a: string, b: string) => number): void {
+  const held = sink.splice(0).sort((a, b) => compare(a.definition.name, b.definition.name))
+  for (const { definition, rest } of held) (agentCtx.tools.register as (...args: unknown[]) => unknown).call(agentCtx.tools, definition, ...rest)
+}
+
 /**
  * The agent scope with a filtered `tools.register`: a tool `keep` refuses is not registered.
  * This is how a `host_tools` mask reaches tools the session registers on its own scope
@@ -80,14 +100,17 @@ export function unknownRestrictNames(error: unknown): ReadonlySet<string> | unde
  * @param keep - whether a scope tool stays.
  * @param seen - collects the scope tool names.
  */
-export function withToolFilter(agentCtx: Context, keep: (name: string) => boolean, seen: Set<string>): Context {
+export function withToolFilter(agentCtx: Context, keep: (name: string) => boolean, seen: Set<string>, sink?: RegistrationSink): Context {
   const tools = agentCtx.tools
   const filtered = new Proxy(tools, {
     get(target, prop) {
       if (prop === 'register') {
         return (definition: { name: string }, ...rest: unknown[]) => {
           seen.add(definition.name)
-          return keep(definition.name) ? (target.register as (...args: unknown[]) => unknown)(definition, ...rest) : () => {}
+          if (!keep(definition.name)) return () => {}
+          // With a sink the registration waits so the tools are registered in one fixed order (`flushRegistrations`).
+          if (sink !== undefined) { sink.push({ definition, rest }); return () => {} }
+          return (target.register as (...args: unknown[]) => unknown)(definition, ...rest)
         }
       }
       const value: unknown = Reflect.get(target, prop, target)

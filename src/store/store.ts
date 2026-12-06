@@ -13,7 +13,7 @@ import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
+import type { AgentryPreset, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
 import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
 import type { NotificationCollection } from '../notify/types.ts'
 import type { PublishedCollection } from '../publish/types.ts'
@@ -546,6 +546,8 @@ export interface Store {
   /** Social layer of bots; the bot's setup itself lives in `agents`. */
   bots: OwnedCollection<BotProfile>
   botDepartments: OwnedCollection<BotDepartment>
+  /** The owner's own Agentry presets (`tool-presets.ts`); shipped ones live in config. */
+  agentryPresets: OwnedCollection<AgentryPreset>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
   roomMessages: RoomMessageCollection
@@ -798,6 +800,7 @@ export function guardStore(store: Store): Store {
     agents: guardCollection(store.agents),
     bots: guardCollection(store.bots),
     botDepartments: guardCollection(store.botDepartments),
+    agentryPresets: guardCollection(store.agentryPresets),
     rooms: guardCollection(store.rooms),
     roomMessages: {
       ...guardCollection(store.roomMessages),

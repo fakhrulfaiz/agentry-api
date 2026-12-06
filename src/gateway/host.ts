@@ -21,6 +21,8 @@ import type { DeliverableEntry } from '../history/deliverables.ts'
 import { type GithubDeps } from '../skills/github.ts'
 import { type BuiltinSkill } from '../skills/resolve.ts'
 import type { ComposioRelay } from '../composio-relay.ts'
+import type { ToolsConfig } from '../tool-presets.ts'
+import type { ToolRoutes } from './tools.ts'
 import { OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { LibrarySourcesApi } from '../agent-import/library.ts'
 import { BuiltinLibraryApi } from '../agent-import/builtin-library.ts'
@@ -88,6 +90,10 @@ export interface GatewayHost {
   readonly commandsRunning: Set<string>
   readonly composio: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string; }
   readonly composioRelay: ComposioRelay | undefined
+  /** Tool groups and presets from server config (`tools:`). */
+  readonly toolsConfig: ToolsConfig
+  /** Tool discovery and presets (`gateway/tools.ts`). */
+  readonly toolRoutes: ToolRoutes
   readonly connectWatcher: ConnectWatcher
   readonly ctx: Context
   readonly defaultModelName: () => string

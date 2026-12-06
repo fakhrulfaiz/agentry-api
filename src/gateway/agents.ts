@@ -13,6 +13,7 @@ import { isBotAgent, isCrownedAgent, listSavedAgents } from '../agent-kind.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { validateHostTools } from '../host-tools.ts'
+import { validateToolFields } from '../tool-presets.ts'
 import { validateAppGrants } from '../composio-grants.ts'
 import { validateSkillSelection } from '../skills/resolve.ts'
 import { validateMountableTools } from '../mount-function-tools.ts'
@@ -58,7 +59,7 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'builtinSkills' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'builtinSkills' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateAgentParams
@@ -76,7 +77,7 @@ export class AgentRoutes {
       badRequest(res, hostToolsError)
       return
     }
-    const skillsError = this.validateAgentExtensions(body)
+    const skillsError = this.validateAgentExtensions(body) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body)
     if (skillsError) {
       badRequest(res, skillsError)
       return
@@ -195,7 +196,7 @@ export class AgentRoutes {
         return
       }
     }
-    const skillsError = this.validateAgentExtensions(body)
+    const skillsError = this.validateAgentExtensions(body) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body)
     if (skillsError) {
       badRequest(res, skillsError)
       return

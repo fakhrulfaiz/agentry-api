@@ -21,6 +21,8 @@ import { AgentsApiRequestError, SessionCreateError } from '../errors.ts'
 import { errorMessage, json, readBody, writeRequestError } from '../http.ts'
 import { fileIdsFromInput, overlayAgent, userTextFromInput } from '../input.ts'
 import { validateHostTools } from '../host-tools.ts'
+import { validateToolFields } from '../tool-presets.ts'
+import { withChatTools } from '../tool-plan.ts'
 import { normalizeWorkspaceSubdir, shellQuote } from '../sandbox/workspace-subdir.ts'
 import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { sandboxStartErrorIn } from '../sandbox/presets.ts'
@@ -97,7 +99,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -218,7 +220,9 @@ export class SessionCreate {
     const requestedProject = sessionProjectId(body.project_id)
     const project = requestedProject === null || requestedProject === undefined ? null : await this.host.activeProject(owner, requestedProject)
     body = resolveProjectDefaults(body, project)
-    const resolved = await this.resolveSessionAgent(body, owner)
+    const toolFieldsError = await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? (body.agent === undefined ? undefined : await validateToolFields(this.host.store, owner, this.host.toolsConfig, body.agent))
+    if (toolFieldsError !== undefined) throw new AgentsApiRequestError(toolFieldsError, 400, 'bad_request')
+    const resolved = withChatTools(await this.resolveSessionAgent(body, owner), body)
     const toolError = validateMountableTools(resolved.tools)
     if (toolError) throw new AgentsApiRequestError(toolError, 400, 'bad_request')
     const hostToolsError = validateHostTools(resolved.host_tools)
