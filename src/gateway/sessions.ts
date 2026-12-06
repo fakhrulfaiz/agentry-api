@@ -11,6 +11,8 @@ import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { AgentsApiRequestError } from '../errors.ts'
+import { isApprovalMode } from '../approvals/levels.ts'
+import { SESSION_APPROVAL_KEY, type ApprovalLevels } from './approval-levels.ts'
 import { errorMessage, json, listQuery, metadataFilter, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { browserPorts } from '../mount-browser.ts'
 import { applySessionUpdate, configOf, sessionFromRow } from '../session-resource.ts'
@@ -28,7 +30,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -46,9 +48,10 @@ export class SessionRoutes {
       ...(projectId === undefined ? {} : { projectId }),
       ...(after === undefined ? {} : { cursor: encodeSessionCursor(after.createdAt, after.id) }),
     })
+    const memo: Parameters<ApprovalLevels['effectiveMode']>[2] = new Map()
     json(res, 200, {
       object: 'list',
-      data: page.data.map(row => this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row)),
+      data: await Promise.all(page.data.map(row => this.withMode(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), row, memo))),
       first_id: page.data[0]?.id ?? null,
       last_id: page.data.at(-1)?.id ?? null,
       has_more: page.nextCursor !== null,
@@ -71,7 +74,33 @@ export class SessionRoutes {
   async getSession(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const row = await this.requireSession(res, owner, routeParam(params, 'session_id'))
     if (!row) return
-    json(res, 200, this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row))
+    json(res, 200, await this.withMode(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), row))
+  }
+
+  /** The session with its effective approval level (this chat's own override, else the agent's or bot's). */
+  async withMode(session: OAIAgentSession, row: SessionIndexRow, memo?: Parameters<ApprovalLevels['effectiveMode']>[2]): Promise<OAIAgentSession> {
+    return { ...session, approval_mode: await this.host.approvalLevels.effectiveMode(row, undefined, memo) }
+  }
+
+  /**
+   * `POST /v1/agents/sessions/{id}/approval_mode`: set or clear this chat's own approval level.
+   * Body `{ approval_mode: 'ask' | 'edits' | 'full' | null }`; `null` returns to the agent's or bot's level.
+   */
+  async setApprovalMode(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const row = await this.requireSession(res, owner, routeParam(params, 'session_id'))
+    if (!row) return
+    const body = await readBody(req) as { approval_mode?: unknown }
+    const mode = body.approval_mode
+    if (mode !== null && !isApprovalMode(mode)) {
+      writeRequestError(res, new AgentsApiRequestError('Field "approval_mode" must be "ask", "edits", "full" or null', 400, 'bad_request'))
+      return
+    }
+    const session = await this.mergeSessionMetadata(row, owner, { [SESSION_APPROVAL_KEY]: mode })
+    if (session === undefined) {
+      notFound(res, `Session "${row.id}" not found`)
+      return
+    }
+    json(res, 200, await this.withMode(session, await this.host.store.sessions.get(row.id, owner) ?? row))
   }
 
   async updateSession(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -85,7 +114,7 @@ export class SessionRoutes {
         notFound(res, `Session "${sessionId}" not found`)
         return
       }
-      json(res, 200, session)
+      json(res, 200, await this.withMode(session, await this.host.store.sessions.get(row.id, owner) ?? row))
     } catch (error: unknown) {
       if (!(error instanceof AgentsApiRequestError)) throw error
       writeRequestError(res, error)

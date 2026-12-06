@@ -44,6 +44,8 @@ import type { AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequest
 import { AgentsApiRequestError } from '../errors.ts'
 import type { OAIRequiredAction } from '../types.ts'
 import { takeSecretOutcome } from '../secrets/secret-outcomes.ts'
+import type { ApprovalMode } from '../types.ts'
+import { decideRequest, describeRequest, type CallInfo } from './levels.ts'
 
 /** Decisions a client may post for an `approval` action. */
 export type ApprovalDecision = 'approve' | 'deny' | 'answer'
@@ -72,10 +74,11 @@ export interface ApprovalBridge {
    * @param approvalId - `id` of the `approval` action.
    * @param decision - `approve`/`deny` for an approval; `answer` or `deny` (skip) for a question.
    * @param payload - for `answer`: `{ selected, custom? }` for one question, else `{ answers: [...] }`.
+   * @param options - `remember`: with `approve`, also store the request's key as "Always allow" (ignored when the request cannot be remembered).
    * @returns `resolved`, or `not_found` when the id is unknown, already answered, or cancelled.
    * @throws AgentsApiRequestError 400 `decision_not_applicable` when the decision does not fit the request kind, or 400 `invalid_approval_response` when an `answer` payload does not answer every question.
    */
-  answer(sessionId: string, approvalId: string, decision: ApprovalDecision, payload?: unknown): 'resolved' | 'not_found'
+  answer(sessionId: string, approvalId: string, decision: ApprovalDecision, payload?: unknown, options?: { remember?: boolean }): 'resolved' | 'not_found'
   /**
    * Settle every pending request of a session as cancelled (approvals resolve
    * `cancelled`, questions reject).
@@ -135,10 +138,24 @@ export interface ApprovalBridgeDeps {
    * @param outcome - how it ended.
    */
   onResolved?(sessionId: string, approvalId: string, outcome: ActionOutcome): void
+  /** The tool call (name and arguments) behind a request, when it was recorded. */
+  callOf?(callId: string | undefined): CallInfo | undefined
+  /** `mcp__<server>__` of the Composio tools, for the "Always allow" key of an app action. */
+  composioPrefix?: string
+  /**
+   * The approval level and remembered keys that apply to a request, before anyone is asked.
+   * @param claim - the session that shows the request (the parent chat for a subagent).
+   * @param source - the session that asked (a helper's own id).
+   */
+  policy?(claim: ClaimedSession, source: string): Promise<{ level: ApprovalMode; alwaysAllow: readonly string[] } | undefined>
+  /** Store keys as "Always allow" for the agent or bot of this session. */
+  remember?(sessionId: string, keys: readonly string[]): Promise<void>
+  /** A request was allowed without asking. */
+  onAuto?(sessionId: string, auto: { approvalId: string; toolName: string; callId?: string; prompt: string; decidedBy: 'level' | 'always_allow'; subagentId?: string }): void
 }
 
 /** `source` is the session that asked: the claimed session itself, or its subagent. */
-type Entry = { action: ApprovalAction; source: string; detach: () => void } & (
+type Entry = { action: ApprovalAction; source: string; detach: () => void; keys?: string[] } & (
   | { kind: 'approval'; settle: (outcome: ApprovalOutcome) => void }
   | { kind: 'question'; questions: readonly AskUserQuestionItem[]; settle: (answer: AskUserQuestionAnswer) => void; reject: (error: Error) => void }
 )
@@ -234,27 +251,44 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
     return queue.splice(index, 1)[0]!.id
   }
 
-  ctx.effect(() => ctx.on('approval/request', (req: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>) => {
+  ctx.effect(() => ctx.on('approval/request', async (req: ApprovalRequestEvent, next: () => Promise<ApprovalOutcome>) => {
     const claim = deps.claims(req.agent)
     if (claim === undefined || req.signal?.aborted === true) return next()
     const { sessionId, subagentId } = claim
     const source = req.agent.session.id
     const id = takeAsked(source, req)
+    const prompt = req.displayReason?.en ?? req.reason ?? `Approve ${req.toolName}`
+    const info = describeRequest(req, deps.callOf?.(req.callId), deps.composioPrefix ?? 'mcp__composio__')
+    if (!info.alwaysAsk && deps.policy !== undefined) {
+      const decidedBy = await deps.policy(claim, source).then(
+        policy => policy === undefined ? undefined : decideRequest({ level: policy.level, alwaysAllow: policy.alwaysAllow, info }),
+        () => undefined,
+      )
+      if ((req.signal as AbortSignal | undefined)?.aborted === true) return 'cancelled'
+      if (decidedBy !== undefined) {
+        deps.onAuto?.(sessionId, { approvalId: id, toolName: req.toolName, ...(req.callId === undefined ? {} : { callId: req.callId }), prompt, decidedBy, ...(subagentId === undefined ? {} : { subagentId }) })
+        return 'allowed-once'
+      }
+    }
+    const keys = info.alwaysAsk ? undefined : info.keys
     return new Promise<ApprovalOutcome>((resolve) => {
       add(sessionId, {
         kind: 'approval',
         source,
         detach: () => undefined,
         settle: resolve,
+        ...(keys === undefined ? {} : { keys }),
         action: {
           type: 'approval',
           id,
           kind: req.reason?.startsWith(ESCALATION_REASON_PREFIX) === true ? 'sandbox_escalation' : 'tool_approval',
-          prompt: req.displayReason?.en ?? req.reason ?? `Approve ${req.toolName}`,
+          prompt,
           options: ['approve', 'deny'],
           tool_name: req.toolName,
           ...(req.callId === undefined ? {} : { call_id: req.callId }),
           ...(subagentId === undefined ? {} : { subagent_id: subagentId }),
+          can_remember: keys !== undefined,
+          ...(keys === undefined ? {} : { remember_key: keys.join(', ') }),
         },
       }, req.signal)
     })
@@ -281,6 +315,7 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
           options: only?.options?.map(option => option.label) ?? [],
           ...(only === undefined ? { questions: req.questions } : {}),
           ...(subagentId === undefined ? {} : { subagent_id: subagentId }),
+          can_remember: false,
         },
       }, req.signal)
     })
@@ -311,10 +346,15 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
 
   const bridge: ApprovalBridge = {
     pending: actionsOf,
-    answer(sessionId, approvalId, decision, payload) {
+    answer(sessionId, approvalId, decision, payload, options) {
       const entry = pending.get(sessionId)?.get(approvalId)
       if (entry === undefined) return 'not_found'
       const resolution = resolveEntry(entry, decision, payload)
+      if (options?.remember === true && decision === 'approve' && entry.keys !== undefined) {
+        void deps.remember?.(sessionId, entry.keys).catch((error: unknown) => {
+          ctx.logger.warn(`agents-api: could not remember ${entry.keys!.join(', ')}: ${String(error)}`)
+        })
+      }
       remove(sessionId, approvalId)
       resolution()
       deps.onResolved?.(sessionId, approvalId, outcomeOf(entry, decision, payload))

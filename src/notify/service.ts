@@ -371,7 +371,11 @@ export class Notifier {
     }
     return {
       kind: 'needs_you', key, title: `${info.name} is waiting for your approval`, detail: brief(action.prompt),
-      buttons: [{ verb: 'approve', label: 'Approve', value: action.id }, { verb: 'deny', label: 'Deny', value: action.id }], link,
+      buttons: [
+        { verb: 'approve', label: 'Approve', value: action.id },
+        ...(action.can_remember === true ? [{ verb: 'always' as const, label: 'Always allow', value: action.id }] : []),
+        { verb: 'deny', label: 'Deny', value: action.id },
+      ], link,
     }
   }
 
@@ -403,9 +407,14 @@ export class Notifier {
     const verb = value.slice(0, colon)
     const rest = value.slice(colon + 1)
     try {
-      if (verb === 'approve' || verb === 'deny') {
+      if (verb === 'approve' || verb === 'deny' || verb === 'always') {
         const found = await this.#ownedAction(owner, rest)
         if (found === undefined) return 'That request is no longer waiting.'
+        if (verb === 'always') {
+          if (found.action.can_remember !== true) return 'This one cannot be remembered. Open Agentry to approve it.'
+          this.#deps.approvals.answer(found.sessionId, rest, 'approve', undefined, { remember: true })
+          return 'Approved, and remembered.'
+        }
         this.#deps.approvals.answer(found.sessionId, rest, verb)
         return verb === 'approve' ? 'Approved.' : 'Denied.'
       }

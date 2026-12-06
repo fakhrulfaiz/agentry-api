@@ -1,5 +1,6 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { ApprovalLevels } from './approval-levels.ts'
 import type { Vault } from '../secrets/vault.ts'
 import type { ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
@@ -62,6 +63,7 @@ export interface GatewayHost {
   readonly publish: PublishService
   /** Screen recordings of a bot's desktop turns. */
   readonly replays: ReplayRecorder
+  readonly approvalLevels: ApprovalLevels
   /** Messages the owner through their paired channel accounts. */
   readonly notifier: Notifier
   readonly activeProject: (owner: OwnerId, id: string) => Promise<OAIProject>

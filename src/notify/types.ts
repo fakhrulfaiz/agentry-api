@@ -5,7 +5,7 @@ import type { OwnerId } from '../auth/authenticator.ts'
 export type NotifyKind = 'needs_you' | 'problem' | 'schedule_done' | 'usage'
 
 /** What a button does. `answer` picks a choice of a question; `value` of a button is the id it acts on. */
-export type NotifyVerb = 'approve' | 'deny' | 'retry' | 'dismiss' | 'run_now' | 'answer'
+export type NotifyVerb = 'approve' | 'always' | 'deny' | 'retry' | 'dismiss' | 'run_now' | 'answer'
 
 export interface NotifyButton {
   verb: NotifyVerb

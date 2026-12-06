@@ -5,7 +5,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval'
-import { delegateRuntimeHost, type DelegateRuntimeConfig } from './host.ts'
+import { delegateRuntimeHost, setHelperAgent, type DelegateRuntimeConfig } from './host.ts'
 
 export const name = 'agentry-delegate-runtime'
 /** Services the agent setup reads from the child scope; without them Cordis refuses the property reads. */
@@ -35,6 +35,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // possible here and the existing approval bridge can route it to the parent.
   ctx.on('agent/created', ({ agent }) => {
     setApprovalPolicy(agent.session, 'ask')
+    setHelperAgent(agent.session.id, config.agentId)
     if (ctx.get('systemPrompt') !== undefined) {
       ctx.systemPrompt.context({
         name: 'subagent:delegation',

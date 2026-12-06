@@ -92,6 +92,7 @@ import { ProblemsService } from './usage/problems.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import { ReplayRecorder } from './replay/recorder.ts'
 import { ReplayRoutes } from './gateway/replays.ts'
+import { ApprovalLevels } from './gateway/approval-levels.ts'
 import { textFromContent } from './input.ts'
 import { PublishService } from './publish/service.ts'
 import { PublishedRoutes } from './gateway/published.ts'
@@ -181,6 +182,7 @@ export class AgentsGateway {
   private readonly publishedRoutes: PublishedRoutes
   /** Screen recordings of a bot's desktop turns. */
   private readonly replays: ReplayRecorder
+  readonly approvalLevels: ApprovalLevels
   private readonly replayRoutes: ReplayRoutes
   private readonly notificationRoutes: NotificationRoutes
   private readonly usageRoutes: UsageRoutes
@@ -383,6 +385,7 @@ export class AgentsGateway {
       const provider = this.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
       return typeof sandboxId === 'string' && typeof provider?.api === 'function' ? provider.api(owner).envd(sandboxId) : undefined
     }
+    this.approvalLevels = new ApprovalLevels({ store: () => this.#store })
     this.replays = new ReplayRecorder({
       store: () => this.store,
       envdFor,
@@ -687,6 +690,7 @@ export class AgentsGateway {
       ...jobsApi.routes(),
       { method: 'GET', pattern: '/agents/sessions/:session_id/turns/:turn_id', handler: (_req, res, _url, params, p) => this.sessionEvents.getTurn(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/turns', handler: (_req, res, url, params, p) => this.sessionEvents.listTurns(res, url, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/approval_mode', handler: (req, res, _url, params, p) => this.sessionRoutes.setApprovalMode(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id', handler: (req, res, _url, params, p) => this.sessionRoutes.updateSession(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id', handler: (_req, res, _url, params, p) => this.sessionRoutes.getSession(res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/sessions/:session_id', handler: (_req, res, _url, params, p) => this.sessionRoutes.deleteSession(res, params, p.owner) },
@@ -761,6 +765,7 @@ export class AgentsGateway {
       get notifier() { return g.notifier },
       get publish() { return g.publish },
       get replays() { return g.replays },
+      get approvalLevels() { return g.approvalLevels },
       get pendingBySession() { return g.pendingBySession },
       providerOr400: ((...args: unknown[]) => Reflect.apply(g.providerOr400, g, args)) as GatewayHost['providerOr400'],
       provisionEnvironment: ((...args: unknown[]) => Reflect.apply(g.provisionEnvironment, g, args)) as GatewayHost['provisionEnvironment'],

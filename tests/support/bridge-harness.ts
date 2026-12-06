@@ -9,7 +9,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ApprovalOutcome, ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types'
 import type { AskUserQuestionAnswer, AskUserQuestionItem, AskUserQuestionRequestEvent } from '@deepseek-ai/dsh-user-questions/types'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import { claimAgent, installApprovalBridge, type ApprovalBridge } from '../../src/approvals/approval-bridge.ts'
+import { claimAgent, installApprovalBridge, type ApprovalBridge, type ApprovalBridgeDeps } from '../../src/approvals/approval-bridge.ts'
 import type { OAIRequiredAction } from '../../src/types.ts'
 import { logEvent } from './fake-session-query.ts'
 
@@ -42,10 +42,11 @@ export interface BridgeHarness {
  * @param claimed - session ids the bridge claims.
  * @returns the harness.
  */
-export function bridgeHarness(claimed: string[] = ['sess_1']): BridgeHarness {
+export function bridgeHarness(claimed: string[] = ['sess_1'], extra: Partial<ApprovalBridgeDeps> = {}): BridgeHarness {
   const listeners = new Map<string, Listener>()
   let disposed = 0
   const ctx = {
+    logger: { warn: () => undefined },
     effect: (register: () => () => void) => {
       const dispose = register()
       return () => {
@@ -65,6 +66,7 @@ export function bridgeHarness(claimed: string[] = ['sess_1']): BridgeHarness {
     claims: agent => claimAgent(agent, id => claims.has(id)),
     onChange,
     onResolved,
+    ...extra,
   })
   const call = <R>(name: string, ...args: unknown[]): R => (listeners.get(name) as unknown as (...a: unknown[]) => R)(...args)
   return {

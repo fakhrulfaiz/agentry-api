@@ -343,7 +343,7 @@ export class SessionEvents {
       }
       case 'agent.session.input.approval_response': {
         const response = parseApprovalResponse(evt)
-        if (this.host.approvals.answer(sessionId, response.id, response.decision, response.payload) === 'not_found') {
+        if (this.host.approvals.answer(sessionId, response.id, response.decision, response.payload, { remember: response.remember === true }) === 'not_found') {
           throw new AgentsApiRequestError(`No pending approval "${response.id}"`, 404, 'approval_not_found')
         }
         return

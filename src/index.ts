@@ -45,6 +45,7 @@ import { API_KEY_HASH_PATTERN, createApiKeyAuthenticator, type ApiKeyEntry } fro
 import { createKeycloakAuthenticator } from './auth/keycloak.ts'
 import { createStaticKeyAuthenticator } from './auth/static-key.ts'
 import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.ts'
+import { CallTracker } from './approvals/levels.ts'
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { resolveAdmins } from './gateway/machines.ts'
@@ -53,7 +54,7 @@ import { setClaudeCodeHost } from './claude-code/host.ts'
 import { claudeCodeConfig } from './claude-code/service.ts'
 import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
-import { setDelegateRuntimeHost } from './delegate/host.ts'
+import { helperAgentOf, setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
 import { invalidateSandbox, setVaultSandboxRunner } from './secrets/vault-session.ts'
 import { createSandboxApi, runInEnvd } from '@agentry/sandbox/client'
@@ -483,8 +484,26 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const stagingDir = stagingDirectory(config.uploads, runtime.workspacesRoot)
   const staging = stagingDir === undefined ? undefined : createFilesystemFileStore(stagingDir)
   const sessionRegistry = new SessionRegistry()
+  const calls = new CallTracker()
   const approvals = installApprovalBridge(ctx, {
     claims: agent => claimAgent(agent, id => sessionRegistry.get(id) !== undefined),
+    callOf: callId => calls.get(callId),
+    composioPrefix: `mcp__${config.composio.serverLabel}__`,
+    policy: async (claim, source) => await gateway.approvalLevels.policy(claim.sessionId, claim.subagentId === undefined ? undefined : helperAgentOf(source)),
+    remember: async (sessionId, keys) => { await gateway.approvalLevels.remember(sessionId, keys) },
+    onAuto: (sessionId, auto) => {
+      sessionRegistry.emitEphemeral(sessionId, {
+        type: 'agent.session.approval.auto',
+        event_id: mintEventId(),
+        session_id: sessionId,
+        approval_id: auto.approvalId,
+        tool_name: auto.toolName,
+        ...(auto.callId === undefined ? {} : { call_id: auto.callId }),
+        prompt: auto.prompt,
+        decided_by: auto.decidedBy,
+        ...(auto.subagentId === undefined ? {} : { subagent_id: auto.subagentId }),
+      })
+    },
     onChange: (sessionId, actions) => gateway.setInteractionActions(sessionId, actions),
     onResolved: (sessionId, actionId, outcome) => {
       void gateway.recordActionOutcome(sessionId, actionId, outcome).catch((error: unknown) => {
@@ -699,6 +718,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     disposeSelfLearning()
     disposeHostMarker()
   }, 'agents-api: self-learning adapter')
+  // The approval request carries no arguments; keep each call's so a command or app action can be matched against "Always allow".
+  ctx.on('tools/pre-execute', (async (exec: { name: string; callId?: unknown; arguments: unknown }, next: () => Promise<unknown>) => {
+    calls.record(typeof exec.callId === 'string' ? exec.callId : undefined, exec.name, exec.arguments)
+    return next()
+  }) as never, { prepend: true })
   // A sandbox session's tools wait for its turn-start snapshot (src/history/sandbox-changes.ts), as DSH's recorder does for local ones.
   ctx.on('tools/pre-execute', (async (exec: { agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
     const id = exec.agent?.session?.id

@@ -10,7 +10,8 @@ import { listBotComputers } from '../bot-computer.ts'
 import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
-import type { BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
+import { cleanAlwaysAllow, validateApprovalFields } from '../approvals/levels.ts'
+import type { ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** @returns the public bot shape, without the internal owner id. */
@@ -23,6 +24,8 @@ function botWire(bot: BotProfile): Omit<BotProfile, 'owner_id'> {
   out.environment_id = computer.environment_id
   out.department_id = bot.department_id ?? null
   out.record_screen = bot.record_screen ?? true
+  out.approval_mode = bot.approval_mode ?? 'ask'
+  out.always_allow = bot.always_allow ?? []
   if (isCrownedBot(bot.id)) out.crowned = true
   return out as Omit<BotProfile, 'owner_id'>
 }
@@ -101,6 +104,10 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     if (typeof body.record_screen !== 'boolean') throw new BotInputError('record_screen must be true or false')
     patch.record_screen = body.record_screen
   }
+  const approvalError = validateApprovalFields(body)
+  if (approvalError !== undefined) throw new BotInputError(approvalError)
+  if (body.approval_mode !== undefined) patch.approval_mode = body.approval_mode as ApprovalMode
+  if (body.always_allow !== undefined) patch.always_allow = cleanAlwaysAllow(body.always_allow as string[])
   if (body.environment_id !== undefined) {
     if (body.environment_id !== null && typeof body.environment_id !== 'string') {
       throw new BotInputError('environment_id must be a string or null')
@@ -140,14 +147,19 @@ export class BotRoutes {
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
-    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown }
+    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown }
+    const accessError = validateApprovalFields(body)
+    if (accessError !== undefined) {
+      badRequest(res, accessError)
+      return
+    }
     if (body.source_agent_id === undefined || body.source_agent_id === null) {
       try {
         const bot = await createBlankBot(this.host.store, owner, {
           model: String(this.host.ctx.agentDefaultModel.currentSelection().model),
           ...(typeof body.name === 'string' ? { name: body.name } : {}),
         })
-        json(res, 200, botWire(bot))
+        json(res, 200, botWire(await this.withAccess(owner, bot, body)))
       } catch (error) {
         rejectInput(res, error)
       }
@@ -165,10 +177,18 @@ export class BotRoutes {
         ...(typeof body.greeting === 'string' ? { greeting: body.greeting } : {}),
         ...(typeof body.social_prompt === 'string' ? { social_prompt: body.social_prompt } : {}),
       })
-      json(res, 200, botWire(bot))
+      json(res, 200, botWire(await this.withAccess(owner, bot, body)))
     } catch (error) {
       rejectInput(res, error)
     }
+  }
+
+  /** Apply `approval_mode` and `always_allow` of a create body (they are validated before anything is made). */
+  private async withAccess(owner: OwnerId, bot: BotProfile, body: object): Promise<BotProfile> {
+    const { approval_mode: mode, always_allow: list } = body as Record<string, unknown>
+    if (mode === undefined && list === undefined) return bot
+    const patch = parseBotUpdateBody({ approval_mode: mode, always_allow: list })
+    return await updateBotProfile(this.host.store, owner, bot.id, patch) ?? bot
   }
 
   async update(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

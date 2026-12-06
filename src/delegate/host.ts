@@ -31,3 +31,17 @@ export function setDelegateRuntimeHost(host: DelegateRuntimeHost | undefined): v
 export function delegateRuntimeHost(): DelegateRuntimeHost | undefined {
   return (globalThis as Record<symbol, unknown>)[HOST] as DelegateRuntimeHost | undefined
 }
+
+/** Saved agent behind each delegated child session, so an approval can cap the child's level by its own. */
+const HELPER_AGENTS = new Map<string, string>()
+
+/** Remember which saved agent a child session runs. */
+export function setHelperAgent(sessionId: string, agentId: string): void {
+  HELPER_AGENTS.set(sessionId, agentId)
+  if (HELPER_AGENTS.size > 1000) HELPER_AGENTS.delete(HELPER_AGENTS.keys().next().value as string)
+}
+
+/** @returns the saved agent a child session runs, when it is a delegated helper. */
+export function helperAgentOf(sessionId: string): string | undefined {
+  return HELPER_AGENTS.get(sessionId)
+}

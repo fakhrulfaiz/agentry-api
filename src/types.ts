@@ -247,6 +247,10 @@ export interface OAIAgent {
   apps?: AgentAppGrants | null
   /** Agentry extension: `ask` (default) approves each write on the user's behalf; `auto` does not ask. */
   send_policy?: 'ask' | 'auto' | null
+  /** Agentry extension: how much the agent may do without asking; absent is `ask`. See `ApprovalMode`. */
+  approval_mode?: ApprovalMode
+  /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
+  always_allow?: string[]
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -306,6 +310,10 @@ export interface BotProfile {
   department_id?: string | null
   /** Record the screen of turns that use a desktop computer (Replay). Absent means on. */
   record_screen?: boolean
+  /** Approval level of the bot's chats; absent means `ask`. */
+  approval_mode?: ApprovalMode
+  /** Remembered approvals ("Always allow"), at most 50. */
+  always_allow?: string[]
   created_at: number
   updated_at: number
 }
@@ -344,6 +352,8 @@ export interface BotUpdate {
   environment_id?: string | null
   department_id?: string | null
   record_screen?: boolean
+  approval_mode?: ApprovalMode
+  always_allow?: string[]
   name?: string
   handle?: string
   greeting?: string | null
@@ -425,6 +435,10 @@ export interface CreateAgentParams {
   apps?: AgentAppGrants | null
   /** Agentry extension: `ask` (default) approves each write on the user's behalf; `auto` does not ask. */
   send_policy?: 'ask' | 'auto' | null
+  /** Agentry extension: how much the agent may do without asking; absent is `ask`. See `ApprovalMode`. */
+  approval_mode?: ApprovalMode
+  /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
+  always_allow?: string[]
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -452,6 +466,10 @@ export interface UpdateAgentParams {
   apps?: AgentAppGrants | null
   /** Agentry extension: `ask` (default) approves each write on the user's behalf; `auto` does not ask. */
   send_policy?: 'ask' | 'auto' | null
+  /** Agentry extension: how much the agent may do without asking; absent is `ask`. See `ApprovalMode`. */
+  approval_mode?: ApprovalMode
+  /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
+  always_allow?: string[]
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -504,6 +522,9 @@ export type OAIEnvironmentConfig =
   | OAISandboxEnvironment
   | OAISandboxSessionEnvironment
 
+/** Approval level: `ask` asks as today, `edits` also lets file reads and edits in the workspace through, `full` asks only for the always-ask items. */
+export type ApprovalMode = 'ask' | 'edits' | 'full'
+
 /** Action the application must complete before work can continue. */
 export type OAIRequiredAction =
   | {
@@ -533,6 +554,10 @@ export type OAIRequiredAction =
     questions?: AskUserQuestionItem[]
     /** Set when a subagent of this session asked (its Host session id, as in `/subagents`). */
     subagent_id?: string
+    /** Whether "Always allow" can remember this request (false for always-ask items and questions). */
+    can_remember?: boolean
+    /** What "Always allow" would remember (`cmd:<command>`, `composio:<SLUG>`, `tool:<name>`); absent when `can_remember` is false. */
+    remember_key?: string
   }
 
 /** Durable session resource. */
@@ -551,6 +576,8 @@ export interface OAIAgentSession {
   environment: OAIEnvironmentConfig
   required_actions: OAIRequiredAction[]
   usage: OAITokenUsage | null
+  /** Agentry extension: the effective approval level (this chat's own override, else the agent's or bot's). */
+  approval_mode?: ApprovalMode
 }
 
 /**
@@ -850,6 +877,8 @@ export interface OAIApprovalResponseInputEvent {
   /** `id` of the `approval` required action. */
   id: string
   decision: 'approve' | 'deny' | 'answer'
+  /** With `approve`: also remember the action ("Always allow") for the chat's agent or bot; ignored when the request has `can_remember: false`. */
+  remember?: boolean
   /** For `answer`: `{ selected, custom? }` (one question) or `{ answers: [{ id, selected, custom? }] }`. */
   payload?: unknown
 }
@@ -941,6 +970,22 @@ export type OAISessionEvent =
   | { type: 'agent.session.job.updated'; event_id: string; session_id: string; job: OAIJob }
   | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }
+  | OAIApprovalAutoEvent
+
+/** Ephemeral: a tool call was allowed without asking, by the chat's approval level or an "Always allow" entry. */
+export interface OAIApprovalAutoEvent {
+  type: 'agent.session.approval.auto'
+  event_id: string
+  session_id: string
+  approval_id: string
+  tool_name: string
+  call_id?: string
+  /** What would have been asked. */
+  prompt: string
+  decided_by: 'level' | 'always_allow'
+  /** Set when a subagent of this session made the call. */
+  subagent_id?: string
+}
 
 /** Output retained for one background job (`output` on `agent.session.job`). */
 export interface OAIJobOutput {

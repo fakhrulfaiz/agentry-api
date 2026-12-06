@@ -36,6 +36,7 @@ describe('approval requests', () => {
       options: ['approve', 'deny'],
       tool_name: 'bash',
       call_id: CALL,
+      can_remember: false,
     }])
     expect(h.onChange).toHaveBeenCalledWith('sess_1', h.bridge.pending('sess_1'))
     expect(h.bridge.answer('sess_1', 'appr-1', 'approve')).toBe('resolved')

@@ -172,7 +172,7 @@ const APPROVAL_DECISIONS: readonly OAIApprovalResponseInputEvent['decision'][] =
  * @throws AgentsApiRequestError 400 `invalid_approval_response` when `id` is not a non-empty string or `decision` is not `approve`, `deny`, or `answer`.
  */
 export function parseApprovalResponse(raw: object): OAIApprovalResponseInputEvent {
-  const { id, decision, payload } = raw as Record<string, unknown>
+  const { id, decision, payload, remember } = raw as Record<string, unknown>
   if (typeof id !== 'string' || id === '') {
     throw new AgentsApiRequestError('approval_response needs a non-empty "id"', 400, 'invalid_approval_response')
   }
@@ -180,5 +180,5 @@ export function parseApprovalResponse(raw: object): OAIApprovalResponseInputEven
   if (known === undefined) {
     throw new AgentsApiRequestError('approval_response "decision" must be "approve", "deny", or "answer"', 400, 'invalid_approval_response')
   }
-  return { type: 'agent.session.input.approval_response', id, decision: known, ...(payload === undefined ? {} : { payload }) }
+  return { type: 'agent.session.input.approval_response', id, decision: known, ...(remember === true ? { remember: true } : {}), ...(payload === undefined ? {} : { payload }) }
 }

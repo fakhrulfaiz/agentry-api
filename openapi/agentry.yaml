@@ -5911,6 +5911,45 @@ paths:
             text/event-stream:
               schema: { type: string }
         "404": { description: Session not found. }
+  /v1/agents/sessions/{session_id}/approval_mode:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      operationId: setSessionApprovalMode
+      summary: Set this chat's approval level
+      description: "Extension. Sets the chat's own approval level, which overrides its agent's or bot's for this chat only; `null` clears the override. Helpers started from the chat and scheduled runs of it never go above this level. Returns the session with `approval_mode` set to the effective level."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [approval_mode]
+              properties:
+                approval_mode:
+                  oneOf:
+                    - $ref: "#/components/schemas/ApprovalMode"
+                    - type: "null"
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AgentSession"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/browser/control:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7557,6 +7596,10 @@ components:
             - type: string
               enum: [ask, auto]
             - type: "null"
+        approval_mode:
+          $ref: "#/components/schemas/ApprovalMode"
+        always_allow:
+          $ref: "#/components/schemas/AlwaysAllow"
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
@@ -7608,6 +7651,16 @@ components:
         - model
         - metadata
         - tools
+    ApprovalMode:
+      description: "Agentry extension: how much an agent or bot may do without asking. `ask` (default) asks as before. `edits` also lets file reads and edits inside the workspace through. `full` asks only for the always-ask items: secret and sign-in requests, `publish_site`, deleting a sandbox or computer. A chat can set its own level (`POST /agents/sessions/{id}/approval_mode`); a helper (a saved agent started from a chat) and a scheduled run never go above the chat's."
+      type: string
+      enum: [ask, edits, full]
+    AlwaysAllow:
+      description: "Agentry extension: remembered approvals (\"Always allow\"), at most 50, oldest dropped first when a new one is remembered. Keys: `cmd:<exact command>` for a shell command, `composio:<SLUG>` for an app action, `tool:<tool name>` for any other tool (`tool:<name>@<mode>` for a file tool's sandbox escalation). A listed key is approved without asking, at every level except for the always-ask items. Remove a key by sending the list without it."
+      type: array
+      maxItems: 50
+      items:
+        type: string
     Bot:
       type: object
       description: "A bot's social layer. The bot's setup is a separate agent row marked `metadata.kind = 'bot'` and is never listed by `/v1/agents`."
@@ -7670,6 +7723,10 @@ components:
         record_screen:
           description: "Record the screen of turns that use a desktop computer, for Replay (default true)."
           type: boolean
+        approval_mode:
+          $ref: "#/components/schemas/ApprovalMode"
+        always_allow:
+          $ref: "#/components/schemas/AlwaysAllow"
         environment_id:
           description: Same as `computer.environment_id`; kept for older clients.
           type: [string, "null"]
@@ -7703,6 +7760,10 @@ components:
         social_prompt:
           type: string
           maxLength: 2000
+        approval_mode:
+          $ref: "#/components/schemas/ApprovalMode"
+        always_allow:
+          $ref: "#/components/schemas/AlwaysAllow"
     UpdateBotRequest:
       type: object
       properties:
@@ -7720,6 +7781,10 @@ components:
           type: [string, "null"]
         record_screen:
           type: boolean
+        approval_mode:
+          $ref: "#/components/schemas/ApprovalMode"
+        always_allow:
+          $ref: "#/components/schemas/AlwaysAllow"
         name:
           type: string
         handle:
@@ -8032,6 +8097,10 @@ components:
             - type: string
               enum: [ask, auto]
             - type: "null"
+        approval_mode:
+          $ref: "#/components/schemas/ApprovalMode"
+        always_allow:
+          $ref: "#/components/schemas/AlwaysAllow"
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
@@ -8922,6 +8991,12 @@ components:
         subagent_id:
           type: string
           description: Set when a subagent of this session asked (its id in `/subagents`). Answer it on this session like any approval; it can be pending while the session has no open turn (status `requires_action`).
+        can_remember:
+          type: boolean
+          description: "Agentry extension: whether approving with `remember: true` (\"Always allow\") can store this request. False for questions and the always-ask items (secret and sign-in requests, `publish_site`, deleting a sandbox or computer)."
+        remember_key:
+          type: string
+          description: "Agentry extension: what \"Always allow\" would store (`cmd:<command>`, `composio:<SLUG>`, `tool:<name>`); absent when `can_remember` is false. Several actions of one call are joined with `, `."
       required:
         - type
         - id
@@ -8975,6 +9050,9 @@ components:
           oneOf:
             - $ref: "#/components/schemas/TokenUsage"
             - type: "null"
+        approval_mode:
+          description: "Agentry extension: the chat's effective approval level: its own override (`POST .../approval_mode`), else its agent's or bot's."
+          $ref: "#/components/schemas/ApprovalMode"
       required:
         - id
         - object
@@ -9676,6 +9754,9 @@ components:
             - approve
             - deny
             - answer
+        remember:
+          type: boolean
+          description: "Agentry extension: with `approve`, also remember the action (\"Always allow\") for the chat's agent or bot, under the action's `remember_key`. Ignored when the action has `can_remember: false`."
         payload:
           description: "For `answer`: `{ selected: string[], custom?: string }` for one question, or `{ answers: [{ id, selected, custom? }] }` covering every question."
       required:
@@ -10287,6 +10368,38 @@ components:
         - event_id
         - session_id
         - job_id
+    ApprovalAutoEvent:
+      description: "Ephemeral (no `id:`, never replayed). A tool call was allowed without asking: `decided_by: level` by the chat's approval level, `always_allow` by a remembered key. Show a quiet line next to the call (`call_id`)."
+      type: object
+      properties:
+        type:
+          const: agent.session.approval.auto
+        event_id:
+          type: string
+        session_id:
+          type: string
+        approval_id:
+          type: string
+        tool_name:
+          type: string
+        call_id:
+          type: string
+        prompt:
+          type: string
+          description: What would have been asked.
+        decided_by:
+          type: string
+          enum: [level, always_allow]
+        subagent_id:
+          type: string
+      required:
+        - type
+        - event_id
+        - session_id
+        - approval_id
+        - tool_name
+        - prompt
+        - decided_by
     SubagentCreatedEvent:
       description: Ephemeral (no `id:`, never replayed). A subagent of this session started.
       type: object
@@ -10414,6 +10527,7 @@ components:
         - $ref: "#/components/schemas/JobUpdatedEvent"
         - $ref: "#/components/schemas/JobRemovedEvent"
         - $ref: "#/components/schemas/LearningProposedEvent"
+        - $ref: "#/components/schemas/ApprovalAutoEvent"
       discriminator:
         propertyName: type
     ScheduleStatus:

@@ -7,6 +7,7 @@
  */
 
 import type { OwnerId } from './auth/authenticator.ts'
+import { cleanAlwaysAllow, validateApprovalFields } from './approvals/levels.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { AGENTRY_BOT_HANDLE, AGENTRY_BOT_ID, BOT_KIND, isBotAgent } from './agent-kind.ts'
 import { createSavedAgent } from './agent-service.ts'
@@ -250,6 +251,8 @@ function validateBotPatch(patch: BotUpdate): void {
     if (value !== undefined && value !== null && typeof value !== 'string') throw new BotInputError(`${field} must be a string or null`)
   }
   if (patch.record_screen !== undefined && typeof patch.record_screen !== 'boolean') throw new BotInputError('record_screen must be true or false')
+  const approvalError = validateApprovalFields(patch)
+  if (approvalError !== undefined) throw new BotInputError(approvalError)
   if (patch.presence !== undefined && !PRESENCES.has(patch.presence)) {
     throw new BotInputError('presence must be available, working, needs_you or paused')
   }
@@ -313,6 +316,8 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   }
   if (patch.presence !== undefined) next.presence = patch.presence
   if (patch.record_screen !== undefined) next.record_screen = patch.record_screen
+  if (patch.approval_mode !== undefined) next.approval_mode = patch.approval_mode
+  if (patch.always_allow !== undefined) next.always_allow = cleanAlwaysAllow(patch.always_allow)
   if (patch.contact_scope !== undefined) {
     if (patch.contact_scope === null) {
       next.contact_scope = null

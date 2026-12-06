@@ -18,6 +18,7 @@ import { validateSkillSelection } from '../skills/resolve.ts'
 import { validateMountableTools } from '../mount-function-tools.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { validateApprovalFields } from '../approvals/levels.ts'
 import { normalizeLearning, validateLearningField } from '../learning-settings.ts'
 import { findMaskedSecret, MASKED_SECRET, redactAgentSecrets } from '../redact.ts'
 import { configOf } from '../session-resource.ts'
@@ -238,9 +239,11 @@ export class AgentRoutes {
    * @param body - agent create or update body.
    * @returns an error message for Agentry's extension fields (`skills`, `apps`, `send_policy`, `browser`), or `undefined`.
    */
-  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; browser?: unknown; learning?: unknown }): string | undefined {
+  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; browser?: unknown; learning?: unknown }): string | undefined {
     const policy = body.send_policy
     if (policy !== undefined && policy !== null && policy !== 'ask' && policy !== 'auto') return 'send_policy must be "ask", "auto", or null'
+    const approvalError = validateApprovalFields(body)
+    if (approvalError !== undefined) return approvalError
     const browserError = validateBrowserField(body.browser)
     if (browserError !== undefined) return browserError
     const learningError = validateLearningField(body.learning)
