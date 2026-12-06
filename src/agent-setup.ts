@@ -44,7 +44,8 @@ import { mountComposio } from './mount-composio.ts'
 import { effectiveGrants } from './composio-grants.ts'
 import { DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
 import type { ComposioRelay } from './composio-relay.ts'
-import { mcpToolsFrom, mountMcpTools } from './mount-mcp-tools.ts'
+import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools } from './mount-mcp-tools.ts'
+import { resolveMcpVaultRefs, usesVaultRefs } from './mcp-vault-refs.ts'
 import { mountFunctionTools } from './mount-function-tools.ts'
 import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
 import { mountSkillTools } from './skills/tools.ts'
@@ -393,7 +394,12 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     }
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
-    const mcpTools = mcpToolsFrom(agent.tools)
+    let mcpTools = mcpToolsFrom(agent.tools)
+    // `{{vault.NAME}}` in a header or env value becomes the secret granted to this agent, only here at mount time.
+    if (usesVaultRefs(mcpTools)) {
+      const granted = host.vault?.enabled === true ? await host.vault.granted(owner, agent.id, sessionId) : []
+      mcpTools = resolveMcpVaultRefs(mcpTools, granted, message => new AgentsApiMcpConfigError(message), message => { host.ctx.logger.warn(message) })
+    }
     // The owner's stored Composio key: built here on every create and resume, never saved with the session.
     // Agents that allow no app skip it, so they start without contacting Composio.
     const ownerTool = grantsAllowNoApps(effectiveGrants(agent)) ? undefined : ownerComposioTool(mcpTools, await host.ownerComposioKey(owner), host.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL, host.composio.serverLabel)

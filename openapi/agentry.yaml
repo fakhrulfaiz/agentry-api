@@ -198,15 +198,146 @@ paths:
                 password: { type: string, description: "Login only." }
                 note: { type: [string, "null"], maxLength: 200 }
                 agents: { oneOf: [{ const: all }, { type: array, items: { type: string } }] }
+                source:
+                  type: object
+                  description: "Link the secret to a Bitwarden item instead of storing a value (not with `value` or `password`; a login links its `password` and copies the item's site and username unless given). Checked against the item list: an unknown item or field is `400 invalid_source`; Bitwarden not connected is `400 bitwarden_not_connected`. A later change of only `note` or `agents` keeps the link; a new `value` or `password` replaces it."
+                  properties:
+                    kind: { const: bitwarden }
+                    item_id: { type: string }
+                    field: { type: string, description: "`password`, `username`, `notes`, `totp` or a custom field name (see `fields` of the item)." }
+                  required: [kind, item_id, field]
       responses:
         "200": { description: The saved secret, without its value., content: { application/json: { schema: { $ref: "#/components/schemas/VaultSecret" } } } }
-        "400": { description: "`invalid_name`, `invalid_value`, `invalid_note`, `invalid_agents`, `invalid_site` or `invalid_username`." }
+        "400": { description: "`invalid_name`, `invalid_value`, `invalid_note`, `invalid_agents`, `invalid_site`, `invalid_username`, `invalid_source` or `bitwarden_not_connected`." }
         "501": { description: "`secrets_disabled`: the server has no `AGENTRY_SECRETS_KEY`." }
     delete:
       summary: Delete a Vault secret
       responses:
         "200": { description: "`{ object: vault.secret.deleted, name, deleted: true }`" }
         "404": { description: No such secret. }
+  /v1/agents/vault/sources:
+    get:
+      summary: List the Vault's outside password-manager sources
+      description: "Extension. Bitwarden (or Vaultwarden) as a source of Vault values; secrets linked to it carry `source: bitwarden`. Needs the `bw` program on the server (`cli`)."
+      responses:
+        "200":
+          description: "`{ object: list, data: VaultSourceStatus[] }` (one entry, kind `bitwarden`)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { $ref: "#/components/schemas/VaultSourceStatus" } }
+  /v1/agents/vault/sources/bitwarden:
+    put:
+      summary: Connect Bitwarden or Vaultwarden
+      description: "Extension. Checks the server, the account's personal API key and the master password with the `bw` program before keeping anything; the three credentials are sealed and never returned. `server_url` is `https://` (any host, including a self-hosted Bitwarden or Vaultwarden), or `http://` for localhost and LAN addresses only. Connecting again replaces the earlier connection."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                server_url: { type: string, examples: ["https://vault.bitwarden.com"] }
+                client_id: { type: string, description: "The API key's client id (`user.…`)." }
+                client_secret: { type: string }
+                master_password: { type: string }
+              required: [server_url, client_id, client_secret, master_password]
+      responses:
+        "200": { description: The source state., content: { application/json: { schema: { $ref: "#/components/schemas/VaultSourceStatus" } } } }
+        "400": { description: "`bitwarden_password` (master password refused), `bitwarden_api_key` (API key refused), `bitwarden_unreachable`, `bitwarden_timeout` or `bitwarden_server` (not a usable address)." }
+        "501": { description: "`bitwarden_cli_missing` (the `bw` program is not installed; `AGENTRY_BW_BIN` names it) or `secrets_disabled`." }
+    delete:
+      summary: Disconnect Bitwarden
+      description: "Extension. Logs out, deletes the local data and the sealed credentials. Linked secrets stay in the Vault but resolve to nothing until Bitwarden is connected again."
+      responses:
+        "200": { description: "`{ object: vault.source.deleted, kind: bitwarden, deleted: true }`" }
+  /v1/agents/vault/sources/bitwarden/refresh:
+    post:
+      summary: Sync Bitwarden and re-read the item list
+      responses:
+        "200": { description: The source state., content: { application/json: { schema: { $ref: "#/components/schemas/VaultSourceStatus" } } } }
+        "400": { description: "`bitwarden_not_connected` or a connection error code as for connecting." }
+  /v1/agents/vault/sources/bitwarden/items:
+    get:
+      summary: List Bitwarden items (names only)
+      description: "Extension. At most 500 items; values are never returned. `q` filters by name, site and username."
+      parameters:
+        - { name: q, in: query, required: false, schema: { type: string } }
+      responses:
+        "200":
+          description: "`{ object: list, data: BitwardenItem[] }`"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { $ref: "#/components/schemas/BitwardenItem" } }
+        "400": { description: "`bitwarden_not_connected` or a connection error code." }
+  /v1/agents/mcp_servers/test:
+    post:
+      summary: Try an MCP server before saving it
+      description: "Extension. Connects (15 s limit), lists the tools and disconnects; always `200` with `ok`. `{{vault.NAME}}` references resolve from the secrets granted to `agent_id`, or all of the owner's when it is absent. Plain values are allowed and never logged. A command (`stdio`) runs on the Agentry server."
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                transport:
+                  oneOf:
+                    - $ref: "#/components/schemas/McpHttpTransport"
+                    - $ref: "#/components/schemas/McpStdioTransport"
+                agent_id: { type: string }
+              required: [transport]
+      responses:
+        "200": { description: The result., content: { application/json: { schema: { $ref: "#/components/schemas/McpTestResult" } } } }
+        "404": { description: Unknown `agent_id`. }
+  /v1/agents/{agent_id}/mcp_servers:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/AgentId"
+    post:
+      summary: Add an MCP server to a saved agent
+      description: "Extension. Validated like `tools` entries; `server_label` must be unique on the agent. Values may use `{{vault.NAME}}`. Built-in agents and bots answer 400."
+      tags:
+        - Agents
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                server_label: { type: string }
+                transport:
+                  oneOf:
+                    - $ref: "#/components/schemas/McpHttpTransport"
+                    - $ref: "#/components/schemas/McpStdioTransport"
+                allowed_tools:
+                  oneOf:
+                    - { type: array, items: { type: string } }
+                    - { type: "null" }
+                required: { type: boolean }
+              required: [server_label, transport]
+      responses:
+        "200": { description: The updated agent (secrets masked)., content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/{agent_id}/mcp_servers/{server_label}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/AgentId"
+      - { name: server_label, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Remove an MCP server from a saved agent
+      tags:
+        - Agents
+      responses:
+        "200": { description: The updated agent (secrets masked)., content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/vault/requests/{action_id}:
     parameters:
       - { name: action_id, in: path, required: true, schema: { type: string } }
@@ -7165,10 +7296,70 @@ components:
         username: { type: [string, "null"], description: "A login's username (not secret)." }
         note: { type: [string, "null"] }
         agents: { oneOf: [{ const: all }, { type: array, items: { type: string } }] }
-        last4: { type: string, description: "Empty for a login." }
+        last4: { type: string, description: "Empty for a login and for a secret linked to Bitwarden." }
+        source: { enum: [bitwarden, null], description: "`bitwarden` when the value is read from Bitwarden on use; otherwise null." }
+        source_ref:
+          description: "Which Bitwarden item and field a linked secret reads; null when not linked."
+          oneOf:
+            - type: object
+              properties:
+                item_id: { type: string }
+                field: { type: string }
+              required: [item_id, field]
+            - type: "null"
         created_at: { type: integer }
         updated_at: { type: integer }
-      required: [object, name, kind, site, username, note, agents, last4, created_at, updated_at]
+      required: [object, name, kind, site, username, note, agents, last4, source, source_ref, created_at, updated_at]
+    VaultSourceStatus:
+      type: object
+      description: "Extension. The state of an owner's connection to a password manager. Credentials are never returned."
+      properties:
+        kind: { const: bitwarden }
+        connected: { type: boolean }
+        server: { type: [string, "null"], description: "The server address, `null` when not connected." }
+        items: { type: [integer, "null"], description: "Items in the last list read (null until read after a restart, and when not connected)." }
+        refreshed_at: { type: [integer, "null"], description: "Unix seconds of the last list read." }
+        last_error: { type: [string, "null"], description: "Plain words about the last failed sync or read of a linked value." }
+        cli: { type: boolean, description: "Whether the `bw` program can be started on the server." }
+      required: [kind, connected, server, items, refreshed_at, last_error, cli]
+    BitwardenItem:
+      type: object
+      description: "Extension. A Bitwarden item without any value."
+      properties:
+        id: { type: string }
+        name: { type: string }
+        type: { enum: [login, note, card, identity] }
+        site: { type: string, description: "A login's host name." }
+        username: { type: string }
+        fields: { type: array, items: { type: string }, description: "Fields a secret can link to: `password`, `username`, `notes`, `totp` (those the item has) and custom field names." }
+      required: [id, name, type, fields]
+    McpTestResult:
+      type: object
+      description: "Extension. The result of trying an MCP server."
+      oneOf:
+        - type: object
+          properties:
+            ok: { const: true }
+            tools:
+              type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string }
+                  description: { type: string }
+                required: [name]
+          required: [ok, tools]
+        - type: object
+          properties:
+            ok: { const: false }
+            error:
+              type: object
+              properties:
+                code: { enum: [unauthorized, not_found, unreachable, timeout, command_failed, invalid] }
+                message: { type: string }
+                header: { type: string, description: "With `unauthorized`: the header to fix (`Authorization` when none was sent)." }
+              required: [code, message]
+          required: [ok, error]
     TokenUsage:
       type: object
       properties:
@@ -7222,7 +7413,7 @@ components:
           type: string
         headers:
           type: object
-          description: Request headers sent to the MCP server. Responses return every value masked as `***` (names are kept); a request that sends `***` to update saved-agent `tools` is rejected with 400 `bad_request`.
+          description: "A value may contain `{{vault.NAME}}` (a Vault secret name), alone or inside text; it is stored as written and replaced by the secret's value when the server is mounted, from the secrets granted to the agent (a missing one fails the setup of a `required` server and skips another, with `MCP server <label>: Vault secret NAME is missing or not shared with this agent`). Request headers sent to the MCP server. Responses return every value masked as `***` (names are kept; a value made only of `{{vault.NAME}}` references is returned as written); a request that sends `***` to update saved-agent `tools` is rejected with 400 `bad_request`."
           additionalProperties:
             type: string
       required:
@@ -7241,7 +7432,7 @@ components:
             type: string
         env:
           type: object
-          description: Environment variables for the MCP server process. Responses return every value masked as `***` (names are kept); a request that sends `***` to update saved-agent `tools` is rejected with 400 `bad_request`.
+          description: "Environment variables for the MCP server process. A value may contain `{{vault.NAME}}` like a header. Responses return every value masked as `***` (names are kept; a value made only of `{{vault.NAME}}` references is returned as written); a request that sends `***` to update saved-agent `tools` is rejected with 400 `bad_request`."
           additionalProperties:
             type: string
       required:

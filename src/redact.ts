@@ -5,13 +5,15 @@
  */
 
 import { descriptionOf } from './agent-description.ts'
+import { isReferenceOnly } from './mcp-vault-refs.ts'
 import type { OAIAgent, OAIAgentSession, OAIToolConfig } from './types.ts'
 
 /** Replacement for every MCP header and env value on output. */
 export const MASKED_SECRET = '***'
 
 function maskValues(record: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.keys(record).map(name => [name, MASKED_SECRET]))
+  // A value made only of `{{vault.NAME}}` references holds no secret: show it as written.
+  return Object.fromEntries(Object.entries(record).map(([name, value]) => [name, isReferenceOnly(value) ? value : MASKED_SECRET]))
 }
 
 function redactTool(tool: OAIToolConfig): OAIToolConfig {
@@ -27,7 +29,7 @@ function redactTool(tool: OAIToolConfig): OAIToolConfig {
 
 /**
  * Mask secret values in an agent's MCP tools: `http` header values and `stdio`
- * env values become `***`; names, `command`, and `args` stay. Idempotent.
+ * env values become `***` (except values made only of `{{vault.NAME}}` references); names, `command`, and `args` stay. Idempotent.
  * @param agent - stored or projected agent; not mutated.
  * @returns a copy safe to send to clients.
  */

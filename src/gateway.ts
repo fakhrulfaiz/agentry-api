@@ -86,7 +86,8 @@ import { BotComputers } from './bot-computer.ts'
 import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
 import { RoomRoutes } from './gateway/rooms.ts'
 import { ChannelRoutes } from './gateway/channel-routes.ts'
-import { VaultRoutes } from './gateway/vault.ts'
+import { VaultRoutes, VaultSourceRoutes } from './gateway/vault.ts'
+import { Bitwarden } from './secrets/bitwarden.ts'
 import { UsageRoutes } from './gateway/usage.ts'
 import { ProblemsService } from './usage/problems.ts'
 import { AgentsApiRequestError } from './errors.ts'
@@ -173,6 +174,7 @@ export class AgentsGateway {
   private readonly ownerSecrets: OwnerSecrets
   private readonly vault: Vault
   private readonly vaultRoutes: VaultRoutes
+  private readonly vaultSourceRoutes: VaultSourceRoutes
   private readonly usage: UsageService
   private readonly problems: ProblemsService
   /** Messages the owner first through their paired channel accounts. */
@@ -346,7 +348,9 @@ export class AgentsGateway {
       }),
     })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
-    this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined)
+    const bitwarden = new Bitwarden({ secrets: this.ownerSecrets, dir: join(options.workspacesRoot, '.bitwarden') })
+    this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined, bitwarden)
+    this.vaultSourceRoutes = new VaultSourceRoutes(bitwarden)
     this.vaultRoutes = new VaultRoutes(this.vault, this.approvals, async (owner, sessionId) => (await this.store.sessions.get(sessionId, owner)) !== undefined)
     this.notifier = new Notifier({
       store: () => this.store,
@@ -571,6 +575,11 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/admin/sandbox-overview', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/overview') },
       { method: 'GET', pattern: '/agents/vault/secrets', handler: (_req, res, _url, _params, p) => this.vaultRoutes.list(res, p.owner) },
       { method: 'PUT', pattern: '/agents/vault/secrets/:name', handler: (req, res, _url, params, p) => this.vaultRoutes.put(req, res, p.owner, routeParam(params, 'name')) },
+      { method: 'GET', pattern: '/agents/vault/sources', handler: (_req, res, _url, _params, p) => this.vaultSourceRoutes.list(res, p.owner) },
+      { method: 'PUT', pattern: '/agents/vault/sources/bitwarden', handler: (req, res, _url, _params, p) => this.vaultSourceRoutes.connect(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/vault/sources/bitwarden/refresh', handler: (_req, res, _url, _params, p) => this.vaultSourceRoutes.refresh(res, p.owner) },
+      { method: 'DELETE', pattern: '/agents/vault/sources/bitwarden', handler: (_req, res, _url, _params, p) => this.vaultSourceRoutes.disconnect(res, p.owner) },
+      { method: 'GET', pattern: '/agents/vault/sources/bitwarden/items', handler: (_req, res, url, _params, p) => this.vaultSourceRoutes.items(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/vault/requests/:action_id', handler: (req, res, _url, params, p) => this.vaultRoutes.answerRequest(req, res, p.owner, routeParam(params, 'action_id')) },
       { method: 'DELETE', pattern: '/agents/vault/secrets/:name', handler: (_req, res, _url, params, p) => this.vaultRoutes.remove(res, p.owner, routeParam(params, 'name')) },
       { method: 'GET', pattern: '/agents/usage', handler: (_req, res, url, _params, p) => this.usageRoutes.report(res, url, p.owner) },
@@ -705,6 +714,9 @@ export class AgentsGateway {
       ...this.commandsApi.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
+      { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/:agent_id/mcp_servers', handler: (req, res, _url, params, p) => this.agentRoutes.addMcpServer(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/:agent_id/mcp_servers/:server_label', handler: (_req, res, _url, params, p) => this.agentRoutes.removeMcpServer(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.getAgent(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id', handler: (req, res, _url, params, p) => this.agentRoutes.updateAgent(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.deleteAgent(res, params, p.owner) },

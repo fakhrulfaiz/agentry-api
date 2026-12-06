@@ -21,8 +21,11 @@ import { validateBrowserField } from '../mount-browser.ts'
 import { validateApprovalFields } from '../approvals/levels.ts'
 import { normalizeLearning, validateLearningField } from '../learning-settings.ts'
 import { findMaskedSecret, MASKED_SECRET, redactAgentSecrets } from '../redact.ts'
+import { mcpToolsFrom, validateMcpTool } from '../mount-mcp-tools.ts'
+import { missingMessage, resolveTool } from '../mcp-vault-refs.ts'
+import { testMcpServer } from '../mcp-test.ts'
 import { configOf } from '../session-resource.ts'
-import type { CreateAgentParams, OAIAgent, OAIHostToolsConfig, UpdateAgentParams } from '../types.ts'
+import type { CreateAgentParams, OAIAgent, OAIHostToolsConfig, OAIMcpTool, UpdateAgentParams } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 
@@ -55,7 +58,7 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'builtinSkills' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'builtinSkills' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateAgentParams
@@ -214,6 +217,123 @@ export class AgentRoutes {
     this.host.skillInvalidations.invalidate(owner)
     await this.host.delegatePresets?.evictAgent(agentId)
     json(res, 200, withPending(redactAgentSecrets(updated), await this.learningPending(owner)))
+  }
+
+  /** The saved agent MCP servers may be added to or removed from, or an error answer (built-in agents and bots: 400). */
+  async #editableAgent(res: ServerResponse, owner: OwnerId, agentId: string): Promise<OAIAgent | undefined> {
+    if (builtinAgent(agentId, '') !== undefined) {
+      badRequest(res, `Agent "${agentId}" is built in; its MCP servers cannot be changed`)
+      return undefined
+    }
+    const agent = await this.host.store.agents.get(owner, agentId)
+    if (agent === undefined) {
+      notFound(res, `Agent "${agentId}" not found`)
+      return undefined
+    }
+    if (isBotAgent(agent)) {
+      badRequest(res, 'A bot\'s MCP servers cannot be changed here')
+      return undefined
+    }
+    return agent
+  }
+
+  private async saveTools(res: ServerResponse, owner: OwnerId, agentId: string, tools: OAIAgent['tools']): Promise<void> {
+    let updated
+    try {
+      updated = await updateSavedAgent(this.host.store, owner, agentId, { tools })
+    } catch (error) {
+      if (!(error instanceof AgentInputError)) throw error
+      badRequest(res, error.message)
+      return
+    }
+    if (updated === undefined) {
+      notFound(res, `Agent "${agentId}" not found`)
+      return
+    }
+    this.host.skillInvalidations.invalidate(owner)
+    await this.host.delegatePresets?.evictAgent(agentId)
+    json(res, 200, withPending(redactAgentSecrets(updated), await this.learningPending(owner)))
+  }
+
+  /** `POST /agents/{agent_id}/mcp_servers`: add one MCP server to a saved agent. */
+  async addMcpServer(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agentId = routeParam(params, 'agent_id')
+    const agent = await this.#editableAgent(res, owner, agentId)
+    if (agent === undefined) return
+    const body = await readBody(req)
+    const tool: OAIMcpTool = {
+      type: 'mcp',
+      server_label: body['server_label'] as string,
+      transport: body['transport'] as OAIMcpTool['transport'],
+      ...(body['allowed_tools'] === undefined ? {} : { allowed_tools: body['allowed_tools'] as string[] | null }),
+      ...(body['required'] === undefined ? {} : { required: body['required'] as boolean }),
+    }
+    const problem = validateMcpTool(tool, 0)
+    if (problem !== undefined) {
+      badRequest(res, problem.replace(/^agent\.tools\[0\] \(mcp\): /u, ''))
+      return
+    }
+    if (tool.allowed_tools !== undefined && tool.allowed_tools !== null && (!Array.isArray(tool.allowed_tools) || tool.allowed_tools.some(name => typeof name !== 'string'))) {
+      badRequest(res, 'allowed_tools must be a list of tool names or null')
+      return
+    }
+    if (tool.required !== undefined && typeof tool.required !== 'boolean') {
+      badRequest(res, 'required must be true or false')
+      return
+    }
+    const masked = findMaskedSecret([tool])
+    if (masked !== undefined) {
+      badRequest(res, `${masked} is the redacted placeholder "${MASKED_SECRET}"; send the real value`)
+      return
+    }
+    if (mcpToolsFrom(agent.tools).some(existing => existing.server_label === tool.server_label)) {
+      badRequest(res, `This agent already has an MCP server named "${tool.server_label}"`)
+      return
+    }
+    const tools = [...agent.tools, tool]
+    const toolError = validateMountableTools(tools)
+    if (toolError !== undefined) {
+      badRequest(res, toolError)
+      return
+    }
+    await this.saveTools(res, owner, agentId, tools)
+  }
+
+  /** `DELETE /agents/{agent_id}/mcp_servers/{server_label}`: remove one MCP server from a saved agent. */
+  async removeMcpServer(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const agentId = routeParam(params, 'agent_id')
+    const label = routeParam(params, 'server_label')
+    const agent = await this.#editableAgent(res, owner, agentId)
+    if (agent === undefined) return
+    if (!mcpToolsFrom(agent.tools).some(tool => tool.server_label === label)) {
+      notFound(res, `Agent "${agentId}" has no MCP server named "${label}"`)
+      return
+    }
+    await this.saveTools(res, owner, agentId, agent.tools.filter(tool => !(tool.type === 'mcp' && tool.server_label === label)))
+  }
+
+  /** `POST /agents/mcp_servers/test`: connect to a server, list its tools, disconnect. Nothing is saved or logged. */
+  async testMcpServer(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const agentId = body['agent_id']
+    if (agentId !== undefined && agentId !== null && typeof agentId !== 'string') {
+      badRequest(res, 'agent_id must be a string')
+      return
+    }
+    if (typeof agentId === 'string' && builtinAgent(agentId, '') === undefined && await this.host.store.agents.get(owner, agentId) === undefined) {
+      notFound(res, `Agent "${agentId}" not found`)
+      return
+    }
+    const granted = this.host.vault.enabled ? typeof agentId === 'string' ? await this.host.vault.granted(owner, agentId) : await this.host.vault.all(owner) : []
+    const probe: OAIMcpTool = { type: 'mcp', server_label: 'test', transport: body['transport'] as OAIMcpTool['transport'] }
+    const resolved = typeof probe.transport === 'object' && probe.transport !== null ? resolveTool(probe, new Map(granted.map(secret => [secret.name, secret.value]))) : { tool: probe }
+    if ('missing' in resolved) {
+      json(res, 200, { ok: false, error: { code: 'invalid', message: missingMessage('test', resolved.missing).replace('MCP server test: ', '') } })
+      return
+    }
+    const transport = resolved.tool.transport
+    const hidden = [...granted.map(secret => secret.value), ...Object.values((transport.type === 'http' ? transport.headers : transport.env) ?? {})]
+    json(res, 200, await testMcpServer(transport, hidden))
   }
 
   async deleteAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

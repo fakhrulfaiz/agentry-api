@@ -20,7 +20,7 @@ export function isSecretName(name: string): boolean {
   return NAME.test(name)
 }
 
-export type VaultErrorCode = 'invalid_name' | 'invalid_value' | 'invalid_note' | 'invalid_agents' | 'invalid_site' | 'invalid_username' | 'not_found' | 'secrets_disabled'
+export type VaultErrorCode = 'invalid_name' | 'invalid_value' | 'invalid_note' | 'invalid_agents' | 'invalid_site' | 'invalid_username' | 'invalid_source' | 'bitwarden_not_connected' | 'not_found' | 'secrets_disabled'
 
 /** `value` is one secret (a key or password); `login` is a site with a username and a password. */
 export type VaultKind = 'value' | 'login'
@@ -36,6 +36,28 @@ export class VaultError extends Error {
   }
 }
 
+/** Where a linked secret's value lives: one field of one Bitwarden item. */
+export interface VaultSourceRef {
+  kind: 'bitwarden'
+  item_id: string
+  /** `password` | `username` | `notes` | `totp` | a custom field name. */
+  field: string
+}
+
+/**
+ * An outside password manager the Vault can read values from. Values are read on use and never stored here.
+ */
+export interface LinkedSource {
+  /**
+   * Check that the item has the field.
+   * @returns the item's site and username (for a login), without any value.
+   * @throws VaultError (`invalid_source`, `bitwarden_not_connected`) when it cannot be linked.
+   */
+  check(owner: OwnerId, itemId: string, field: string): Promise<{ site: string | null; username: string | null }>
+  /** The value, or `undefined` when the source is disconnected or the item or field is gone. */
+  read(owner: OwnerId, itemId: string, field: string): Promise<string | undefined>
+}
+
 /** What may be shown about a secret. */
 export interface VaultSecretInfo {
   name: string
@@ -47,6 +69,10 @@ export interface VaultSecretInfo {
   note: string | null
   agents: 'all' | string[]
   last4: string
+  /** `'bitwarden'` when the value is read from Bitwarden on use (no `last4`); otherwise null. */
+  source: 'bitwarden' | null
+  /** Which item and field a linked secret reads; null when not linked. */
+  source_ref: { item_id: string; field: string } | null
   created_at: number
   updated_at: number
 }
@@ -61,9 +87,17 @@ export interface VaultSecretInput {
   password?: string
   note?: string | null
   agents?: 'all' | string[]
+  /** Link the secret to a Bitwarden item instead of storing a value (a login links its password). */
+  source?: { kind: 'bitwarden'; item_id: string; field: string } | undefined
 }
 
-interface Meta { kind: VaultKind; site: string | null; username: string | null; note: string | null; agents: 'all' | string[] }
+interface Meta { kind: VaultKind; site: string | null; username: string | null; note: string | null; agents: 'all' | string[]; source: VaultSourceRef | null }
+
+function sourceOf(raw: unknown): VaultSourceRef | null {
+  if (raw === null || typeof raw !== 'object') return null
+  const { kind, item_id, field } = raw as Record<string, unknown>
+  return kind === 'bitwarden' && typeof item_id === 'string' && typeof field === 'string' ? { kind, item_id, field } : null
+}
 
 function metaOf(raw: Record<string, unknown>): Meta {
   const agents = raw['agents']
@@ -74,6 +108,7 @@ function metaOf(raw: Record<string, unknown>): Meta {
     username: login && typeof raw['username'] === 'string' ? raw['username'] : null,
     note: typeof raw['note'] === 'string' && raw['note'] !== '' ? raw['note'] : null,
     agents: Array.isArray(agents) ? agents.filter((id): id is string => typeof id === 'string') : 'all',
+    source: sourceOf(raw['source']),
   }
 }
 
@@ -130,8 +165,9 @@ export class Vault {
   /**
    * @param secrets - the sealed per-owner store.
    * @param agentExists - whether `id` is an agent (saved, bot or built-in) the owner can use.
+   * @param linked - the password manager linked secrets read from, when there is one.
    */
-  constructor(private readonly secrets: OwnerSecrets, private readonly agentExists: (owner: OwnerId, id: string) => Promise<boolean>) {}
+  constructor(private readonly secrets: OwnerSecrets, private readonly agentExists: (owner: OwnerId, id: string) => Promise<boolean>, private readonly linked?: LinkedSource) {}
 
   /** Whether secrets can be stored (`AGENTRY_SECRETS_KEY` is set). */
   get enabled(): boolean {
@@ -153,7 +189,10 @@ export class Vault {
   async list(owner: OwnerId): Promise<VaultSecretInfo[]> {
     const rows = await this.secrets.list(owner, VAULT_PREFIX)
     // A login's password is never partly shown: no last4.
-    return rows.map(row => ({ name: row.name.slice(VAULT_PREFIX.length), ...metaOf(row.meta), last4: row.meta['kind'] === 'login' ? '' : row.last4, created_at: row.created_at, updated_at: row.updated_at }))
+    return rows.map(row => {
+      const { source, ...meta } = metaOf(row.meta)
+      return { name: row.name.slice(VAULT_PREFIX.length), ...meta, last4: row.meta['kind'] === 'login' || source !== null ? '' : row.last4, source: source === null ? null : source.kind, source_ref: source === null ? null : { item_id: source.item_id, field: source.field }, created_at: row.created_at, updated_at: row.updated_at }
+    })
   }
 
   /**
@@ -174,9 +213,32 @@ export class Vault {
     let secret: string | undefined
     let site = existing?.site ?? null
     let username = existing?.username ?? null
-    if (kind === 'login') {
+    let source: VaultSourceRef | null = existing?.source_ref === undefined || existing.source_ref === null ? null : { kind: 'bitwarden', ...existing.source_ref }
+    if (input.source !== undefined) {
+      if (input.value !== undefined || input.password !== undefined) throw new VaultError('invalid_value', 'a linked secret takes source, not a value')
+      const ref = input.source as Partial<VaultSourceRef> | null
+      if (ref === null || typeof ref !== 'object' || ref.kind !== 'bitwarden' || typeof ref.item_id !== 'string' || ref.item_id === '' || typeof ref.field !== 'string' || ref.field === '') {
+        throw new VaultError('invalid_source', 'source must be { kind: "bitwarden", item_id, field }')
+      }
+      if (this.linked === undefined) throw new VaultError('bitwarden_not_connected', 'Bitwarden is not connected')
+      if (kind === 'login' && ref.field !== 'password') throw new VaultError('invalid_source', 'a linked login reads the item\'s password')
+      const item = await this.linked.check(owner, ref.item_id, ref.field)
+      source = { kind: 'bitwarden', item_id: ref.item_id, field: ref.field }
+      secret = `bitwarden:${ref.item_id}:${ref.field}`
+      if (kind === 'login') {
+        if (input.site !== undefined) site = checkSite(input.site)
+        else if (item.site !== null) site = checkSite(item.site)
+        if (input.username !== undefined) username = checkUsername(input.username)
+        else if (item.username !== null) username = checkUsername(item.username)
+        if (site === null) throw new VaultError('invalid_site', 'this item has no site; give the login a site')
+        if (username === null) throw new VaultError('invalid_username', 'this item has no username; give the login a username')
+      } else if (input.site !== undefined || input.username !== undefined) {
+        throw new VaultError('invalid_value', 'site, username and password are for a login; use kind "login"')
+      }
+    } else if (kind === 'login') {
       if (input.value !== undefined) throw new VaultError('invalid_value', 'a login takes password, not value')
       secret = input.password === undefined ? undefined : checkValue(input.password, 'password')
+      if (secret !== undefined) source = null
       if (input.site !== undefined) site = checkSite(input.site)
       if (input.username !== undefined) username = checkUsername(input.username)
       if (existing === undefined && (site === null || username === null || secret === undefined)) {
@@ -185,10 +247,11 @@ export class Vault {
     } else {
       if (input.password !== undefined || input.site !== undefined || input.username !== undefined) throw new VaultError('invalid_value', 'site, username and password are for a login; use kind "login"')
       secret = input.value === undefined ? undefined : checkValue(input.value)
+      if (secret !== undefined) source = null
       if (existing === undefined && secret === undefined) throw new VaultError('invalid_value', 'a new secret needs a value')
     }
-    const meta: Meta = { kind, site, username, note: note === undefined ? found?.note ?? null : note, agents: agents ?? found?.agents ?? 'all' }
-    const stored = { ...(kind === 'login' ? { kind, site, username } : {}), ...(meta.note === null ? {} : { note: meta.note }), agents: meta.agents }
+    const meta = { kind, site, username, note: note === undefined ? found?.note ?? null : note, agents: agents ?? found?.agents ?? 'all' }
+    const stored = { ...(kind === 'login' ? { kind, site, username } : {}), ...(meta.note === null ? {} : { note: meta.note }), agents: meta.agents, ...(source === null ? {} : { source }) }
     if (secret !== undefined) await this.secrets.set(owner, row, secret, stored)
     else await this.secrets.setMeta(owner, row, stored)
     this.#bump(owner)
@@ -248,13 +311,28 @@ export class Vault {
    * in a response, a log line or a saved config.
    */
   async granted(owner: OwnerId, agentId: string, sessionId?: string): Promise<GrantedSecret[]> {
+    return await this.#collect(owner, agentId, sessionId)
+  }
+
+  /**
+   * Every secret of the owner with its plain value, whoever may use it. Only for testing an MCP server before it is
+   * saved; never put a value in a response, a log line or a saved config.
+   */
+  async all(owner: OwnerId): Promise<GrantedSecret[]> {
+    return await this.#collect(owner, null, undefined)
+  }
+
+  async #collect(owner: OwnerId, agentId: string | null, sessionId: string | undefined): Promise<GrantedSecret[]> {
     const out: GrantedSecret[] = []
     const held = sessionId === undefined ? undefined : this.#temp.get(sessionId)
     const mine = held?.owner === owner ? held.logins : undefined
     for (const secret of await this.list(owner)) {
-      if (secret.agents !== 'all' && !secret.agents.includes(agentId)) continue
+      if (agentId !== null && secret.agents !== 'all' && !secret.agents.includes(agentId)) continue
       if (mine?.has(secret.name) === true) continue
-      const value = await this.secrets.get(owner, `${VAULT_PREFIX}${secret.name}`)
+      const ref = secret.source_ref
+      const value = ref === null
+        ? await this.secrets.get(owner, `${VAULT_PREFIX}${secret.name}`)
+        : await this.linked?.read(owner, ref.item_id, ref.field)
       if (value !== undefined) out.push({ name: secret.name, note: secret.note, value, ...(secret.kind === 'login' && secret.site !== null && secret.username !== null ? { login: { site: secret.site, username: secret.username } } : {}) })
     }
     for (const [name, login] of mine ?? []) out.push({ name, note: 'for this chat only', value: login.password, login: { site: login.site, username: login.username } })
