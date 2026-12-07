@@ -9290,6 +9290,14 @@ components:
               oneOf:
                 - { type: integer, minimum: 0 }
                 - { const: all }
+            network:
+              type: string
+              enum: [open, sites, off]
+              description: "This sandbox's own policy; it may differ from its template after PUT .../network."
+            allowed_sites:
+              type: array
+              description: "Hosts this sandbox may reach in `sites` mode."
+              items: { type: string }
             started_at: { type: [integer, "null"] }
             last_used_at: { type: [integer, "null"] }
             progress:
