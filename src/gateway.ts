@@ -673,6 +673,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/environments/:environment_id/snapshots', handler: (req, res, _url, params, p) => this.snapshotRoutes.saveSnapshot(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/snapshots', handler: (_req, res, _url, params, p) => this.snapshotRoutes.listEnvironmentSnapshots(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/network-log', handler: (_req, res, url, params, p) => this.snapshotRoutes.networkLog(res, url, params, p.owner) },
+      { method: 'PUT', pattern: '/agents/environments/:environment_id/network', handler: (req, res, _url, params, p) => this.environmentRoutes.updateNetwork(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/environments/:environment_id/restore', handler: (req, res, _url, params, p) => this.snapshotRoutes.restoreSnapshot(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/ports', handler: (_req, res, _url, params, p) => this.terminalRoutes.listEnvironmentPorts(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/ports/:port', handler: (req, res, url, params, p) => this.terminalRoutes.proxyEnvironmentPort(req, res, url, params, p.owner) },

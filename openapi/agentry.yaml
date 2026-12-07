@@ -5118,6 +5118,42 @@ paths:
                 required: [object, data]
         "404": { description: Environment not found. }
         "409": { description: "The environment has no sandbox (`environment_not_snapshotable`)." }
+  /v1/agents/environments/{environment_id}/network:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+    put:
+      operationId: updateEnvironmentNetwork
+      summary: Change a sandbox's network policy
+      description: "Extension. Sets this sandbox's own network mode (`open`, `sites` or `off`) and/or its allowed sites. A running sandbox takes the change immediately; `sites` needs a place that offers it. Allow-this-site still updates the template's list."
+      tags: [Environments]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                network: { type: string, enum: [open, sites, off] }
+                allowed_sites:
+                  type: array
+                  maxItems: 200
+                  items: { type: string, description: "`host`, `*.host`, optional `:port`." }
+      responses:
+        "200":
+          description: The environment.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Environment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/environments/{environment_id}/restore:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

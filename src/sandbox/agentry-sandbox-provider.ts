@@ -38,6 +38,8 @@ export interface AgentrySandboxProvider extends SandboxProvider {
   downloadSnapshot(owner: string, snapshotId: string, signal?: AbortSignal): Promise<Response>
   /** The service's network log for a sandbox (`sites` sandboxes only), as it answers (`?group=host`, `limit`, `since`). Throws SandboxApiError on a refusal. */
   networkLog(owner: string, sandboxId: string, query: { limit?: string; since?: string; group?: string }): Promise<unknown>
+  /** Changes a sandbox's network mode / allowed sites. Throws SandboxApiError on a refusal. */
+  setNetwork(owner: string, sandboxId: string, body: { network?: 'open' | 'sites' | 'off'; allowed_sites?: string[] }): Promise<unknown>
   /** Where the service serves a sandbox port, and the headers that authenticate to it (for a WebSocket upgrade, which `fetch` cannot make). */
   portTarget(owner: string, sandboxId: string, port: number, target: string): { url: string; headers: Record<string, string> }
   /**
@@ -263,6 +265,18 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
       let res: Response
       try {
         res = await fetch(url, { headers: serviceHeaders(owner), signal: AbortSignal.timeout(QUICK_TIMEOUT_MS) })
+      } catch (e) {
+        throw new SandboxApiError(0, 'unreachable', `Agentry Sandbox is not reachable: ${(e as Error).message}`)
+      }
+      if (!res.ok) throw await serviceError(res)
+      return await res.json() as unknown
+    },
+
+    async setNetwork(owner, sandboxId, body) {
+      const url = `${opts.url.replace(/\/+$/, '')}/v1/sandboxes/${encodeURIComponent(sandboxId)}/network`
+      let res: Response
+      try {
+        res = await fetch(url, { method: 'PUT', headers: { ...serviceHeaders(owner), 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(QUICK_TIMEOUT_MS) })
       } catch (e) {
         throw new SandboxApiError(0, 'unreachable', `Agentry Sandbox is not reachable: ${(e as Error).message}`)
       }

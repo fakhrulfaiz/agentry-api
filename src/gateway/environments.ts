@@ -374,6 +374,44 @@ export class EnvironmentRoutes {
     json(res, 200, await this.environmentJson(owner, await this.host.store.environments.update(owner, record.id, next) ?? next))
   }
 
+  /** Changes a sandbox environment's network mode / allowed sites (applied to the running sandbox when possible). */
+  async updateNetwork(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const record = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
+    if (!record) {
+      notFound(res, 'environment not found')
+      return
+    }
+    const sandboxId = record.provider_metadata['sandbox_id']
+    const provider = this.host.sandboxes.get(record.provider) as Partial<AgentrySandboxProvider> | undefined
+    if (sandboxId === undefined || typeof provider?.setNetwork !== 'function') {
+      badRequest(res, 'This environment has no network settings to change')
+      return
+    }
+    const body = await readBody(req) as { network?: unknown; allowed_sites?: unknown }
+    if (body.network === undefined && body.allowed_sites === undefined) {
+      badRequest(res, 'Send "network" or "allowed_sites"')
+      return
+    }
+    if (body.network !== undefined && body.network !== 'open' && body.network !== 'sites' && body.network !== 'off') {
+      badRequest(res, 'Field "network" must be "open", "sites" or "off"')
+      return
+    }
+    if (body.allowed_sites !== undefined && (!Array.isArray(body.allowed_sites) || body.allowed_sites.some((s) => typeof s !== 'string'))) {
+      badRequest(res, 'Field "allowed_sites" must be a list of strings')
+      return
+    }
+    try {
+      await provider.setNetwork(owner, sandboxId, {
+        ...(body.network !== undefined ? { network: body.network as 'open' | 'sites' | 'off' } : {}),
+        ...(body.allowed_sites !== undefined ? { allowed_sites: body.allowed_sites as string[] } : {}),
+      })
+    } catch (e: unknown) {
+      badRequest(res, errorMessage(e))
+      return
+    }
+    json(res, 200, await this.environmentJson(owner, record))
+  }
+
   /** Read the backend status and store it when it changed. */
   async getEnvironment(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const stored = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
