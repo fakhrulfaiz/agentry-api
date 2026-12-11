@@ -121,6 +121,8 @@ export interface GatewayOptions {
   browserDefault?: BrowserMode | boolean
   /** Whether the sandbox behind `envd` has the browser (default: runs `command -v playwright-mcp` as `agent`). */
   sandboxHasBrowser?: (envd: EnvdClient) => Promise<boolean>
+  /** JSON file that keeps the tools sandboxes gave a chat (browser, desktop) across restarts; absent keeps them in memory only. */
+  sandboxToolsFile?: string
   /** The sandbox stdio bridge program (tests); default `lib/sandbox-stdio-bridge.js`. */
   browserBridgePath?: string
   /** Most frames a second the live browser view sends (`browser.liveFps`, default 10, at most 15). */

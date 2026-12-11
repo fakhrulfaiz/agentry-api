@@ -23,7 +23,7 @@ import { externalRunCollection } from './postgres-external-runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { AgentryPreset, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig } from '../types.ts'
+import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig } from '../types.ts'
 import {
   RESUMABLE_STATUSES,
   type FileAttachmentSnapshot,
@@ -42,7 +42,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'rooms' | 'room_messages' | 'room_queue'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'rooms' | 'room_messages' | 'room_queue'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -51,7 +51,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -401,6 +401,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     bots: ownedCollection(pool, plainTable<BotProfile>('bot_profiles')),
     botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),
     agentryPresets: ownedCollection(pool, plainTable<AgentryPreset>('agentry_presets')),
+    mcpServers: ownedCollection(pool, plainTable<McpServerRecord>('mcp_servers')),
     rooms: ownedCollection(pool, plainTable<Room>('rooms')),
     roomMessages: {
       ...ownedCollection(pool, plainTable<RoomMessage>('room_messages')),

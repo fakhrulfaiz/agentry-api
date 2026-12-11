@@ -263,6 +263,8 @@ export interface OAIAgent {
   tool_groups?: ToolGroupModes | null
   /** Agentry extension: the Agentry preset (not a DSH agent preset) this agent starts from; absent or `null` follows the server default for its kind. */
   preset?: string | null
+  /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
+  mcp_servers?: string[] | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
   delegation?: AgentDelegation
@@ -455,6 +457,8 @@ export interface CreateAgentParams {
   tool_groups?: ToolGroupModes | null
   /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
   preset?: string | null
+  /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
+  mcp_servers?: string[] | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
   delegation?: AgentDelegation
@@ -490,6 +494,8 @@ export interface UpdateAgentParams {
   tool_groups?: ToolGroupModes | null
   /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
   preset?: string | null
+  /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
+  mcp_servers?: string[] | null
   multi_agent?: OAIMultiAgentConfig | null
   /** Agentry extension: saved agents this one may delegate to. */
   delegation?: AgentDelegation
@@ -633,6 +639,8 @@ export interface CreateSessionParams {
   tool_groups?: ToolGroupModes | null
   /** Agentry extension: start this chat from another Agentry preset; the agent's own preset and group changes are not used for it. */
   preset?: string | null
+  /** Agentry extension: the registry MCP servers this chat uses, replacing the agent's list for this chat only (`[]` for none). */
+  mcp_servers?: string[] | null
 }
 
 /**
@@ -1156,6 +1164,39 @@ export interface AgentryPreset {
   kind_groups?: Partial<Record<'agent' | 'bot' | 'builtin', ToolGroupModes>>
   /** `true` for the presets shipped in server config (`tools.presets`); read-only. */
   built_in: boolean
+  created_at: number
+  updated_at: number
+}
+
+/** What the last test of a registry MCP server found. */
+export interface McpLastTest {
+  ok: boolean
+  tools_count: number
+  /** Why it failed (`ok` false); the same codes as `POST /agents/mcp_servers/test`. */
+  error?: { code: string; message: string; header?: string }
+  /** Unix seconds. */
+  at: number
+}
+
+/** One tool of a registry MCP server as last seen (a test or a chat start). */
+export interface McpServerTool {
+  name: string
+  description: string | null
+  /** Estimated tokens of the tool's schema, or `null` when unknown. */
+  tokens: number | null
+}
+
+/** A registry MCP server as stored: the transport holds real header and env values, so it is redacted before it leaves the API. */
+export interface McpServerRecord {
+  id: string
+  object: 'agent.mcp_server'
+  server_label: string
+  description: string | null
+  transport: OAIMcpHttpTransport | OAIMcpStdioTransport
+  allowed_tools: string[] | null
+  required: boolean
+  tools: McpServerTool[] | null
+  last_test: McpLastTest | null
   created_at: number
   updated_at: number
 }

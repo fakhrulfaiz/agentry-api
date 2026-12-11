@@ -39,6 +39,7 @@ import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import { CLAUDE_CODE_SECRET, setClaudeCodeHost } from './claude-code/host.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
+import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './claude-code/service.ts'
 import { ClaudeSignIn } from './claude-code/signin.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
@@ -83,6 +84,7 @@ import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authe
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
 import { ToolRoutes } from './gateway/tools.ts'
+import { SandboxToolCache } from './sandbox-tool-cache.ts'
 import { BotRoutes } from './gateway/bots.ts'
 import { BotComputers } from './bot-computer.ts'
 import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
@@ -111,6 +113,7 @@ import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
+import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -199,6 +202,8 @@ export class AgentsGateway {
   /** Auto-mode probe results by sandbox id; forgotten when the sandbox is reset or deleted. */
   private readonly browserProbes = new Map<string, Promise<boolean>>()
   private readonly browserBridgePath: string | undefined
+  /** The tools sandboxes gave a chat the last time the browser and desktop servers were mounted. */
+  private readonly sandboxTools: SandboxToolCache
   /** Refresh hooks of live sessions' Agentry skill providers, by owner. */
   readonly skillInvalidations = new SkillInvalidations()
   /** Commands Agentry exposes; `undefined` exposes all. */
@@ -224,6 +229,7 @@ export class AgentsGateway {
   private readonly botComputers: BotComputers
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
+  private readonly mcpServerRoutes: McpServerRoutes
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
   private readonly sessionEvents: SessionEvents
@@ -279,6 +285,10 @@ export class AgentsGateway {
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       botEnvironment: (owner, botId, roomId) => g.botComputers.environmentFor(owner, botId, roomId),
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
+      retargetSession: async (owner, sessionId, model) => {
+        const row = await g.store.sessions.get(sessionId, owner)
+        if (row !== undefined) await g.sessionRoutes.changeSettings(row, owner, { agent: { model } })
+      },
       refreshSession: async (_owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
         g.sessionRegistry.delete(sessionId)
@@ -295,6 +305,7 @@ export class AgentsGateway {
     this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined))
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
+    this.mcpServerRoutes = new McpServerRoutes(host)
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)
@@ -340,6 +351,7 @@ export class AgentsGateway {
       }
     })
     this.browserBridgePath = options.browserBridgePath
+    this.sandboxTools = new SandboxToolCache(options.sandboxToolsFile, message => { this.ctx.logger.warn(message) })
     this.browserLive = new BrowserLiveHub({ minIntervalMs: Math.round(1000 / Math.min(15, Math.max(1, options.browserLiveFps ?? 10))) })
     this.browserRecorder = new BrowserRecorder(this.browserLive, { log: (message) => { this.ctx.logger.info(message) } })
     this.startBrowserRelay = options.startBrowserRelay ?? startRelay
@@ -633,7 +645,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => this.roomRoutes.stop(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
-      { method: 'GET', pattern: '/agents/tool_groups', handler: (_req, res) => this.toolRoutes.listGroups(res) },
+      { method: 'GET', pattern: '/agents/tool_groups', handler: (_req, res, _url, _params, p) => this.toolRoutes.listGroups(res, p.owner) },
       { method: 'GET', pattern: '/agents/presets', handler: (_req, res, _url, _params, p) => this.toolRoutes.listPresets(res, p.owner) },
       { method: 'POST', pattern: '/agents/presets', handler: (req, res, _url, _params, p) => this.toolRoutes.createPreset(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/presets/:preset_id', handler: (_req, res, _url, params, p) => this.toolRoutes.getPreset(res, params, p.owner) },
@@ -719,6 +731,10 @@ export class AgentsGateway {
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
       ...this.claudeCodeApi.routes(),
+      ...new ModelProvidersApi(() => {
+        const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
+        return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
+      }).routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),
@@ -727,7 +743,13 @@ export class AgentsGateway {
       ...this.commandsApi.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
+      { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
+      { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/mcp_servers/:server_id/test', handler: (req, res, _url, params, p) => this.mcpServerRoutes.test(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/mcp_servers/:server_id', handler: (_req, res, _url, params, p) => this.mcpServerRoutes.get(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/mcp_servers/:server_id', handler: (req, res, _url, params, p) => this.mcpServerRoutes.update(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/mcp_servers/:server_id', handler: (_req, res, _url, params, p) => this.mcpServerRoutes.remove(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/mcp_servers', handler: (req, res, _url, params, p) => this.agentRoutes.addMcpServer(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/mcp_servers/:server_label', handler: (_req, res, _url, params, p) => this.agentRoutes.removeMcpServer(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id/tools', handler: (_req, res, url, params, p) => this.toolRoutes.agentTools(res, url, params, p.owner) },
@@ -753,6 +775,7 @@ export class AgentsGateway {
       get browserDefault() { return g.browserDefault },
       get browserLive() { return g.browserLive },
       get browserProbes() { return g.browserProbes },
+      get sandboxTools() { return g.sandboxTools },
       get browserRecorder() { return g.browserRecorder },
       buildAgentSetup: ((...args: unknown[]) => Reflect.apply(g.buildAgentSetup, g, args)) as GatewayHost['buildAgentSetup'],
       get builtinLibraryApi() { return g.builtinLibraryApi },

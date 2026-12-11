@@ -50,7 +50,9 @@ import { mountComposio } from './mount-composio.ts'
 import { effectiveGrants } from './composio-grants.ts'
 import { DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
 import type { ComposioRelay } from './composio-relay.ts'
-import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools } from './mount-mcp-tools.ts'
+import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools, normalizeServerName, parseMcpPublicName } from './mount-mcp-tools.ts'
+import { recordMountedTools, serverTool, serversForMount } from './mcp-servers.ts'
+import { schemaTokens } from './tool-tokens.ts'
 import { resolveMcpVaultRefs, usesVaultRefs } from './mcp-vault-refs.ts'
 import { mountFunctionTools } from './mount-function-tools.ts'
 import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
@@ -397,6 +399,22 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // The owner's Composio tool and the app wrappers that ride on it (decided here so the wrappers join the ordered flush).
     const composioPrefix = `mcp__${host.composio.serverLabel}__`
     let mcpTools = mcpToolsFrom(agent.tools).filter(tool => plan.modes['apps'] !== 'off' || tool.server_label !== host.composio.serverLabel)
+    // The owner's registry servers this agent (or this chat) uses: one deterministic order (by label), after the inline servers,
+    // and ahead of the owner's Composio tool, so the per-agent block of the tool list is the same on every start. A server that
+    // is gone, or that mounts under the same name as an inline one, is left out.
+    const registry = await serversForMount(host.store, owner, agent.mcp_servers)
+    for (const id of registry.missing) host.ctx.logger.warn(`agents-api: MCP server ${id} of agent ${agent.id} no longer exists; skipped`)
+    const taken = new Set(mcpTools.map(tool => normalizeServerName(tool.server_label)))
+    const registryUsed = registry.records.filter((record) => {
+      const name = normalizeServerName(record.server_label)
+      if (taken.has(name)) {
+        host.ctx.logger.warn(`agents-api: MCP server ${record.server_label} of agent ${agent.id} has the same name as another of its servers; skipped`)
+        return false
+      }
+      taken.add(name)
+      return true
+    })
+    mcpTools = [...mcpTools, ...registryUsed.map(serverTool)]
     // `{{vault.NAME}}` in a header or env value becomes the secret granted to this agent, only here at mount time.
     if (usesVaultRefs(mcpTools)) {
       const granted = host.vault?.enabled === true ? await host.vault.granted(owner, agent.id, sessionId) : []
@@ -444,6 +462,23 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
     await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)
+    // What each registry server really offered this time is kept on its entry (the Plugins page shows it before any test).
+    if (registryUsed.length > 0) {
+      try {
+        const schemas = host.schemasForAgent(agentCtx) as unknown as Array<{ name: string; description?: string; parameters?: Record<string, unknown> }>
+        for (const record of registryUsed) {
+          const name = normalizeServerName(record.server_label)
+          const seen = schemas.filter(schema => parseMcpPublicName(schema.name)?.serverName === name).map(schema => ({
+            name: parseMcpPublicName(schema.name)!.rawName,
+            description: schema.description ?? null,
+            tokens: schemaTokens({ name: schema.name, description: schema.description ?? '', parameters: schema.parameters ?? {} }),
+          })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+          await recordMountedTools(host.store, owner, record, seen)
+        }
+      } catch (error: unknown) {
+        host.ctx.logger.warn(`agents-api: could not record MCP server tools: ${error instanceof Error ? error.message : String(error)}`)
+      }
+    }
     // A sandbox child has no browser relay of its own: that state belongs to the parent session.
     // A local child still gets the ordinary "no browser here" guidance.
     if (sessionId === undefined) {

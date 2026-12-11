@@ -163,6 +163,7 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     ...(source.text !== undefined ? { text: source.text } : {}),
     ...(source.preset != null ? { preset: source.preset } : {}),
     ...(source.tool_groups != null ? { tool_groups: source.tool_groups } : {}),
+    ...(source.mcp_servers != null ? { mcp_servers: source.mcp_servers } : {}),
   })
   const sourceIcon = source.metadata?.icon
   const sourceColor = source.metadata?.color

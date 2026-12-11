@@ -9,6 +9,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-12-01-bot-mascot.md](changes/2026-12-01-bot-mascot.md) | Bot profile API fields for validated Agentry mascot body and face choices; no database migration |
 | [2026-12-01-chat-sdk-channels.md](changes/2026-12-01-chat-sdk-channels.md) | Chat SDK first-party adapter gateway, owner-scoped pairing, API setup and Agentry Web Channels page |
 | [2026-12-01-bots-are-agents.md](changes/2026-12-01-bots-are-agents.md) | Bots read and edit as agents, set themselves up, and can be created from nothing |
+| [2026-12-08-model-providers.md](changes/2026-12-08-model-providers.md) | Model providers over the API: add OpenRouter, Anthropic or a custom endpoint, server-wide, admin only |
 | [2026-12-01-bots-learn.md](changes/2026-12-01-bots-learn.md) | Every bot learns and remembers; the bot social prompt is retired |
 | [2026-11-30-bot-sandbox.md](changes/2026-11-30-bot-sandbox.md) | A sandbox per bot; a session that cannot start no longer leaves the chat busy |
 | [2026-11-30-room-sessions-hidden.md](changes/2026-11-30-room-sessions-hidden.md) | Bot room sessions are left out of the plain session list |

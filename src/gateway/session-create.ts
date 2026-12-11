@@ -23,6 +23,7 @@ import { fileIdsFromInput, overlayAgent, userTextFromInput } from '../input.ts'
 import { validateHostTools } from '../host-tools.ts'
 import { validateToolFields } from '../tool-presets.ts'
 import { withChatTools } from '../tool-plan.ts'
+import { validateMcpServerIds } from '../mcp-servers.ts'
 import { normalizeWorkspaceSubdir, shellQuote } from '../sandbox/workspace-subdir.ts'
 import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { sandboxStartErrorIn } from '../sandbox/presets.ts'
@@ -222,7 +223,11 @@ export class SessionCreate {
     body = resolveProjectDefaults(body, project)
     const toolFieldsError = await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? (body.agent === undefined ? undefined : await validateToolFields(this.host.store, owner, this.host.toolsConfig, body.agent))
     if (toolFieldsError !== undefined) throw new AgentsApiRequestError(toolFieldsError, 400, 'bad_request')
-    const resolved = withChatTools(await this.resolveSessionAgent(body, owner), body)
+    const serversError = await validateMcpServerIds(this.host.store, owner, body.mcp_servers) ?? await validateMcpServerIds(this.host.store, owner, body.agent?.mcp_servers, 'agent.mcp_servers')
+    if (serversError !== undefined) throw new AgentsApiRequestError(serversError, 400, 'bad_request')
+    const withTools = withChatTools(await this.resolveSessionAgent(body, owner), body)
+    // The chat's own server list replaces the agent's for this chat (stored in the session's config, so a resume mounts the same).
+    const resolved = body.mcp_servers == null ? withTools : { ...withTools, mcp_servers: [...body.mcp_servers] }
     const toolError = validateMountableTools(resolved.tools)
     if (toolError) throw new AgentsApiRequestError(toolError, 400, 'bad_request')
     const hostToolsError = validateHostTools(resolved.host_tools)

@@ -64,6 +64,8 @@ export interface RoomTurnDeps {
   cancelTurn?: ((sessionId: string) => void | Promise<void>) | undefined
   /** Stops a live agent without deleting its log, so setup can be remounted on resume. */
   refreshSession?: ((owner: OwnerId, sessionId: string) => void | Promise<void>) | undefined
+  /** Moves a chat's stored and live setup to another model. */
+  retargetSession?: ((owner: OwnerId, sessionId: string, model: string) => Promise<void>) | undefined
   subscribe: (sessionId: string, listener: (event: RoomTurnEvent) => void) => () => void
   logger?: { warn: (message: string) => void } | undefined
   /**
@@ -222,6 +224,10 @@ export class RoomTurns implements RoomTurnsLike {
           bot_social_revision: metadata.bot_social_revision,
           bot_roster_revision: metadata.bot_roster_revision,
         })
+      }
+      // A chat keeps the model it was made with, so a bot's new model is applied to it here.
+      if (agent !== undefined && existing.body !== null && existing.body.agent.model !== agent.model) {
+        await this.#deps.retargetSession?.(owner, existing.id, agent.model)
       }
       return { id: existing.id } as OAIAgentSession
     }

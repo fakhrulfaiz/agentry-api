@@ -221,7 +221,8 @@ function applyAllowedToolsGuard(
   })
 }
 
-function normalizeServerName(name: string): string {
+/** The server name a label mounts under (tools are `mcp__<name>__<tool>`). */
+export function normalizeServerName(name: string): string {
   if (name.trim().length === 0 || /[\u0000-\u001f\u007f]/.test(name)) {
     throw new AgentsApiMcpConfigError('mcp server_label is invalid')
   }

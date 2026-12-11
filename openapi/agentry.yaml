@@ -276,6 +276,105 @@ paths:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/BitwardenItem" } }
         "400": { description: "`bitwarden_not_connected` or a connection error code." }
+  /v1/agents/mcp_servers:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the owner's MCP servers
+      description: "Extension. The owner's registry of MCP servers, oldest first, each with who uses it (`used_by`), the tools seen at the last test or chat start, and the last test. Header and env values are masked as `***` except values made only of `{{vault.NAME}}` references."
+      tags: [Agents]
+      responses:
+        "200":
+          description: "`{ object: list, data: McpServerEntry[] }`"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { $ref: "#/components/schemas/McpServerEntry" } }
+                required: [object, data]
+    post:
+      summary: Add an MCP server to the registry
+      description: "Extension. Validated like an inline `type: mcp` tool (`http` needs `server_url`, `stdio` needs `command`); values may use `{{vault.NAME}}`. `server_label` must be unique for the owner (409 `mcp_server_label_taken`) and may not be `browser`, `desktop` or the Composio label. At most 50 per owner. `required` defaults to false for a registry server (a failing shared server does not stop a chat; a missing Vault secret skips it, logged)."
+      tags: [Agents]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpServerRequest" }
+      responses:
+        "200": { description: The new entry., content: { application/json: { schema: { $ref: "#/components/schemas/McpServerEntry" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: "`mcp_server_label_taken`." }
+  /v1/agents/mcp_servers/{server_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: server_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Get an MCP server of the registry
+      tags: [Agents]
+      responses:
+        "200": { description: The entry., content: { application/json: { schema: { $ref: "#/components/schemas/McpServerEntry" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      summary: Update an MCP server of the registry
+      description: "Extension. Omitted fields keep their values. A `transport` value sent back as the mask `***` keeps the stored value of the same header or env name. Changing the transport clears the stored tool list and last test. Agents and bots that use the server pick the change up at their next chat start."
+      tags: [Agents]
+      requestBody:
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/McpServerRequest" }
+      responses:
+        "200": { description: The updated entry., content: { application/json: { schema: { $ref: "#/components/schemas/McpServerEntry" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`mcp_server_label_taken`." }
+    delete:
+      summary: Delete an MCP server of the registry
+      description: "Extension. Also removes the id from the `mcp_servers` of every agent and bot that used it; they are listed in `detached_from`."
+      tags: [Agents]
+      responses:
+        "200":
+          description: Deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  object: { const: agent.mcp_server.deleted }
+                  deleted: { const: true }
+                  detached_from: { type: array, items: { $ref: "#/components/schemas/McpServerUser" } }
+                required: [id, object, deleted, detached_from]
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/mcp_servers/{server_id}/test:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: server_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Test an MCP server of the registry
+      description: "Extension. Like `POST /v1/agents/mcp_servers/test` for the stored transport (15 s limit; always `200` with `ok`), and stores the outcome on the entry: `last_test` and, on success, `tools` (names, descriptions, token estimates). `{{vault.NAME}}` references resolve from the secrets granted to `agent_id`, or all of the owner's when it is absent. The answer is the test result plus `server`, the updated entry."
+      tags: [Agents]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                agent_id: { type: string }
+      responses:
+        "200":
+          description: The result and the updated entry.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/McpTestResult"
+                  - type: object
+                    properties:
+                      server: { $ref: "#/components/schemas/McpServerEntry" }
+                    required: [server]
+        "404": { description: Unknown server or `agent_id`. }
   /v1/agents/mcp_servers/test:
     post:
       summary: Try an MCP server before saving it
@@ -301,7 +400,7 @@ paths:
       - $ref: "#/components/parameters/AgentId"
     post:
       summary: Add an MCP server to a saved agent
-      description: "Extension. Validated like `tools` entries; `server_label` must be unique on the agent. Values may use `{{vault.NAME}}`. Built-in agents and bots answer 400."
+      description: "Extension. Creates an entry in the owner's registry (`POST /v1/agents/mcp_servers`: same fields and validation, `description` too) and attaches its id to the agent's `mcp_servers`, so the server also shows on the Plugins page. `server_label` must be unique for the owner (409 `mcp_server_label_taken`) and not already on this agent (400). Values may use `{{vault.NAME}}`. Built-in agents and bots answer 400. Answers the updated agent plus `mcp_server`, the registry entry."
       tags:
         - Agents
       requestBody:
@@ -315,6 +414,7 @@ paths:
                   oneOf:
                     - $ref: "#/components/schemas/McpHttpTransport"
                     - $ref: "#/components/schemas/McpStdioTransport"
+                description: { type: [string, "null"], maxLength: 200 }
                 allowed_tools:
                   oneOf:
                     - { type: array, items: { type: string } }
@@ -322,9 +422,20 @@ paths:
                 required: { type: boolean }
               required: [server_label, transport]
       responses:
-        "200": { description: The updated agent (secrets masked)., content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } } }
+        "200":
+          description: The updated agent (secrets masked) with `mcp_server`, the registry entry that was made.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Agent"
+                  - type: object
+                    properties:
+                      mcp_server: { $ref: "#/components/schemas/McpServerEntry" }
+                    required: [mcp_server]
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`mcp_server_label_taken`: the owner already has a registry server with this label." }
   /v1/agents/{agent_id}/mcp_servers/{server_label}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -332,6 +443,7 @@ paths:
       - { name: server_label, in: path, required: true, schema: { type: string } }
     delete:
       summary: Remove an MCP server from a saved agent
+      description: "An inline server (`tools`) is deleted; a registry server with this label is detached from the agent (it stays in the registry for other agents)."
       tags:
         - Agents
       responses:
@@ -1397,7 +1509,7 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
       summary: List tool groups
-      description: "Every tool group with its tools, each tool's description and estimated tokens, and the server default mode per kind of agent. Sizes are the DSH token-meter heuristic (characters / 4). Use it to build a picker or a budget."
+      description: "Every tool group with its tools, each tool's description and estimated tokens, and the server default mode per kind of agent. Sizes are the DSH token-meter heuristic (characters / 4). Use it to build a picker or a budget. After this API's own groups (`source: agentry`) come the groups sandboxes provide (`source: sandbox`: `browser`, `desktop`), listing only: their tools are the `tools/list` result recorded the last time each server was mounted (memory plus a small JSON file beside the skills folder), so `tools` is empty and `note` says so until a chat has run on a sandbox with that server; `images` names the sandbox templates that provide it."
       tags:
         - Agents
       responses:
@@ -1431,13 +1543,13 @@ paths:
       - $ref: "#/components/parameters/AgentId"
     get:
       summary: The tools a new chat with this agent would get
-      description: "Settles the agent's tool groups (server default, preset, the agent's own changes, then `session_overrides`) and lists the tools they load in the order they are sent, with per-tool and total token estimates. Works for saved agents, bots and built-in agents."
+      description: "Settles the agent's tool groups (server default, preset, the agent's own changes, then `session_overrides`) and lists the tools they load in the order they are sent, with per-tool and total token estimates. The registry MCP servers the chat would mount (`mcp_servers`) follow as groups `mcp:<label>` (mode `loaded`, source `agent`), their tools named `mcp__<label>__<tool>` from the server's last test or chat start and cut to its `allowed_tools`. Works for saved agents, bots and built-in agents."
       tags:
         - Agents
       parameters:
         - name: session_overrides
           in: query
-          description: 'JSON object `{ "preset": "<id>", "tool_groups": { "<group>": "loaded" | "off" } }`, the same fields as session create.'
+          description: 'JSON object `{ "preset": "<id>", "tool_groups": { "<group>": "loaded" | "off" }, "mcp_servers": ["mcps_..."] }`, the same fields as session create.'
           schema:
             type: string
       responses:
@@ -2579,6 +2691,127 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/model-providers:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the server's model providers
+      description: Agentry extension. Configured providers, the catalog that can be added, and whether the caller may change them. Never returns a key.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "501":
+          description: This server cannot configure providers
+  /v1/agents/model-providers/{provider_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Add or change a model provider
+      description: Agentry extension. Admin only. Server-wide. `models` replaces the provider's model list; omitted fields are kept.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                api_key: { type: string }
+                base_url: { type: string }
+                api: { type: string, enum: [openai-completions, openai-responses, anthropic-messages] }
+                name: { type: string }
+                models: { type: array, items: { type: string } }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "400":
+          description: Rejected
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          description: The id belongs to another provider
+        "501":
+          description: This server cannot configure providers
+    delete:
+      summary: Remove a model provider
+      description: Agentry extension. Admin only. Also removes a key stored through this API.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "400":
+          description: Rejected
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: Unknown provider
+        "501":
+          description: This server cannot configure providers
+  /v1/agents/model-providers/{provider_id}/discover:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: List the models a provider offers
+      description: Agentry extension. Admin only. Answered from the built-in catalog, or by asking a custom endpoint.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                api_key: { type: string }
+                base_url: { type: string }
+                api: { type: string, enum: [openai-completions, openai-responses, anthropic-messages] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "400":
+          description: Rejected
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          description: This server cannot configure providers
   /v1/agents/connectors/claude-code:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7579,6 +7812,78 @@ components:
         username: { type: string }
         fields: { type: array, items: { type: string }, description: "Fields a secret can link to: `password`, `username`, `notes`, `totp` (those the item has) and custom field names." }
       required: [id, name, type, fields]
+    McpServerUser:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        kind: { enum: [agent, bot] }
+      required: [id, name, kind]
+    McpServerRequest:
+      type: object
+      properties:
+        server_label: { type: string, description: "Unique per owner; tools are mounted as `mcp__<label>__<tool>`." }
+        description: { type: [string, "null"], maxLength: 200, description: One line. }
+        transport:
+          oneOf:
+            - $ref: "#/components/schemas/McpHttpTransport"
+            - $ref: "#/components/schemas/McpStdioTransport"
+        allowed_tools:
+          description: "Raw tool names agents may call; null allows all."
+          oneOf:
+            - { type: array, items: { type: string } }
+            - { type: "null" }
+        required: { type: boolean, description: "Fail a chat's start when the server cannot start (default false)." }
+    McpServerEntry:
+      type: object
+      description: "Extension. An MCP server in the owner's registry."
+      properties:
+        id: { type: string, description: "`mcps_...`" }
+        object: { const: agent.mcp_server }
+        server_label: { type: string }
+        description: { type: [string, "null"] }
+        transport:
+          description: "Header and env values masked as `***`, except values made only of `{{vault.NAME}}` references."
+          oneOf:
+            - $ref: "#/components/schemas/McpHttpTransport"
+            - $ref: "#/components/schemas/McpStdioTransport"
+        allowed_tools:
+          oneOf:
+            - { type: array, items: { type: string } }
+            - { type: "null" }
+        required: { type: boolean }
+        used_by: { type: array, items: { $ref: "#/components/schemas/McpServerUser" } }
+        tools:
+          description: "The server's tools as last seen (a test, or a chat start when the list was complete); null before either."
+          oneOf:
+            - type: array
+              items:
+                type: object
+                properties:
+                  name: { type: string, description: "Raw tool name (what `allowed_tools` lists)." }
+                  description: { type: [string, "null"] }
+                  tokens: { type: [integer, "null"], description: "Estimated tokens of the tool's schema." }
+                required: [name, description, tokens]
+            - { type: "null" }
+        last_test:
+          oneOf:
+            - type: object
+              properties:
+                ok: { type: boolean }
+                tools_count: { type: integer }
+                error:
+                  type: object
+                  properties:
+                    code: { enum: [unauthorized, not_found, unreachable, timeout, command_failed, invalid] }
+                    message: { type: string }
+                    header: { type: string }
+                  required: [code, message]
+                at: { type: integer, description: Unix seconds. }
+              required: [ok, tools_count, at]
+            - { type: "null" }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+      required: [id, object, server_label, description, transport, allowed_tools, required, used_by, tools, last_test, created_at, updated_at]
     McpTestResult:
       type: object
       description: "Extension. The result of trying an MCP server."
@@ -7593,7 +7898,8 @@ components:
                 properties:
                   name: { type: string }
                   description: { type: string }
-                required: [name]
+                  tokens: { type: integer, description: "Estimated tokens of the tool's schema (DSH token-meter heuristic)." }
+                required: [name, tokens]
           required: [ok, tools]
         - type: object
           properties:
@@ -8026,6 +8332,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        mcp_servers:
+          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
+          oneOf:
+            - type: array
+              items: { type: string }
+            - type: "null"
         apps:
           description: "Agentry extension: Composio app grants, app slug to `all` or exact tool slugs. Absent or null is unrestricted; the legacy `metadata.connectors` list still means `all` per app. Every Composio call, including each call in a multi-execute batch, is checked."
           oneOf:
@@ -8182,6 +8494,10 @@ components:
         tool_groups:
           description: "Agentry extension: the bot's own tool-group changes (empty object when none)."
           $ref: "#/components/schemas/ToolGroupModes"
+        mcp_servers:
+          description: "Agentry extension: ids of the registry MCP servers the bot uses (stored on its agent row); `[]` when none."
+          type: array
+          items: { type: string }
         environment_id:
           description: Same as `computer.environment_id`; kept for older clients.
           type: [string, "null"]
@@ -8229,6 +8545,12 @@ components:
           oneOf:
             - $ref: "#/components/schemas/ToolGroupModes"
             - type: "null"
+        mcp_servers:
+          description: "Registry MCP server ids (`mcps_...`) the bot uses; replaces the stored list, `[]` or `null` clears it. Unknown ids answer 400."
+          oneOf:
+            - type: array
+              items: { type: string }
+            - type: "null"
     UpdateBotRequest:
       type: object
       properties:
@@ -8250,6 +8572,12 @@ components:
           description: "Tool groups (group id to `loaded` or `off`); replaces the stored map, `{}` or `null` clears it."
           oneOf:
             - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        mcp_servers:
+          description: "Registry MCP server ids (`mcps_...`) the bot uses; replaces the stored list, `[]` or `null` clears it. Unknown ids answer 400."
+          oneOf:
+            - type: array
+              items: { type: string }
             - type: "null"
         environment_id:
           description: Older clients. A sandbox id means kind `sandbox`; null means `server`.
@@ -8565,6 +8893,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        mcp_servers:
+          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
+          oneOf:
+            - type: array
+              items: { type: string }
+            - type: "null"
         apps:
           description: "Agentry extension: Composio app grants, app slug to `all` or exact tool slugs. Absent or null is unrestricted; the legacy `metadata.connectors` list still means `all` per app. Every Composio call, including each call in a multi-execute batch, is checked."
           oneOf:
@@ -8670,6 +9004,10 @@ components:
           type: string
         object:
           const: agent.tool_group
+        source:
+          description: "`agentry`: a group of this API's own tools (modes can be set). `sandbox`: tools a sandbox gives a chat (the web browser and the desktop); listing only (`modes` is empty, their on/off stays with the agent's `browser` setting and the desktop sandbox) and filled from a cache the API records each time the server is mounted."
+          type: string
+          enum: [agentry, sandbox]
         label:
           type: string
         summary:
@@ -8697,7 +9035,17 @@ components:
         tokens:
           type: integer
           description: Sum of the known tool sizes.
-      required: [id, object, label, summary, locked, block, modes, defaults, tools, tokens]
+        images:
+          description: "Sandbox groups only: names of the sandbox templates (built-in and the owner's) whose image provides the group."
+          type: array
+          items: { type: string }
+        note:
+          description: "Sandbox groups only: why `tools` is empty (no chat has mounted the server yet), else null."
+          type: [string, "null"]
+        updated_at:
+          description: "Sandbox groups only: unix seconds of the mount that filled `tools`, or null."
+          type: [integer, "null"]
+      required: [id, object, source, label, summary, locked, block, modes, defaults, tools, tokens]
     AgentTools:
       description: "The tools a new chat with this agent would get from its groups, in the order they are sent."
       type: object
@@ -8732,6 +9080,12 @@ components:
                 enum: [server, preset, agent, chat]
               tokens:
                 type: integer
+              server_id:
+                description: "Registry MCP server groups (`mcp:<label>`) only: the entry id."
+                type: string
+              known:
+                description: "Registry MCP server groups only: false when no test or chat start has listed the server's tools yet."
+                type: boolean
             required: [id, mode, source, tokens]
         tools:
           type: array
@@ -9831,6 +10185,12 @@ components:
           description: "Agentry extension: start this chat from another Agentry preset. The agent's own preset and `tool_groups` are not used for it; `tool_groups` of this request are applied over the preset."
           oneOf:
             - type: string
+            - type: "null"
+        mcp_servers:
+          description: "Agentry extension: the registry MCP servers this chat uses, replacing the agent's `mcp_servers` for this chat only (`[]` for none; omit to keep the agent's). Stored in the session's configuration, so a resume mounts the same servers. Unknown ids answer 400."
+          oneOf:
+            - type: array
+              items: { type: string }
             - type: "null"
     UpdateSessionRequest:
       type: object

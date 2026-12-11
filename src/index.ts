@@ -20,7 +20,7 @@
  */
 
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
@@ -597,6 +597,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     commandsAllow: config.commands.allow,
     builtinSkills: () => builtinSkills,
     skillsRoot: config.skills.dir,
+    // Beside the skills folder (`~/.dsh` by default): the tools sandboxes give a chat, filled on each mount.
+    sandboxToolsFile: join(dirname(config.skills.dir), 'agentry-sandbox-tools.json'),
     composio: config.composio,
     tools: resolveToolsConfig(config.tools ?? undefined),
     secretsKey: config.secrets?.key ?? undefined,

@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import { errorMessage } from '../http.ts'
 import { AGENTRY_PRESET_ID } from '../preset.ts'
+import type { SandboxToolCache } from '../sandbox-tool-cache.ts'
 import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { sandboxCredentials } from '../sandbox/presets.ts'
 import { createAgentrySkillProvider } from '../skills/provider.ts'
@@ -62,7 +63,7 @@ async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -175,10 +176,20 @@ export class SessionSetup {
     mountBrowserGuidance(agentCtx, 'sandbox', sandbox.desktop === true)
     try {
       await mountMcpTools(agentCtx, [browserMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
+      this.cacheSandboxTools(agentCtx)
       this.mountBrowserRecording(agentCtx, sandbox)
     } catch (error: unknown) {
       // `required: false` already tolerates a server that fails to start; this covers the client itself.
       this.host.ctx.logger.warn(`agents-api: the web browser did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
+    }
+  }
+
+  /** Record the browser and desktop tools this chat now has, for `GET /agents/tool_groups` (never fails a chat). */
+  cacheSandboxTools(agentCtx: Context): void {
+    try {
+      this.host.sandboxTools.fill(this.host.ctx.tools.schemas(agentCtx as Parameters<Context['tools']['schemas']>[0]) as unknown as Parameters<SandboxToolCache['fill']>[0])
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: could not record the sandbox tools: ${errorMessage(error)}`)
     }
   }
 
@@ -188,6 +199,7 @@ export class SessionSetup {
     mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
     try {
       await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
+      this.cacheSandboxTools(agentCtx)
     } catch (error: unknown) {
       this.host.ctx.logger.warn(`agents-api: the desktop tools did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
     }

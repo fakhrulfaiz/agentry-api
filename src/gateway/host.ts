@@ -23,6 +23,7 @@ import { type BuiltinSkill } from '../skills/resolve.ts'
 import type { ComposioRelay } from '../composio-relay.ts'
 import type { ToolsConfig } from '../tool-presets.ts'
 import type { ToolRoutes } from './tools.ts'
+import type { SandboxToolCache } from '../sandbox-tool-cache.ts'
 import { OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { LibrarySourcesApi } from '../agent-import/library.ts'
 import { BuiltinLibraryApi } from '../agent-import/builtin-library.ts'
@@ -80,6 +81,8 @@ export interface GatewayHost {
   readonly browserLive: BrowserLiveHub
   readonly browserProbes: Map<string, Promise<boolean>>
   readonly browserRecorder: BrowserRecorder
+  /** The tools sandboxes gave a chat the last time the browser and desktop servers were mounted. */
+  readonly sandboxTools: SandboxToolCache
   readonly buildAgentSetup: (sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig, metadata?: Record<string, string>) => AgentSetup
   readonly builtinLibraryApi: BuiltinLibraryApi
   readonly builtinSkills: () => readonly BuiltinSkill[]

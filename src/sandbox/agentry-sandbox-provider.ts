@@ -393,8 +393,8 @@ export function createAgentrySandboxProvider(opts: AgentrySandboxOptions): Agent
         const s = await quickApi(ownerOf(record)).get(meta(record).id)
         const progress = s.state === 'provisioning' ? (s as { progress?: SandboxProgress | null }).progress : undefined
         // The sandbox's own policy, which can differ from its template after PUT .../network.
-        const network = s.template.network === 'sites' ? 'sites' : s.template.network === false ? 'off' : 'open'
-        return { state: s.state, image: s.image, place: s.place, network, allowed_sites: s.template.allowed_sites ?? [], ...(s.gpus ? { gpus: s.gpus } : {}), started_at: s.started_at, last_used_at: s.last_used_at, ...(progress ? { progress } : {}) }
+        const policy = s.template ? { network: s.template.network === 'sites' ? 'sites' as const : s.template.network === false ? 'off' as const : 'open' as const, allowed_sites: s.template.allowed_sites ?? [] } : {}
+        return { state: s.state, image: s.image, place: s.place, ...policy, ...(s.gpus ? { gpus: s.gpus } : {}), started_at: s.started_at, last_used_at: s.last_used_at, ...(progress ? { progress } : {}) }
       } catch (e) {
         return { state: e instanceof SandboxApiError && e.status === 404 ? 'gone' : 'unknown', ...(record.provider_metadata['image'] ? { image: record.provider_metadata['image'] } : {}) }
       }

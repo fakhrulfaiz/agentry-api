@@ -18,6 +18,10 @@ import { learningOf } from '../learning-settings.ts'
 import { groupToolRows, sizeToolList, type CatalogTool } from '../tool-catalog.ts'
 import { TOOL_GROUPS, TOOL_KINDS, type ToolGroupModes } from '../tool-groups.ts'
 import { planTools, withChatTools } from '../tool-plan.ts'
+import { SANDBOX_TOOL_GROUPS } from '../sandbox-tool-cache.ts'
+import { BUILTIN_TEMPLATES } from '../environment/builtin-templates.ts'
+import { serversForMount, validateMcpServerIds } from '../mcp-servers.ts'
+import { normalizeServerName } from '../mount-mcp-tools.ts'
 import { PresetInputError, createOwnerPreset, findPreset, presetModesFor, updateOwnerPreset, validateToolFields } from '../tool-presets.ts'
 import type { AgentryPreset, OAIAgent } from '../types.ts'
 import type { GatewayHost } from './host.ts'
@@ -27,7 +31,7 @@ const ESTIMATOR = 'dsh-token-meter: tool-schema characters / 4, plus framing; a 
 
 /** Tool discovery and preset routes. */
 export class ToolRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'toolsConfig' | 'ctx' | 'hostToolSchemas' | 'defaultModelName'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'toolsConfig' | 'ctx' | 'hostToolSchemas' | 'defaultModelName' | 'sandboxTools'>) {}
 
   /** DSH's own tools as the Host lists them, by name. */
   private async hostTools(): Promise<Map<string, CatalogTool>> {
@@ -49,14 +53,15 @@ export class ToolRoutes {
     return { tool_groups: plan.modes, tool_tokens: sized.tokens }
   }
 
-  /** `GET /agents/tool_groups`. */
-  async listGroups(res: ServerResponse): Promise<void> {
+  /** `GET /agents/tool_groups`: this API's groups, then the groups sandboxes provide (listing only). */
+  async listGroups(res: ServerResponse, owner: OwnerId): Promise<void> {
     const host = await this.hostTools()
-    const data = TOOL_GROUPS.map((group) => {
+    const data: unknown[] = TOOL_GROUPS.map((group) => {
       const tools = groupToolRows(group.id, host)
       return {
         id: group.id,
         object: 'agent.tool_group',
+        source: 'agentry',
         label: group.label,
         summary: group.summary,
         locked: group.locked === true,
@@ -67,6 +72,27 @@ export class ToolRoutes {
         tokens: tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0),
       }
     })
+    const templates = [...BUILTIN_TEMPLATES, ...(await this.host.store.templates.list(owner, { limit: 100, order: 'asc' })).data]
+    for (const group of SANDBOX_TOOL_GROUPS) {
+      const cached = this.host.sandboxTools.get(group.id)
+      const tools = cached?.tools ?? []
+      data.push({
+        id: group.id,
+        object: 'agent.tool_group',
+        source: 'sandbox',
+        label: group.label,
+        summary: group.summary,
+        locked: false,
+        block: 'agent',
+        modes: [],
+        defaults: {},
+        tools,
+        tokens: tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0),
+        images: templates.filter(template => template.provider === 'sandbox' && group.images.includes(template.config.image ?? '')).map(template => template.name),
+        note: tools.length === 0 ? group.note : null,
+        updated_at: cached?.updated_at ?? null,
+      })
+    }
     json(res, 200, { object: 'list', data, estimator: ESTIMATOR, default_preset: this.host.toolsConfig.defaultPreset })
   }
 
@@ -78,20 +104,20 @@ export class ToolRoutes {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
-    let overrides: { preset?: string | null; tool_groups?: ToolGroupModes | null } = {}
+    let overrides: { preset?: string | null; tool_groups?: ToolGroupModes | null; mcp_servers?: string[] | null } = {}
     const raw = url.searchParams.get('session_overrides')
     if (raw !== null && raw !== '') {
       try {
         overrides = JSON.parse(raw) as typeof overrides
       } catch {
-        badRequest(res, 'session_overrides must be JSON: { "preset": "...", "tool_groups": { "<group>": "loaded" | "off" } }')
+        badRequest(res, 'session_overrides must be JSON: { "preset": "...", "tool_groups": { "<group>": "loaded" | "off" }, "mcp_servers": ["mcps_..."] }')
         return
       }
       if (overrides === null || typeof overrides !== 'object' || Array.isArray(overrides)) {
         badRequest(res, 'session_overrides must be a JSON object')
         return
       }
-      const problem = await validateToolFields(this.host.store, owner, this.host.toolsConfig, overrides)
+      const problem = await validateToolFields(this.host.store, owner, this.host.toolsConfig, overrides) ?? await validateMcpServerIds(this.host.store, owner, overrides.mcp_servers)
       if (problem !== undefined) {
         badRequest(res, `session_overrides: ${problem}`)
         return
@@ -101,6 +127,21 @@ export class ToolRoutes {
     const plan = await planTools(this.host.store, owner, this.host.toolsConfig, effective)
     const hostCatalog = await this.hostTools()
     const sized = sizeToolList(plan.modes, hostCatalog, hiddenByAgent(effective))
+    // The registry servers this chat would mount (a chat's own list replaces the agent's), in the mount order; their tools come
+    // from the entry's last test or mount, so a server never started or tested lists none (`known: false`).
+    const servers = (await serversForMount(this.host.store, owner, overrides.mcp_servers ?? agent.mcp_servers)).records
+    const serverGroups = servers.map((record) => {
+      const group = `mcp:${record.server_label}`
+      const allowed = record.allowed_tools === null ? undefined : new Set(record.allowed_tools)
+      const tools = (record.tools ?? []).filter(tool => allowed === undefined || allowed.has(tool.name)).map(tool => ({
+        name: `mcp__${normalizeServerName(record.server_label)}__${tool.name}`,
+        group,
+        description: tool.description,
+        tokens: tool.tokens,
+      }))
+      return { id: group, server_id: record.id, known: record.tools !== null, tools, tokens: tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0) }
+    })
+    const allTools = [...sized.tools, ...serverGroups.flatMap(group => group.tools)]
     json(res, 200, {
       object: 'agent.tools',
       agent_id: agent.id,
@@ -111,11 +152,11 @@ export class ToolRoutes {
         mode: plan.modes[group.id],
         source: plan.sources[group.id],
         tokens: sized.tools.filter(tool => tool.group === group.id).reduce((sum, tool) => sum + (tool.tokens ?? 0), 0),
-      })),
-      tools: sized.tools,
-      tokens: sized.tokens,
+      })).concat(serverGroups.map(group => ({ id: group.id, mode: 'loaded' as const, source: 'agent' as const, tokens: group.tokens, server_id: group.server_id, known: group.known } as never))),
+      tools: allTools,
+      tokens: sized.tokens + serverGroups.reduce((sum, group) => sum + group.tokens, 0),
       estimator: ESTIMATOR,
-      note: 'The tools the groups load, in the order they are sent. Tools from the agent\'s own MCP servers and saved app tools are not listed; groups that depend on the agent (apps need grants, learning needs it switched on) list only what the agent can have.',
+      note: 'The tools the groups load, in the order they are sent. Tools from the agent\'s inline MCP servers and saved app tools are not listed; registry MCP servers (`mcp_servers`) are, under `mcp:<label>`, from the last test or chat start; groups that depend on the agent (apps need grants, learning needs it switched on) list only what the agent can have.',
     })
   }
 

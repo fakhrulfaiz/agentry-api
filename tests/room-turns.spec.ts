@@ -50,7 +50,7 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
         model: 'deepseek-chat',
         reasoningEffort: null,
         body: {
-          agent: {} as never,
+          agent: { model: 'deepseek-chat' } as never,
           environment: { type: 'local' } as never,
           metadata: params.metadata ?? {},
           vault_ids: [],
@@ -420,6 +420,21 @@ describe('room turns', () => {
 
     expect(h.prompts[0]?.agent_id).toBe(profile.id)
     expect(await getBot(h.store, h.owner, profile.id)).toBeDefined()
+  })
+
+  it('moves an existing chat to the bot\'s new model before its next turn', async () => {
+    const retarget = vi.fn(async () => {})
+    const h = await harness({ retargetSession: retarget })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'first')).id)
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'same model')).id)
+    expect(retarget).not.toHaveBeenCalled()
+
+    await h.store.agents.update(h.owner, profile.id, { ...(await h.store.agents.get(h.owner, profile.id))!, model: 'other/model' })
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'second')).id)
+
+    expect(retarget).toHaveBeenCalledWith(h.owner, 'sess_1', 'other/model')
   })
 
   it('reads a social-prompt edit on the next turn without rewriting an earlier reply', async () => {

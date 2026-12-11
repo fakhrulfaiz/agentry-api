@@ -39,7 +39,7 @@ import {
   type SessionListQuery,
   type Store,
 } from '../../src/store/store.ts'
-import type { AgentryPreset, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
+import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
 import type { ChannelBinding, ChannelPairCode } from '../../src/channels/types.ts'
 import type { NotificationCollection, NotificationData } from '../../src/notify/types.ts'
 import type { PublishedCollection, PublishedSiteRow } from '../../src/publish/types.ts'
@@ -91,6 +91,7 @@ export class MemoryStore implements Store {
   readonly bots: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
+  readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()
   readonly rooms: OwnedCollection<Room> = this.#collection<Room>()
   readonly #roomMessageRecords: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()
   readonly roomMessages: RoomMessageCollection = {

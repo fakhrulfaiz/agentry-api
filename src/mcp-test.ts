@@ -6,12 +6,16 @@
 import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { validateMcpTool } from './mount-mcp-tools.ts'
+import { schemaTokens } from './tool-tokens.ts'
 import type { OAIMcpHttpTransport, OAIMcpStdioTransport } from './types.ts'
 
 export type McpTestErrorCode = 'unauthorized' | 'not_found' | 'unreachable' | 'timeout' | 'command_failed' | 'invalid'
 
+/** A tool the server listed; `tokens` is the estimated size of its schema. */
+export interface McpTestTool { name: string; description?: string; tokens: number }
+
 export type McpTestResult =
-  | { ok: true; tools: Array<{ name: string; description?: string }> }
+  | { ok: true; tools: McpTestTool[] }
   | { ok: false; error: { code: McpTestErrorCode; message: string; header?: string } }
 
 /** How long a whole test may take. */
@@ -44,11 +48,15 @@ function headerToFix(headers: Record<string, string>): string {
 
 const initializeRequest = { jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: PROTOCOL_VERSION, capabilities: {}, clientInfo: { name: 'agentry', version: '1' } } }
 
-function toolsFrom(result: unknown): { tools: Array<{ name: string; description?: string }>; next: string | undefined } {
+function toolsFrom(result: unknown): { tools: McpTestTool[]; next: string | undefined } {
   const record = (result ?? {}) as Record<string, unknown>
   const list = Array.isArray(record['tools']) ? record['tools'] as Array<Record<string, unknown>> : []
   return {
-    tools: list.filter(tool => typeof tool['name'] === 'string').map(tool => ({ name: tool['name'] as string, ...(typeof tool['description'] === 'string' ? { description: tool['description'].slice(0, 300) } : {}) })),
+    tools: list.filter(tool => typeof tool['name'] === 'string').map(tool => ({
+      name: tool['name'] as string,
+      ...(typeof tool['description'] === 'string' ? { description: tool['description'].slice(0, 300) } : {}),
+      tokens: schemaTokens({ name: tool['name'] as string, description: typeof tool['description'] === 'string' ? tool['description'] : '', parameters: (tool['inputSchema'] !== null && typeof tool['inputSchema'] === 'object' ? tool['inputSchema'] : {}) as Record<string, unknown> }),
+    })),
     next: typeof record['nextCursor'] === 'string' ? record['nextCursor'] : undefined,
   }
 }
@@ -88,7 +96,7 @@ async function testHttp(transport: OAIMcpHttpTransport, signal: AbortSignal): Pr
   try {
     await post(initializeRequest, 1)
     await post({ jsonrpc: '2.0', method: 'notifications/initialized' }, undefined)
-    const tools: Array<{ name: string; description?: string }> = []
+    const tools: McpTestTool[] = []
     let cursor: string | undefined
     for (let page = 0; page < MAX_PAGES; page += 1) {
       const message = await post({ jsonrpc: '2.0', id: 2 + page, method: 'tools/list', params: cursor === undefined ? {} : { cursor } }, 2 + page)
@@ -118,7 +126,7 @@ async function testStdio(transport: OAIMcpStdioTransport, signal: AbortSignal): 
     let buffer = ''
     let done = false
     let nextId = 2
-    const tools: Array<{ name: string; description?: string }> = []
+    const tools: McpTestTool[] = []
     const finish = (result: McpTestResult): void => {
       if (done) return
       done = true

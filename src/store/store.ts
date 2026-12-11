@@ -13,7 +13,7 @@ import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { AgentryPreset, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
+import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
 import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
 import type { NotificationCollection } from '../notify/types.ts'
 import type { PublishedCollection } from '../publish/types.ts'
@@ -548,6 +548,8 @@ export interface Store {
   botDepartments: OwnedCollection<BotDepartment>
   /** The owner's own Agentry presets (`tool-presets.ts`); shipped ones live in config. */
   agentryPresets: OwnedCollection<AgentryPreset>
+  /** The owner's MCP server registry (`mcp-servers.ts`). */
+  mcpServers: OwnedCollection<McpServerRecord>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
   roomMessages: RoomMessageCollection
@@ -801,6 +803,7 @@ export function guardStore(store: Store): Store {
     bots: guardCollection(store.bots),
     botDepartments: guardCollection(store.botDepartments),
     agentryPresets: guardCollection(store.agentryPresets),
+    mcpServers: guardCollection(store.mcpServers),
     rooms: guardCollection(store.rooms),
     roomMessages: {
       ...guardCollection(store.roomMessages),

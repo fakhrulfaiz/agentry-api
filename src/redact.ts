@@ -16,7 +16,8 @@ function maskValues(record: Record<string, string>): Record<string, string> {
   return Object.fromEntries(Object.entries(record).map(([name, value]) => [name, isReferenceOnly(value) ? value : MASKED_SECRET]))
 }
 
-function redactTool(tool: OAIToolConfig): OAIToolConfig {
+/** One tool with its MCP header and env values masked (references shown); other tools unchanged. */
+export function redactTool(tool: OAIToolConfig): OAIToolConfig {
   if (tool.type !== 'mcp') return tool
   const { transport } = tool
   if (transport.type === 'http') {
@@ -38,8 +39,9 @@ export function redactAgentSecrets(agent: OAIAgent): OAIAgent {
   const described = agent.description === undefined && agent.metadata !== undefined
     ? { ...agent, description: descriptionOf(agent) }
     : agent
-  if (!described.tools.some(tool => tool.type === 'mcp')) return described
-  return { ...described, tools: described.tools.map(redactTool) }
+  const withServers = described.mcp_servers == null ? { ...described, mcp_servers: [] } : described
+  if (!withServers.tools.some(tool => tool.type === 'mcp')) return withServers
+  return { ...withServers, tools: withServers.tools.map(redactTool) }
 }
 
 /**

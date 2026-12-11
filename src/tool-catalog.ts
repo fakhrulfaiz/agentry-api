@@ -8,7 +8,7 @@
  * of a model request is in the turn's `usage`.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import { estimateToolsTokens } from '@deepseek-ai/dsh-token-meter/estimate'
+import { schemaTokens } from './tool-tokens.ts'
 import { COMPOSIO_KEPT_TOOLS } from './composio-relay.ts'
 import { APP_TOOLS, mountComposioAppTools } from './mount-composio-app-tools.ts'
 import { mountAgentTools } from './mount-agent-tools.ts'
@@ -46,7 +46,7 @@ const COMPOSIO_TOKENS: Readonly<Record<string, number>> = {
  * @param tool - the tool as sent to the model.
  */
 export function toolTokens(tool: CatalogTool): number {
-  return estimateToolsTokens({ tools: [{ name: tool.name, description: tool.description, parameters: tool.parameters }] } as never)
+  return schemaTokens(tool)
 }
 
 let cached: Map<string, CatalogTool> | undefined

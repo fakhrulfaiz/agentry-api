@@ -1,0 +1,273 @@
+/**
+ * Model providers the server can call (Agentry extension), stored where DSH's own Models page stores them:
+ * profiles in the `llm-pi-ai` settings section, keys in the harness credential store. Server-wide, not per owner.
+ *
+ * - `GET /agents/model-providers`: configured providers, and the catalog that can be added. Never a key.
+ * - `POST /agents/model-providers/{id}` `{ models, api_key?, base_url?, api?, name? }`: add or change (admin).
+ * - `POST /agents/model-providers/{id}/discover` `{ api_key?, base_url?, api? }`: models it offers (admin).
+ * - `DELETE /agents/model-providers/{id}`: remove, with the key stored here (admin).
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Principal } from '../auth/authenticator.ts'
+import type { Route } from '../gateway.ts'
+import { json, readBody, routeParam } from '../http.ts'
+
+const NS = 'llm-pi-ai'
+const PROVIDER_ID = /^[a-z][a-z0-9-]{0,39}$/
+/** Wire protocols a hand-declared endpoint may speak. */
+const PROTOCOLS = ['openai-completions', 'openai-responses', 'anthropic-messages']
+/** Prefix of the credential references this API creates, the only ones it removes. */
+const REF_PREFIX = 'AGENTRY_LLM_'
+
+interface Profile {
+  apiKeyEnv?: string
+  baseURL?: string
+  api?: string
+  displayName?: string
+  models?: ModelEntry[]
+}
+
+/** One model of a profile; unset fields come from DSH's catalog or its defaults. */
+interface ModelEntry {
+  id: string
+  contextWindow?: number
+  input?: string[]
+  reasoningEfforts?: Record<string, string>
+}
+
+/** The thinking levels DSH offers, in order; a provider calls `off` "none". */
+const EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+
+/** What OpenRouter's public model list says about one model. */
+interface LiveModel {
+  id: string
+  context_length?: number
+  architecture?: { input_modalities?: string[] }
+  reasoning?: { supported_efforts?: string[] }
+}
+
+/**
+ * A model's abilities as profile fields. No output limit: DSH would send a named one with every request.
+ * Thinking levels only when `high`, the server's default effort, is among them.
+ */
+function abilities(model: LiveModel): Omit<ModelEntry, 'id'> {
+  const input = model.architecture?.input_modalities?.filter(kind => kind === 'text' || kind === 'image') ?? []
+  const supported = model.reasoning?.supported_efforts ?? []
+  const efforts = EFFORTS.flatMap((level) => {
+    const wire = level === 'off' ? 'none' : level
+    return supported.includes(wire) ? [[level, wire]] : []
+  })
+  return {
+    ...(model.context_length ? { contextWindow: model.context_length } : {}),
+    ...(input.length > 0 ? { input } : {}),
+    ...(supported.includes('high') ? { reasoningEfforts: Object.fromEntries(efforts) as Record<string, string> } : {}),
+  }
+}
+
+/**
+ * Abilities of the OpenRouter models DSH's catalog lacks, from the live list. Empty when it cannot be read:
+ * the models still save, with DSH's defaults.
+ */
+async function liveAbilities(get: typeof fetch, baseURL: string, ids: string[]): Promise<Map<string, Omit<ModelEntry, 'id'>>> {
+  try {
+    const response = await get(`${baseURL.replace(/\/+$/, '')}/models`, { signal: AbortSignal.timeout(10_000) })
+    if (!response.ok) return new Map()
+    const { data } = await response.json() as { data?: LiveModel[] }
+    return new Map((data ?? []).filter(model => ids.includes(model.id)).map(model => [model.id, abilities(model)]))
+  } catch {
+    return new Map()
+  }
+}
+
+/** The parts of DSH's `llm`, `settings` and `credentials` services used here. */
+export interface ModelProviderServices {
+  llm: {
+    listConfigurableProviders: () => Array<{ provider: string; displayName: string; settingsNs: string; declared?: boolean; defaultBaseURL?: string; error?: string }>
+    listProviders: () => Array<{ id: string }>
+    listModels: (provider: string) => Promise<ReadonlyArray<{ id: string }>>
+    discoverModels: (ns: string, request: { provider: string; baseURL?: string; api?: string; apiKey?: string }) => Promise<Array<{ id: string; name?: string }>>
+  }
+  settings: {
+    describe: () => Array<{ ns: string; value: unknown }>
+    mutate: (ns: string, ops: Array<{ op: 'set'; path: string[]; value: unknown } | { op: 'unset'; path: string[] }>) => Promise<void>
+  }
+  credentials: {
+    describe: (ref: string) => Promise<{ configured: boolean }>
+    set: (ref: string, value: string) => Promise<void>
+    unset: (ref: string) => Promise<void>
+  }
+}
+
+function fail(res: ServerResponse, status: number, code: string, message: string): void {
+  json(res, status, { error: { type: status === 403 ? 'permission_error' : status >= 500 ? 'server_error' : 'invalid_request_error', message, code } })
+}
+
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+const text = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined)
+
+/** Routes of the server's model providers. */
+export class ModelProvidersApi {
+  /**
+   * @param services - resolves the DSH services, or `undefined` when the profile lacks one.
+   * @param get - reads OpenRouter's public model list.
+   */
+  constructor(
+    private readonly services: () => ModelProviderServices | undefined,
+    private readonly get: typeof fetch = fetch,
+  ) {}
+
+  routes(): Route[] {
+    return [
+      { method: 'GET', pattern: '/agents/model-providers', handler: (_req, res, _url, _params, p) => this.list(res, p) },
+      { method: 'POST', pattern: '/agents/model-providers/:provider_id/discover', handler: (req, res, _url, params, p) => this.discover(req, res, routeParam(params, 'provider_id'), p) },
+      { method: 'POST', pattern: '/agents/model-providers/:provider_id', handler: (req, res, _url, params, p) => this.save(req, res, routeParam(params, 'provider_id'), p) },
+      { method: 'DELETE', pattern: '/agents/model-providers/:provider_id', handler: (_req, res, _url, params, p) => this.remove(res, routeParam(params, 'provider_id'), p) },
+    ]
+  }
+
+  private ready(res: ServerResponse): ModelProviderServices | undefined {
+    const services = this.services()
+    if (services === undefined || !services.settings.describe().some(row => row.ns === NS)) {
+      fail(res, 501, 'model_providers_unavailable', 'This server cannot configure model providers.')
+      return undefined
+    }
+    return services
+  }
+
+  /** {@link ready}, for an admin and a well-formed id. */
+  private writable(res: ServerResponse, id: string, principal: Principal): ModelProviderServices | undefined {
+    if (!principal.roles.has('agentry-admin')) {
+      fail(res, 403, 'admin_required', 'An Agentry admin role is required to configure model providers.')
+      return undefined
+    }
+    if (!PROVIDER_ID.test(id)) {
+      fail(res, 400, 'bad_request', 'A provider id is lowercase letters, digits and hyphens, starting with a letter.')
+      return undefined
+    }
+    return this.ready(res)
+  }
+
+  private profiles(services: ModelProviderServices): Record<string, Profile> {
+    const value = services.settings.describe().find(row => row.ns === NS)?.value as { providers?: Record<string, Profile> } | undefined
+    return value?.providers ?? {}
+  }
+
+  private async list(res: ServerResponse, principal: Principal): Promise<void> {
+    const services = this.ready(res)
+    if (services === undefined) return
+    const directory = services.llm.listConfigurableProviders().filter(entry => entry.settingsNs === NS)
+    const data = await Promise.all(Object.entries(this.profiles(services)).map(async ([id, profile]) => {
+      const entry = directory.find(row => row.provider === id)
+      // A profile that names no models (added on DSH's page) serves the provider's whole catalog.
+      const models = (profile.models?.length ? profile.models : await services.llm.listModels(id).catch(() => [])).map(model => model.id)
+      return {
+        object: 'model_provider',
+        id,
+        name: profile.displayName ?? entry?.displayName ?? id,
+        custom: entry?.declared === true,
+        has_key: profile.apiKeyEnv !== undefined && (await services.credentials.describe(profile.apiKeyEnv)).configured,
+        base_url: profile.baseURL ?? null,
+        api: profile.api ?? null,
+        models,
+        error: entry?.error ?? null,
+      }
+    }))
+    json(res, 200, {
+      object: 'list',
+      data,
+      available: directory.filter(entry => entry.declared !== true).map(entry => ({ id: entry.provider, name: entry.displayName })),
+      protocols: PROTOCOLS,
+      can_configure: principal.roles.has('agentry-admin'),
+    })
+  }
+
+  private async discover(req: IncomingMessage, res: ServerResponse, id: string, principal: Principal): Promise<void> {
+    const services = this.writable(res, id, principal)
+    if (services === undefined) return
+    const input = await readBody(req)
+    const baseURL = text(input['base_url'])
+    const api = text(input['api'])
+    const apiKey = text(input['api_key'])
+    try {
+      const models = await services.llm.discoverModels(NS, {
+        provider: id,
+        ...(baseURL === undefined ? {} : { baseURL }),
+        ...(api === undefined ? {} : { api }),
+        ...(apiKey === undefined ? {} : { apiKey }),
+      })
+      json(res, 200, { object: 'list', data: models.map(model => ({ id: model.id, name: model.name ?? model.id })) })
+    } catch (error: unknown) {
+      fail(res, 400, 'discovery_failed', message(error))
+    }
+  }
+
+  private async save(req: IncomingMessage, res: ServerResponse, id: string, principal: Principal): Promise<void> {
+    const services = this.writable(res, id, principal)
+    if (services === undefined) return
+    const input = await readBody(req)
+    const ids = Array.isArray(input['models']) ? [...new Set(input['models'].map(text).filter(model => model !== undefined))] : []
+    if (ids.length === 0) return fail(res, 400, 'bad_request', 'Field "models" needs at least one model id.')
+
+    const current = this.profiles(services)[id]
+    const entry = services.llm.listConfigurableProviders().find(row => row.settingsNs === NS && row.provider === id && row.declared !== true)
+    const catalog = entry !== undefined
+    if (current === undefined && !catalog && services.llm.listProviders().some(row => row.id === id)) {
+      return fail(res, 409, 'provider_exists', `"${id}" is already provided by another part of this server.`)
+    }
+    const baseURL = text(input['base_url']) ?? current?.baseURL
+    const api = text(input['api']) ?? current?.api
+    if (api !== undefined && !PROTOCOLS.includes(api)) return fail(res, 400, 'bad_request', `Field "api" must be one of: ${PROTOCOLS.join(', ')}.`)
+    if (!catalog && (baseURL === undefined || api === undefined)) return fail(res, 400, 'bad_request', 'A custom provider needs "base_url" and "api".')
+
+    const apiKey = text(input['api_key'])
+    // A new key goes under our own reference, so it never overwrites one another provider reads.
+    const ref = apiKey === undefined ? current?.apiKeyEnv : `${REF_PREFIX}${id.toUpperCase().replace(/-/g, '_')}`
+    const name = text(input['name']) ?? current?.displayName
+    let live = new Map<string, Omit<ModelEntry, 'id'>>()
+    const gateway = baseURL ?? entry?.defaultBaseURL
+    if (id === 'openrouter' && gateway !== undefined) {
+      const known = new Set((await services.llm.discoverModels(NS, { provider: id }).catch(() => [])).map(model => model.id))
+      const unknown = ids.filter(model => !known.has(model))
+      if (unknown.length > 0) live = await liveAbilities(this.get, gateway, unknown)
+    }
+    const fields: Profile = {
+      ...(apiKey === undefined || ref === undefined ? {} : { apiKeyEnv: ref }),
+      ...(baseURL === undefined ? {} : { baseURL }),
+      ...(api === undefined ? {} : { api }),
+      ...(name === undefined ? {} : { displayName: name }),
+      models: ids.map(model => ({ ...(current?.models?.find(row => row.id === model) ?? { id: model }), ...live.get(model) })),
+    }
+    // An existing profile is edited field by field, so nothing set elsewhere is rewritten.
+    const write = (next: Profile) => services.settings.mutate(NS, current === undefined
+      ? [{ op: 'set', path: ['providers', id], value: next }]
+      : Object.entries(next).map(([key, value]) => ({ op: 'set' as const, path: ['providers', id, key], value })))
+    try {
+      if (apiKey !== undefined && ref !== undefined) await services.credentials.set(ref, apiKey)
+      await write(fields).catch((error: unknown) => {
+        // A model newer than the built-in catalog, on a provider whose models use several protocols (OpenRouter):
+        // DSH will not guess. Every such gateway takes chat completions at its default endpoint.
+        const fallback = entry?.defaultBaseURL
+        if (api !== undefined || fallback === undefined || !message(error).includes('needs an api')) throw error
+        return write({ ...fields, api: 'openai-completions', baseURL: baseURL ?? fallback })
+      })
+    } catch (error: unknown) {
+      if (current === undefined && apiKey !== undefined && ref !== undefined) await services.credentials.unset(ref)
+      return fail(res, 400, 'provider_rejected', message(error))
+    }
+    json(res, 200, { object: 'model_provider', id, models: ids })
+  }
+
+  private async remove(res: ServerResponse, id: string, principal: Principal): Promise<void> {
+    const services = this.writable(res, id, principal)
+    if (services === undefined) return
+    const current = this.profiles(services)[id]
+    if (current === undefined) return fail(res, 404, 'not_found', `No model provider "${id}".`)
+    try {
+      await services.settings.mutate(NS, [{ op: 'unset', path: ['providers', id] }])
+    } catch (error: unknown) {
+      return fail(res, 400, 'provider_rejected', message(error))
+    }
+    if (current.apiKeyEnv?.startsWith(REF_PREFIX) === true) await services.credentials.unset(current.apiKeyEnv)
+    json(res, 200, { object: 'model_provider.deleted', id, deleted: true })
+  }
+}

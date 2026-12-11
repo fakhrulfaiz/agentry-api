@@ -13,6 +13,7 @@ import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { validateAppGrants } from './composio-grants.ts'
 import { validateHostTools } from './host-tools.ts'
 import { validateMountableTools } from './mount-function-tools.ts'
+import { validateMcpServerIds } from './mcp-servers.ts'
 import type { Store } from './store/store.ts'
 import type { AgentDelegation, AgentSkillSelection, CreateAgentParams, OAIAgent, UpdateAgentParams } from './types.ts'
 
@@ -141,6 +142,8 @@ export function toAgentParams(input: AgentInput & { model: string }, existing?: 
 export async function validateAgentParams(params: CreateAgentParams | UpdateAgentParams, owner: OwnerId, store: Store): Promise<void> {
   const descriptionError = validateDescription(params.description)
   if (descriptionError !== undefined) throw new AgentInputError(descriptionError)
+  const serversError = await validateMcpServerIds(store, owner, params.mcp_servers)
+  if (serversError !== undefined) throw new AgentInputError(serversError)
   if (params.delegation === undefined) return
   const shapeError = validateDelegationShape(params.delegation)
   if (shapeError !== undefined) throw new AgentInputError(shapeError)
@@ -177,7 +180,10 @@ export async function updateSavedAgent(store: Store, owner: OwnerId, id: string,
   await validateAgentParams(params, owner, store)
   const existing = await store.agents.get(owner, id)
   if (existing === undefined) return undefined
-  if (isCrownedAgent(existing)) throw new AgentInputError('Agentry is managed by Agentry and cannot be changed')
+  // The crown's setup is Agentry's own; which model runs it is the owner's choice.
+  if (isCrownedAgent(existing) && Object.keys(params).some(key => key !== 'model')) {
+    throw new AgentInputError('Agentry is managed by Agentry: only its model can be changed')
+  }
   const replacement = updatedAgent(existing, params)
   if (descriptionOf(replacement) === '') throw new AgentInputError('description must not be empty')
   if (!isBotAgent(existing)) return store.agents.update(owner, id, replacement)
