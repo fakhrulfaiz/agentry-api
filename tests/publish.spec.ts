@@ -12,6 +12,7 @@ import { PublishError, selectFiles } from '../src/publish/files.ts'
 import type { NetlifyClient } from '../src/publish/netlify.ts'
 import { localReader } from '../src/publish/reader.ts'
 import { PublishService } from '../src/publish/service.ts'
+import { createVercelClient } from '../src/publish/vercel.ts'
 import { PublishedRoutes } from '../src/gateway/published.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
@@ -132,5 +133,18 @@ describe('publish_site', () => {
     expect((await get(`/p/${slug}/`)).status).toBe(404)
     expect(await f.store.published.list(owner)).toEqual([])
     expect(PUBLISH_TOOL).toBe('publish_site')
+  })
+})
+
+describe('Vercel', () => {
+  it('deploys the files as plain static production and answers the project domain', async () => {
+    const sent: { url: string; body: Record<string, unknown> }[] = []
+    const client = createVercelClient(((url: string, init: RequestInit) => {
+      sent.push({ url, body: JSON.parse(init.body as string) as Record<string, unknown> })
+      return Promise.resolve(new Response(JSON.stringify({ alias: ['demo-abc-team.vercel.app', 'demo-abc.vercel.app'] }), { status: 200 }))
+    }) as typeof fetch)
+    await expect(client.deploy('t', 'demo-abc', new Map([['index.html', new TextEncoder().encode('hi')]]))).resolves.toBe('https://demo-abc.vercel.app')
+    expect(sent[0]!.url).toContain('/v13/deployments')
+    expect(sent[0]!.body).toMatchObject({ name: 'demo-abc', target: 'production', projectSettings: { framework: null }, files: [{ file: 'index.html', data: 'aGk=', encoding: 'base64' }] })
   })
 })

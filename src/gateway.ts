@@ -387,16 +387,20 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.notificationRoutes = new NotificationRoutes(this.notifier)
+    // A deploy token is the owner's Vault secret of that name, for the agents it is allowed for.
+    const publishToken = async (name: string, owner: OwnerId, agentId: string | undefined) => {
+      const info = (await this.vault.list(owner)).find(secret => secret.name === name && secret.kind === 'value')
+      if (info === undefined || (agentId !== undefined && info.agents !== 'all' && !info.agents.includes(agentId))) return undefined
+      return await this.ownerSecrets.get(owner, `vault:${name}`)
+    }
     this.publish = new PublishService({
       store: () => this.store,
-      netlifyToken: async (owner, agentId) => {
-        const info = (await this.vault.list(owner)).find(secret => secret.name === 'NETLIFY_TOKEN' && secret.kind === 'value')
-        if (info === undefined || (agentId !== undefined && info.agents !== 'all' && !info.agents.includes(agentId))) return undefined
-        return await this.ownerSecrets.get(owner, 'vault:NETLIFY_TOKEN')
-      },
+      netlifyToken: (owner, agentId) => publishToken('NETLIFY_TOKEN', owner, agentId),
+      vercelToken: (owner, agentId) => publishToken('VERCEL_TOKEN', owner, agentId),
       ...(options.publicUrl === undefined ? {} : { publicUrl: options.publicUrl }),
       dir: options.publishDir ?? join(options.workspacesRoot, '.published'),
       ...(options.netlify === undefined ? {} : { netlify: options.netlify }),
+      ...(options.vercel === undefined ? {} : { vercel: options.vercel }),
       ...(options.clock === undefined ? {} : { now: options.clock }),
       warn: message => this.ctx.logger.warn(message),
     })

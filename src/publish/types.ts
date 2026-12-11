@@ -2,7 +2,7 @@
 
 import type { OwnerId } from '../auth/authenticator.ts'
 
-export type PublishDestination = 'netlify' | 'agentry'
+export type PublishDestination = 'netlify' | 'vercel' | 'agentry'
 
 export interface PublishedSiteRow {
   id: string
@@ -10,7 +10,7 @@ export interface PublishedSiteRow {
   name: string
   destination: PublishDestination
   url: string
-  /** Netlify site id, or the Agentry link slug. */
+  /** Netlify site id, Vercel project name, or the Agentry link slug. */
   siteRef: string
   files: number
   sizeBytes: number

@@ -813,7 +813,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'prefix',
-      path: '/p/',
+      path: '/p',
       handler: (req: IncomingMessage, res: ServerResponse) => { void gateway.servePublished(req, res) },
     }),
     'agents-api: published sites',

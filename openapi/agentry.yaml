@@ -702,7 +702,7 @@ paths:
   /v1/agents/published:
     get:
       summary: List published sites
-      description: "Extension. Sites the caller's agents and bots put online with the `publish_site` tool (Netlify or an Agentry link), most recently published first. The same name published again updates the same site."
+      description: "Extension. Sites the caller's agents and bots put online with the `publish_site` tool (Netlify, Vercel or an Agentry link), most recently published first. The same name published again updates the same site."
       responses:
         "200":
           description: "`{ object: list, data: PublishedSite[] }`."
@@ -719,7 +719,7 @@ paths:
       - { name: site_id, in: path, required: true, schema: { type: string } }
     delete:
       summary: Unpublish a site
-      description: "Extension. Deletes the Netlify site (with the caller's Vault token `NETLIFY_TOKEN`) or the stored files of an Agentry link, and the record."
+      description: "Extension. Deletes the Netlify site or Vercel project (with the caller's Vault token `NETLIFY_TOKEN` / `VERCEL_TOKEN`) or the stored files of an Agentry link, and the record."
       responses:
         "200":
           description: Deleted.
@@ -733,7 +733,7 @@ paths:
                   object: { const: agent.published.deleted }
                   deleted: { const: true }
         "404": { description: No such site of the caller's. }
-        "502": { description: "`unpublish_failed`: Netlify refused or the token is missing." }
+        "502": { description: "`unpublish_failed`: the host refused or the token is missing." }
   /v1/agents/problems:
     get:
       summary: List problems
@@ -7455,7 +7455,7 @@ components:
       properties:
         id: { type: string }
         name: { type: string }
-        destination: { enum: [netlify, agentry] }
+        destination: { enum: [netlify, vercel, agentry] }
         url: { type: string }
         files: { type: integer }
         size_bytes: { type: integer }

@@ -55,6 +55,8 @@ export interface GatewayOptions {
   publishDir?: string
   /** Netlify client (tests inject a fake). */
   netlify?: import('../publish/netlify.ts').NetlifyClient
+  /** Vercel client (tests inject a fake). */
+  vercel?: import('../publish/vercel.ts').VercelClient
   /** Minutes a running session may go without an event before it is a `stalled` problem (default 10; `AGENTRY_STALL_MINUTES`). */
   stallMinutes?: number
   /** Clock in milliseconds, for tests of usage periods and stall checks. */

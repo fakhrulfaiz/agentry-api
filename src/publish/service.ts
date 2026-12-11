@@ -1,6 +1,6 @@
 /**
- * Publish: `publish_site` puts a folder of the chat's workspace online, at Netlify (with the owner's Vault token
- * `NETLIFY_TOKEN`, used only here) or at an Agentry link served by this API (`GET /p/<slug>/...`, needs
+ * Publish: `publish_site` puts a folder of the chat's workspace online, at Netlify or Vercel (with the owner's Vault
+ * token `NETLIFY_TOKEN` / `VERCEL_TOKEN`, used only here) or at an Agentry link served by this API (`GET /p/<slug>/...`, needs
  * `AGENTRY_PUBLIC_URL`). The same name for the same owner updates the same site. Nothing goes up before the person
  * approves.
  */
@@ -14,17 +14,21 @@ import type { Store } from '../store/store.ts'
 import { PublishError, selectFiles, siteName, size } from './files.ts'
 import { createNetlifyClient, NetlifyGone, NetlifyNameTaken, type NetlifyClient } from './netlify.ts'
 import type { FolderReader } from './reader.ts'
+import { createVercelClient, type VercelClient } from './vercel.ts'
 import type { PublishDestination, PublishedSiteRow } from './types.ts'
 
 export interface PublishDeps {
   store: () => Store
   /** The owner's Netlify token for this agent (`undefined` agent: the owner themself), or `undefined`. Never returned to a caller. */
   netlifyToken: (owner: OwnerId, agentId: string | undefined) => Promise<string | undefined>
+  /** The same for the owner's Vercel token (absent in hosts without Vercel). */
+  vercelToken?: (owner: OwnerId, agentId: string | undefined) => Promise<string | undefined>
   /** `AGENTRY_PUBLIC_URL`: where this API is reachable from outside; enables the Agentry link destination. */
   publicUrl?: string | undefined
   /** Where Agentry-link sites are stored. */
   dir: string
   netlify?: NetlifyClient
+  vercel?: VercelClient
   now?: () => number
   warn: (message: string) => void
 }
@@ -54,7 +58,7 @@ export interface PublishResult {
   republished: boolean
 }
 
-const DESTINATION_WORDS: Record<PublishDestination, string> = { netlify: 'Netlify', agentry: 'an Agentry link' }
+const DESTINATION_WORDS: Record<PublishDestination, string> = { netlify: 'Netlify', vercel: 'Vercel', agentry: 'an Agentry link' }
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/u
 
 /** Content types for the Agentry link; anything else is served as a download-safe binary. */
@@ -73,10 +77,12 @@ export function contentType(path: string): string {
 export class PublishService {
   readonly #deps: PublishDeps
   readonly #netlify: NetlifyClient
+  readonly #vercel: VercelClient
 
   constructor(deps: PublishDeps) {
     this.#deps = deps
     this.#netlify = deps.netlify ?? createNetlifyClient()
+    this.#vercel = deps.vercel ?? createVercelClient()
   }
 
   #now(): number { return Math.floor((this.#deps.now?.() ?? Date.now()) / 1000) }
@@ -89,13 +95,19 @@ export class PublishService {
       if (token === undefined) throw new PublishError('Publishing to Netlify needs a Netlify token. Ask the person to save one in their Vault as NETLIFY_TOKEN (and let this agent use it), then try again.')
       return 'netlify'
     }
+    const vercel = await this.#deps.vercelToken?.(context.owner, context.agentId)
+    if (wanted === 'vercel') {
+      if (vercel === undefined) throw new PublishError('Publishing to Vercel needs a Vercel token. Ask the person to save one in their Vault as VERCEL_TOKEN (and let this agent use it), then try again.')
+      return 'vercel'
+    }
     if (wanted === 'agentry') {
-      if (!agentry) throw new PublishError('Agentry links are not set up on this server (the administrator sets AGENTRY_PUBLIC_URL). Use Netlify, or ask the person to save a NETLIFY_TOKEN in their Vault.')
+      if (!agentry) throw new PublishError('Agentry links are not set up on this server (the administrator sets AGENTRY_PUBLIC_URL). Use Netlify or Vercel, or ask the person to save a NETLIFY_TOKEN or VERCEL_TOKEN in their Vault.')
       return 'agentry'
     }
     if (token !== undefined) return 'netlify'
+    if (vercel !== undefined) return 'vercel'
     if (agentry) return 'agentry'
-    throw new PublishError('There is nowhere to publish to. Ask the person to save a Netlify token in their Vault as NETLIFY_TOKEN (and let this agent use it), or ask the administrator to set AGENTRY_PUBLIC_URL for Agentry links.')
+    throw new PublishError('There is nowhere to publish to. Ask the person to save a token in their Vault as NETLIFY_TOKEN or VERCEL_TOKEN (and let this agent use it), or ask the administrator to set AGENTRY_PUBLIC_URL for Agentry links.')
   }
 
   /**
@@ -122,6 +134,7 @@ export class PublishService {
     const now = this.#now()
     let row: PublishedSiteRow
     if (args.destination === 'netlify') row = await this.#toNetlify(context, args.name, contents, existing, now)
+    else if (args.destination === 'vercel') row = await this.#toVercel(context, args.name, contents, existing, now)
     else row = await this.#toAgentry(context, args.name, contents, existing, now)
     row = { ...row, files: selection.kept.length, sizeBytes: selection.bytes }
     await this.#deps.store().published.put(row)
@@ -159,6 +172,15 @@ export class PublishService {
     throw new PublishError('Netlify would not give this site a name. Try a different name.')
   }
 
+  async #toVercel(context: PublishContext, name: string, contents: Map<string, Uint8Array>, existing: PublishedSiteRow | undefined, now: number): Promise<PublishedSiteRow> {
+    const token = await this.#deps.vercelToken?.(context.owner, context.agentId)
+    if (token === undefined) throw new PublishError('The Vercel token is no longer in the Vault.')
+    // The random end keeps the project's vercel.app domain from clashing with someone else's.
+    const project = existing?.siteRef ?? `${name}-${randomBytes(3).toString('hex')}`
+    const url = await this.#vercel.deploy(token, project, contents)
+    return this.#fresh(context, name, 'vercel', url, project, now, existing)
+  }
+
   #siteDir(slug: string): string { return join(this.#deps.dir, slug) }
 
   async #toAgentry(context: PublishContext, name: string, contents: Map<string, Uint8Array>, existing: PublishedSiteRow | undefined, now: number): Promise<PublishedSiteRow> {
@@ -183,7 +205,7 @@ export class PublishService {
     return { id: row.id, name: row.name, destination: row.destination, url: row.url, files: row.files, size_bytes: row.sizeBytes, created_at: row.createdAt, updated_at: row.updatedAt, session_id: row.sessionId, agent_id: row.agentId, bot_id: row.botId }
   }
 
-  /** Delete the site (Netlify or the stored files) and its row. @returns false when the owner has no such site. */
+  /** Delete the site (Netlify, Vercel or the stored files) and its row. @returns false when the owner has no such site. */
   async remove(owner: OwnerId, id: string): Promise<boolean> {
     const row = await this.#deps.store().published.get(owner, id)
     if (row === undefined) return false
@@ -191,6 +213,10 @@ export class PublishService {
       const token = await this.#deps.netlifyToken(owner, undefined)
       if (token === undefined) throw new PublishError('The Netlify token is not in the Vault, so the site cannot be deleted from Netlify.')
       await this.#netlify.deleteSite(token, row.siteRef)
+    } else if (row.destination === 'vercel') {
+      const token = await this.#deps.vercelToken?.(owner, undefined)
+      if (token === undefined) throw new PublishError('The Vercel token is not in the Vault, so the site cannot be deleted from Vercel.')
+      await this.#vercel.deleteProject(token, row.siteRef)
     } else {
       await rm(this.#siteDir(row.siteRef), { recursive: true, force: true })
     }
