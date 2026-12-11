@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+## 0.5.0 - 2026-12-11
+
 - 2026-12-08: The built-in Agentry bot's model can be changed (`POST /agents/agentry_bot` with only `model`); the rest of its setup stays managed.
 - 2026-12-08: A bot's existing chats move to the bot's new model on their next message. Before, they kept the model they were created with.
 - 2026-12-08: Model providers: `/v1/agents/model-providers` adds, changes and removes providers (OpenRouter, Anthropic, custom endpoints) for the whole server; writes are admin only ([note](docs/changes/2026-12-08-model-providers.md)).
