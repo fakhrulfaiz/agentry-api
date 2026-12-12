@@ -721,6 +721,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     if (session.header?.origin === 'subagent' && parent && sessionRegistry.get(parent)) {
       bridgeChildSessionEvent(parent, session.id, event, sessionRegistry, session.header.createdAt)
       gateway.touchSession(parent)
+      gateway.keepPresented(parent, event)
       return
     }
     gateway.applySessionEvent(session.id, event)

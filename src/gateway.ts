@@ -27,6 +27,7 @@ import { BrowserLiveHub, startRelay, type RelayProcess } from './sandbox/browser
 import { BrowserRecorder } from './sandbox/browser-recording.ts'
 import type { BrowserGateDecision } from './sandbox/browser-control.ts'
 import { DeliverablesCache } from './history/deliverables-cache.ts'
+import { folderKeptFiles, s3KeptFiles, type KeptFiles } from './files/kept-files.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
@@ -164,6 +165,7 @@ export class AgentsGateway {
   /** Per-turn changes of sandbox chats (DSH's recorder cannot see inside a sandbox). */
   private readonly sandboxChanges: SandboxChanges
   private readonly artifacts: ArtifactS3Config | undefined
+  private readonly keptFiles: KeptFiles
   private readonly routes: Route[]
   /** Agentry built-in skills. */
   private readonly builtinSkills: () => readonly BuiltinSkill[]
@@ -345,6 +347,7 @@ export class AgentsGateway {
     this.approvals = options.approvals
     this.schedule = options.schedule
     this.artifacts = options.artifacts
+    this.keptFiles = options.artifacts === undefined ? folderKeptFiles(join(options.workspacesRoot, '.kept')) : s3KeptFiles(options.artifacts)
     const scheduleApi = new ScheduleApi({
       schedule: options.schedule,
       store: () => this.store,
@@ -790,6 +793,7 @@ export class AgentsGateway {
       agentOptionsFor: ((...args: unknown[]) => Reflect.apply(g.agentOptionsFor, g, args)) as GatewayHost['agentOptionsFor'],
       get approvals() { return g.approvals },
       get artifacts() { return g.artifacts },
+      get keptFiles() { return g.keptFiles },
       attachFiles: ((...args: unknown[]) => Reflect.apply(g.attachFiles, g, args)) as GatewayHost['attachFiles'],
       get attachedStore() { return g.#store },
       allowedDesktopBrowsers: () => g.machineRoutes.allowedBrowsers(),
@@ -1155,7 +1159,17 @@ export class AgentsGateway {
 
   async statusWritesSettled(): Promise<void> { return this.sessionRoutes.statusWritesSettled() }
 
-  applySessionEvent(sessionId: string, event: SessionEvent): void { return this.sessionRoutes.applySessionEvent(sessionId, event) }
+  applySessionEvent(sessionId: string, event: SessionEvent): void {
+    this.keepPresented(sessionId, event)
+    return this.sessionRoutes.applySessionEvent(sessionId, event)
+  }
+
+  /** Copy aside the files a turn handed over (`src/files/kept-files.ts`). */
+  keepPresented(sessionId: string, event: SessionEvent): void {
+    if ((event.type as string) === 'deliverables/presented') this.artifactRoutes.keep(sessionId, event.data)
+  }
+
+  async keptSettled(): Promise<void> { return this.artifactRoutes.keptSettled() }
 
   private async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> { return this.sessionCreate.agentOptionsFor(agent) }
 

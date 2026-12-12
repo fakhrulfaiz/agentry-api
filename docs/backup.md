@@ -6,7 +6,7 @@
 | --- | --- |
 | `agentry.dump`, `agentry_sandbox.dump` | Postgres: chats' index, agents, bots, Vault (sealed), schedules, cards; sandbox records |
 | `dsh.tar.gz` | chat logs, skills, attachments, settings, model keys (`~/.dsh`) |
-| `published.tar.gz` | published sites |
+| `published.tar.gz`, `kept.tar.gz` | published sites; copies of files agents handed over |
 | `api.env`, `web.env.local`, `web-data.tar.gz` | keys and web settings. `AGENTRY_SECRETS_KEY` in `api.env` opens the Vault: without it the saved keys are lost |
 | `workspaces.tar.gz` | only with `--workspaces`: chats' working folders |
 
@@ -22,6 +22,7 @@ docker exec -i agentry-postgres pg_restore -U agentry -d agentry_sandbox --clean
 mkdir -p ~/.dsh && tar -xzf dsh.tar.gz -C ~/.dsh
 cp api.env ~/code/dsh-agents-api/.env && cp web.env.local ~/code/agentry-web/.env.local
 tar -xzf published.tar.gz -C ~/agentry-workspaces
+[ -f kept.tar.gz ] && tar -xzf kept.tar.gz -C ~/agentry-workspaces
 ```
 
 ## Every night

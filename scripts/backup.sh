@@ -27,7 +27,10 @@ done
 
 # Chats, skills, attachments, settings and model keys; not the downloaded runtime, caches or logs.
 tar -czf "$OUT/dsh.tar.gz" -C "$DSH_HOME" --exclude=./office-runtime --exclude=./cache --exclude=./logs --exclude=node_modules .
-[ -d "$WORKSPACES/.published" ] && tar -czf "$OUT/published.tar.gz" -C "$WORKSPACES" .published
+# Published sites, and the copies of files agents handed over.
+for name in published kept; do
+  [ -d "$WORKSPACES/.$name" ] && tar -czf "$OUT/$name.tar.gz" -C "$WORKSPACES" ".$name"
+done
 [ "${1:-}" = --workspaces ] && tar -czf "$OUT/workspaces.tar.gz" -C "$WORKSPACES" --exclude=node_modules .
 
 # AGENTRY_SECRETS_KEY (in .env) is what opens the saved connector and Vault keys.

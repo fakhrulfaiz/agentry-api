@@ -31,7 +31,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -247,6 +247,9 @@ export class SessionRoutes {
   async discardSession(owner: OwnerId, sessionId: string): Promise<void> {
     await this.host.deleteEnvironmentsForSession(owner, sessionId)
     await this.host.store.files.deleteForSession(owner, sessionId)
+    await this.host.keptFiles.remove(sessionId).catch((error: unknown) => {
+      this.host.ctx.logger.warn(`agents-api: could not remove the kept files of ${sessionId}: ${errorMessage(error)}`)
+    })
     await this.host.store.sessions.delete(sessionId, owner)
     this.host.sessionRegistry.delete(sessionId)
     this.host.statusWrites.delete(sessionId)

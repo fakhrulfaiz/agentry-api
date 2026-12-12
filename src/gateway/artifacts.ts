@@ -15,7 +15,7 @@ import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
 import { WatchLimitError } from '../files/watch.ts'
 import { watchLocalDir } from '../files/local-watch.ts'
 import { writeEvent, writeSSEHeaders } from '../sse.ts'
-import { artifactContentDisposition, artifactContentType, getS3Artifact, getWorkspaceArtifact, listS3Artifacts, listWorkspaceArtifacts, sanitizeRelativePath, statWorkspaceArtifact } from '../artifacts.ts'
+import { artifactContentDisposition, artifactContentType, getWorkspaceArtifact, listS3Artifacts, listWorkspaceArtifacts, sanitizeRelativePath, statWorkspaceArtifact } from '../artifacts.ts'
 import { type SandboxTarget } from '../history/sandbox-changes.ts'
 import { WorkspaceUnavailableError, type SessionFile } from '../render/office-api.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -23,7 +23,52 @@ import type { GatewayHost } from './host.ts'
 
 /** Session artifacts, deliverables, the artifact watch stream and session file reads. */
 export class ArtifactRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'artifacts' | 'deliverablesCache' | 'history' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
+  /** Copies still being made, so shutdown and tests can wait for them. */
+  private readonly keeping = new Set<Promise<void>>()
+
+  constructor(private readonly host: Pick<GatewayHost, 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
+
+  /**
+   * The agent handed files over: copy them aside, in the background, so they outlive the
+   * sandbox or folder. A file that cannot be read or stored is logged and skipped.
+   * @param sessionId - the chat (a subagent's files belong to its parent).
+   * @param data - the `deliverables/presented` event data.
+   */
+  keep(sessionId: string, data: unknown): void {
+    const paths = ((data as { files?: { path?: unknown }[] }).files ?? []).flatMap(f => typeof f.path === 'string' && f.path !== '' ? [f.path] : [])
+    if (paths.length === 0) return
+    const job = this.copy(sessionId, paths)
+      .catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not keep files of ${sessionId}: ${errorMessage(error)}`) })
+      .finally(() => { this.keeping.delete(job) })
+    this.keeping.add(job)
+  }
+
+  /** Resolves once the copies under way are done. */
+  async keptSettled(): Promise<void> { await Promise.all(this.keeping) }
+
+  private async copy(sessionId: string, paths: readonly string[]): Promise<void> {
+    const row = await this.host.store.sessions.get(sessionId, 'any')
+    if (row === undefined) return
+    const sandbox = await this.host.sandboxOfSession(row.ownerId, sessionId)
+    const workspace = await this.localWorkspace(sessionId)
+    const root = workspace === undefined ? undefined : `${workspace.replace(/\/+$/, '')}/`
+    for (const path of paths) {
+      const relative = root !== undefined && path.startsWith(root) ? path.slice(root.length) : path
+      let bytes: Uint8Array | undefined
+      if (sandbox !== undefined) {
+        const size = await sandbox.provider.fileSize(sandbox.record, relative)
+        if (size !== undefined && size <= MAX_ARTIFACT_BYTES) bytes = await sandbox.provider.readFile(sandbox.record, relative)
+      } else if (workspace !== undefined) {
+        const found = await statWorkspaceArtifact(workspace, relative)
+        if (found !== undefined && found.size <= MAX_ARTIFACT_BYTES) bytes = await readFile(found.absolute)
+      }
+      if (bytes !== undefined) await this.host.keptFiles.put(sessionId, relative, bytes)
+    }
+  }
+
+  private async localWorkspace(sessionId: string): Promise<string | undefined> {
+    return this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
+  }
 
   async streamArtifactWatch(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const sessionId = routeParam(params, 'session_id')
@@ -33,8 +78,8 @@ export class ArtifactRoutes {
     let source: ((signal: AbortSignal) => AsyncIterable<string[]>) | undefined
     if (sandbox !== undefined) {
       source = (signal) => sandbox.provider.watch(sandbox.record, signal)
-    } else if (this.host.artifacts === undefined) {
-      const workspace = this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
+    } else {
+      const workspace = await this.localWorkspace(sessionId)
       if (workspace !== undefined) source = (signal) => watchLocalDir(workspace, signal)
     }
 
@@ -80,12 +125,15 @@ export class ArtifactRoutes {
       }
       return
     }
-    if (this.host.artifacts !== undefined) {
+    const workspace = await this.localWorkspace(sessionId)
+    if (workspace === undefined && this.host.artifacts !== undefined) {
       json(res, 200, { object: 'list', data: await listS3Artifacts(this.host.artifacts, sessionId) })
       return
     }
-    const workspace = await this.workspaceOf(res, sessionId)
-    if (workspace === undefined) return
+    if (workspace === undefined) {
+      notFound(res, `Session "${sessionId}" has no workspace`)
+      return
+    }
     json(res, 200, { object: 'list', data: await listWorkspaceArtifacts(workspace) })
   }
 
@@ -113,7 +161,8 @@ export class ArtifactRoutes {
       badRequest(res, 'artifact path escapes the session workspace')
       return
     }
-    let body: Awaited<ReturnType<typeof getS3Artifact>>
+    // The live file first; the kept copy when the sandbox or folder no longer has it.
+    let body: Uint8Array | undefined
     const sandbox = await this.host.sandboxOfSession(owner, sessionId)
     if (sandbox !== undefined) {
       try {
@@ -125,16 +174,17 @@ export class ArtifactRoutes {
         body = size === undefined ? undefined : Buffer.from(await sandbox.provider.readFile(sandbox.record, rawPath))
       } catch (e: unknown) {
         if (/invalid workspace path/.test(errorMessage(e))) { badRequest(res, 'artifact path escapes the session workspace'); return }
-        json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(e) } })
-        return
+        body = await this.host.keptFiles.get(sessionId, rawPath)
+        if (body === undefined) {
+          json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(e) } })
+          return
+        }
       }
-    } else if (this.host.artifacts !== undefined) {
-      body = await getS3Artifact(this.host.artifacts, sessionId, rawPath)
     } else {
-      const workspace = await this.workspaceOf(res, sessionId)
-      if (workspace === undefined) return
-      body = await getWorkspaceArtifact(workspace, rawPath)
+      const workspace = await this.localWorkspace(sessionId)
+      if (workspace !== undefined) body = await getWorkspaceArtifact(workspace, rawPath)
     }
+    body ??= await this.host.keptFiles.get(sessionId, rawPath)
     if (body === undefined) {
       notFound(res, 'artifact not found')
       return
@@ -181,9 +231,11 @@ export class ArtifactRoutes {
       try {
         stat = await sandbox.provider.fileStat(sandbox.record, path)
       } catch (e: unknown) {
+        const kept = await this.keptFile(sessionId, path)
+        if (kept !== undefined) return kept
         throw new WorkspaceUnavailableError(errorMessage(e), { cause: e })
       }
-      if (stat === undefined) return undefined
+      if (stat === undefined) return this.keptFile(sessionId, path)
       return {
         size: stat.size,
         version: `${String(stat.size)}:${String(stat.mtimeMs)}`,
@@ -196,20 +248,20 @@ export class ArtifactRoutes {
         },
       }
     }
-    if (this.host.artifacts !== undefined) {
-      const body = await getS3Artifact(this.host.artifacts, sessionId, path)
-      if (body === undefined) return undefined
-      return { size: body.length, version: `${String(body.length)}:${createHash('sha1').update(body).digest('hex')}`, read: () => Promise.resolve(new Uint8Array(body)) }
-    }
-    const workspace = this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
-    if (workspace === undefined) return undefined
-    const stat = await statWorkspaceArtifact(workspace, path)
-    if (stat === undefined) return undefined
+    const workspace = await this.localWorkspace(sessionId)
+    const stat = workspace === undefined ? undefined : await statWorkspaceArtifact(workspace, path)
+    if (stat === undefined) return this.keptFile(sessionId, path)
     return {
       size: stat.size,
       version: `${String(stat.size)}:${String(Math.trunc(stat.mtimeMs))}`,
       read: async () => new Uint8Array(await readFile(stat.absolute)),
     }
+  }
+
+  private async keptFile(sessionId: string, path: string): Promise<SessionFile | undefined> {
+    const body = await this.host.keptFiles.get(sessionId, path)
+    if (body === undefined) return undefined
+    return { size: body.length, version: `${String(body.length)}:${createHash('sha1').update(body).digest('hex')}`, read: () => Promise.resolve(new Uint8Array(body)) }
   }
 
   /**

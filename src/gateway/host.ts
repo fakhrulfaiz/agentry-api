@@ -17,6 +17,7 @@ import { TerminalHub } from '../sandbox/terminals.ts'
 import { BrowserLiveHub, type RelayProcess } from '../sandbox/browser-live.ts'
 import { BrowserRecorder } from '../sandbox/browser-recording.ts'
 import { DeliverablesCache } from '../history/deliverables-cache.ts'
+import type { KeptFiles } from '../files/kept-files.ts'
 import type { DeliverableEntry } from '../history/deliverables.ts'
 import { type GithubDeps } from '../skills/github.ts'
 import { type BuiltinSkill } from '../skills/resolve.ts'
@@ -73,6 +74,7 @@ export interface GatewayHost {
   readonly agentOptionsFor: (agent: OAIAgent) => Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context["agentDefaultModel"]["currentSelection"]>["reasoningEffort"]>; }>
   readonly approvals: ApprovalBridge
   readonly artifacts: ArtifactS3Config | undefined
+  readonly keptFiles: KeptFiles
   readonly attachFiles: (owner: OwnerId, sessionId: string, fileIds: readonly string[], agent: OAIAgent) => Promise<AttachedFiles>
   readonly attachedStore: Store | undefined
   readonly allowedDesktopBrowsers: () => Promise<readonly string[]>
