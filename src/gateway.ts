@@ -298,6 +298,7 @@ export class AgentsGateway {
     this.botComputers = new BotComputers({
       get store() { return g.store },
       provision: (owner, body, metadata) => g.provisionEnvironment(owner, body, undefined, { metadata }),
+      sandboxes: () => g.sandboxes.get('sandbox') !== undefined,
       logger: g.ctx.logger,
     })
     this.roomTurns = options.roomTurns ?? new RoomTurns({

@@ -350,9 +350,9 @@ export interface BotComputer {
   environment_id: string | null
 }
 
-/** A chat's computer override: a sandbox or the server. */
+/** A chat's computer override: the owner's shared computer, a sandbox or the server. */
 export interface RoomComputer {
-  kind: 'sandbox' | 'server'
+  kind: 'shared' | 'sandbox' | 'server'
   environment_id: string | null
 }
 

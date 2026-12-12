@@ -9220,7 +9220,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [sandbox, server]
+          enum: [shared, sandbox, server]
         environment_id:
           type: [string, "null"]
       required: [kind]

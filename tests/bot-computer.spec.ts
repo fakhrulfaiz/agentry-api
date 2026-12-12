@@ -26,17 +26,19 @@ import { MemoryStore } from './support/memory-store.ts'
 
 const alice = ownerId('alice')
 
-async function setup() {
+async function setup(options: { sandboxes?: () => boolean } = {}) {
   const store = new MemoryStore()
   await store.ensureOwner(alice)
   const made: Array<{ body: Record<string, unknown>; metadata: Record<string, string> }> = []
   const computers = new BotComputers({
     store,
+    ...options,
     provision: async (owner, body, metadata) => {
       made.push({ body, metadata })
       const id = `env_${String(made.length)}`
       await store.environments.create(owner, {
-        id, object: 'environment', provider: 'sandbox', status: 'connected', created_at: 1,
+        id, object: 'environment', // As the gateway does: a request that names no provider gets the deployment's default, plain folders here.
+        provider: typeof body['provider'] === 'string' ? body['provider'] : 'local', status: 'connected', created_at: 1,
         provider_metadata: { sandbox_id: `sbx_${String(made.length)}`, workspace_directory: '/workspace', name: String(body['name']), ...metadata },
       })
       return { id }
@@ -51,6 +53,39 @@ async function setup() {
 async function sandboxEnv(store: MemoryStore, id: string): Promise<void> {
   await store.environments.create(alice, { id, object: 'environment', provider: 'sandbox', status: 'connected', created_at: 1, provider_metadata: { sandbox_id: `sbx_${id}`, workspace_directory: '/workspace' } })
 }
+
+describe('a computer is always a sandbox', () => {
+  it('two shared bots starting together, and a chat set to shared, use one sandbox', async () => {
+    const { store, made, computers, bot, created } = await setup()
+    const other = await createBlankBot(store, alice, { model: 'deepseek-chat', name: 'Ember' })
+    await store.bots.update(alice, created.id, { ...bot, computer_kind: 'shared' })
+    const [a, b] = await Promise.all([computers.environmentFor(alice, created.id), computers.environmentFor(alice, other.id)])
+    expect(a).toBe(b)
+    expect(made).toHaveLength(1)
+    expect((await store.environments.get(alice, a!))?.provider).toBe('sandbox')
+    // Next turn, and a chat of an `own` bot set to the shared computer: still the same one.
+    expect(await computers.environmentFor(alice, created.id)).toBe(a)
+    await store.bots.update(alice, created.id, { ...bot, computer_kind: 'own', environment_id: null })
+    const room = await createRoom(store, alice, { member_bot_ids: [created.id] })
+    await setRoomComputer(store, alice, room.id, { kind: 'shared' })
+    expect(await computers.environmentFor(alice, created.id, room.id)).toBe(a)
+    expect(made).toHaveLength(1)
+  })
+
+  it('an own computer is a sandbox, made once', async () => {
+    const { made, computers, bot } = await setup()
+    const first = await computers.environmentFor(alice, bot.id)
+    expect(await computers.environmentFor(alice, bot.id)).toBe(first)
+    expect(made).toHaveLength(1)
+    expect(made[0]!.body['provider']).toBe('sandbox')
+  })
+
+  it('without a sandbox service nothing is made and the bot works on the server', async () => {
+    const { made, computers, bot } = await setup({ sandboxes: () => false })
+    expect(await computers.environmentFor(alice, bot.id)).toBeUndefined()
+    expect(made).toHaveLength(0)
+  })
+})
 
 describe('bot computer kind', () => {
   it('maps bots made before computers, and defaults new bots to shared', async () => {
@@ -83,7 +118,7 @@ describe('own and desktop computers', () => {
     expect(first).toBe('env_1')
     expect(second).toBe('env_1')
     expect(await computers.environmentFor(alice, bot.id)).toBe('env_1')
-    expect(made).toEqual([{ body: { name: "Wren's computer", profile_key: bot.id }, metadata: { bot_id: bot.id, computer: 'own' } }])
+    expect(made).toEqual([{ body: { provider: 'sandbox', name: "Wren's computer", profile_key: bot.id }, metadata: { bot_id: bot.id, computer: 'own' } }])
     expect(botComputerOf((await store.bots.get(alice, bot.id))!)).toEqual({ kind: 'own', environment_id: 'env_1' })
 
     // Deleted: a new one is made.
@@ -97,7 +132,7 @@ describe('own and desktop computers', () => {
     await computers.environmentFor(alice, bot.id)
     await updateBotProfile(store, alice, bot.id, { computer: { kind: 'desktop' } })
     expect(await computers.environmentFor(alice, bot.id)).toBe('env_2')
-    expect(made[1]).toEqual({ body: { name: "Wren's computer", profile_key: bot.id, template_id: DESKTOP_TEMPLATE_ID }, metadata: { bot_id: bot.id, computer: 'desktop' } })
+    expect(made[1]).toEqual({ body: { provider: 'sandbox', name: "Wren's computer", profile_key: bot.id, template_id: DESKTOP_TEMPLATE_ID }, metadata: { bot_id: bot.id, computer: 'desktop' } })
     await updateBotProfile(store, alice, bot.id, { computer: { kind: 'own' } })
     expect(await computers.environmentFor(alice, bot.id)).toBe('env_1')
     expect(made).toHaveLength(2)
@@ -141,7 +176,7 @@ describe('the shared computer', () => {
     const second = await another(store, 'Ember')
     const ids = await Promise.all([computers.environmentFor(alice, created.id), computers.environmentFor(alice, second.id), computers.environmentFor(alice, created.id)])
     expect(new Set(ids).size).toBe(1)
-    expect(made).toEqual([{ body: { name: "Bots' computer", profile_key: 'bots-shared' }, metadata: { shared_bots: '1', computer: 'shared' } }])
+    expect(made).toEqual([{ body: { provider: 'sandbox', name: "Bots' computer", profile_key: 'bots-shared' }, metadata: { shared_bots: '1', computer: 'shared' } }])
     expect(botComputerOf((await store.bots.get(alice, created.id))!)).toEqual({ kind: 'shared', environment_id: ids[0] })
     expect(botComputerOf((await store.bots.get(alice, second.id))!)).toEqual({ kind: 'shared', environment_id: ids[0] })
   })

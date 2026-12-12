@@ -22,6 +22,8 @@ export interface BotComputerDeps {
   store: Store
   /** Creates a sandbox environment and waits for it; `metadata` is kept on the record. */
   provision: (owner: OwnerId, body: Record<string, unknown>, metadata: Record<string, string>) => Promise<{ id: string }>
+  /** Whether this deployment has the sandbox provider; without it a bot works on the server (default yes). */
+  sandboxes?: (() => boolean) | undefined
   logger?: { warn: (message: string) => void } | undefined
 }
 
@@ -50,10 +52,12 @@ export class BotComputers {
    */
   async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
     const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
+    if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : undefined
     if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : undefined
     const bot = await getBot(this.#deps.store, owner, botId)
     if (bot === undefined) return undefined
     const computer = botComputerOf(bot)
+    if (computer.kind !== 'sandbox' && computer.kind !== 'server' && !this.#available()) return undefined
     if (computer.kind === 'own' || computer.kind === 'desktop') return this.ensure(owner, bot)
     if (computer.kind === 'shared') return this.#serial(owner, () => this.#ensureShared(owner, bot.id))
     return computer.environment_id ?? undefined
@@ -72,6 +76,8 @@ export class BotComputers {
       return `bots/${await this.#folderOf(owner, bot)}`
     })
   }
+
+  #available(): boolean { return this.#deps.sandboxes?.() !== false }
 
   #serial<T>(owner: OwnerId, work: () => Promise<T>): Promise<T> {
     const previous = this.#shared.get(owner) ?? Promise.resolve()
@@ -106,7 +112,7 @@ export class BotComputers {
       if (!page.has_more || page.last_id === null) break
       after = page.last_id
     }
-    id ??= (await this.#deps.provision(owner, { name: SHARED_NAME, profile_key: SHARED_PROFILE }, { [SHARED_MARKER]: '1', computer: 'shared' })).id
+    id ??= (await this.#deps.provision(owner, { provider: 'sandbox', name: SHARED_NAME, profile_key: SHARED_PROFILE }, { [SHARED_MARKER]: '1', computer: 'shared' })).id
     // Re-read: the owner may have changed the bot's computer while this one was being made.
     const fresh = await getBot(store, owner, botId)
     if (fresh !== undefined && botComputerOf(fresh).kind === 'shared') {
@@ -157,7 +163,8 @@ export class BotComputers {
     let id = await this.#findOwned(owner, bot.id, kind)
     if (id === undefined) {
       const name = `${bot.name.slice(0, 60)}'s computer`
-      id = (await this.#deps.provision(owner, { name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}) }, { bot_id: bot.id, computer: kind })).id
+      // The provider is named: the deployment's default may be plain folders on the server, which is no computer.
+      id = (await this.#deps.provision(owner, { provider: 'sandbox', name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}) }, { bot_id: bot.id, computer: kind })).id
     }
     // Re-read: the owner may have changed the bot's computer while this one was being made.
     const fresh = await getBot(store, owner, bot.id)
@@ -231,7 +238,7 @@ export async function listBotComputers(
     for (const room of rooms) {
       const override = room.computer
       if (override == null || !room.member_bot_ids.includes(bot.id)) continue
-      if (override.kind === computer.kind && override.environment_id === computer.environment_id) continue
+      if (override.kind === computer.kind && (override.kind === 'shared' || override.environment_id === computer.environment_id)) continue
       rows.push(await row(bot.id, override.kind, override.environment_id, room.id))
     }
   }
@@ -295,7 +302,7 @@ export async function resolveComputerNote(deps: ComputerNoteDeps, owner: OwnerId
     const bot = await getBot(deps.store, owner, botId)
     if (bot === undefined) return undefined
     const override = roomId === undefined ? undefined : (await getRoom(deps.store, owner, roomId))?.computer
-    const computer = override != null ? { kind: override.kind === 'sandbox' ? 'sandbox' as const : 'server' as const, environment_id: override.environment_id } : botComputerOf(bot)
+    const computer = override != null ? { kind: override.kind, environment_id: override.kind === 'shared' ? environmentId : override.environment_id } : botComputerOf(bot)
     if (computer.kind === 'server' || computer.environment_id !== environmentId) return undefined
     const record: EnvironmentRecord | undefined = await deps.store.environments.get(owner, environmentId)
     const workspace = record?.provider_metadata['workspace_directory']
