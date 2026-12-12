@@ -693,6 +693,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   }, 'agents-api: staged skill sweep')
 
+  ctx.effect(() => {
+    // Kanban cards left running by a restart return to ready, then ready cards start every minute.
+    const first = setTimeout(() => { void gateway.kanbanReclaim().catch((error: unknown) => { ctx.logger.warn(`agents-api: kanban reclaim failed: ${errorMessage(error)}`) }) }, 15_000)
+    const timer = setInterval(() => { void gateway.kanbanTick().catch((error: unknown) => { ctx.logger.warn(`agents-api: kanban tick failed: ${errorMessage(error)}`) }) }, 60_000)
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, 'agents-api: kanban dispatcher')
+
   installScheduleResolver(ctx, sessionId => gateway.agentForSchedule(sessionId))
 
   ctx.effect(() => {

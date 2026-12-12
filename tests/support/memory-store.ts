@@ -93,7 +93,30 @@ export class MemoryStore implements Store {
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
   readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()
-  readonly kanbanCards: OwnedCollection<KanbanCard> = this.#collection<KanbanCard>()
+  readonly #kanbanRecords: OwnedCollection<KanbanCard> = this.#collection<KanbanCard>()
+  /** Owner and latest status per card, for `kanbanOwners`. */
+  readonly #kanbanSeen = new Map<string, { owner: OwnerId; status: string }>()
+  readonly kanbanCards: OwnedCollection<KanbanCard> = {
+    ...this.#kanbanRecords,
+    create: async (owner, value) => {
+      const made = await this.#kanbanRecords.create(owner, value)
+      this.#kanbanSeen.set(value.id, { owner, status: value.status })
+      return made
+    },
+    update: async (owner, id, value) => {
+      const saved = await this.#kanbanRecords.update(owner, id, value)
+      if (saved !== undefined) this.#kanbanSeen.set(id, { owner, status: value.status })
+      return saved
+    },
+    delete: async (owner, id) => {
+      this.#kanbanSeen.delete(id)
+      return this.#kanbanRecords.delete(owner, id)
+    },
+  }
+  async kanbanOwners(): Promise<OwnerId[]> {
+    this.#check()
+    return [...new Set([...this.#kanbanSeen.values()].filter(c => c.status === 'ready' || c.status === 'running').map(c => c.owner))]
+  }
   readonly rooms: OwnedCollection<Room> = this.#collection<Room>()
   readonly #roomMessageRecords: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()
   readonly roomMessages: RoomMessageCollection = {

@@ -41,6 +41,8 @@ import { delegateActivation, liveDelegationDepth, mountDelegateTools } from '../
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
+import { kanbanLock } from '../kanban/lock.ts'
+import { mountKanbanTools } from '../mount-kanban-tools.ts'
 import type { GatewayHost } from './host.ts'
 
 /**
@@ -241,6 +243,9 @@ export class SessionSetup {
       ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
       functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
       extraTools: async (scopeCtx, sandbox, agentCtx) => {
+        // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
+        const cardId = metadata?.kanban_card
+        if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock })
         const sandboxOf = sandbox === undefined ? undefined : {
           owner: sandbox.owner,
           sandboxId: sandbox.sandboxId,

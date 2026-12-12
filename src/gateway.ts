@@ -115,6 +115,9 @@ import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { KanbanRoutes } from './gateway/kanban.ts'
+import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
+import { kanbanLock } from './kanban/lock.ts'
+import type { KanbanCard } from './kanban/card.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -232,6 +235,7 @@ export class AgentsGateway {
   private readonly appToolRoutes: AppToolRoutes
   private readonly mcpServerRoutes: McpServerRoutes
   private readonly kanbanRoutes: KanbanRoutes
+  private readonly kanbanDispatcher: KanbanDispatcher
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
   private readonly sessionEvents: SessionEvents
@@ -308,7 +312,14 @@ export class AgentsGateway {
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.mcpServerRoutes = new McpServerRoutes(host)
-    this.kanbanRoutes = new KanbanRoutes(host)
+    this.kanbanDispatcher = new KanbanDispatcher({
+      get store() { return g.store },
+      lock: kanbanLock,
+      startCardSession: (owner, card, prompt) => g.startCardSession(owner, card, prompt),
+      isLive: sessionId => g.handles.has(sessionId),
+      logger: g.ctx.logger,
+    })
+    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner))
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)
@@ -1148,6 +1159,35 @@ export class AgentsGateway {
   installDeps(): InstallDeps { return this.sessionSetup.installDeps() }
 
   async sweepSkills(): Promise<void> { return this.sessionSetup.sweepSkills() }
+
+  /** One kanban dispatcher pass for every owner with ready cards; the plugin runs it about once a minute. */
+  async kanbanTick(): Promise<void> { await this.kanbanDispatcher.tickAll() }
+
+  /** After a restart: kanban cards whose chat is gone go back to ready. */
+  async kanbanReclaim(): Promise<void> { await this.kanbanDispatcher.reclaim() }
+
+  /**
+   * Starts the card's agent in a new chat, tagged with the card so the card tools mount, and sends the prompt.
+   * Settles `idle` when the turn ends with no open approval, `failed` when the chat fails or exceeds two hours.
+   */
+  private async startCardSession(owner: OwnerId, card: KanbanCard, prompt: string): Promise<CardSession> {
+    const session = await this.createIdleSession(owner, { agent_id: card.assignee!, metadata: { kanban_card: card.id, kind: 'kanban_card', title: card.title } })
+    const row = await this.store.sessions.get(session.id, 'any')
+    if (row === undefined) throw new Error(`session ${session.id} not found`)
+    await this.sessionCreate.ensureLive(row)
+    const settled = new Promise<'idle' | 'failed'>((resolve) => {
+      let pending = 0
+      const done = (outcome: 'idle' | 'failed'): void => { clearTimeout(cap); dispose(); resolve(outcome) }
+      const cap = setTimeout(() => { done('failed') }, 7_200_000)
+      const dispose = this.sessionRegistry.subscribe(session.id, ((event: { type: string; session?: { required_actions?: { type?: string }[] } }) => {
+        if (event.session !== undefined) pending = (event.session.required_actions ?? []).filter(a => a.type === 'approval').length
+        if (event.type === 'agent.session.turn.failed' || event.type === 'agent.session.failed') done('failed')
+        else if ((event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed') && pending === 0) done('idle')
+      }) as never)
+    })
+    await this.triggerTurn(session.id, prompt)
+    return { sessionId: session.id, settled }
+  }
 
   async mountSessionPreset(agentCtx: Context, owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<Omit<BrowserSandbox, 'sessionId'> | undefined> { return this.sessionSetup.mountSessionPreset(agentCtx, owner, environment) }
 

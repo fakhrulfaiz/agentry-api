@@ -1,0 +1,130 @@
+/**
+ * Kanban dispatcher: claim, settle, failure limit, missing agent, reclaim, one card per agent.
+ */
+
+import { describe, expect, it, vi } from 'vitest'
+import { ownerId } from '../src/auth/authenticator.ts'
+import { materializeAgent } from '../src/agent-records.ts'
+import type { KanbanCard } from '../src/kanban/card.ts'
+import { KanbanDispatcher, buildCardPrompt, type CardSession } from '../src/kanban/dispatcher.ts'
+import { MemoryStore } from './support/memory-store.ts'
+
+const ALICE = ownerId('alice')
+
+function card(id: string, over: Partial<KanbanCard> = {}): KanbanCard {
+  return {
+    id, title: id, body: `do ${id}`, priority: 0, status: 'ready', assignee: 'agent_a', parents: [], comments: [], runs: [],
+    blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
+  }
+}
+
+async function setup(cards: KanbanCard[], opts: { agent?: boolean } = {}) {
+  const store = new MemoryStore()
+  await store.ensureOwner(ALICE)
+  if (opts.agent !== false) await store.agents.create(ALICE, { ...materializeAgent({ model: 'm' }), id: 'agent_a' })
+  for (const c of cards) await store.kanbanCards.create(ALICE, c)
+  const sessions: { card: string; resolve: (v: 'idle' | 'failed') => void }[] = []
+  const start = vi.fn(async (_owner: string, c: KanbanCard): Promise<CardSession> => {
+    let resolve!: (v: 'idle' | 'failed') => void
+    const settled = new Promise<'idle' | 'failed'>(r => { resolve = r })
+    sessions.push({ card: c.id, resolve })
+    return { sessionId: `sess_${c.id}`, settled }
+  })
+  const live = new Set<string>()
+  const dispatcher = new KanbanDispatcher({ store, startCardSession: start, isLive: id => live.has(id), now: () => 100 })
+  const get = async (id: string) => (await store.kanbanCards.get(ALICE, id))!
+  return { store, start, sessions, dispatcher, get, live }
+}
+
+describe('KanbanDispatcher', () => {
+  it('a ready assigned card is claimed and runs once per tick', async () => {
+    const { dispatcher, start, get } = await setup([card('a')])
+    expect(await dispatcher.tick(ALICE)).toEqual(['a'])
+    expect(await get('a')).toMatchObject({ status: 'running', runs: [{ session_id: 'sess_a', outcome: 'running', started_at: 100 }] })
+    expect(await dispatcher.tick(ALICE)).toEqual([])
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('settling idle without a report moves the card to review', async () => {
+    const { dispatcher, sessions, get } = await setup([card('a')])
+    await dispatcher.tick(ALICE)
+    sessions[0]!.resolve('idle')
+    await dispatcher.whenIdle()
+    expect(await get('a')).toMatchObject({ status: 'review', runs: [{ outcome: 'review' }] })
+  })
+
+  it('a card the agent already finished is left alone when the chat settles', async () => {
+    const { dispatcher, sessions, get, store } = await setup([card('a'), card('b', { status: 'todo', parents: ['a'] })])
+    await dispatcher.tick(ALICE)
+    const { moveCard } = await import('../src/kanban/machine.ts')
+    const all = (await store.kanbanCards.list(ALICE, { limit: 50, order: 'asc' })).data
+    const changed = moveCard(all, all.find(c => c.id === 'a')!, 'done', { summary: 'ok', now: 101 })
+    for (const c of changed) await store.kanbanCards.update(ALICE, c.id, c)
+    sessions[0]!.resolve('idle')
+    await dispatcher.whenIdle()
+    expect((await get('a')).status).toBe('done')
+    expect((await get('b')).status).toBe('ready')
+  })
+
+  it('three failed starts block the card', async () => {
+    const { dispatcher, start, get } = await setup([card('a')])
+    start.mockRejectedValue(new Error('no sandbox'))
+    await dispatcher.tick(ALICE)
+    expect(await get('a')).toMatchObject({ status: 'ready', failures: 1 })
+    await dispatcher.tick(ALICE)
+    await dispatcher.tick(ALICE)
+    expect(await get('a')).toMatchObject({ status: 'blocked', failures: 3 })
+    expect((await get('a')).blocked_reason).toContain('no sandbox')
+  })
+
+  it('a chat that fails counts as a failure', async () => {
+    const { dispatcher, sessions, get } = await setup([card('a')])
+    await dispatcher.tick(ALICE)
+    sessions[0]!.resolve('failed')
+    await dispatcher.whenIdle()
+    expect(await get('a')).toMatchObject({ status: 'ready', failures: 1, runs: [{ outcome: 'failed' }] })
+  })
+
+  it('a missing agent blocks with agent_missing and never starts a chat', async () => {
+    const { dispatcher, start, get } = await setup([card('a')], { agent: false })
+    expect(await dispatcher.tick(ALICE)).toEqual([])
+    expect(await get('a')).toMatchObject({ status: 'blocked', blocked_reason: 'agent_missing' })
+    expect(start).not.toHaveBeenCalled()
+  })
+
+  it('reclaim returns a running card with no live session to ready, without a failure', async () => {
+    const running = card('a', { status: 'running', runs: [{ id: 'r', session_id: 'sess_a', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })
+    const { dispatcher, get, live } = await setup([running, card('b', { status: 'running', runs: [{ id: 'r2', session_id: 'sess_b', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })])
+    live.add('sess_b')
+    await dispatcher.reclaim()
+    expect(await get('a')).toMatchObject({ status: 'ready', failures: 0, runs: [{ outcome: 'reclaimed' }] })
+    expect((await get('b')).status).toBe('running')
+  })
+
+  it('an unassigned ready card is skipped, and one agent runs one card at a time', async () => {
+    const { dispatcher, start, get } = await setup([card('a', { assignee: null }), card('b'), card('c')])
+    expect(await dispatcher.tick(ALICE)).toEqual(['b'])
+    expect((await get('c')).status).toBe('ready')
+    expect((await get('a')).status).toBe('ready')
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it('higher priority starts first', async () => {
+    const { dispatcher } = await setup([card('a', { priority: 0 }), card('b', { priority: 5 })])
+    expect(await dispatcher.tick(ALICE)).toEqual(['b'])
+  })
+})
+
+describe('buildCardPrompt', () => {
+  it('includes the title, body, parent summaries and user comments', () => {
+    const parent = card('p', { status: 'done', title: 'Schema', runs: [{ id: 'r', session_id: 's', started_at: 1, ended_at: 2, outcome: 'completed', summary: 'users table' }] })
+    const child = card('c', { title: 'API', body: 'build it', parents: ['p'], comments: [{ id: 'k', author: 'user', text: 'use REST', created_at: 1 }] })
+    const text = buildCardPrompt(child, [parent])
+    expect(text).toContain('API')
+    expect(text).toContain('build it')
+    expect(text).toContain('Schema')
+    expect(text).toContain('users table')
+    expect(text).toContain('use REST')
+    expect(text).toContain('kanban_complete')
+  })
+})

@@ -14,6 +14,7 @@ import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { KANBAN_STATUSES, KanbanError, parseCardInput, type KanbanCard, type KanbanStatus } from '../kanban/card.ts'
 import { assertParents } from '../kanban/graph.ts'
+import { kanbanLock } from '../kanban/lock.ts'
 import { moveCard } from '../kanban/machine.ts'
 import type { GatewayHost } from './host.ts'
 import type { Route } from './types.ts'
@@ -25,8 +26,6 @@ export type DispatchOnce = (owner: OwnerId) => Promise<string[]>
 
 /** Kanban card routes. */
 export class KanbanRoutes {
-  readonly #chains = new Map<string, Promise<unknown>>()
-
   constructor(
     private readonly host: Pick<GatewayHost, 'store'>,
     private readonly dispatch: DispatchOnce = () => Promise.resolve([]),
@@ -58,9 +57,7 @@ export class KanbanRoutes {
 
   /** Runs `work` after this owner's earlier writes. */
   private serial<T>(owner: OwnerId, work: () => Promise<T>): Promise<T> {
-    const run = (this.#chains.get(owner) ?? Promise.resolve()).then(work, work)
-    this.#chains.set(owner, run.catch(() => undefined))
-    return run
+    return kanbanLock.run(owner, work)
   }
 
   private async all(owner: OwnerId): Promise<KanbanCard[]> {
