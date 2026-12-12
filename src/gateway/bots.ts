@@ -1,0 +1,249 @@
+/**
+ * Owner-scoped HTTP routes for bot profiles.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { OwnerId } from '../auth/authenticator.ts'
+import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, botComputerOf, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
+import { ensureAgentryBot } from '../agentry-bot.ts'
+import { listBotComputers } from '../bot-computer.ts'
+import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
+import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import { removeBotFromRooms } from '../room-routing.ts'
+import { cleanAlwaysAllow, validateApprovalFields } from '../approvals/levels.ts'
+import { AgentInputError, updateSavedAgent } from '../agent-service.ts'
+import { validateToolFields } from '../tool-presets.ts'
+import { validateMcpServerIds } from '../mcp-servers.ts'
+import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
+import type { GatewayHost } from './host.ts'
+
+/** @returns the public bot shape, without the internal owner id. */
+function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers'>): Omit<BotProfile, 'owner_id'> {
+  const out: Record<string, unknown> = { ...bot }
+  delete out.owner_id
+  delete out.computer_kind
+  const computer = botComputerOf(bot)
+  out.computer = computer
+  out.environment_id = computer.environment_id
+  out.department_id = bot.department_id ?? null
+  out.record_screen = bot.record_screen ?? true
+  out.approval_mode = bot.approval_mode ?? 'ask'
+  out.always_allow = bot.always_allow ?? []
+  if (isCrownedBot(bot.id)) out.crowned = true
+  // The tool settings live on the bot's agent row (a bot is an agent).
+  out.preset = agent?.preset ?? null
+  out.tool_groups = agent?.tool_groups ?? {}
+  out.mcp_servers = agent?.mcp_servers ?? []
+  return out as Omit<BotProfile, 'owner_id'>
+}
+
+/** `@returns` a 400 for invalid bot input, else false. */
+function rejectInput(res: ServerResponse, error: unknown): boolean {
+  if (!(error instanceof BotInputError)) throw error
+  badRequest(res, error.message)
+  return true
+}
+
+const PRESENCE_VALUES: readonly string[] = ['available', 'working', 'needs_you', 'paused']
+
+/**
+ * Body schema for `POST /bots/{id}/update`. Unknown keys are ignored; a wrong
+ * type for a known key is a 400 rather than a runtime failure in the service.
+ * @param input - parsed JSON body.
+ * @returns only the fields the caller supplied.
+ */
+function parseBotUpdateBody(input: unknown): BotUpdate {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+    throw new BotInputError('body must be an object')
+  }
+  const body = input as Record<string, unknown>
+  const patch: BotUpdate = {}
+  for (const field of ['name', 'handle', 'icon', 'color'] as const) {
+    const value = body[field]
+    if (value === undefined) continue
+    if (typeof value !== 'string') throw new BotInputError(`${field} must be a string`)
+    patch[field] = value
+  }
+  for (const [field, choices] of [['mascot_body', BOT_MASCOT_BODIES], ['mascot_face', BOT_MASCOT_FACES]] as const) {
+    const value = body[field]
+    if (value === undefined) continue
+    if (typeof value !== 'string' || !choices.some((choice) => choice === value)) {
+      throw new BotInputError(`${field} must be one of: ${choices.join(', ')}`)
+    }
+    Object.assign(patch, { [field]: value })
+  }
+  for (const field of ['greeting', 'social_prompt'] as const) {
+    const value = body[field]
+    if (value === undefined) continue
+    if (value !== null && typeof value !== 'string') throw new BotInputError(`${field} must be a string or null`)
+    patch[field] = value
+  }
+  if (body.presence !== undefined) {
+    if (typeof body.presence !== 'string' || !PRESENCE_VALUES.includes(body.presence)) {
+      throw new BotInputError('presence must be available, working, needs_you or paused')
+    }
+    patch.presence = body.presence as BotPresence
+  }
+  if (body.contact_scope !== undefined) {
+    if (body.contact_scope !== null && (!Array.isArray(body.contact_scope) || !body.contact_scope.every(value => typeof value === 'string'))) {
+      throw new BotInputError('contact_scope must be null or an array of bot ids')
+    }
+    patch.contact_scope = body.contact_scope as string[] | null
+  }
+  if (body.department_id !== undefined) {
+    if (body.department_id !== null && typeof body.department_id !== 'string') {
+      throw new BotInputError('department_id must be a string or null')
+    }
+    patch.department_id = body.department_id
+  }
+  if (body.computer !== undefined) {
+    const computer = body.computer as { kind?: unknown; environment_id?: unknown } | null
+    if (typeof computer !== 'object' || computer === null || Array.isArray(computer)) throw new BotInputError('computer must be an object')
+    if (typeof computer.kind !== 'string' || !BOT_COMPUTER_KINDS.some(kind => kind === computer.kind)) {
+      throw new BotInputError(`computer.kind must be one of: ${BOT_COMPUTER_KINDS.join(', ')}`)
+    }
+    if (computer.environment_id !== undefined && computer.environment_id !== null && typeof computer.environment_id !== 'string') {
+      throw new BotInputError('computer.environment_id must be a string or null')
+    }
+    patch.computer = { kind: computer.kind as BotComputerKind, ...(computer.environment_id !== undefined ? { environment_id: computer.environment_id } : {}) }
+  }
+  if (body.record_screen !== undefined) {
+    if (typeof body.record_screen !== 'boolean') throw new BotInputError('record_screen must be true or false')
+    patch.record_screen = body.record_screen
+  }
+  const approvalError = validateApprovalFields(body)
+  if (approvalError !== undefined) throw new BotInputError(approvalError)
+  if (body.approval_mode !== undefined) patch.approval_mode = body.approval_mode as ApprovalMode
+  if (body.always_allow !== undefined) patch.always_allow = cleanAlwaysAllow(body.always_allow as string[])
+  if (body.environment_id !== undefined) {
+    if (body.environment_id !== null && typeof body.environment_id !== 'string') {
+      throw new BotInputError('environment_id must be a string or null')
+    }
+    patch.environment_id = body.environment_id
+  }
+  return patch
+}
+
+/** Bot profile CRUD. */
+export class BotRoutes {
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>) {}
+
+  async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
+    listQuery(url)
+    await ensureAgentryBot(this.host.store, owner, String(this.host.ctx.agentDefaultModel.currentSelection().model))
+    const bots = await listBots(this.host.store, owner)
+    bots.sort((a, b) => Number(isCrownedBot(b.id)) - Number(isCrownedBot(a.id)))
+    json(res, 200, { object: 'list', data: await Promise.all(bots.map(async bot => botWire(bot, await this.host.store.agents.get(owner, bot.id)))) })
+  }
+
+  /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */
+  async computers(res: ServerResponse, owner: OwnerId): Promise<void> {
+    const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+    const data = await listBotComputers(this.host.store, owner, async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined)
+    json(res, 200, { object: 'list', now: Math.floor(Date.now() / 1000), data })
+  }
+
+  async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'bot_id')
+    const bot = await getBot(this.host.store, owner, id)
+    if (bot === undefined) {
+      notFound(res, `Bot "${id}" not found`)
+      return
+    }
+    json(res, 200, botWire(bot, await this.host.store.agents.get(owner, id)))
+  }
+
+  async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown; preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown }
+    const accessError = validateApprovalFields(body) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? await validateMcpServerIds(this.host.store, owner, body.mcp_servers)
+    if (accessError !== undefined) {
+      badRequest(res, accessError)
+      return
+    }
+    if (body.source_agent_id === undefined || body.source_agent_id === null) {
+      try {
+        const bot = await createBlankBot(this.host.store, owner, {
+          model: String(this.host.ctx.agentDefaultModel.currentSelection().model),
+          ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        })
+        json(res, 200, await this.created(owner, bot, body))
+      } catch (error) {
+        rejectInput(res, error)
+      }
+      return
+    }
+    if (typeof body.source_agent_id !== 'string' || body.source_agent_id === '') {
+      badRequest(res, 'Field "source_agent_id" must be an agent id')
+      return
+    }
+    try {
+      const bot = await evolveAgentToBot(this.host.store, owner, {
+        source_agent_id: body.source_agent_id,
+        ...(typeof body.handle === 'string' ? { handle: body.handle } : {}),
+        ...(typeof body.name === 'string' ? { name: body.name } : {}),
+        ...(typeof body.greeting === 'string' ? { greeting: body.greeting } : {}),
+        ...(typeof body.social_prompt === 'string' ? { social_prompt: body.social_prompt } : {}),
+      })
+      json(res, 200, await this.created(owner, bot, body))
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  /** Apply a create body's tool settings to the bot's agent row, then answer with the bot. */
+  private async created(owner: OwnerId, bot: BotProfile, body: object): Promise<Omit<BotProfile, 'owner_id'>> {
+    const done = await this.withAccess(owner, bot, body)
+    const { preset, tool_groups: groups, mcp_servers: servers } = body as { preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown }
+    let agent
+    try {
+      agent = preset === undefined && groups === undefined && servers === undefined
+        ? await this.host.store.agents.get(owner, bot.id)
+        : await updateSavedAgent(this.host.store, owner, bot.id, { ...(preset === undefined ? {} : { preset: preset as string | null }), ...(groups === undefined ? {} : { tool_groups: groups as never }), ...(servers === undefined ? {} : { mcp_servers: servers as string[] | null }) })
+    } catch (error) {
+      if (error instanceof AgentInputError) throw new BotInputError(error.message)
+      throw error
+    }
+    return botWire(done, agent)
+  }
+
+  /** Apply `approval_mode` and `always_allow` of a create body (they are validated before anything is made). */
+  private async withAccess(owner: OwnerId, bot: BotProfile, body: object): Promise<BotProfile> {
+    const { approval_mode: mode, always_allow: list } = body as Record<string, unknown>
+    if (mode === undefined && list === undefined) return bot
+    const patch = parseBotUpdateBody({ approval_mode: mode, always_allow: list })
+    return await updateBotProfile(this.host.store, owner, bot.id, patch) ?? bot
+  }
+
+  async update(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'bot_id')
+    try {
+      const raw = await readBody(req)
+      const patch = parseBotUpdateBody(raw)
+      const toolError = await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw) ?? await validateMcpServerIds(this.host.store, owner, raw['mcp_servers'])
+      if (toolError !== undefined) throw new BotInputError(toolError)
+      const bot = await updateBotProfile(this.host.store, owner, id, patch)
+      if (bot === undefined) {
+        notFound(res, `Bot "${id}" not found`)
+        return
+      }
+      json(res, 200, await this.created(owner, bot, { preset: raw['preset'], tool_groups: raw['tool_groups'], mcp_servers: raw['mcp_servers'] }))
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  async delete(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'bot_id')
+    if (await getBot(this.host.store, owner, id) === undefined) {
+      notFound(res, `Bot "${id}" not found`)
+      return
+    }
+    if (isCrownedBot(id)) { badRequest(res, 'Agentry cannot be deleted'); return }
+    await removeBotFromRooms(this.host.store, owner, id)
+    if (!await deleteBot(this.host.store, owner, id)) {
+      notFound(res, `Bot "${id}" not found`)
+      return
+    }
+    json(res, 200, { id, object: 'bot.deleted', deleted: true })
+  }
+}

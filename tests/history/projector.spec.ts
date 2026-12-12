@@ -139,6 +139,48 @@ describe('WireProjector', () => {
     expect(projector.items.map(item => item.type)).toEqual(['message', 'message'])
   })
 
+  it('derives turn and session usage from assistant steps, which is where DSH records it', () => {
+    const projector = foldSession(base(), [
+      logEvent('turn/start', { turn: 1 }, 1),
+      logEvent('assistant/message', {
+        message: { content: [{ type: 'text', text: 'a' }] },
+        stream: [{ type: 'text-chunks', texts: ['a'] }],
+        usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 40 },
+      }, 2),
+      logEvent('assistant/message', {
+        message: { content: [{ type: 'text', text: 'b' }] },
+        stream: [{ type: 'text-chunks', texts: ['b'] }],
+        usage: { inputTokens: 150, outputTokens: 20, cacheReadTokens: 60, reasoningTokens: 7 },
+      }, 3),
+      logEvent('turn/end', { reason: { kind: 'completed' } }, 4),
+    ])
+    const expected = {
+      input_tokens: 210,
+      input_tokens_details: { cached_tokens: 60 },
+      output_tokens: 30,
+      output_tokens_details: { reasoning_tokens: 7 },
+      total_tokens: 240,
+    }
+    expect(projector.turns[0]).toMatchObject({ usage: expected })
+    expect(projector.usage).toEqual(expected)
+    expect(projector.frames.find(frame => frame.event.type === 'agent.session.turn.completed')!.event).toMatchObject({ usage: expected, turn: { usage: expected } })
+  })
+
+  it('carries step usage on the streamed assistant item, so a replay frame cannot erase it', () => {
+    const projector = foldSession(base(), [
+      logEvent('turn/start', { turn: 1 }, 1),
+      logEvent('assistant/message', {
+        message: { content: [{ type: 'text', text: 'ok' }] },
+        stream: [{ type: 'text-chunks', texts: ['ok'] }],
+        usage: { inputTokens: 12, outputTokens: 3 },
+      }, 2),
+    ])
+    const done = projector.frames.map(frame => frame.event).filter(event =>
+      event.type === 'agent.session.turn.item.done' && 'item' in event && event.item.type === 'message')
+    expect(done).toHaveLength(1)
+    expect(done[0]).toMatchObject({ item: { usage: { input_tokens: 12, output_tokens: 3, total_tokens: 15 } } })
+  })
+
   it('emits a single delta when the assistant stream is empty', () => {
     const projector = foldSession(base(), [
       logEvent('turn/start', { turn: 1 }, 1),

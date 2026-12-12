@@ -15,6 +15,7 @@
  * ephemeral `agent.session.job.updated` / `.removed` events
  * ({@link watchJobs}).
  */
+import { maskerFor } from './secrets/vault-session.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from './auth/authenticator.ts'
 import { json, notFound, readBody, routeParam } from './http.ts'
@@ -122,7 +123,8 @@ export function readTail(jobs: JobRegistryLike, view: JobViewLike, sessionId: st
   // A cut can land inside a multi-byte character; drop its continuation bytes.
   let start = 0
   while (start < bytes.byteLength && start < 4 && (bytes[start]! & 0xc0) === 0x80) start += 1
-  return { text: decoder.decode(bytes.subarray(start)), total_bytes: total, truncated: cut }
+  const text = decoder.decode(bytes.subarray(start))
+  return { text: maskerFor(sessionId)?.mask(text) ?? text, total_bytes: total, truncated: cut }
 }
 
 export interface JobsApiDeps {

@@ -6,6 +6,8 @@ describe('agent records', () => {
     const agent = materializeAgent({
       model: 'deepseek-chat',
       name: 'coder',
+      description: 'Writes small programs',
+      delegation: { mode: 'choose', agent_ids: ['agent_x'] },
       instructions: 'be brief',
       tools: [],
       reasoning: { effort: 'low' },
@@ -16,6 +18,8 @@ describe('agent records', () => {
     expect(agent).toMatchObject({
       object: 'agent',
       name: 'coder',
+      description: 'Writes small programs',
+      delegation: { mode: 'choose', agent_ids: ['agent_x'] },
       instructions: 'be brief',
       metadata: {},
       reasoning: { effort: 'low' },
@@ -24,7 +28,13 @@ describe('agent records', () => {
       text: { verbosity: 'low' },
     })
     expect(agent.id.startsWith('agent_')).toBe(true)
-    expect(materializeAgent({ model: 'm' })).toMatchObject({ name: null, instructions: null, tools: [], metadata: {} })
+    expect(materializeAgent({ model: 'm' })).toMatchObject({ name: null, instructions: null, tools: [], metadata: {}, description: '', delegation: { mode: 'any', agent_ids: [] } })
+  })
+
+  it('keeps delegation when an update omits it and replaces it when sent', () => {
+    const agent = materializeAgent({ model: 'm', delegation: { mode: 'choose', agent_ids: ['agent_x'] } })
+    expect(updatedAgent(agent, { name: 'Renamed' }).delegation).toEqual({ mode: 'choose', agent_ids: ['agent_x'] })
+    expect(updatedAgent(agent, { delegation: { mode: 'off', agent_ids: [] } }).delegation).toEqual({ mode: 'off', agent_ids: [] })
   })
 
   it('merges updates: omitted fields keep their values, supplied objects replace them, null clears', () => {

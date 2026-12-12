@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { materializeAgent } from '../../src/agent-records.ts'
+import { foldChild } from '../../src/history/child-projector.ts'
 import { WireProjector, frameSseId, type ProjectionBase } from '../../src/history/projector.ts'
 import { createSessionHistory } from '../../src/history/session-history.ts'
 import { SessionRegistry, subagentResource } from '../../src/session-registry.ts'
@@ -110,6 +111,49 @@ describe('SessionHistory', () => {
   })
 })
 
+describe('SessionHistory reads', () => {
+  it('shares one read between concurrent calls for a session (a chat open asks for items and turns at once)', async () => {
+    const query = new FakeSessionQuery()
+    for (const event of SAME_SECOND) query.append('sess_h', event)
+    let reads = 0
+    const history = createSessionHistory({ readSession: (id) => { reads += 1; return query.readSession(id) } })
+    const [items, turns] = await Promise.all([history.items(base, { limit: 100 }), history.turns(base, { limit: 100 })])
+    expect(reads).toBe(1)
+    expect(items.data).toHaveLength(6)
+    expect(turns.data).toHaveLength(3)
+    await history.items(base, { limit: 100 })
+    expect(reads).toBe(2)
+  })
+
+  it('reads a stored session by id from persistence, without readSession (which lists every session)', async () => {
+    const opened: string[] = []
+    const persistence = {
+      open: async (id: string) => {
+        opened.push(id)
+        if (id !== 'sess_h') throw Object.assign(new Error('not found'), { name: 'SessionPersistenceNotFoundError' })
+        return { header: { id, cwd: '/stored' }, inheritedEventCount: 0, read: async () => ({ events: SAME_SECOND, eventState: 'owned' }), close: async () => {} }
+      },
+    }
+    const history = createSessionHistory(
+      { readSession: () => Promise.reject(new Error('readSession must not be called for a stored session')) },
+      { persistence: () => persistence as never, isLive: () => false },
+    )
+    expect((await history.items(base, { limit: 100 })).data.map(item => item.id)).toContain('item_msg_32')
+    expect(await history.workspace('sess_h')).toBe('/stored')
+    expect((await history.items({ ...base, sessionId: 'sess_none' }, { limit: 100 })).data).toEqual([])
+    expect(opened).toEqual(['sess_h', 'sess_h', 'sess_none'])
+  })
+
+  it('falls back to readSession when the direct read fails or the persistence has no handle seam', async () => {
+    const query = new FakeSessionQuery()
+    for (const event of SAME_SECOND) query.append('sess_h', event)
+    const broken = createSessionHistory(query, { persistence: () => ({ open: () => Promise.reject(new Error('handle busy')) }) as never, isLive: () => false })
+    expect((await broken.items(base, { limit: 100 })).data).toHaveLength(6)
+    const noSeam = createSessionHistory(query, { persistence: () => ({}) as never, isLive: () => false })
+    expect((await noSeam.items(base, { limit: 100 })).data).toHaveLength(6)
+  })
+})
+
 describe('SessionHistory subagents', () => {
   /** Two events inherited from the parent (a fork seed), then the child's own work. */
   const INHERITED = [
@@ -157,6 +201,26 @@ describe('SessionHistory subagents', () => {
     expect(rebuilt!.items).toEqual(live.items)
     expect(rebuilt!.items.map(item => item.id)).toEqual(['item_msg_4', 'item_fn_6', 'item_fn_out_7', 'item_msg_8'])
     expect(rebuilt!.items.every(item => item.subagent_id === 'child_1')).toBe(true)
+  })
+
+  it('derives a helper turn\'s usage from its assistant steps, not from turn/end', () => {
+    const child = foldChild('sess_h', 'child_1', agent.id, [
+      logEvent('turn/start', { turn: 2 }, 3),
+      logEvent('assistant/message', {
+        turn: 2,
+        step: 1,
+        message: { content: [{ type: 'text', text: 'done' }] },
+        usage: { inputTokens: 40, outputTokens: 5, cacheReadTokens: 10 },
+      }, 8),
+      logEvent('turn/end', { reason: { kind: 'completed' } }, 9),
+    ])
+    expect(child.turns[0]).toMatchObject({ subagent_id: 'child_1', usage: {
+      input_tokens: 50,
+      input_tokens_details: { cached_tokens: 10 },
+      output_tokens: 5,
+      output_tokens_details: { reasoning_tokens: 0 },
+      total_tokens: 55,
+    } })
   })
 
   it('shows a child whose log is live as active, and finds one child by id', async () => {

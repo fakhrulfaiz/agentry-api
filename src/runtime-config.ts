@@ -21,8 +21,8 @@ export interface RuntimeConfigInput {
     accessKeyId?: string
     secretAccessKey?: string
   }
-  /** Agentry Sandbox service (the `sandbox` environment provider); off unless both are set. */
-  sandbox?: { url?: string; key?: string }
+  /** Agentry Sandbox service (the `sandbox` environment provider); off unless url and key are set. `adminKey` (the service's admin key) turns on machine management. */
+  sandbox?: { url?: string; key?: string; adminKey?: string }
 }
 
 /** Resolved optional backends for one plugin apply. */
@@ -32,7 +32,7 @@ export interface RuntimeConfig {
   /** Generic S3 artifact endpoint, or omitted so reads use the session cwd. */
   artifacts?: ArtifactS3Config
   /** Agentry Sandbox service; omitted when not configured (the `sandbox` provider is then not registered). */
-  sandbox?: { url: string; key: string }
+  sandbox?: { url: string; key: string; adminKey?: string }
 }
 
 /** Env vars that used to configure the removed Codebox backend. */
@@ -99,7 +99,8 @@ export function resolveRuntimeConfig(
       throw new Error('agents-api: "sandbox.url" must be an http(s) URL')
     }
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('agents-api: "sandbox.url" must be an http(s) URL')
-    runtime.sandbox = { url: sandboxUrl.replace(/\/+$/u, ''), key: sandboxKey }
+    const adminKey = text(config.sandbox?.adminKey) ?? text(env['AGENTRY_SANDBOX_ADMIN_KEY'])
+    runtime.sandbox = { url: sandboxUrl.replace(/\/+$/u, ''), key: sandboxKey, ...(adminKey === undefined ? {} : { adminKey }) }
   }
   if (endpoint !== undefined && accessKeyId !== undefined && secretAccessKey !== undefined) {
     const bucket = text(config.artifacts?.bucket) ?? text(env['SEAWEEDFS_BUCKET']) ?? 'dsh-session'

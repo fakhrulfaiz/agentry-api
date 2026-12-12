@@ -8,10 +8,18 @@
  */
 
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
+import type { AppToolRecord } from '../app-tools.ts'
+import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, SessionConfig, SessionStatus } from '../types.ts'
+import type { KanbanCard } from '../kanban/card.ts'
+import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
+import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
+import type { NotificationCollection } from '../notify/types.ts'
+import type { PublishedCollection } from '../publish/types.ts'
+import type { ReplayCollection } from '../replay/types.ts'
+import type { PriceOverride, ProblemInput, ProblemKind, ProblemMatch, ProblemRow, UsageEventRow, UsageSettings } from '../usage/types.ts'
 
 /** One row of the session index. Model-visible history stays in the DSH Session log. */
 export interface SessionIndexRow {
@@ -78,6 +86,17 @@ export interface OwnedCollection<T extends { id: string }> {
   list(owner: OwnerId, q: ListQuery): Promise<OAIListResponse<T>>
 }
 
+/** Transcript lines, readable one chat at a time so other chats never push a line out of reach. */
+export interface RoomMessageCollection extends OwnedCollection<RoomMessage> {
+  /**
+   * @param owner - calling principal.
+   * @param roomId - chat the lines belong to.
+   * @param limit - at most this many, the newest ones.
+   * @returns the lines oldest first.
+   */
+  forRoom(owner: OwnerId, roomId: string, limit: number): Promise<RoomMessage[]>
+}
+
 /** Owner-scoped projects. `list` has its own status filter and cursor query; the rest matches `OwnedCollection`. */
 export interface ProjectCollection extends Omit<OwnedCollection<OAIProject>, 'list'> {
   /**
@@ -108,6 +127,8 @@ export interface SessionListQuery {
   to?: Date
   /** Keep only sessions whose metadata has every one of these keys with these values. */
   metadata?: Record<string, string>
+  /** Keep only sessions whose metadata does not have this key. */
+  withoutMetadataKey?: string
   cursor?: string
   limit: number
 }
@@ -248,6 +269,14 @@ export interface SkillOrigin {
   commit: string
 }
 
+/** A reviewed correction waiting beside a learned skill's applied body. */
+export interface SkillPatch {
+  body: string
+  reason: string
+  /** Epoch seconds. */
+  created_at: number
+}
+
 /** One installed skill; its files live on disk under the plugin's `skills.dir`. */
 export interface SkillRow {
   /** `skill_` plus 32 hex characters. */
@@ -263,11 +292,30 @@ export interface SkillRow {
   content_hash: string
   has_scripts: boolean
   status: 'pending_review' | 'active'
+  /** The chat a learned skill (`source: 'chat'`) was proposed from. Postgres always returns it; tests may omit it. */
+  source_session_id?: string | null
+  /** How many sessions loaded the skill. Postgres always returns it; tests may omit it. */
+  used_count?: number
+  /** Phase 3: a reviewed correction waits here next to the applied body. Tests may omit it. */
+  pending_patch?: SkillPatch
+  /** Phase 3: a locked skill gets no patch proposals and accepts no patch or rollback. Tests may omit it. */
+  locked?: boolean
+  /** Phase 3: the curator never archives a pinned skill. Tests may omit it. */
+  pinned?: boolean
+  /** Phase 3: `stale` after 30 days unused, `archived` after 90 (never loaded). Tests may omit it (active). */
+  lifecycle?: SkillLifecycle
+  /** Epoch seconds of the last load of a learned skill; null when never loaded. Tests may omit it. */
+  last_used_at?: number | null
+  /** Phase 3: names of learned skills that approving this merge proposal archives. */
+  merge_sources?: string[] | null
   /** Epoch seconds. */
   created_at: number
   /** Epoch seconds. */
   updated_at: number
 }
+
+/** Learned-skill lifecycle (the curator moves a skill along it). */
+export type SkillLifecycle = 'active' | 'stale' | 'archived'
 
 /** A second skill with the same (owner, name). */
 export class SkillNameTakenError extends Error {
@@ -285,11 +333,208 @@ export interface SkillCollection {
   /** @returns the owner's rows matching every given filter, oldest first. */
   list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
-  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at'>>): Promise<SkillRow | undefined>
+  update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id' | 'locked' | 'pinned' | 'lifecycle' | 'last_used_at'>> & { pending_patch?: SkillPatch | null; merge_sources?: string[] | null }): Promise<SkillRow | undefined>
+  /**
+   * Add one to the skill's `used_count` and set `last_used_at` to `at` (epoch seconds, default now); a stale
+   * skill becomes active again, an archived one stays archived. @returns false when the skill is missing or foreign.
+   */
+  countUse(id: string, owner: OwnerId, at?: number): Promise<boolean>
   /** @returns the removed row, or `undefined` when missing or foreign. */
   delete(id: string, owner: OwnerId): Promise<SkillRow | undefined>
-  /** Remove every owner's `pending_review` rows last updated before `cutoff` (epoch seconds). */
-  deleteStagedBefore(cutoff: number): Promise<SkillRow[]>
+  /**
+   * Remove every owner's `pending_review` rows last updated before `cutoff` (epoch seconds).
+   * Rows with `source = 'chat'` (self-learning proposals) wait for `chatCutoff` instead.
+   */
+  deleteStagedBefore(cutoff: number, chatCutoff?: number): Promise<SkillRow[]>
+}
+
+/** How a learned skill version reached the agent. */
+export type SkillVersionSource = 'learned' | 'edited' | 'rollback'
+
+/** One applied version of a learned skill; history is append-only. */
+export interface SkillVersionRow {
+  id: string
+  owner: OwnerId
+  skill_id: string
+  version: number
+  body: string
+  description: string
+  source: SkillVersionSource
+  /** Epoch seconds. */
+  created_at: number
+}
+
+/** Applied versions of learned skills, owner-scoped; deleting a skill deletes its history. */
+export interface SkillVersionCollection {
+  insert(row: SkillVersionRow): Promise<void>
+  get(owner: OwnerId, skillId: string, version: number): Promise<SkillVersionRow | undefined>
+  /** @returns the versions of the owner's skill, oldest first. */
+  list(owner: OwnerId, skillId: string): Promise<SkillVersionRow[]>
+  /** @returns how many versions were removed. */
+  deleteForSkill(owner: OwnerId, skillId: string): Promise<number>
+}
+
+/** What a learning agent keeps: a fact about the user (`user`) or about their work (`work`). */
+export type AgentNoteKind = 'user' | 'work'
+
+/** One note of a saved agent (`agent_notes`). */
+export interface AgentNoteRow {
+  /** `note_` plus 32 hex characters. */
+  id: string
+  owner: OwnerId
+  agent_id: string
+  kind: AgentNoteKind
+  content: string
+  status: 'pending_review' | 'active'
+  /** The chat the note was learned in; null for a note the owner wrote. */
+  source_session_id: string | null
+  /** The active note of this agent that approving this one replaces; absent or null for an ordinary note. */
+  replaces?: string | null
+  /** Epoch seconds. */
+  created_at: number
+  /** Epoch seconds. */
+  updated_at: number
+}
+
+/** Notes of saved agents, owner-scoped. Deleting an agent deletes its notes. */
+export interface AgentNoteCollection {
+  insert(row: AgentNoteRow): Promise<void>
+  get(owner: OwnerId, agentId: string, id: string): Promise<AgentNoteRow | undefined>
+  /** @returns the agent's notes, newest first. */
+  list(owner: OwnerId, agentId: string, filter?: { status?: AgentNoteRow['status'] }): Promise<AgentNoteRow[]>
+  /** @returns the updated row, or `undefined` when missing or foreign. */
+  update(owner: OwnerId, agentId: string, id: string, patch: Partial<Pick<AgentNoteRow, 'content' | 'status' | 'updated_at' | 'kind' | 'replaces'>>): Promise<AgentNoteRow | undefined>
+  /** @returns whether a note was removed. */
+  delete(owner: OwnerId, agentId: string, id: string): Promise<boolean>
+  /** @returns how many notes were removed. */
+  deleteAll(owner: OwnerId, agentId: string): Promise<number>
+  /** @returns pending note counts by agent id (agents with none are absent). */
+  pendingByAgent(owner: OwnerId): Promise<Record<string, number>>
+}
+
+/** One sealed owner secret; `sealed` is opened only by `OwnerSecrets`. */
+export interface SecretRow {
+  sealed: string
+  last4: string
+  /** Vault note and grants; `{}` for connector keys. */
+  meta: Record<string, unknown>
+  /** Epoch seconds. */
+  created_at: number
+  /** Epoch seconds. */
+  updated_at: number
+}
+
+/** Sealed per-owner secrets, keyed by (owner, name). */
+export interface SecretCollection {
+  get(owner: OwnerId, name: string): Promise<SecretRow | undefined>
+  /** Insert or replace; `created_at` is kept on replace. */
+  put(owner: OwnerId, name: string, value: { sealed: string; last4: string; meta?: Record<string, unknown> }): Promise<SecretRow>
+  /** Rows whose name starts with `prefix`, most recently updated first. */
+  list(owner: OwnerId, prefix: string): Promise<Array<SecretRow & { name: string }>>
+  /** Replace a row's meta. @returns false when the row does not exist. */
+  setMeta(owner: OwnerId, name: string, meta: Record<string, unknown>): Promise<boolean>
+  /** @returns true when a row was removed. */
+  delete(owner: OwnerId, name: string): Promise<boolean>
+}
+
+/** One agent library source of an owner: a label and a GitHub folder or gist link (`/agents/library/sources`). */
+export interface LibrarySource {
+  id: string
+  object: 'library.source'
+  label: string
+  url: string
+  /** Epoch seconds. */
+  created_at: number
+}
+
+/** Runs of external coding agents a session delegated to (`claude-code/runs.ts`). */
+export interface ExternalRunCollection {
+  /** Insert or replace by id; the session must exist. */
+  put(owner: OwnerId, run: ExternalRun): Promise<void>
+  /** @returns the session's runs of `owner`, oldest first. */
+  list(owner: OwnerId, sessionId: string): Promise<ExternalRun[]>
+}
+
+/** One stored chat message of an agent that learns. */
+export interface RecallRow {
+  session_id: string
+  seq: number
+  role: 'user' | 'assistant'
+  text: string
+  /** Epoch seconds. */
+  created_at: number
+}
+
+/** Recall index and curator bookkeeping, always scoped by owner and agent. */
+export interface LearningDataCollection {
+  /** Append messages to the chat's index. */
+  indexMessages(owner: OwnerId, agentId: string, sessionId: string, messages: ReadonlyArray<{ role: 'user' | 'assistant'; text: string }>): Promise<void>
+  /** Best matching message per chat, ranked, at most `limit` chats. */
+  searchSessions(owner: OwnerId, agentId: string, query: string, limit: number, excludeSessionId?: string): Promise<RecallRow[]>
+  /** Matching messages of one chat, best first. */
+  searchWithin(owner: OwnerId, agentId: string, sessionId: string, query: string, limit: number): Promise<RecallRow[]>
+  /** Messages with `seq` within `radius` of `seq`, in order. */
+  window(owner: OwnerId, agentId: string, sessionId: string, seq: number, radius: number): Promise<RecallRow[]>
+  /** The first or last `count` messages of a chat, in order, and how many it has. */
+  edge(owner: OwnerId, agentId: string, sessionId: string, which: 'head' | 'tail', count: number): Promise<{ rows: RecallRow[]; total: number }>
+  /** First user message of each chat (its title) and its first timestamp. */
+  headers(owner: OwnerId, agentId: string, sessionIds: readonly string[]): Promise<Map<string, { title: string; at: number }>>
+  deleteSession(owner: OwnerId, sessionId: string): Promise<void>
+  deleteAgent(owner: OwnerId, agentId: string): Promise<void>
+  getCurator(owner: OwnerId, agentId: string): Promise<{ last_run_at: number | null; proposals: number }>
+  putCurator(owner: OwnerId, agentId: string, state: { last_run_at: number; proposals: number }): Promise<void>
+}
+
+/** Self-learning counters, proposals, audit and review log, always scoped by owner and agent. */
+export interface LearningLedgerCollection {
+  getState(owner: OwnerId, agentId: string, kind: string, key: string): Promise<unknown>
+  /** Read, change and write one document in a single step (a row lock in Postgres). */
+  mutateState(owner: OwnerId, agentId: string, kind: string, key: string, change: (current: unknown) => unknown): Promise<unknown>
+  listState(owner: OwnerId, agentId: string, kind: string): Promise<unknown[]>
+  appendAudit(owner: OwnerId, agentId: string, entry: { at: number; action: string; actor?: string | undefined; proposal_id?: string | undefined; detail?: unknown }): Promise<void>
+  recordReview(owner: OwnerId, agentId: string, entry: { at: number; input_tokens: number; output_tokens: number; outcome: 'decision' | 'failed' }): Promise<void>
+  /** Reviews since `dayStart` and since `monthStart` (unix seconds) and the month's tokens, all of the owner's agents. */
+  reviewTotals(owner: OwnerId, dayStart: number, monthStart: number): Promise<{ day_reviews: number; month_reviews: number; month_tokens: number }>
+  reviewsByAgent(owner: OwnerId, monthStart: number): Promise<Array<{ agent_id: string; reviews: number; input_tokens: number; output_tokens: number }>>
+  /** The newest audit lines of one action for one owner + agent, newest first. */
+  listAudit(owner: OwnerId, agentId: string, action: string, limit: number): Promise<Array<{ at: number; detail: unknown }>>
+  deleteAgent(owner: OwnerId, agentId: string): Promise<void>
+}
+
+/** The usage ledger, owner price overrides and spending limits. Every call is owner scoped. */
+export interface UsageCollection {
+  /** Insert one event; a repeat of the same (owner, session, turn) is ignored. @returns whether a row was added. */
+  record(row: UsageEventRow): Promise<boolean>
+  /** Events with `from <= at < to`, oldest first. */
+  list(owner: OwnerId, from: number, to: number): Promise<UsageEventRow[]>
+  /** Priced USD since `from`, optionally for one bot or one agent. Unpriced turns count nothing. */
+  spend(owner: OwnerId, from: number, scope?: { botId?: string; agentId?: string }): Promise<number>
+  /** Every (model, provider) the owner has recorded. */
+  models(owner: OwnerId): Promise<Array<{ model: string; provider: string }>>
+  /** Delete events older than `before`. @returns the number deleted. */
+  prune(before: number): Promise<number>
+  getSettings(owner: OwnerId): Promise<UsageSettings>
+  putSettings(owner: OwnerId, settings: UsageSettings): Promise<void>
+  listPrices(owner: OwnerId): Promise<PriceOverride[]>
+  putPrice(owner: OwnerId, price: PriceOverride): Promise<void>
+  deletePrice(owner: OwnerId, model: string): Promise<void>
+}
+
+/** Problems for the Inbox and Overview. Every call is owner scoped except `openOfKind` and `prune`. */
+export interface ProblemCollection {
+  /** Create the open problem for (kind, key), or update the open one's title, detail and data. */
+  upsertOpen(owner: OwnerId, input: ProblemInput, at: number): Promise<ProblemRow>
+  /** Newest first; `open` hides dismissed and resolved. */
+  list(owner: OwnerId, state: 'open' | 'all'): Promise<ProblemRow[]>
+  get(owner: OwnerId, id: string): Promise<ProblemRow | undefined>
+  /** Mark dismissed (an already closed problem is returned unchanged). */
+  dismiss(owner: OwnerId, id: string, at: number): Promise<ProblemRow | undefined>
+  /** Close the matching open problems. @returns how many were closed. */
+  resolve(owner: OwnerId, match: ProblemMatch, at: number): Promise<number>
+  /** Open problems of these kinds, all owners (for the sweep). */
+  openOfKind(kinds: readonly ProblemKind[]): Promise<ProblemRow[]>
+  /** Delete problems closed before `before`. */
+  prune(before: number): Promise<number>
 }
 
 export interface Store {
@@ -298,12 +543,51 @@ export interface Store {
    * @param owner - authenticated owner id.
    */
   ensureOwner(owner: OwnerId): Promise<void>
+  /** Owners with a scheduled, ready or running kanban card (for the dispatcher's tick). */
+  kanbanOwners(): Promise<OwnerId[]>
   agents: OwnedCollection<OAIAgent>
+  /** Social layer of bots; the bot's setup itself lives in `agents`. */
+  bots: OwnedCollection<BotProfile>
+  botDepartments: OwnedCollection<BotDepartment>
+  /** The owner's own Agentry presets (`tool-presets.ts`); shipped ones live in config. */
+  agentryPresets: OwnedCollection<AgentryPreset>
+  /** The owner's MCP server registry (`mcp-servers.ts`). */
+  mcpServers: OwnedCollection<McpServerRecord>
+  kanbanCards: OwnedCollection<KanbanCard>
+  /** Rooms, their durable transcript, and the follow-up queue. */
+  rooms: OwnedCollection<Room>
+  roomMessages: RoomMessageCollection
+  roomQueue: OwnedCollection<RoomQueueEntry>
   templates: OwnedCollection<EnvironmentTemplate>
   environments: OwnedCollection<EnvironmentRecord>
   projects: ProjectCollection
   files: FileCollection
   skills: SkillCollection
+  /** Append-only applied versions of learned skills. */
+  skillVersions: SkillVersionCollection
+  agentNotes: AgentNoteCollection
+  /** Recall index and curator state for agents that learn. */
+  learningData: LearningDataCollection
+  /** Self-learning counters, proposals, audit and review log. */
+  learningLedger: LearningLedgerCollection
+  secrets: SecretCollection
+  librarySources: OwnedCollection<LibrarySource>
+  /** The owner's stored app wrapper tools (`app-tools.ts`). */
+  appTools: OwnedCollection<AppToolRecord>
+  channelBindings: ChannelBindingStore
+  channelCodes: ChannelCodeStore
+  channelConfigs: ChannelConfigStore
+  externalRuns: ExternalRunCollection
+  /** Usage ledger, prices and limits. */
+  usage: UsageCollection
+  /** Problems shown in the Inbox. */
+  problems: ProblemCollection
+  /** Notifier settings per owner. */
+  notifications: NotificationCollection
+  /** Sites published with `publish_site`. */
+  published: PublishedCollection
+  /** Screen recordings of bot turns. */
+  replays: ReplayCollection
   sessions: {
     /**
      * @param row - new index row; its owner must exist.
@@ -494,6 +778,17 @@ function guardSkills(skills: SkillCollection): SkillCollection {
     update: guard(skills.update.bind(skills)),
     delete: guard(skills.delete.bind(skills)),
     deleteStagedBefore: guard(skills.deleteStagedBefore.bind(skills)),
+    countUse: guard(skills.countUse.bind(skills)),
+  }
+}
+
+/** Guard the skill-version collection the same way as skills. */
+function guardSkillVersions(versions: SkillVersionCollection): SkillVersionCollection {
+  return {
+    insert: guard(versions.insert.bind(versions)),
+    get: guard(versions.get.bind(versions)),
+    list: guard(versions.list.bind(versions)),
+    deleteForSkill: guard(versions.deleteForSkill.bind(versions)),
   }
 }
 
@@ -508,9 +803,66 @@ export function guardStore(store: Store): Store {
   const sessions = store.sessions
   return {
     ensureOwner: guard(store.ensureOwner.bind(store)),
+    kanbanOwners: guard(store.kanbanOwners.bind(store)),
     agents: guardCollection(store.agents),
+    bots: guardCollection(store.bots),
+    botDepartments: guardCollection(store.botDepartments),
+    agentryPresets: guardCollection(store.agentryPresets),
+    mcpServers: guardCollection(store.mcpServers),
+    kanbanCards: guardCollection(store.kanbanCards),
+    rooms: guardCollection(store.rooms),
+    roomMessages: {
+      ...guardCollection(store.roomMessages),
+      forRoom: guard(store.roomMessages.forRoom.bind(store.roomMessages)),
+    },
+    roomQueue: guardCollection(store.roomQueue),
     templates: guardCollection(store.templates),
     environments: guardCollection(store.environments),
+    librarySources: guardCollection(store.librarySources),
+    appTools: guardCollection(store.appTools),
+    channelBindings: {
+      list: guard(store.channelBindings.list.bind(store.channelBindings)),
+      find: guard(store.channelBindings.find.bind(store.channelBindings)),
+      bind: guard(store.channelBindings.bind.bind(store.channelBindings)),
+      setSession: guard(store.channelBindings.setSession.bind(store.channelBindings)),
+      setAgent: guard(store.channelBindings.setAgent.bind(store.channelBindings)),
+      delete: guard(store.channelBindings.delete.bind(store.channelBindings)),
+    },
+    channelCodes: {
+      create: guard(store.channelCodes.create.bind(store.channelCodes)),
+      consume: guard(store.channelCodes.consume.bind(store.channelCodes)),
+      deleteForOwner: guard(store.channelCodes.deleteForOwner.bind(store.channelCodes)),
+    },
+    channelConfigs: {
+      list: guard(store.channelConfigs.list.bind(store.channelConfigs)),
+      get: guard(store.channelConfigs.get.bind(store.channelConfigs)),
+      put: guard(store.channelConfigs.put.bind(store.channelConfigs)),
+      delete: guard(store.channelConfigs.delete.bind(store.channelConfigs)),
+    },
+    externalRuns: {
+      put: guard(store.externalRuns.put.bind(store.externalRuns)),
+      list: guard(store.externalRuns.list.bind(store.externalRuns)),
+    },
+    usage: Object.fromEntries(
+      (Object.keys(store.usage) as Array<keyof UsageCollection>)
+        .map(key => [key, guard((store.usage[key] as (...args: never[]) => Promise<unknown>).bind(store.usage))]),
+    ) as unknown as UsageCollection,
+    problems: Object.fromEntries(
+      (Object.keys(store.problems) as Array<keyof ProblemCollection>)
+        .map(key => [key, guard((store.problems[key] as (...args: never[]) => Promise<unknown>).bind(store.problems))]),
+    ) as unknown as ProblemCollection,
+    notifications: {
+      get: guard(store.notifications.get.bind(store.notifications)),
+      put: guard(store.notifications.put.bind(store.notifications)),
+    },
+    published: Object.fromEntries(
+      (Object.keys(store.published) as Array<keyof PublishedCollection>)
+        .map(key => [key, guard((store.published[key] as (...args: never[]) => Promise<unknown>).bind(store.published))]),
+    ) as unknown as PublishedCollection,
+    replays: Object.fromEntries(
+      (Object.keys(store.replays) as Array<keyof ReplayCollection>)
+        .map(key => [key, guard((store.replays[key] as (...args: never[]) => Promise<unknown>).bind(store.replays))]),
+    ) as unknown as ReplayCollection,
     projects: guardProjects(store.projects),
     sessions: {
       insert: guard(sessions.insert.bind(sessions)),
@@ -524,6 +876,31 @@ export function guardStore(store: Store): Store {
     },
     files: guardFiles(store.files),
     skills: guardSkills(store.skills),
+    skillVersions: guardSkillVersions(store.skillVersions),
+    agentNotes: {
+      insert: guard(store.agentNotes.insert.bind(store.agentNotes)),
+      get: guard(store.agentNotes.get.bind(store.agentNotes)),
+      list: guard(store.agentNotes.list.bind(store.agentNotes)),
+      update: guard(store.agentNotes.update.bind(store.agentNotes)),
+      delete: guard(store.agentNotes.delete.bind(store.agentNotes)),
+      deleteAll: guard(store.agentNotes.deleteAll.bind(store.agentNotes)),
+      pendingByAgent: guard(store.agentNotes.pendingByAgent.bind(store.agentNotes)),
+    },
+    learningData: Object.fromEntries(
+      (Object.keys(store.learningData) as Array<keyof LearningDataCollection>)
+        .map(key => [key, guard((store.learningData[key] as (...args: never[]) => Promise<unknown>).bind(store.learningData))]),
+    ) as unknown as LearningDataCollection,
+    learningLedger: Object.fromEntries(
+      (Object.keys(store.learningLedger) as Array<keyof LearningLedgerCollection>)
+        .map(key => [key, guard((store.learningLedger[key] as (...args: never[]) => Promise<unknown>).bind(store.learningLedger))]),
+    ) as unknown as LearningLedgerCollection,
+    secrets: {
+      get: guard(store.secrets.get.bind(store.secrets)),
+      put: guard(store.secrets.put.bind(store.secrets)),
+      list: guard(store.secrets.list.bind(store.secrets)),
+      setMeta: guard(store.secrets.setMeta.bind(store.secrets)),
+      delete: guard(store.secrets.delete.bind(store.secrets)),
+    },
     audit: guard(store.audit.bind(store)),
     close: () => store.close(),
   }

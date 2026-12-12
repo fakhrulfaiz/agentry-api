@@ -7,6 +7,8 @@
  * service's limits (count, running at once, creates per hour, CPU and memory)
  * still apply and their refusals come back as the tool's error.
  */
+import type { WireLimits } from '@agentry/sandbox/client'
+import { softLimits } from './sandbox-limits.ts'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
@@ -34,6 +36,8 @@ export interface SandboxToolsDeps {
   describe(record: EnvironmentRecord): Promise<SdkEnvironment>
   /** The environment this chat runs in, which the tools never delete. */
   currentEnvironmentId?: string
+  /** The owner's sandbox limits and usage (soft: may fail or be absent). */
+  limits?: () => Promise<WireLimits | undefined>
   /** This chat's own working directory; `sandbox_pull` and `sandbox_push` copy files to and from it. */
   cwd?: string
 }
@@ -53,18 +57,19 @@ export const AGENTRY_SANDBOX_GUIDANCE = [
   '- The sandbox_* tools manage the user\'s OTHER isolated Linux containers. Creating one does not move this chat into it: your normal tools (bash, files) still run where this chat runs. Say so plainly when it matters; a chat that should run entirely inside a sandbox is started from the Sandboxes page ("New chat").',
   '- Run commands in a sandbox with sandbox_exec; it starts in the sandbox\'s workspace, /workspace. Put project files there (relative paths), not in ~: the user\'s Files list shows only the workspace, and ~ (/home/agent) is for installed software. The workspace and this chat\'s own workspace are different disks; nothing is shared.',
   '- To show the user something made in a sandbox, copy it with sandbox_pull into this chat\'s workspace, then use `present` (files) or a Markdown image with the workspace-relative path. Never retype file contents or base64 through your own messages: it corrupts them. Use sandbox_push to send a workspace file in.',
-  '- Create a sandbox only when the user asks for one or the work needs its own software or isolation; delete it when done. Keep setup_commands trivial (no redirects into ~); verify with sandbox_exec afterwards.',
+  '- Create a sandbox only when the user asks for one or the work needs its own software or isolation, and no existing one (sandbox_list) fits; sandboxes are few per user. Delete one you made for a one-off job when done. Keep setup_commands trivial (no redirects into ~); verify with sandbox_exec afterwards.',
   '- There is no way into a sandbox: no sshd, no published ports. Outbound works. When asked for SSH, say so and offer sandbox_exec first; a reverse tunnel only if the user asks.',
   '- Verify a new sandbox with sandbox_exec before building on it. Global npm packages need NODE_PATH=$(npm root -g).',
 ].join('\n')
 
-/** Register the sandbox guidance as an agent-scoped system-prompt section, empty while `sandbox_create` is hidden. */
+/** Register the sandbox guidance as an agent-scoped system-prompt section, empty while `sandbox_create` or `sandbox_exec` is hidden. */
 export function mountSandboxGuidance(agentCtx: Context): void {
   if (typeof (agentCtx as { get?: unknown }).get !== 'function' || agentCtx.get('systemPrompt') === undefined) return
   agentCtx.systemPrompt.section({
     name: AGENTRY_SANDBOX_SECTION,
     order: agentCtx.systemPrompt.getSectionOrder('TOOL_SCHEDULE') + 2,
-    text: ({ scope }) => agentCtx.tools.get('sandbox_create', scope) === undefined ? '' : AGENTRY_SANDBOX_GUIDANCE,
+    // The guidance is about working inside sandboxes; an agent that cannot run commands in one (the setup assistant) has its own rules.
+    text: ({ scope }) => agentCtx.tools.get('sandbox_create', scope) === undefined || agentCtx.tools.get('sandbox_exec', scope) === undefined ? '' : AGENTRY_SANDBOX_GUIDANCE,
   })
 }
 
@@ -165,8 +170,10 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
   }
 
   const tools: ToolDefinition[] = [
-    tool('sandbox_list', 'List the user\'s isolated sandboxes (Linux containers) with their state. `this_chat` marks the one this chat runs in, if any.', object({}), async () =>
-      ({ sandboxes: await Promise.all((await all()).map(async (r) => summary(await deps.describe(r), deps.currentEnvironmentId))) })),
+    tool('sandbox_list', 'List the user\'s isolated sandboxes (Linux containers) with their state, plus `limits` (sandboxes, running, creates this hour) and a `note` when one is reached. `this_chat` marks the one this chat runs in, if any.', object({}), async () => {
+      const view = await softLimits(deps.limits)
+      return { ...(view ?? {}), sandboxes: await Promise.all((await all()).map(async (r) => summary(await deps.describe(r), deps.currentEnvironmentId))) }
+    }),
 
     tool('sandbox_templates', 'List the user\'s saved sandbox templates (setups to create a sandbox from).', object({}), async () => {
       const page = await store.templates.list(owner, { limit: 100 })
@@ -184,7 +191,7 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
 
     tool(
       'sandbox_create',
-      'Create a new isolated sandbox (a Linux container where you are `agent` with sudo, internet access but no private networks). The user is asked to approve it. Use it to try something risky or that needs its own software, separate from this chat\'s workspace; then run commands in it with sandbox_exec. Name a template from sandbox_templates, or give the setup inline. It counts against the user\'s sandbox limits; delete it with sandbox_delete when done.',
+      'Create a new isolated sandbox (a Linux container where you are `agent` with sudo, internet access but no private networks). The user is asked to approve it. Use it to try something risky or that needs its own software, separate from this chat\'s workspace; then run commands in it with sandbox_exec. Name a template from sandbox_templates, or give the setup inline. Most software (apt, pip, npm) can be installed into an existing sandbox with sandbox_exec, so needing a package is not a reason for a new sandbox: create one only for what cannot be added afterwards (a GPU, the web-browser image, no internet, or keeping files apart). Each user can have only a few sandboxes (and a couple running at once): check sandbox_list and its `limits` first and use an existing one when it can do the work. Delete one you made for a one-off job with sandbox_delete when done.',
       object({
         name: { type: 'string', minLength: 1, maxLength: 80, description: 'Short name the user will see, such as "Scraper test".' },
         template_id: { type: 'string', description: 'A template id from sandbox_templates. Omit to describe the setup below.' },

@@ -1,0 +1,278 @@
+/**
+ * Session artifacts, deliverables, the artifact watch stream and session file reads.
+ *
+ * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
+ */
+
+import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-llm'
+import { badRequest, errorMessage, json, notFound, routeParam } from '../http.ts'
+import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
+import { WatchLimitError } from '../files/watch.ts'
+import { watchLocalDir } from '../files/local-watch.ts'
+import { writeEvent, writeSSEHeaders } from '../sse.ts'
+import { artifactContentDisposition, artifactContentType, getWorkspaceArtifact, listS3Artifacts, listWorkspaceArtifacts, sanitizeRelativePath, statWorkspaceArtifact } from '../artifacts.ts'
+import { type SandboxTarget } from '../history/sandbox-changes.ts'
+import { WorkspaceUnavailableError, type SessionFile } from '../render/office-api.ts'
+import type { OwnerId } from '../auth/authenticator.ts'
+import type { GatewayHost } from './host.ts'
+
+/** Session artifacts, deliverables, the artifact watch stream and session file reads. */
+export class ArtifactRoutes {
+  /** Copies still being made, so shutdown and tests can wait for them. */
+  private readonly keeping = new Set<Promise<void>>()
+
+  constructor(private readonly host: Pick<GatewayHost, 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
+
+  /**
+   * The agent handed files over: copy them aside, in the background, so they outlive the
+   * sandbox or folder. A file that cannot be read or stored is logged and skipped.
+   * @param sessionId - the chat (a subagent's files belong to its parent).
+   * @param data - the `deliverables/presented` event data.
+   */
+  keep(sessionId: string, data: unknown): void {
+    const paths = ((data as { files?: { path?: unknown }[] }).files ?? []).flatMap(f => typeof f.path === 'string' && f.path !== '' ? [f.path] : [])
+    if (paths.length === 0) return
+    const job = this.copy(sessionId, paths)
+      .catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not keep files of ${sessionId}: ${errorMessage(error)}`) })
+      .finally(() => { this.keeping.delete(job) })
+    this.keeping.add(job)
+  }
+
+  /** Resolves once the copies under way are done. */
+  async keptSettled(): Promise<void> { await Promise.all(this.keeping) }
+
+  private async copy(sessionId: string, paths: readonly string[]): Promise<void> {
+    const row = await this.host.store.sessions.get(sessionId, 'any')
+    if (row === undefined) return
+    const sandbox = await this.host.sandboxOfSession(row.ownerId, sessionId)
+    const workspace = await this.localWorkspace(sessionId)
+    const root = workspace === undefined ? undefined : `${workspace.replace(/\/+$/, '')}/`
+    for (const path of paths) {
+      const relative = root !== undefined && path.startsWith(root) ? path.slice(root.length) : path
+      let bytes: Uint8Array | undefined
+      if (sandbox !== undefined) {
+        const size = await sandbox.provider.fileSize(sandbox.record, relative)
+        if (size !== undefined && size <= MAX_ARTIFACT_BYTES) bytes = await sandbox.provider.readFile(sandbox.record, relative)
+      } else if (workspace !== undefined) {
+        const found = await statWorkspaceArtifact(workspace, relative)
+        if (found !== undefined && found.size <= MAX_ARTIFACT_BYTES) bytes = await readFile(found.absolute)
+      }
+      if (bytes !== undefined) await this.host.keptFiles.put(sessionId, relative, bytes)
+    }
+  }
+
+  private async localWorkspace(sessionId: string): Promise<string | undefined> {
+    return this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
+  }
+
+  async streamArtifactWatch(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+
+    const sandbox = await this.host.sandboxOfSession(owner, sessionId)
+    let source: ((signal: AbortSignal) => AsyncIterable<string[]>) | undefined
+    if (sandbox !== undefined) {
+      source = (signal) => sandbox.provider.watch(sandbox.record, signal)
+    } else {
+      const workspace = await this.localWorkspace(sessionId)
+      if (workspace !== undefined) source = (signal) => watchLocalDir(workspace, signal)
+    }
+
+    if (source === undefined) {
+      notFound(res, `Session "${sessionId}" workspace cannot be watched`)
+      return
+    }
+
+    let unsub: (() => void) | undefined
+    try {
+      unsub = this.host.watchHub.subscribe(owner, sessionId, source, (event) => {
+        if (res.writableEnded || res.destroyed) return
+        if (event.type === 'changed') writeEvent(res, 'changed', { paths: event.paths })
+        else if (event.type === 'reset') writeEvent(res, 'reset', {})
+        else if (event.type === 'closed') writeEvent(res, 'closed', {})
+      })
+    } catch (error) {
+      if (error instanceof WatchLimitError) {
+        json(res, 429, { error: { type: 'rate_limit_error', code: error.code, message: error.message } })
+        return
+      }
+      throw error
+    }
+
+    writeSSEHeaders(res)
+    const ping = setInterval(() => { if (!res.writableEnded && !res.destroyed) res.write(': ping\n\n') }, 15_000)
+    req.on('close', () => {
+      clearInterval(ping)
+      unsub?.()
+    })
+  }
+
+  async listArtifacts(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    // A sandbox session's files live in the sandbox, whatever artifact store is configured.
+    const sandbox = await this.host.sandboxOfSession(owner, sessionId)
+    if (sandbox !== undefined) {
+      try {
+        json(res, 200, { object: 'list', data: await sandbox.provider.listEntries(sandbox.record) })
+      } catch (e: unknown) {
+        json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(e) } })
+      }
+      return
+    }
+    const workspace = await this.localWorkspace(sessionId)
+    if (workspace === undefined && this.host.artifacts !== undefined) {
+      json(res, 200, { object: 'list', data: await listS3Artifacts(this.host.artifacts, sessionId) })
+      return
+    }
+    if (workspace === undefined) {
+      notFound(res, `Session "${sessionId}" has no workspace`)
+      return
+    }
+    json(res, 200, { object: 'list', data: await listWorkspaceArtifacts(workspace) })
+  }
+
+  async listDeliverables(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const row = await this.host.requireSession(res, owner, sessionId)
+    if (!row) return
+    // A running session can present more files at any moment; otherwise the log is fixed until the row changes.
+    const live = this.host.sessionRegistry.getOAISession(sessionId)?.status
+    const version = live === 'in_progress' || live === 'requires_action' ? undefined : `${String(row.updatedAt.getTime())}:${row.status}`
+    const data = await this.host.deliverablesCache.get(sessionId, version, async () => {
+      const workspace = this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
+      const root = workspace === undefined ? undefined : `${workspace.replace(/\/+$/, '')}/`
+      return (await this.host.history.deliverables(sessionId)).map(entry =>
+        root !== undefined && entry.path.startsWith(root) ? { ...entry, path: entry.path.slice(root.length) } : entry)
+    })
+    json(res, 200, { object: 'list', data })
+  }
+
+  async getArtifact(res: ServerResponse, params: Record<string, string>, owner: OwnerId, download: boolean): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    const rawPath = params['path'] ?? ''
+    if (sanitizeRelativePath(rawPath) === undefined) {
+      badRequest(res, 'artifact path escapes the session workspace')
+      return
+    }
+    // The live file first; the kept copy when the sandbox or folder no longer has it.
+    let body: Uint8Array | undefined
+    const sandbox = await this.host.sandboxOfSession(owner, sessionId)
+    if (sandbox !== undefined) {
+      try {
+        const size = await sandbox.provider.fileSize(sandbox.record, rawPath)
+        if (size !== undefined && size > MAX_ARTIFACT_BYTES) {
+          json(res, 413, { error: { type: 'invalid_request_error', code: 'file_too_large', message: `artifacts over ${String(MAX_ARTIFACT_BYTES / 1024 / 1024)} MB are not served` } })
+          return
+        }
+        body = size === undefined ? undefined : Buffer.from(await sandbox.provider.readFile(sandbox.record, rawPath))
+      } catch (e: unknown) {
+        if (/invalid workspace path/.test(errorMessage(e))) { badRequest(res, 'artifact path escapes the session workspace'); return }
+        body = await this.host.keptFiles.get(sessionId, rawPath)
+        if (body === undefined) {
+          json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(e) } })
+          return
+        }
+      }
+    } else {
+      const workspace = await this.localWorkspace(sessionId)
+      if (workspace !== undefined) body = await getWorkspaceArtifact(workspace, rawPath)
+    }
+    body ??= await this.host.keptFiles.get(sessionId, rawPath)
+    if (body === undefined) {
+      notFound(res, 'artifact not found')
+      return
+    }
+    res.statusCode = 200
+    res.setHeader('Content-Type', artifactContentType(rawPath))
+    res.setHeader('Content-Disposition', artifactContentDisposition(rawPath, download))
+    res.setHeader('X-Content-Type-Options', 'nosniff')
+    // The web app answers byte ranges (video seeking) only when it knows the size.
+    res.setHeader('Content-Length', String(body.byteLength))
+    res.end(body)
+  }
+
+  /**
+   * Resolves once the session's queued sandbox snapshots settled, so a tool never races the turn-start snapshot.
+   * @param sessionId - session id.
+   */
+  changesSettled(sessionId: string): Promise<void> {
+    return this.host.sandboxChanges.settled(sessionId)
+  }
+
+  /** Where a sandbox session's git commands run; `undefined` for other sessions or when the lookup fails. */
+  async sandboxTarget(sessionId: string): Promise<SandboxTarget | undefined> {
+    try {
+      const row = await this.host.store.sessions.get(sessionId, 'any')
+      if (row === undefined) return undefined
+      const sandbox = await this.host.sandboxOfSession(row.ownerId, sessionId)
+      if (sandbox === undefined || typeof sandbox.provider.exec !== 'function') return undefined
+      return { dir: sandbox.provider.workspaceDir(sandbox.record), exec: (script, opts) => sandbox.provider.exec(sandbox.record, script, opts) }
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * One workspace file of a session, by a sanitized relative path: sandbox, artifact store or local folder,
+   * as `getArtifact` reads them. The version is `<size>:<mtime>` (content hash for the artifact store).
+   * @throws {WorkspaceUnavailableError} when the sandbox cannot be reached.
+   */
+  async sessionFile(owner: OwnerId, sessionId: string, path: string): Promise<SessionFile | undefined> {
+    const sandbox = await this.host.sandboxOfSession(owner, sessionId)
+    if (sandbox !== undefined) {
+      let stat: { size: number; mtimeMs: number } | undefined
+      try {
+        stat = await sandbox.provider.fileStat(sandbox.record, path)
+      } catch (e: unknown) {
+        const kept = await this.keptFile(sessionId, path)
+        if (kept !== undefined) return kept
+        throw new WorkspaceUnavailableError(errorMessage(e), { cause: e })
+      }
+      if (stat === undefined) return this.keptFile(sessionId, path)
+      return {
+        size: stat.size,
+        version: `${String(stat.size)}:${String(stat.mtimeMs)}`,
+        read: async () => {
+          try {
+            return await sandbox.provider.readFile(sandbox.record, path)
+          } catch (e: unknown) {
+            throw new WorkspaceUnavailableError(errorMessage(e), { cause: e })
+          }
+        },
+      }
+    }
+    const workspace = await this.localWorkspace(sessionId)
+    const stat = workspace === undefined ? undefined : await statWorkspaceArtifact(workspace, path)
+    if (stat === undefined) return this.keptFile(sessionId, path)
+    return {
+      size: stat.size,
+      version: `${String(stat.size)}:${String(Math.trunc(stat.mtimeMs))}`,
+      read: async () => new Uint8Array(await readFile(stat.absolute)),
+    }
+  }
+
+  private async keptFile(sessionId: string, path: string): Promise<SessionFile | undefined> {
+    const body = await this.host.keptFiles.get(sessionId, path)
+    if (body === undefined) return undefined
+    return { size: body.length, version: `${String(body.length)}:${createHash('sha1').update(body).digest('hex')}`, read: () => Promise.resolve(new Uint8Array(body)) }
+  }
+
+  /**
+   * Working directory of a session: the live one, else the Session log header's.
+   * @param res - response that receives a 404 when neither is known.
+   * @param sessionId - session id.
+   * @returns the absolute directory, or `undefined` after a 404 was written.
+   */
+  async workspaceOf(res: ServerResponse, sessionId: string): Promise<string | undefined> {
+    const workspace = this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
+    if (workspace === undefined) notFound(res, `Session "${sessionId}" has no workspace`)
+    return workspace
+  }
+}

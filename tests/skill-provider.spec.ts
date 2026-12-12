@@ -48,6 +48,21 @@ describe('agentry skill provider', () => {
     expect(skill?.resourceBase).toEqual({ kind: 'directory', path: f.libDir })
   })
 
+  it('reports a learned skill when it is loaded, and nothing else', async () => {
+    const f = await fixture()
+    const learnedDir = join(f.root, 'data', 'dev', 'agents', 'agent_1', 'learned')
+    await mkdir(learnedDir, { recursive: true })
+    await writeFile(join(learnedDir, 'SKILL.md'), '---\nname: learned\ndescription: L\n---\n\nDo it.\n')
+    const learned: SkillRow = { ...f.lib, id: `skill_${'2'.repeat(32)}`, scope: 'agent', agent_id: 'agent_1', name: 'learned', source: 'chat' }
+    const loaded: string[] = []
+    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [f.lib, learned] }), root: join(f.root, 'data'), onLoad: row => loaded.push(row.id) })(control().ctl)
+    const candidates = await provider.list({}) as never[]
+    await provider.get(candidates[0]!, {})
+    await provider.get(candidates[1]!, {})
+    await new Promise<void>(resolve => setTimeout(resolve, 10))
+    expect(loaded).toEqual([learned.id])
+  })
+
   it('a missing folder makes get answer undefined', async () => {
     const f = await fixture()
     const gone = { ...f.lib, name: 'gone' }

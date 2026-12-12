@@ -6,9 +6,10 @@
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { listSavedAgents } from '../agent-kind.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { SkillOrigin, SkillRow, SkillScope, SkillSource, Store } from '../store/store.ts'
-import { removeSkill, skillDir, writeSkill } from './disk.ts'
+import { readSupportFiles, removeSkill, skillDir, writeSkill } from './disk.ts'
 import { packageFromEditor, packageFromFiles, skillBody, SkillInvalidError, type SkillPackage } from './package.ts'
 import { readdir, stat } from 'node:fs/promises'
 
@@ -71,6 +72,7 @@ export async function stageSkill(
   source: SkillSource,
   origin: SkillOrigin | null = null,
   status: SkillRow['status'] = 'pending_review',
+  sourceSessionId: string | null = null,
 ): Promise<SkillRow> {
   if (target.scope === 'agent' && (target.agentId === undefined || await deps.store.agents.get(owner, target.agentId) === undefined)) {
     throw new SkillTargetNotFoundError(target.agentId ?? '')
@@ -88,6 +90,8 @@ export async function stageSkill(
     content_hash: pkg.contentHash,
     has_scripts: pkg.hasScripts,
     status,
+    source_session_id: sourceSessionId,
+    used_count: 0,
     created_at: at,
     updated_at: at,
   }
@@ -131,7 +135,7 @@ export async function editSkill(deps: InstallDeps, owner: OwnerId, id: string, i
   if (row === undefined) return undefined
   if (row.source !== 'editor' && row.source !== 'chat') throw new SkillInvalidError('only skills written in Agentry can be edited; re-upload or update this one')
   const text = await readFile(join(skillDir(deps.root, row), 'SKILL.md'), 'utf8').catch(() => '')
-  const pkg = packageFromEditor({ name: row.name, description: input.description ?? row.description, body: input.body ?? skillBody(text) }, deps.reserved())
+  const pkg = packageFromEditor({ name: row.name, description: input.description ?? row.description, body: input.body ?? skillBody(text) }, deps.reserved(), row.source === 'chat' ? await readSupportFiles(skillDir(deps.root, row)) : [])
   return replaceSkill(deps, owner, row, pkg, null, row.status)
 }
 
@@ -148,12 +152,19 @@ export async function deleteSkill(deps: InstallDeps, owner: OwnerId, id: string)
 export const STAGED_TTL_SECONDS = 24 * 3600
 
 /**
+ * Seconds a self-learning proposal (`source = 'chat'`) waits for review. Longer
+ * than other staged skills: there is no review UI yet and nobody is watching
+ * the moment a proposal is staged.
+ */
+export const LEARNED_STAGED_TTL_SECONDS = 30 * 24 * 3600
+
+/**
  * Delete skills that stayed in review for more than a day, with their folders.
  * @param at - current time, epoch seconds.
  * @returns how many were removed.
  */
 export async function sweepStaged(deps: InstallDeps, at: number): Promise<number> {
-  const removed = await deps.store.skills.deleteStagedBefore(at - STAGED_TTL_SECONDS)
+  const removed = await deps.store.skills.deleteStagedBefore(at - STAGED_TTL_SECONDS, at - LEARNED_STAGED_TTL_SECONDS)
   for (const row of removed) await removeSkill(skillDir(deps.root, row))
   return removed.length
 }
@@ -164,7 +175,7 @@ export async function sweepStaged(deps: InstallDeps, at: number): Promise<number
  * @returns the wire object.
  */
 export function toWireInstalled(row: SkillRow, usedBy: string[]): WireInstalledSkill {
-  const { owner: _owner, ...rest } = row
+  const { owner: _owner, source_session_id: _session, used_count: _used, ...rest } = row
   return { object: 'agent.skill', ...rest, used_by: usedBy }
 }
 
@@ -173,7 +184,7 @@ export function toWireInstalled(row: SkillRow, usedBy: string[]): WireInstalledS
  */
 export async function usedBy(store: Store, owner: OwnerId, row: SkillRow): Promise<string[]> {
   if (row.scope === 'agent') return row.agent_id === null ? [] : [row.agent_id]
-  const agents = await store.agents.list(owner, { limit: 100 })
+  const agents = await listSavedAgents(store, owner, { limit: 100 })
   return agents.data.filter(a => a.skills?.library.includes(row.id) === true).map(a => a.id)
 }
 

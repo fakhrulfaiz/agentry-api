@@ -4,16 +4,20 @@
  * them; every wire response and SSE event passes through these helpers.
  */
 
+import { descriptionOf } from './agent-description.ts'
+import { isReferenceOnly } from './mcp-vault-refs.ts'
 import type { OAIAgent, OAIAgentSession, OAIToolConfig } from './types.ts'
 
 /** Replacement for every MCP header and env value on output. */
 export const MASKED_SECRET = '***'
 
 function maskValues(record: Record<string, string>): Record<string, string> {
-  return Object.fromEntries(Object.keys(record).map(name => [name, MASKED_SECRET]))
+  // A value made only of `{{vault.NAME}}` references holds no secret: show it as written.
+  return Object.fromEntries(Object.entries(record).map(([name, value]) => [name, isReferenceOnly(value) ? value : MASKED_SECRET]))
 }
 
-function redactTool(tool: OAIToolConfig): OAIToolConfig {
+/** One tool with its MCP header and env values masked (references shown); other tools unchanged. */
+export function redactTool(tool: OAIToolConfig): OAIToolConfig {
   if (tool.type !== 'mcp') return tool
   const { transport } = tool
   if (transport.type === 'http') {
@@ -26,13 +30,18 @@ function redactTool(tool: OAIToolConfig): OAIToolConfig {
 
 /**
  * Mask secret values in an agent's MCP tools: `http` header values and `stdio`
- * env values become `***`; names, `command`, and `args` stay. Idempotent.
+ * env values become `***` (except values made only of `{{vault.NAME}}` references); names, `command`, and `args` stay. Idempotent.
  * @param agent - stored or projected agent; not mutated.
  * @returns a copy safe to send to clients.
  */
 export function redactAgentSecrets(agent: OAIAgent): OAIAgent {
-  if (!agent.tools.some(tool => tool.type === 'mcp')) return agent
-  return { ...agent, tools: agent.tools.map(redactTool) }
+  // Agents saved before descriptions existed answer with the same fallback the delegation catalog uses.
+  const described = agent.description === undefined && agent.metadata !== undefined
+    ? { ...agent, description: descriptionOf(agent) }
+    : agent
+  const withServers = described.mcp_servers == null ? { ...described, mcp_servers: [] } : described
+  if (!withServers.tools.some(tool => tool.type === 'mcp')) return withServers
+  return { ...withServers, tools: withServers.tools.map(redactTool) }
 }
 
 /**

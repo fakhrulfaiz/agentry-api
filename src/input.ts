@@ -118,6 +118,9 @@ export function overlayAgent(base: OAIAgent, overlay: SessionAgentParams): OAIAg
     ...(overlay.service_tier !== undefined ? { service_tier: overlay.service_tier } : {}),
     ...(overlay.text !== undefined ? { text: overlay.text } : {}),
     ...(overlay.browser !== undefined ? { browser: overlay.browser } : {}),
+    ...(overlay.preset != null ? { preset: overlay.preset } : {}),
+    ...(overlay.mcp_servers != null ? { mcp_servers: [...overlay.mcp_servers] } : {}),
+    ...(overlay.tool_groups != null ? { tool_groups: { ...base.tool_groups, ...overlay.tool_groups } } : {}),
   }
 }
 
@@ -141,6 +144,27 @@ export function toOAIUsage(usage: TokenUsage | undefined): OAITokenUsage | null 
   }
 }
 
+/**
+ * Combine the step usages one turn reported. DSH re-sends the conversation on
+ * every step, so input (and its cache) comes from the last step, while output
+ * and reasoning are produced once per step and add up.
+ * @param steps - the turn's step usages, in log order.
+ * @returns the turn's usage, or `undefined` when no step reported any.
+ */
+export function turnUsageOf(steps: readonly OAITokenUsage[]): OAITokenUsage | undefined {
+  const last = steps.at(-1)
+  if (last === undefined) return undefined
+  const output = steps.reduce((total, step) => total + step.output_tokens, 0)
+  const reasoning = steps.reduce((total, step) => total + step.output_tokens_details.reasoning_tokens, 0)
+  return {
+    input_tokens: last.input_tokens,
+    input_tokens_details: { cached_tokens: last.input_tokens_details.cached_tokens },
+    output_tokens: output,
+    output_tokens_details: { reasoning_tokens: reasoning },
+    total_tokens: last.input_tokens + output,
+  }
+}
+
 /** Decisions accepted on `agent.session.input.approval_response`. */
 const APPROVAL_DECISIONS: readonly OAIApprovalResponseInputEvent['decision'][] = ['approve', 'deny', 'answer']
 
@@ -151,7 +175,7 @@ const APPROVAL_DECISIONS: readonly OAIApprovalResponseInputEvent['decision'][] =
  * @throws AgentsApiRequestError 400 `invalid_approval_response` when `id` is not a non-empty string or `decision` is not `approve`, `deny`, or `answer`.
  */
 export function parseApprovalResponse(raw: object): OAIApprovalResponseInputEvent {
-  const { id, decision, payload } = raw as Record<string, unknown>
+  const { id, decision, payload, remember } = raw as Record<string, unknown>
   if (typeof id !== 'string' || id === '') {
     throw new AgentsApiRequestError('approval_response needs a non-empty "id"', 400, 'invalid_approval_response')
   }
@@ -159,5 +183,5 @@ export function parseApprovalResponse(raw: object): OAIApprovalResponseInputEven
   if (known === undefined) {
     throw new AgentsApiRequestError('approval_response "decision" must be "approve", "deny", or "answer"', 400, 'invalid_approval_response')
   }
-  return { type: 'agent.session.input.approval_response', id, decision: known, ...(payload === undefined ? {} : { payload }) }
+  return { type: 'agent.session.input.approval_response', id, decision: known, ...(remember === true ? { remember: true } : {}), ...(payload === undefined ? {} : { payload }) }
 }

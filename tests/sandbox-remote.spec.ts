@@ -92,10 +92,11 @@ describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () =
 
   it('terminate stops the process tree inside the sandbox', async () => {
     const h = services.subprocess.spawn({
-      argv: ['/bin/sh', '-c', 'sleep 300 & sleep 301; wait'], cwd: workspace, graceMs: 500, env: { PATH: '/usr/bin:/bin' },
+      argv: ['/bin/sh', '-c', 'echo up; sleep 300 & sleep 301; wait'], cwd: workspace, graceMs: 500, env: { PATH: '/usr/bin:/bin' },
       stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: { maxBytes: 1024 } },
     })
-    await new Promise((r) => setTimeout(r, 500))
+    // Wait for the command itself, not a fixed delay: a busy machine can take longer to launch it.
+    await expect.poll(() => h.collected.stdout!.readFrom(0).text, { timeout: 30_000 }).toContain('up')
     h.terminate()
     const outcome = await h.done
     expect(outcome.exitCode === null || outcome.exitCode !== 0).toBe(true)
@@ -105,6 +106,25 @@ describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () =
     })
     await ps.done
     expect(ps.collected.stdout!.readFrom(0).text.trim()).toBe('0')
+  }, 60_000)
+
+  it('stopping a command while it is still launching raises no uncaught error', async () => {
+    const uncaught: string[] = []
+    const record = (error: Error): void => { uncaught.push(error.message) }
+    process.on('uncaughtException', record)
+    try {
+      // The delays cover the window in which the output streams are still being authenticated.
+      for (const delay of [0, 20, 40, 60, 80, 100, 130]) {
+        const h = services.subprocess.spawn({ argv: ['/bin/sleep', '30'], cwd: workspace, graceMs: 500, env: { PATH: '/usr/bin:/bin' }, stdio: { stdin: 'ignore', stdout: { maxBytes: 1024 }, stderr: 'pipe' } })
+        await new Promise((r) => setTimeout(r, delay))
+        h.terminate()
+        await h.done.catch(() => {})
+      }
+      await new Promise((r) => setTimeout(r, 500))
+    } finally {
+      process.off('uncaughtException', record)
+    }
+    expect(uncaught).toEqual([])
   }, 60_000)
 
   it('reads, writes, edits, lists, moves and deletes files in the sandbox workspace', async () => {
@@ -161,6 +181,8 @@ describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () =
     await t.resize(132, 40)
     await t.write('hi\r')
     await t.done
+    // The exit can be reported before the last output has arrived.
+    await expect.poll(() => out, { timeout: 10_000 }).toContain('got hi')
     expect(out).toContain('24 80')
     expect(out).toContain('40 132')
     expect(out).toContain('got hi')

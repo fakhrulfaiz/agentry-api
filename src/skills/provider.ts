@@ -10,6 +10,7 @@ import type { SkillCandidate, SkillDefinition, SkillProvider, SkillProviderContr
 import type { OwnerId } from '../auth/authenticator.ts'
 import { skillDir } from './disk.ts'
 import { skillBody } from './package.ts'
+import type { SkillRow } from '../store/store.ts'
 import type { ResolvedSkills } from './resolve.ts'
 
 export const AGENTRY_SKILL_PROVIDER = 'agentry'
@@ -24,7 +25,12 @@ const RANK = 50
  * @param deps - `resolve` reads the agent's skills (called on every catalog read); `root` is the installed-skills folder.
  * @returns the factory `ctx.skills.registerProvider` takes.
  */
-export function createAgentrySkillProvider(deps: { resolve: () => Promise<ResolvedSkills>; root: string }): (control: SkillProviderControl) => SkillProvider {
+export function createAgentrySkillProvider(deps: {
+  resolve: () => Promise<ResolvedSkills>
+  root: string
+  /** Called (best effort, not awaited) when a learned skill (`source: 'chat'`, agent scope) is loaded for a session. */
+  onLoad?: (row: SkillRow) => void
+}): (control: SkillProviderControl) => SkillProvider {
   return () => ({
     name: AGENTRY_SKILL_PROVIDER,
     async list() {
@@ -49,6 +55,13 @@ export function createAgentrySkillProvider(deps: { resolve: () => Promise<Resolv
       const dir = candidate.locator as string
       const text = await readFile(join(dir, 'SKILL.md'), 'utf8').catch(() => undefined)
       if (text === undefined) return undefined
+      if (deps.onLoad !== undefined) {
+        const onLoad = deps.onLoad
+        void deps.resolve().then((resolved) => {
+          const row = resolved.installed.find(r => r.scope === 'agent' && r.source === 'chat' && skillDir(deps.root, r) === dir)
+          if (row !== undefined) onLoad(row)
+        }).catch(() => undefined)
+      }
       return {
         name: candidate.name,
         description: candidate.description,

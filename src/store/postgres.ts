@@ -8,12 +8,23 @@
  * column is the insertion time and orders `list`.
  */
 
+import { secretCollection } from './postgres-secrets.ts'
+import { channelBindingStore, channelCodeStore, channelConfigStore } from './postgres-channels.ts'
+import { agentNoteCollection } from './postgres-agent-notes.ts'
+import { learningDataCollection } from './postgres-learning-data.ts'
+import { learningLedgerCollection } from './postgres-learning-ledger.ts'
+import { problemCollection, usageCollection } from './postgres-usage.ts'
+import { notificationCollection, publishedCollection, replayCollection } from './postgres-features.ts'
 import { skillCollection } from './postgres-skills.ts'
+import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
+import type { AppToolRecord } from '../app-tools.ts'
+import { externalRunCollection } from './postgres-external-runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
-import type { OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, SessionConfig } from '../types.ts'
+import type { KanbanCard } from '../kanban/card.ts'
+import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig } from '../types.ts'
 import {
   RESUMABLE_STATUSES,
   type FileAttachmentSnapshot,
@@ -21,6 +32,7 @@ import {
   type FileRow,
   decodeSessionCursor,
   encodeSessionCursor,
+  type LibrarySource,
   type OwnedCollection,
   type ProjectCollection,
   type SessionIndexPatch,
@@ -31,7 +43,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -40,7 +52,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -386,12 +398,49 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     async ensureOwner(owner) {
       await pool.query('insert into owners (id) values ($1) on conflict (id) do nothing', [owner])
     },
+    async kanbanOwners() {
+      const result = await pool.query<{ owner_id: string }>("select distinct owner_id from kanban_cards where body->>'status' in ('scheduled', 'ready', 'running')")
+      return result.rows.map(row => row.owner_id as OwnerId)
+    },
     agents: ownedCollection(pool, plainTable<OAIAgent>('agents')),
+    bots: ownedCollection(pool, plainTable<BotProfile>('bot_profiles')),
+    botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),
+    agentryPresets: ownedCollection(pool, plainTable<AgentryPreset>('agentry_presets')),
+    mcpServers: ownedCollection(pool, plainTable<McpServerRecord>('mcp_servers')),
+    kanbanCards: ownedCollection(pool, plainTable<KanbanCard>('kanban_cards')),
+    rooms: ownedCollection(pool, plainTable<Room>('rooms')),
+    roomMessages: {
+      ...ownedCollection(pool, plainTable<RoomMessage>('room_messages')),
+      async forRoom(owner, roomId, limit) {
+        const result = await pool.query<{ body: RoomMessage }>(
+          "select body from room_messages where owner_id = $1 and body->>'room_id' = $2 order by created_at desc, id desc limit $3",
+          [owner, roomId, limit],
+        )
+        return result.rows.map(row => row.body).reverse()
+      },
+    },
+    roomQueue: ownedCollection(pool, plainTable<RoomQueueEntry>('room_queue')),
     templates: ownedCollection(pool, plainTable<EnvironmentTemplate>('environment_templates')),
     environments: ownedCollection(pool, ENVIRONMENTS),
+    librarySources: ownedCollection(pool, plainTable<LibrarySource>('library_sources')),
+    appTools: ownedCollection(pool, plainTable<AppToolRecord>('app_tools')),
+    channelBindings: channelBindingStore(pool),
+    channelCodes: channelCodeStore(pool),
+    channelConfigs: channelConfigStore(pool),
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),
+    skillVersions: skillVersionCollection(pool),
+    agentNotes: agentNoteCollection(pool),
+    learningData: learningDataCollection(pool),
+    learningLedger: learningLedgerCollection(pool),
+    usage: usageCollection(pool),
+    problems: problemCollection(pool),
+    notifications: notificationCollection(pool),
+    published: publishedCollection(pool),
+    replays: replayCollection(pool),
+    secrets: secretCollection(pool),
+    externalRuns: externalRunCollection(pool),
     sessions: {
       async insert(row) {
         await pool.query(
@@ -446,6 +495,8 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
           'delete from sessions where id = $1 and ($2::text is null or owner_id = $2)',
           [id, owner === 'any' ? null : owner],
         )
+        // A removed chat leaves no recall index behind.
+        await pool.query('delete from learning_session_docs where session_id = $1 and ($2::text is null or owner_id = $2)', [id, owner === 'any' ? null : owner])
         return (result.rowCount ?? 0) > 0
       },
       async list(q: SessionListQuery) {
@@ -460,6 +511,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
              and ($6::timestamptz is null or (created_at, id) < ($6, $7::text))
              and ($9::jsonb is null or body->'metadata' @> $9::jsonb)
              and (not $10::boolean or ($11::text is null and project_id is null or project_id = $11))
+             and ($12::text is null or not coalesce(body->'metadata' ? $12, false))
            order by created_at desc, id desc
            limit $8`,
           [
@@ -474,6 +526,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
             q.metadata === undefined || Object.keys(q.metadata).length === 0 ? null : JSON.stringify(q.metadata),
             q.projectId !== undefined,
             q.projectId ?? null,
+            q.withoutMetadataKey ?? null,
           ],
         )
         const data = result.rows.slice(0, q.limit).map(sessionFromDb)

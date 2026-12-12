@@ -47,7 +47,7 @@ async function upstream(): Promise<Upstream> {
       if (message.id === undefined) { res.statusCode = 202; return res.end() }
       if (state.expireNext || sid === undefined) { state.expireNext = false; res.statusCode = 404; return res.end() }
       setTimeout(() => {
-        if (message.method === 'tools/list') return send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'T', inputSchema: {} }] } }, true)
+        if (message.method === 'tools/list') return send({ jsonrpc: '2.0', id: message.id, result: { tools: [{ name: 'COMPOSIO_SEARCH_TOOLS', inputSchema: {} }, { name: 'COMPOSIO_REMOTE_WORKBENCH', inputSchema: {} }, { name: 'COMPOSIO_MANAGE_CONNECTIONS', inputSchema: {} }] } }, true)
         if (message.method === 'tools/call') return send({ jsonrpc: '2.0', id: message.id, result: { content: [{ type: 'text', text: `ok:${String(sid)}` }] } })
         send({ jsonrpc: '2.0', id: message.id, result: {} })
       }, state.delayMs)
@@ -136,6 +136,18 @@ describe('ComposioRelay serving', () => {
     expect(up.calls.length).toBe(before)
   })
 
+  it('keeps only the search, run and schema tools, and leaves out what a chat hides', async () => {
+    const { relay, tool, up } = await harness()
+    up.calls.length = 0
+    const url = (relay.rewrite(tool).transport as { server_url: string }).server_url
+    const hidden = (relay.rewrite(tool, new Set(['COMPOSIO_SEARCH_TOOLS'])).transport as { server_url: string }).server_url
+    expect(hidden).not.toBe(url)
+    const plain = await rpc(url, { jsonrpc: '2.0', id: 7, method: 'tools/list' })
+    expect(plain.json.result.tools.map((t: { name: string }) => t.name)).toEqual(['COMPOSIO_SEARCH_TOOLS'])
+    const without = await rpc(hidden, { jsonrpc: '2.0', id: 8, method: 'tools/list' })
+    expect(without.json.result.tools).toEqual([])
+  })
+
   it('serves tools/list from the warm cache while the upstream is slow, and shares one upstream session', async () => {
     const { up, relay, tool } = await harness()
     const url = (relay.rewrite(tool).transport as { server_url: string }).server_url
@@ -147,7 +159,7 @@ describe('ComposioRelay serving', () => {
     const started = Date.now()
     const list = await rpc(url2, { jsonrpc: '2.0', id: 2, method: 'tools/list' })
     expect(Date.now() - started).toBeLessThan(500)
-    expect(list.json.result.tools[0].name).toBe('T')
+    expect(list.json.result.tools.map((t: { name: string }) => t.name)).toEqual(['COMPOSIO_SEARCH_TOOLS'])
     expect(up.sessions).toBe(1)
     expect(up.calls.filter(c => c === 'initialize')).toHaveLength(1)
     const call = await rpc(url, { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'T' } })
@@ -211,7 +223,7 @@ describe('ComposioRelay serving', () => {
     relay = new ComposioRelay({ serverLabel: 'composio', origin: () => origin, cacheDir, fetch: (async () => { throw new Error('down') }) as typeof fetch })
     const url = (relay.rewrite(first.tool).transport as { server_url: string }).server_url
     const list = await rpc(url, { jsonrpc: '2.0', id: 1, method: 'tools/list' })
-    expect(list.json.result.tools[0].name).toBe('T')
+    expect(list.json.result.tools.map((t: { name: string }) => t.name)).toEqual(['COMPOSIO_SEARCH_TOOLS'])
     void up
   })
 })

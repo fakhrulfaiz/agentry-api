@@ -1,0 +1,244 @@
+/**
+ * A bot's computer. `own` and `desktop` bots get a sandbox environment made for them on their first turn
+ * (standard template, or the built-in Desktop template), named after the bot, with `bot_id` in its metadata.
+ * It is kept between chats; one that was deleted is made again. `sandbox` is one the owner picked and `server`
+ * has none. A chat may override the bot's computer with a sandbox or the server.
+ */
+
+import type { OwnerId } from './auth/authenticator.ts'
+import { botComputerOf, getBot } from './bot-records.ts'
+import { getRoom, listRooms } from './room-routing.ts'
+import type { Store } from './store/store.ts'
+import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-system-prompt'
+import type { EnvironmentRecord } from './environment-types.ts'
+import type { BotComputerKind, BotProfile } from './types.ts'
+
+/** Id of the built-in Desktop template (`tpl_builtin_<key>`). */
+export const DESKTOP_TEMPLATE_ID = 'tpl_builtin_desktop'
+
+export interface BotComputerDeps {
+  store: Store
+  /** Creates a sandbox environment and waits for it; `metadata` is kept on the record. */
+  provision: (owner: OwnerId, body: Record<string, unknown>, metadata: Record<string, string>) => Promise<{ id: string }>
+  logger?: { warn: (message: string) => void } | undefined
+}
+
+/** Resolves which environment a bot's turn runs in, making the bot's own computer when it has none yet. */
+export class BotComputers {
+  readonly #deps: BotComputerDeps
+  /** One creation per bot at a time, so two turns never make two computers. */
+  readonly #making = new Map<string, Promise<string | undefined>>()
+
+  constructor(deps: BotComputerDeps) {
+    this.#deps = deps
+  }
+
+  /**
+   * @param roomId - the chat the turn belongs to; its override wins over the bot's computer.
+   * @returns the environment id the turn runs in, or `undefined` for the server.
+   */
+  async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
+    const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
+    if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : undefined
+    const bot = await getBot(this.#deps.store, owner, botId)
+    if (bot === undefined) return undefined
+    const computer = botComputerOf(bot)
+    if (computer.kind === 'own' || computer.kind === 'desktop') return this.ensure(owner, bot)
+    return computer.environment_id ?? undefined
+  }
+
+  /** @returns the bot's own/desktop environment id, creating it once when it is missing. */
+  ensure(owner: OwnerId, bot: BotProfile): Promise<string | undefined> {
+    const key = `${owner}:${bot.id}`
+    const running = this.#making.get(key)
+    if (running !== undefined) return running
+    const task = this.#ensure(owner, bot.id).finally(() => { this.#making.delete(key) })
+    this.#making.set(key, task)
+    return task
+  }
+
+  async #usable(owner: OwnerId, id: string): Promise<boolean> {
+    const record = await this.#deps.store.environments.get(owner, id)
+    if (record === undefined || record.provider !== 'sandbox') return false
+    // A setup that failed before it had a sandbox can never run a session.
+    return !(record.status === 'failed' && record.provider_metadata['sandbox_id'] === undefined)
+  }
+
+  /** An earlier computer of this bot and kind (kept when the owner switched kinds and back). */
+  async #findOwned(owner: OwnerId, botId: string, kind: string): Promise<string | undefined> {
+    let after: string | undefined
+    for (;;) {
+      const page = await this.#deps.store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
+      for (const record of page.data) {
+        if (record.provider_metadata['bot_id'] === botId && record.provider_metadata['computer'] === kind && await this.#usable(owner, record.id)) return record.id
+      }
+      if (!page.has_more || page.last_id === null) return undefined
+      after = page.last_id
+    }
+  }
+
+  async #ensure(owner: OwnerId, botId: string): Promise<string | undefined> {
+    const store = this.#deps.store
+    const bot = await getBot(store, owner, botId)
+    if (bot === undefined) return undefined
+    const { kind, environment_id: current } = botComputerOf(bot)
+    if (kind !== 'own' && kind !== 'desktop') return current ?? undefined
+    if (current !== null && await this.#usable(owner, current)) return current
+    let id = await this.#findOwned(owner, bot.id, kind)
+    if (id === undefined) {
+      const name = `${bot.name.slice(0, 60)}'s computer`
+      id = (await this.#deps.provision(owner, { name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}) }, { bot_id: bot.id, computer: kind })).id
+    }
+    // Re-read: the owner may have changed the bot's computer while this one was being made.
+    const fresh = await getBot(store, owner, bot.id)
+    if (fresh !== undefined && botComputerOf(fresh).kind === kind) await store.bots.update(owner, bot.id, { ...fresh, environment_id: id })
+    return id
+  }
+}
+
+/** What the sandbox service says about the owner's sandboxes (see `AgentrySandboxProvider.overview`). */
+export interface ComputerOverview {
+  sandboxes: ReadonlyMap<string, { state: string; place: string; started_at: number | null; last_used_at: number | null }>
+  places: ReadonlyMap<string, boolean>
+}
+
+export type ComputerState = 'ready' | 'asleep' | 'starting' | 'unreachable' | 'none'
+
+/** One row of `GET /agents/bots/computers`. */
+export interface BotComputerRow {
+  bot_id: string
+  room_id?: string
+  kind: BotComputerKind
+  environment_id: string | null
+  name: string
+  place: string | null
+  state: ComputerState
+  state_at: number | null
+}
+
+/**
+ * One row per bot, plus one per chat whose own computer differs from its bot's. States come from the environment
+ * records and a single `overview` of the service (no call per row); `overview` is read only when a row needs it.
+ */
+export async function listBotComputers(
+  store: Store,
+  owner: OwnerId,
+  overview: () => Promise<ComputerOverview | undefined>,
+): Promise<BotComputerRow[]> {
+  const bots = (await store.bots.list(owner, { limit: 100 })).data
+  const rooms = await listRooms(store, owner)
+  let loaded: Promise<ComputerOverview | undefined> | undefined
+  const service = (): Promise<ComputerOverview | undefined> => (loaded ??= overview())
+  const names = new Map(bots.map(bot => [bot.id, bot.name]))
+
+  const row = async (botId: string, kind: BotComputerKind, environmentId: string | null, roomId?: string): Promise<BotComputerRow> => {
+    const base = { bot_id: botId, ...(roomId === undefined ? {} : { room_id: roomId }), kind, environment_id: environmentId }
+    const none = (name: string): BotComputerRow => ({ ...base, name, place: null, state: 'none', state_at: null })
+    if (kind === 'server') return none('This server')
+    const record = environmentId === null ? undefined : await store.environments.get(owner, environmentId)
+    if (record === undefined) return none(`${names.get(botId) ?? 'Bot'}'s computer`)
+    const name = record.provider_metadata['name'] ?? record.id
+    const known = { ...base, name }
+    const changedAt = record.updated_at ?? record.created_at
+    const sandboxId = record.provider_metadata['sandbox_id']
+    if (sandboxId === undefined) {
+      return record.status === 'failed' ? { ...known, place: null, state: 'unreachable', state_at: changedAt } : { ...known, place: null, state: 'starting', state_at: changedAt }
+    }
+    const seen = await service()
+    const sandbox = seen?.sandboxes.get(sandboxId)
+    if (sandbox === undefined) return { ...known, place: null, state: 'unreachable', state_at: changedAt }
+    const up = seen?.places.get(sandbox.place) !== false
+    if (!up || sandbox.state === 'failed' || sandbox.state === 'deleting') return { ...known, place: sandbox.place, state: 'unreachable', state_at: changedAt }
+    if (sandbox.state === 'running') return { ...known, place: sandbox.place, state: 'ready', state_at: sandbox.started_at ?? sandbox.last_used_at ?? changedAt }
+    if (sandbox.state === 'stopped') return { ...known, place: sandbox.place, state: 'asleep', state_at: sandbox.last_used_at ?? changedAt }
+    return { ...known, place: sandbox.place, state: 'starting', state_at: changedAt }
+  }
+
+  const rows: BotComputerRow[] = []
+  for (const bot of bots) {
+    const computer = botComputerOf(bot)
+    rows.push(await row(bot.id, computer.kind, computer.environment_id))
+    for (const room of rooms) {
+      const override = room.computer
+      if (override == null || !room.member_bot_ids.includes(bot.id)) continue
+      if (override.kind === computer.kind && override.environment_id === computer.environment_id) continue
+      rows.push(await row(bot.id, override.kind, override.environment_id, room.id))
+    }
+  }
+  return rows
+}
+
+/** Section name for "Your computer" on the agent scope. */
+export const BOT_COMPUTER_SECTION = 'agentry:computer'
+
+const BROWSER_NAMES: Record<string, string> = { chrome: 'Google Chrome', edge: 'Microsoft Edge', brave: 'Brave', chromium: 'Chromium' }
+
+/** @returns the browser a desktop really runs: the chosen one only while the admin allows it, else Chromium. */
+export function effectiveBrowser(chosen: string | undefined, allowed: readonly string[]): string {
+  return chosen !== undefined && chosen !== 'chromium' && allowed.includes(chosen) ? (BROWSER_NAMES[chosen] ?? 'Chromium') : 'Chromium'
+}
+
+/** What the "Your computer" text is filled from. */
+export interface ComputerNoteInput {
+  name: string
+  kind: 'own' | 'desktop' | 'sandbox'
+  /** The machine it runs on, when the sandbox service said. */
+  place?: string | undefined
+  workspace: string
+  /** Desktop only: the browser's display name and whether the extra Firefox app is there. */
+  browser?: string | undefined
+  firefox?: boolean | undefined
+}
+
+/** The "Your computer" text for a bot chat running on the bot's own computer. */
+export function computerNote(input: ComputerNoteInput): string {
+  const what = input.kind === 'desktop' ? 'a desktop with a screen' : 'a Linux sandbox'
+  const lines = [
+    `Your computer: ${input.name} (${what}${input.place === undefined ? '' : `, on ${input.place}`}). It is yours across all your chats: files in ${input.workspace}, software you installed and browser sign-ins stay between chats, so check what is there before reinstalling or recreating. This chat already runs on it; you don't need sandbox_create or sandbox_exec for it.`,
+  ]
+  if (input.kind === 'desktop') lines[0] += ` Browser: ${input.browser ?? 'Chromium'} (shown on the screen). Apps: terminal, files, editor${input.firefox === true ? ', Firefox' : ''}.`
+  return lines[0]!
+}
+
+/** Dependencies of {@link resolveComputerNote}. */
+export interface ComputerNoteDeps {
+  store: Store
+  /** The sandbox service's overview (`undefined` when it is unreachable). */
+  overview: () => Promise<ComputerOverview | undefined>
+  /** Browsers the admin allows (cached by the caller; empty when unknown). */
+  allowedBrowsers: () => Promise<readonly string[]>
+}
+
+/**
+ * The note for a chat turn of a bot, or `undefined` when the chat does not run on that bot's own computer
+ * (the server, or a sandbox that is not its computer) or something cannot be resolved.
+ * @param environmentId - the environment the chat's session runs in.
+ */
+export async function resolveComputerNote(deps: ComputerNoteDeps, owner: OwnerId, botId: string, roomId: string | undefined, environmentId: string): Promise<string | undefined> {
+  try {
+    const bot = await getBot(deps.store, owner, botId)
+    if (bot === undefined) return undefined
+    const override = roomId === undefined ? undefined : (await getRoom(deps.store, owner, roomId))?.computer
+    const computer = override != null ? { kind: override.kind === 'sandbox' ? 'sandbox' as const : 'server' as const, environment_id: override.environment_id } : botComputerOf(bot)
+    if (computer.kind === 'server' || computer.environment_id !== environmentId) return undefined
+    const record: EnvironmentRecord | undefined = await deps.store.environments.get(owner, environmentId)
+    const workspace = record?.provider_metadata['workspace_directory']
+    if (record === undefined || record.provider !== 'sandbox' || workspace === undefined) return undefined
+    const sandboxId = record.provider_metadata['sandbox_id']
+    const kind = computer.kind === 'desktop' ? 'desktop' : computer.kind === 'own' ? 'own' : 'sandbox'
+    const place = sandboxId === undefined ? undefined : (await deps.overview().catch(() => undefined))?.sandboxes.get(sandboxId)?.place
+    const name = record.provider_metadata['name'] ?? `${bot.name}'s computer`
+    if (kind !== 'desktop') return computerNote({ name, kind, place, workspace })
+    const allowed = await deps.allowedBrowsers().catch(() => [] as string[])
+    return computerNote({ name, kind, place, workspace, browser: effectiveBrowser(record.provider_metadata['desktop_browser'], allowed), firefox: record.provider_metadata['desktop_firefox'] === '1' && allowed.includes('firefox') })
+  } catch {
+    return undefined
+  }
+}
+
+/** Registers the "Your computer" section for a bot chat; after the bot's other sections and before the room transcript. */
+export function mountBotComputerNote(agentCtx: Context, text: string): void {
+  if (agentCtx.get('systemPrompt') === undefined) return
+  agentCtx.systemPrompt.section({ name: BOT_COMPUTER_SECTION, order: 13.5, text })
+}

@@ -20,10 +20,14 @@
  */
 
 import { fileURLToPath } from 'node:url'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
+import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
+import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
+import { validateSecretsKey } from './secrets/owner-secrets.ts'
+import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
@@ -42,12 +46,19 @@ import { API_KEY_HASH_PATTERN, createApiKeyAuthenticator, type ApiKeyEntry } fro
 import { createKeycloakAuthenticator } from './auth/keycloak.ts'
 import { createStaticKeyAuthenticator } from './auth/static-key.ts'
 import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.ts'
+import { CallTracker } from './approvals/levels.ts'
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
+import { resolveAdmins } from './gateway/machines.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
-import { agentryPresetRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { setClaudeCodeHost } from './claude-code/host.ts'
+import { claudeCodeConfig } from './claude-code/service.ts'
+import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
+import { helperAgentOf, setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
-import { createSandboxApi } from '@agentry/sandbox/client'
+import { invalidateSandbox, setVaultSandboxRunner } from './secrets/vault-session.ts'
+import { createSandboxApi, runInEnvd } from '@agentry/sandbox/client'
 import { SandboxRegistry } from './sandbox/registry.ts'
 import { DEFAULT_ALLOWED_MEDIA_TYPES, stagingDirectory, validateUploads, type UploadsConfig } from './files/config.ts'
 import { createFilesystemFileStore, type FileStore } from './files/file-store.ts'
@@ -58,13 +69,18 @@ import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
+import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
+import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, selfLearningLimits, watchSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
 import { openPostgresStore } from './store/postgres.ts'
 import { StoreStartError, type Store } from './store/store.ts'
+import { resolveChannels, type ResolvedChannelsConfig } from './channels/config.ts'
+import { startChannelRuntime } from './channels/runtime.ts'
+import { ChannelConfigVault } from './channels/vault.ts'
 
 export * from './types.ts'
 export * from './sse.ts'
@@ -81,6 +97,8 @@ export * from './schedule-resolver.ts'
 export * from './approvals/approval-bridge.ts'
 export * from './session-resource.ts'
 export * from './gateway.ts'
+export * from './channels/catalog.ts'
+export * from './channels/config.ts'
 export * from './errors.ts'
 export * from './pending-function-calls.ts'
 export * from './mount-function-tools.ts'
@@ -136,6 +154,8 @@ export interface ResolvedAuthConfig {
   keycloak?: ResolvedKeycloakConfig
   devKey?: { key: string; owner: string; admin: boolean }
   apiKeys?: ApiKeyEntry[]
+  /** Owner ids that may manage machines (`AGENTRY_ADMIN_OWNERS` when unset). */
+  admins?: string[]
 }
 
 /** JWS algorithms accepted in `auth.keycloak.algorithms`. */
@@ -168,6 +188,8 @@ export interface Config extends RuntimeConfigInput {
     }
     /** Named API keys for simple self-hosting (mode `apiKeys`). Config holds hashes only; create entries with `pnpm keys:create`. */
     apiKeys?: ApiKeyEntry[]
+    /** Owner ids that may manage machines (`GET /agents/me` `is_admin`, `/agents/admin/...`); env `AGENTRY_ADMIN_OWNERS` (comma-separated) when unset. Unset everywhere: in `development` mode the dev key's owner is the only admin, else nobody. */
+    admins?: string[]
     /** Fixed development bearer key. */
     devKey?: {
       key: string
@@ -196,6 +218,25 @@ export interface Config extends RuntimeConfigInput {
     approvalVerbs?: string[]
     /** Extra tool slugs that always ask first (default none). */
     approvalSlugs?: string[]
+    /** Composio's MCP endpoint, for owners' stored keys (default `https://connect.composio.dev/mcp`). */
+    mcpUrl?: string
+  }
+  /**
+   * Tool groups and Agentry presets (not DSH agent presets). Server defaults per kind of agent, then the preset an agent
+   * follows, then the agent's own changes, then the chat's. Every group is `loaded` or `off`.
+   * `defaults.<agent|bot|builtin>` maps group id to mode; `presets` adds to the shipped ones (an entry with a shipped id
+   * replaces it); `defaultPreset` is what an agent with no `preset` follows (default `standard`).
+   */
+  tools?: ToolsConfigInput
+  /** Agent import (`POST /agents/import`). */
+  agents?: {
+    /** Hosts import links may point at, https only (default github.com, raw.githubusercontent.com, gist.github.com, gist.githubusercontent.com). */
+    importHosts?: string[]
+  }
+  /** Sealing of per-owner secrets (connector keys). Without `key` the key routes answer 501 `secrets_disabled`. */
+  secrets?: {
+    /** At least 32 bytes (`AGENTRY_SECRETS_KEY`, for example `openssl rand -base64 48`). Changing it makes stored keys unreadable. */
+    key?: string
   }
   /** The web browser (Playwright MCP). It runs only inside Agentry Sandbox chats; there is no host browser. */
   browser?: {
@@ -204,6 +245,8 @@ export interface Config extends RuntimeConfigInput {
     /** Most frames a second the live browser view (`/agents/sessions/{id}/browser/live`) sends, 1 to 15 (default 10). */
     liveFps?: number
   }
+  /** Chat SDK channel adapters. Adapter credentials are server-side configuration only. */
+  channels?: unknown
   /** Slash-command catalog served by `GET /agents/commands`. */
   commands?: {
     /** Seconds a catalog is cached in memory; 0 disables caching (default 60). Finite and non-negative. */
@@ -230,12 +273,13 @@ export interface Config extends RuntimeConfigInput {
 }
 
 /** `Config` after validation: `auth`, `prefix`, `database`, and `workspaces` are always present; `codebox` and `dataDir` never are. */
-export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser'> & {
+export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser' | 'channels'> & {
   auth: ResolvedAuthConfig
   browser: { default: 'auto' | 'on' | 'off' | boolean; liveFps: number }
+  channels: ResolvedChannelsConfig
   skills: { cacheTtlSeconds: number; dir: string; builtinDir: string; workspaceSkills: boolean }
   commands: { cacheTtlSeconds: number; allow: string[] }
-  composio: { serverLabel: string; approvalVerbs: string[]; approvalSlugs: string[] }
+  composio: { serverLabel: string; approvalVerbs: string[]; approvalSlugs: string[]; mcpUrl: string }
   uploads: UploadsConfig
   prefix: string
   database: { url: string }
@@ -279,6 +323,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
       owner: z.string().required(),
       admin: z.boolean().default(true),
     }).default(ABSENT),
+    admins: z.array(z.string()).default(ABSENT),
   }).default(ABSENT),
   skills: z.object({
     cacheTtlSeconds: z.number().default(60),
@@ -294,11 +339,20 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     default: z.union([z.boolean(), z.const('auto'), z.const('on'), z.const('off')]).default('auto'),
     liveFps: z.number().default(10),
   }).default({ default: 'auto', liveFps: 10 }),
+  channels: z.any().default(ABSENT),
+  tools: z.any().default(ABSENT),
   composio: z.object({
     serverLabel: z.string().default('composio'),
     approvalVerbs: z.array(z.string()).default([...DEFAULT_APPROVAL_VERBS]),
     approvalSlugs: z.array(z.string()).default([]),
-  }).default({ serverLabel: 'composio', approvalVerbs: [...DEFAULT_APPROVAL_VERBS], approvalSlugs: [] }),
+    mcpUrl: z.string().default(DEFAULT_COMPOSIO_MCP_URL),
+  }).default({ serverLabel: 'composio', approvalVerbs: [...DEFAULT_APPROVAL_VERBS], approvalSlugs: [], mcpUrl: DEFAULT_COMPOSIO_MCP_URL }),
+  secrets: z.object({
+    key: z.string(),
+  }).default(ABSENT),
+  agents: z.object({
+    importHosts: z.array(z.string()).default([...DEFAULT_IMPORT_HOSTS]),
+  }).default({ importHosts: [...DEFAULT_IMPORT_HOSTS] }),
   uploads: z.object({
     dir: z.string(),
     maxFileBytes: z.number().default(25 * 1024 * 1024),
@@ -336,6 +390,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   sandbox: z.object({
     url: z.string(),
     key: z.string(),
+    adminKey: z.string().default(ABSENT),
   }).default(ABSENT),
 }), (config) => {
   validateAuth(config.auth as ResolvedAuthConfig | undefined)
@@ -345,11 +400,12 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   const commandsTtl = (config.commands as { cacheTtlSeconds: number }).cacheTtlSeconds
   if (!Number.isFinite(commandsTtl) || commandsTtl < 0) throw new Error('agents-api: "commands.cacheTtlSeconds" must be a finite number >= 0')
   validateUploads(config.uploads as UploadsConfig)
+  validateSecretsKey((config.secrets as { key?: string } | undefined | null)?.key ?? undefined)
   if (config.codebox !== undefined && config.codebox !== null) throw new CodeboxRemovedError('the "codebox" config block')
   if (config.dataDir !== undefined && config.dataDir !== null) {
     throw new Error('agents-api: "dataDir" was removed; agents, environments, and the session index live in Postgres (database.url)')
   }
-  return config
+  return { ...config, channels: resolveChannels(config.channels) }
 }, true) as unknown as z<Config, ResolvedConfig>
 
 /** Roles accepted in `auth.apiKeys[].roles`. */
@@ -438,27 +494,60 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const stagingDir = stagingDirectory(config.uploads, runtime.workspacesRoot)
   const staging = stagingDir === undefined ? undefined : createFilesystemFileStore(stagingDir)
   const sessionRegistry = new SessionRegistry()
+  const calls = new CallTracker()
   const approvals = installApprovalBridge(ctx, {
     claims: agent => claimAgent(agent, id => sessionRegistry.get(id) !== undefined),
+    callOf: callId => calls.get(callId),
+    composioPrefix: `mcp__${config.composio.serverLabel}__`,
+    policy: async (claim, source) => await gateway.approvalLevels.policy(claim.sessionId, claim.subagentId === undefined ? undefined : helperAgentOf(source)),
+    remember: async (sessionId, keys) => { await gateway.approvalLevels.remember(sessionId, keys) },
+    onAuto: (sessionId, auto) => {
+      sessionRegistry.emitEphemeral(sessionId, {
+        type: 'agent.session.approval.auto',
+        event_id: mintEventId(),
+        session_id: sessionId,
+        approval_id: auto.approvalId,
+        tool_name: auto.toolName,
+        ...(auto.callId === undefined ? {} : { call_id: auto.callId }),
+        prompt: auto.prompt,
+        decided_by: auto.decidedBy,
+        ...(auto.subagentId === undefined ? {} : { subagent_id: auto.subagentId }),
+      })
+    },
     onChange: (sessionId, actions) => gateway.setInteractionActions(sessionId, actions),
+    onResolved: (sessionId, actionId, outcome) => {
+      void gateway.recordActionOutcome(sessionId, actionId, outcome).catch((error: unknown) => {
+        ctx.logger.warn(`agents-api: could not record the outcome of ${actionId}: ${String(error)}`)
+      })
+    },
   })
   let builtinSkills: readonly BuiltinSkill[] = []
   void loadBuiltins(config.skills.builtinDir).then((loaded) => {
     builtinSkills = loaded
     if (loaded.length === 0) ctx.logger.warn(`agents-api: no built-in skills under ${config.skills.builtinDir}`)
   })
+  const claudeCode = claudeCodeConfig()
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
+  const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
+  const presetRows = agentryPresetRows(patch)
+  const delegatePresets: DelegatePresets = createDelegatePresets({
+    presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
+    rows: () => presetRows,
+  })
+  ctx.effect(() => () => { void delegatePresets.dispose(); setDelegateRuntimeHost(undefined) })
   let sandboxPresets: SandboxPresets | undefined
   if (runtime.sandbox !== undefined) {
     const sandboxConfig = runtime.sandbox
     sandboxes.register(createAgentrySandboxProvider({ ...sandboxConfig, workspacesRoot: runtime.workspacesRoot }))
     setSandboxCredentials(sandboxConfig)
     ctx.effect(() => () => { setSandboxCredentials(undefined) })
-    const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
-    const rows = agentryPresetRows(patch)
+    // Vault files are written through envd; values travel in the process environment, never in the script.
+    setVaultSandboxRunner(async (owner, sandboxId, user, script, env) => await runInEnvd(createSandboxApi({ ...sandboxConfig, owner }).envd(sandboxId), user, script, { env, timeoutMs: 30_000 }))
+    ctx.effect(() => () => { setVaultSandboxRunner(undefined) })
     // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
     setSandboxPrepare(async (owner, sandboxId) => {
+      invalidateSandbox(sandboxId)
       const api = createSandboxApi({ ...sandboxConfig, owner })
       const copied = await copySkillsInto(api, sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
       ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
@@ -466,7 +555,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ctx.effect(() => () => { setSandboxPrepare(undefined) })
     sandboxPresets = createSandboxPresets({
       presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
-      rows: () => rows,
+      rows: () => presetRows,
+      // Claude Code helper in sandbox chats, only with AGENTRY_CLAUDE_CODE=1.
+      ...(claudeCode === undefined ? {} : { extraRows: claudeCodeRows }),
     })
     ctx.effect(() => () => { void sandboxPresets?.dispose() })
   }
@@ -478,12 +569,30 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       warn: message => ctx.logger.warn(message),
     })
     : undefined
+  let restartChannelRuntime: (() => Promise<void>) | undefined
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
+    channels: config.channels,
+    ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
+    ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
+    ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
+    ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),
+    restartChannelRuntime: async () => { await restartChannelRuntime?.() },
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
+    delegatePresets,
+    admins: resolveAdmins(config.auth),
+    ...(runtime.sandbox === undefined ? {} : { sandboxService: { url: runtime.sandbox.url, ...(runtime.sandbox.adminKey === undefined ? {} : { adminKey: runtime.sandbox.adminKey }) } }),
     workspacesRoot: runtime.workspacesRoot,
     runtimeInfoPath: `${process.env['AGENTRY_OFFICE_RUNTIME'] ?? `${process.env['HOME'] ?? ''}/.dsh/office-runtime/primary-runtime`}/runtime.json`,
-    history: createSessionHistory(ctx.sessionQuery),
+    history: createSessionHistory(ctx.sessionQuery, {
+      persistence: () => {
+        const persistence = ctx.sessionPersistence
+        speedUpSessionLookup(persistence)
+        return persistence
+      },
+      // Session ids are branded strings; the registry keys them by the plain id.
+      isLive: id => ctx.sessions.get(id as Parameters<typeof ctx.sessions.get>[0]) !== undefined,
+    }),
     approvals,
     schedule: () => ctx.get('schedule'),
     skills: () => ctx.get('skills'),
@@ -493,7 +602,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     commandsAllow: config.commands.allow,
     builtinSkills: () => builtinSkills,
     skillsRoot: config.skills.dir,
+    // Beside the skills folder (`~/.dsh` by default): the tools sandboxes give a chat, filled on each mount.
+    sandboxToolsFile: join(dirname(config.skills.dir), 'agentry-sandbox-tools.json'),
     composio: config.composio,
+    tools: resolveToolsConfig(config.tools ?? undefined),
+    secretsKey: config.secrets?.key ?? undefined,
+    claudeCode,
+    importHosts: config.agents?.importHosts ?? DEFAULT_IMPORT_HOSTS,
     ...(relay === undefined ? {} : { composioRelay: relay }),
     browserDefault: config.browser.default,
     browserLiveFps: config.browser.liveFps,
@@ -504,7 +619,14 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     officeToPdf: () => ctx.get('officeToPdf') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
+    learningAvailable: () => selfLearningAvailable(ctx),
+    learningLimits: () => selfLearningLimits(ctx),
   })
+
+  ctx.effect(() => () => {
+    setClaudeCodeHost(undefined)
+    void gateway.disposeClaudeSignIn()
+  }, 'agents-api: claude code')
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {
@@ -516,7 +638,55 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const sweep = staging === undefined
     ? undefined
     : { staging, ttlMs: config.uploads.stagedTtlMinutes * 60_000, intervalMs: config.uploads.sweepIntervalMinutes * 60_000 }
-  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep), 'agents-api: postgres store')
+  // The self-learning adapter resolves session owners from this index; the store is attached asynchronously.
+  let sessionStore: Store | undefined
+  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep, async (attached) => {
+    sessionStore = attached
+    let stopChannels: () => Promise<void> = async () => undefined
+    const reloadChannels = async () => {
+      const stopCurrent = stopChannels
+      stopChannels = async () => undefined
+      await stopCurrent()
+      const vault = new ChannelConfigVault(config.secrets?.key ?? undefined, () => attached.channelConfigs)
+      const adapters = { ...config.channels.adapters }
+      for (const saved of await attached.channelConfigs.list()) {
+        const options = await vault.get(saved.provider)
+        if (options) adapters[saved.provider] = { enabled: true, options }
+      }
+      const channels: ResolvedChannelsConfig = { enabled: config.channels.enabled || Object.values(adapters).some(adapter => adapter.enabled), adapters }
+      stopChannels = channels.enabled
+        ? await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        : async () => undefined
+    }
+    // Channels are optional and start in the background. A failure to start them (e.g. a network
+    // error calling Telegram during `chat.initialize()`) used to throw out of onAttach: the store was
+    // detached and every route answered 503 "agents store is opening" until a restart. A Telegram
+    // that never answers also held up session recovery and the sweeper, which run after onAttach.
+    // Now the store stays up, the failure is logged, and the start is retried with backoff
+    // (30 s doubling to 5 min) until it succeeds.
+    let disposed = false
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const startChannels = async (delayMs: number): Promise<void> => {
+      try {
+        await reloadChannels()
+        // Disposed while starting: stop the runtime that just came up instead of leaking it.
+        if (disposed) await stopChannels()
+      } catch (error: unknown) {
+        if (disposed) return
+        ctx.logger.warn(`agents-api: channels did not start (${errorMessage(error)}); retrying in ${String(Math.round(delayMs / 1000))} s`)
+        retry = setTimeout(() => { void startChannels(Math.min(delayMs * 2, 300_000)) }, delayMs)
+      }
+    }
+    void startChannels(30_000)
+    restartChannelRuntime = reloadChannels
+    return async () => {
+      disposed = true
+      clearTimeout(retry)
+      restartChannelRuntime = undefined
+      sessionStore = undefined
+      await stopChannels()
+    }
+  }), 'agents-api: postgres store')
 
   ctx.effect(() => {
     // Staged skills not reviewed within a day are deleted; the first sweep waits for the store to open.
@@ -528,16 +698,59 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   }, 'agents-api: staged skill sweep')
 
-  installScheduleResolver(ctx, sessionId => gateway.agentFor(sessionId))
+  ctx.effect(() => {
+    // Kanban cards left running by a restart return to ready, then ready cards start every minute.
+    const first = setTimeout(() => { void gateway.kanbanReclaim().catch((error: unknown) => { ctx.logger.warn(`agents-api: kanban reclaim failed: ${errorMessage(error)}`) }) }, 15_000)
+    const timer = setInterval(() => { void gateway.kanbanTick().catch((error: unknown) => { ctx.logger.warn(`agents-api: kanban tick failed: ${errorMessage(error)}`) }) }, 60_000)
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, 'agents-api: kanban dispatcher')
+
+  installScheduleResolver(ctx, sessionId => gateway.agentForSchedule(sessionId))
+
+  ctx.effect(() => {
+    // Stalled sessions and long-waiting requests become Problems.
+    const timer = setInterval(() => { void gateway.sweepProblems() }, 60_000)
+    return () => { clearInterval(timer) }
+  }, 'agents-api: problem sweep')
 
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
     const parent = session.header?.parentSession
     if (session.header?.origin === 'subagent' && parent && sessionRegistry.get(parent)) {
       bridgeChildSessionEvent(parent, session.id, event, sessionRegistry, session.header.createdAt)
+      gateway.touchSession(parent)
+      gateway.keepPresented(parent, event)
       return
     }
     gateway.applySessionEvent(session.id, event)
   })
+  // Optional native self-learning plugin. The marker lets the plugin detect an
+  // API host (and fail closed until its owner identity/sink are ready); the
+  // watcher attaches those two services in either apply order. No `session/event`
+  // hook is added, and without the plugin no identity or sink service appears.
+  const disposeHostMarker = provideSelfLearningApiHost(ctx)
+  const disposeSelfLearning = watchSelfLearningAdapter(ctx, {
+    ownerFor: async (sessionId) => {
+      const row = await sessionStore?.sessions.get(sessionId, 'any')
+      if (row === undefined) throw new Error(`self-learning: no API session index row for "${sessionId}"`)
+      return row.ownerId
+    },
+    learningFor: sessionId => learningTargetFor(sessionStore, sessionId),
+    installDeps: () => gateway.installDeps(),
+    emit: (sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
+    warn: message => ctx.logger.warn(message),
+  })
+  ctx.effect(() => () => {
+    disposeSelfLearning()
+    disposeHostMarker()
+  }, 'agents-api: self-learning adapter')
+  // The approval request carries no arguments; keep each call's so a command or app action can be matched against "Always allow".
+  ctx.on('tools/pre-execute', (async (exec: { name: string; callId?: unknown; arguments: unknown }, next: () => Promise<unknown>) => {
+    calls.record(typeof exec.callId === 'string' ? exec.callId : undefined, exec.name, exec.arguments)
+    return next()
+  }) as never, { prepend: true })
   // A sandbox session's tools wait for its turn-start snapshot (src/history/sandbox-changes.ts), as DSH's recorder does for local ones.
   ctx.on('tools/pre-execute', (async (exec: { agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
     const id = exec.agent?.session?.id
@@ -551,6 +764,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     if (id === undefined || !exec.name.startsWith('mcp__browser__')) return next()
     const decision = await gateway.browserToolGate(String(id), exec.name, exec.signal)
     return decision.kind === 'allow' ? next() : decision
+  }) as never)
+  // A bot's first desktop tool call of a turn starts the screen recording (Replay); it stops when the turn ends.
+  ctx.on('tools/pre-execute', (async (exec: { name: string; agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
+    const id = exec.agent?.session?.id
+    if (id !== undefined && exec.name.startsWith('mcp__desktop__')) await gateway.desktopToolCalled(String(id))
+    return next()
   }) as never)
   ctx.on('tools/post-execute', (async (exec: { name: string; agent?: { session?: { id?: unknown } } }, result: { isError?: boolean; content?: ReadonlyArray<{ type?: string }> }, next: () => Promise<{ kind: string; content?: unknown }>) => {
     const decision = await next()
@@ -596,6 +815,26 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     )
   }
 
+  // A desktop's screen (VNC over WebSocket), piped to Agentry Sandbox.
+  ctx.effect(
+    // `registerUpgrade` is optional only for test doubles of the web server.
+    () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({
+      path: `${prefix}/agents/screen-socket`,
+      handler: (req, socket, head) => gateway.screenSocket(req, socket, head),
+    }) ?? (() => {}),
+    'agents-api: screen socket',
+  )
+
+  // Sites published to an Agentry link: public, static files only.
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'prefix',
+      path: '/p',
+      handler: (req: IncomingMessage, res: ServerResponse) => { void gateway.servePublished(req, res) },
+    }),
+    'agents-api: published sites',
+  )
+
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'prefix',
@@ -639,6 +878,7 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
  * @param url - Postgres connection URL.
  * @param gateway - gateway that serves from the store.
  * @param sweep - staging bytes, TTL, and interval of the upload sweeper started once the store is attached; `undefined` when uploads are off.
+ * @param onAttach - notified when the store is attached; its disposer runs before the store closes.
  * @returns the effect disposer.
  * @throws StoreStartError after recording it on the gateway and logging it.
  */
@@ -647,6 +887,7 @@ async function openStore(
   url: string,
   gateway: AgentsGateway,
   sweep: { staging: FileStore; ttlMs: number; intervalMs: number } | undefined,
+  onAttach?: (store: Store) => void | (() => void) | Promise<void | (() => void)>,
 ): Promise<() => Promise<void>> {
   let store: Store
   try {
@@ -669,6 +910,14 @@ async function openStore(
     throw failure
   }
   gateway.attachStore(store)
+  let detach: void | (() => void)
+  try {
+    detach = await onAttach?.(store)
+  } catch (error) {
+    gateway.detachStore()
+    await store.close()
+    throw error
+  }
   if (unavailable !== undefined) {
     ctx.logger.warn(`agents-api: recovery: skipped (${unavailable.message}); rows are left as they are and sessions resume lazily`)
   } else {
@@ -685,6 +934,7 @@ async function openStore(
     : startSweeper({ ...sweep, store: () => store, warn: message => ctx.logger.warn(message) })
   return async () => {
     await stopSweeper?.()
+    await detach?.()
     gateway.detachStore()
     await store.close()
   }

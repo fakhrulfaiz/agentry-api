@@ -5,16 +5,17 @@ import { defineConfig } from 'tsdown'
 // a runtime dependency installed beside the package. Migration files are read
 // at runtime from `lib/migrations`, next to the bundle (see src/store/migrate.ts).
 export default defineConfig({
-  entry: { index: 'src/index.ts', 'sandbox-runtime': 'src/sandbox/remote/plugin.ts', 'working-directory': 'src/working-directory.ts', 'sandbox-stdio-bridge': 'src/sandbox/remote/stdio-bridge-main.ts' },
+  entry: { index: 'src/index.ts', 'sandbox-runtime': 'src/sandbox/remote/plugin.ts', 'delegate-runtime': 'src/delegate/runtime.ts', 'working-directory': 'src/working-directory.ts', 'self-learning': 'src/self-learning.ts', 'claude-code-sandbox': 'src/sandbox/claude-code.ts', 'sandbox-stdio-bridge': 'src/sandbox/remote/stdio-bridge-main.ts' },
   format: 'esm',
   platform: 'node',
   outDir: 'lib',
   dts: false,
   outExtensions: () => ({ js: '.js' }),
   deps: {
-    neverBundle: [/^@deepseek-ai\//, /^@aws-sdk\//, /^node:/, /^pg$/],
+    neverBundle: [/^@deepseek-ai\//, /^@aws-sdk\//, /^@chat-adapter\//, /^chat$/, /^node:/, /^pg$/],
     // The Agentry Sandbox client ships as TypeScript source (a linked package); bundle it and its RPC runtime.
     alwaysBundle: [/^@agentry\/sandbox/, /^@connectrpc\//, /^@bufbuild\//, /^zod/],
   },
-  copy: [{ from: 'src/store/migrations/*.sql', to: 'lib/migrations' }],
+  // The built-in agent Library is read at runtime from `lib/agent-library` (see src/agent-import/builtin-library.ts).
+  copy: [{ from: 'src/store/migrations/*.sql', to: 'lib/migrations' }, { from: 'src/agent-import/agent-library/*.md', to: 'lib/agent-library' }],
 })

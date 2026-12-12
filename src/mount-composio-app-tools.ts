@@ -9,6 +9,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { AppToolError, buildArguments, inputProperties, type AppToolRecord } from './app-tools.ts'
 import { checkComposioCall, type AgentAppGrants } from './composio-grants.ts'
 
 const OUT_MAX = 24_000
@@ -204,7 +205,7 @@ export const APP_TOOLS: readonly AppTool[] = [
   },
 ]
 
-const object = (properties: Record<string, unknown>, required: string[] = []) => ({
+const object = (properties: Record<string, unknown>, required: readonly string[] = []) => ({
   type: 'object', properties: { ...properties, ...ACCOUNT }, ...(required.length > 0 ? { required } : {}), additionalProperties: false,
 })
 
@@ -233,45 +234,111 @@ export function unwrapAnswer(slug: string, text: string): { data: unknown } | { 
   return { data: response.data }
 }
 
+/** What the runner needs of one tool: the built-in `AppTool`s and the owner's stored wrappers both reduce to this. */
+interface RunnableTool {
+  name: string
+  slug: string
+  description: string
+  parameters: Record<string, unknown>
+  /** The Composio arguments for the model's input; may throw `AppToolError`. */
+  args(input: Args): Record<string, unknown>
+}
+
+/** Registers one tool whose run is a nested `COMPOSIO_MULTI_EXECUTE_TOOL` call. */
+function registerRunnable(agentCtx: Context, multi: string, app: RunnableTool): void {
+  const definition = {
+    name: app.name,
+    description: app.description,
+    parameters: app.parameters,
+    output: {
+      schema: { type: 'string' },
+      render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }],
+    },
+    async execute(rawArgs: unknown, exec: { callId: string; signal: AbortSignal; agent?: unknown; toolSet?: unknown }) {
+      const input = (rawArgs ?? {}) as Args
+      const account = str(input['account'])
+      let toolArgs: Record<string, unknown>
+      try {
+        toolArgs = app.args(input)
+      } catch (error) {
+        if (error instanceof AppToolError) return JSON.stringify({ error: error.message })
+        throw error
+      }
+      const call = {
+        type: 'tool-call',
+        id: `${exec.callId}:${app.name}`,
+        name: multi,
+        arguments: { tools: [{ tool_slug: app.slug, arguments: toolArgs, ...(account ? { account } : {}) }] },
+      }
+      const tools = agentCtx.tools as unknown as { execute(input: Record<string, unknown>): Promise<{ results: Array<{ result: { isError: boolean; content?: Array<{ type?: string; text?: string }> } }> }> }
+      const batch = await tools.execute({ calls: [call], signal: exec.signal, agent: exec.agent, toolSet: exec.toolSet, maxParallelToolCalls: 1 })
+      const result = batch.results[0]?.result
+      if (!result) return JSON.stringify({ error: `${app.name}: no answer` })
+      const text = textOf(result)
+      // A refusal (grants, approval declined) or an error comes back as the nested call's own text.
+      if (result.isError) return JSON.stringify({ error: text.slice(0, 500) || `${app.name} failed` })
+      const unwrapped = unwrapAnswer(app.slug, text)
+      if ('error' in unwrapped) return JSON.stringify({ error: unwrapped.error })
+      const out = JSON.stringify(unwrapped.data)
+      return out.length > OUT_MAX ? `${out.slice(0, OUT_MAX)}\n[cut: ${String(out.length - OUT_MAX)} more characters; ask for fewer or narrow the search]` : out
+    },
+  } as unknown as ToolDefinition
+  agentCtx.tools.register(definition)
+}
+
+/** The run of a stored wrapper. */
+const runnableOf = (record: AppToolRecord): RunnableTool => ({
+  name: record.name,
+  slug: record.slug,
+  description: record.description,
+  parameters: object(inputProperties(record.spec), record.spec.required),
+  args: (input) => buildArguments(record.spec, input),
+})
+
+export interface AppToolsMountDeps {
+  serverLabel: string
+  grants: AgentAppGrants | null
+  /**
+   * The owner's stored wrappers. Only those whose app the agent may use are offered. Leave out for an agent that
+   * has no owner Composio connection.
+   */
+  stored?: readonly AppToolRecord[]
+  /** The nested call asks for approval on these slugs already (`composio.approvalVerbs` and `approvalSlugs`); a wrapper marked `write` on another slug asks itself. */
+  isWrite?: (slug: string) => boolean
+  /** `ask`: approve each write. */
+  sendPolicy?: 'ask' | 'auto'
+}
+
 /**
  * Registers the app tools on an agent scope.
  * @param agentCtx - agent-scoped Cordis context.
  * @param deps - the MCP server label of the Composio tools (`composio`) and the agent's app grants; a tool whose app the agent may not use is not offered.
  */
-export function mountComposioAppTools(agentCtx: Context, deps: { serverLabel: string; grants: AgentAppGrants | null }): void {
+export function mountComposioAppTools(agentCtx: Context, deps: AppToolsMountDeps): void {
   const multi = `mcp__${deps.serverLabel}__COMPOSIO_MULTI_EXECUTE_TOOL`
+  const allowed = (slug: string): boolean => checkComposioCall('COMPOSIO_MULTI_EXECUTE_TOOL', { tools: [{ tool_slug: slug }] }, deps.grants) === undefined
+  const taken = new Set<string>()
   for (const app of APP_TOOLS) {
-    if (checkComposioCall('COMPOSIO_MULTI_EXECUTE_TOOL', { tools: [{ tool_slug: app.slug }] }, deps.grants) !== undefined) continue
-    const definition = {
-      name: app.name,
-      description: app.description,
-      parameters: object(app.properties, app.required),
-      output: {
-        schema: { type: 'string' },
-        render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }],
-      },
-      async execute(rawArgs: unknown, exec: { callId: string; signal: AbortSignal; agent?: unknown; toolSet?: unknown }) {
-        const input = (rawArgs ?? {}) as Args
-        const account = str(input['account'])
-        const call = {
-          type: 'tool-call',
-          id: `${exec.callId}:${app.name}`,
-          name: multi,
-          arguments: { tools: [{ tool_slug: app.slug, arguments: app.args(input), ...(account ? { account } : {}) }] },
-        }
-        const tools = agentCtx.tools as unknown as { execute(input: Record<string, unknown>): Promise<{ results: Array<{ result: { isError: boolean; content?: Array<{ type?: string; text?: string }> } }> }> }
-        const batch = await tools.execute({ calls: [call], signal: exec.signal, agent: exec.agent, toolSet: exec.toolSet, maxParallelToolCalls: 1 })
-        const result = batch.results[0]?.result
-        if (!result) return JSON.stringify({ error: `${app.name}: no answer` })
-        const text = textOf(result)
-        // A refusal (grants, approval declined) or an error comes back as the nested call's own text.
-        if (result.isError) return JSON.stringify({ error: text.slice(0, 500) || `${app.name} failed` })
-        const unwrapped = unwrapAnswer(app.slug, text)
-        if ('error' in unwrapped) return JSON.stringify({ error: unwrapped.error })
-        const out = JSON.stringify(unwrapped.data)
-        return out.length > OUT_MAX ? `${out.slice(0, OUT_MAX)}\n[cut: ${String(out.length - OUT_MAX)} more characters; ask for fewer or narrow the search]` : out
-      },
-    } as unknown as ToolDefinition
-    agentCtx.tools.register(definition)
+    if (!allowed(app.slug)) continue
+    taken.add(app.name)
+    registerRunnable(agentCtx, multi, { name: app.name, slug: app.slug, description: app.description, parameters: object(app.properties, app.required), args: app.args })
+  }
+  const askNames = new Set<string>()
+  for (const record of deps.stored ?? []) {
+    // The built-in tools and earlier wrappers keep their names; a stored one that clashes is skipped.
+    if (taken.has(record.name) || !allowed(record.slug)) continue
+    taken.add(record.name)
+    registerRunnable(agentCtx, multi, runnableOf(record))
+    if (record.write && deps.isWrite?.(record.slug) !== true) askNames.add(record.name)
+  }
+  // A write on a slug the nested call's own rule would not ask for still asks before it runs.
+  if (askNames.size > 0 && deps.sendPolicy !== 'auto' && typeof (agentCtx as { on?: unknown }).on === 'function') {
+    const approve = async (exec: { name: string; arguments: unknown }, next: () => Promise<unknown>): Promise<unknown> => {
+      if (!askNames.has(exec.name)) return next()
+      const excerpt = JSON.stringify(exec.arguments ?? {}).replace(/\s+/gu, ' ').slice(0, 200)
+      const text = `Run ${exec.name} on your behalf? ${excerpt}`
+      return { kind: 'ask' as const, reason: text, displayReason: { en: text } }
+    }
+    agentCtx.on('tools/pre-execute', approve as never)
   }
 }

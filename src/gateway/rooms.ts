@@ -1,0 +1,260 @@
+/**
+ * Owner-scoped HTTP routes for rooms, their transcript and room controls.
+ */
+
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { OwnerId } from '../auth/authenticator.ts'
+import { getBot } from '../bot-records.ts'
+import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import type { WireProjector } from '../history/projector.ts'
+import { RoomQueueError, queueRoomLine } from '../room-queue.ts'
+import {
+  RoomInputError,
+  appendRoomMessage,
+  createRoom,
+  deleteRoom,
+  renameRoom,
+  setRoomComputer,
+  getRoom,
+  listRoomMessages,
+  listRooms,
+  respondersFor,
+  setRoomBusy,
+  stopRoom,
+  titleRoom,
+} from '../room-routing.ts'
+import type { RoomTurnsLike } from '../room-turns.ts'
+import type { Store } from '../store/store.ts'
+import type { OAISessionItem, Room, RoomMessage } from '../types.ts'
+import type { GatewayHost } from './host.ts'
+
+/** @returns a 400 for room input errors, else false. */
+function rejectInput(res: ServerResponse, error: unknown): boolean {
+  if (!(error instanceof RoomInputError) && !(error instanceof RoomQueueError)) throw error
+  badRequest(res, error.message)
+  return true
+}
+
+/** @returns the public room shape, without the internal owner id. */
+function roomWire(room: Room): Omit<Room, 'owner_id'> {
+  const out: Record<string, unknown> = { ...room }
+  delete out.owner_id
+  out.computer = room.computer ?? null
+  return out as Omit<Room, 'owner_id'>
+}
+
+/** Rooms and room turns. */
+export class RoomRoutes {
+  constructor(
+    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'schedule'>,
+    private readonly turns: RoomTurnsLike,
+    private readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>,
+  ) {}
+
+  async rename(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    if (typeof body.name !== 'string' && body.computer === undefined) {
+      badRequest(res, 'Field "name" is required')
+      return
+    }
+    try {
+      const id = routeParam(params, 'room_id')
+      let room: Room | undefined
+      if (body.computer !== undefined) room = await setRoomComputer(this.host.store, owner, id, body.computer)
+      if (typeof body.name === 'string') room = await renameRoom(this.host.store, owner, id, body.name)
+      if (room === undefined) notFound(res, 'Room not found')
+      else json(res, 200, this.#wire(room))
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  /** Delete a chat and its sessions. A chat that a routine still posts into is kept. */
+  async delete(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    if (await getRoom(this.host.store, owner, id) === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    const sessions = (await this.host.store.sessions.list({ owner, metadata: { room_id: id }, limit: 1_000 })).data
+    const ids = new Set(sessions.map(row => row.id))
+    const routines = await this.host.schedule()?.catalog() ?? []
+    if (routines.some(entry => 'sessionId' in entry.target && ids.has(entry.target.sessionId))) {
+      json(res, 409, { error: { type: 'invalid_request_error', code: 'chat_has_routines', message: 'A routine still posts into this chat. Delete the routine first.' } })
+      return
+    }
+    await this.turns.cancel(owner, id)
+    await deleteRoom(this.host.store, owner, id)
+    for (const sessionId of ids) await this.discardSession(owner, sessionId)
+    json(res, 200, { id, object: 'room.deleted', deleted: true })
+  }
+
+  /** Starts responders in order; `@everyone` is never run in parallel. */
+  #startTurns(owner: OwnerId, roomId: string, botIds: string[], messageId: string): void {
+    void (async () => {
+      for (const botId of botIds) {
+        try {
+          await this.turns.run(owner, roomId, botId, messageId)
+        } catch (error) {
+          this.host.ctx.logger.warn(`room ${roomId} turn failed: ${String(error)}`)
+        }
+      }
+    })()
+  }
+
+  async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
+    listQuery(url)
+    json(res, 200, { object: 'list', data: (await listRooms(this.host.store, owner)).map(room => this.#wire(room)) })
+  }
+
+  async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const room = await getRoom(this.host.store, owner, routeParam(params, 'room_id'))
+    if (room === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    json(res, 200, this.#wire(room))
+  }
+
+  /** A persisted busy flag with no in-memory turn (an API restart) is stale; report the room idle. */
+  #wire(room: Room): Omit<Room, 'owner_id'> {
+    return roomWire(this.turns.isRunning(room.id) ? room : { ...room, busy: false })
+  }
+
+  async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const members = body.member_bot_ids
+    if (!Array.isArray(members) || !members.every(id => typeof id === 'string')) {
+      badRequest(res, 'Field "member_bot_ids" must be an array of bot ids')
+      return
+    }
+    try {
+      const room = await createRoom(this.host.store, owner, {
+        ...(typeof body.kind === 'string' ? { kind: body.kind as 'dm' } : {}),
+        ...(typeof body.name === 'string' || body.name === null ? { name: body.name } : {}),
+        member_bot_ids: members,
+      })
+      json(res, 200, roomWire(room))
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  async listMessages(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    if (await getRoom(this.host.store, owner, id) === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    json(res, 200, { object: 'list', data: await listRoomMessages(this.host.store, owner, id) })
+  }
+
+  async postMessage(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    const room = await getRoom(this.host.store, owner, id)
+    if (room === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    const body = await readBody(req)
+    if (typeof body.text !== 'string') {
+      badRequest(res, 'Field "text" is required')
+      return
+    }
+    try {
+      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text })
+      if (message === undefined) {
+        notFound(res, 'Room not found')
+        return
+      }
+      await titleRoom(this.host.store, owner, id, body.text)
+      // A persisted busy flag without an in-memory turn is stale (an API restart or a
+      // failed start), so it must not keep every new line queued forever.
+      const running = this.turns.isRunning(id)
+      if (room.busy && running) {
+        await queueRoomLine(this.host.store, owner, id, message.id)
+        json(res, 200, { responders: [], queued: true, ambiguous: false, message })
+        // The turn may have ended between the `busy` read and the queue write; if so,
+        // its replay ran on an empty queue. Wake the queue again to be sure.
+        void this.turns.replay(owner, id).catch((error: unknown) => {
+          this.host.ctx.logger.warn(`room ${id} queued replay failed: ${String(error)}`)
+        })
+        return
+      }
+      if (room.busy) await setRoomBusy(this.host.store, owner, id, false)
+      const route = respondersFor(room)
+      json(res, 200, { responders: route.botIds, queued: false, ambiguous: route.ambiguous, message })
+      if (!route.ambiguous && route.botIds.length > 0) this.#startTurns(owner, id, route.botIds, message.id)
+    } catch (error) {
+      rejectInput(res, error)
+    }
+  }
+
+  async stop(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    const result = await stopRoom(this.host.store, owner, id)
+    if (result === undefined) {
+      notFound(res, 'Room not found')
+      return
+    }
+    await this.turns.cancel(owner, id)
+    json(res, 200, { id: result.room.id, object: 'room.stopped', stopped: true, queued: result.queued, room: roomWire(result.room) })
+    void this.turns.replay(owner, id).catch((error: unknown) => {
+      this.host.ctx.logger.warn(`room ${id} queued replay failed: ${String(error)}`)
+    })
+  }
+}
+
+/**
+ * Pick the final answer of a completed scheduled turn only when its prompt came from a schedule.
+ * @param projector - live projection of the schedule's idle session.
+ * @param turnId - turn that just ended, captured before the projector clears it.
+ * @returns trimmed answer text, or `undefined` for a quiet or non-scheduled turn.
+ */
+export function roomScheduleResultOf(
+  projector: Pick<WireProjector, 'items' | 'turns'>,
+  turnId: string | undefined,
+): string | undefined {
+  if (turnId === undefined) return undefined
+  if (projector.turns.find(turn => turn.id === turnId)?.status !== 'completed') return undefined
+  const messages = projector.items.filter(
+    (item): item is Extract<OAISessionItem, { type: 'message' }> => item.type === 'message' && item.turn_id === turnId,
+  )
+  if (!messages.some(item => item.role === 'user' && item.source === 'schedule')) return undefined
+  return messages
+    .filter(item => item.role === 'assistant')
+    .flatMap(item => item.content.flatMap(part => part.type === 'output_text' ? [part.text] : []))
+    .map(text => text.trim())
+    .filter(text => text.length > 0)
+    .at(-1)
+}
+
+/**
+ * Post one scheduled answer into its room. Quiet runs and rooms that no longer include the bot stay silent.
+ * @param store - owner-scoped store.
+ * @param owner - room owner.
+ * @param input - delivery target already stored on the schedule's session.
+ * @returns the transcript line, or `undefined` when nothing was posted.
+ */
+export async function deliverRoomScheduleResult(store: Store, owner: OwnerId, input: {
+  room_id: string
+  bot_id: string
+  session_id: string
+  text: string
+}): Promise<RoomMessage | undefined> {
+  const text = input.text.trim()
+  if (text === '') return undefined
+  const room = await getRoom(store, owner, input.room_id)
+  if (room === undefined || !room.member_bot_ids.includes(input.bot_id)) return undefined
+  // A deleted bot's schedule may still fire; it must never post into a room.
+  if (await getBot(store, owner, input.bot_id) === undefined) return undefined
+  return await appendRoomMessage(store, owner, input.room_id, {
+    author: { kind: 'bot', bot_id: input.bot_id },
+    role: 'assistant',
+    text,
+    session_id: input.session_id,
+  })
+}
+
+/** @returns the room record for callers that need its resolved type. */
+export type ResolvedRoom = Room

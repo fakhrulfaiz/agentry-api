@@ -8,6 +8,7 @@
  * reference-counted and unregistered a grace period after the last release,
  * or at once when the environment is deleted.
  */
+import { CLAUDE_CODE_TOOL } from '../claude-code/host.ts'
 import { readFileSync } from 'node:fs'
 import { parse } from 'yaml'
 
@@ -58,7 +59,7 @@ export function agentryPresetRows(patchPath: string): PresetRow[] {
 }
 
 /** The sandbox preset's rows: the agentry rows inside one isolated group with the sandbox runtime. */
-export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: string; sandboxId: string; workspace: string }): PresetRow[] {
+export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: string; sandboxId: string; workspace: string }, extra: readonly PresetRow[] = []): PresetRow[] {
   return [{
     id: 'agentry-sandbox',
     name: 'cordis:group',
@@ -70,8 +71,22 @@ export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: 
       { id: 'agentry-sbx-working-directory', name: '@deepseek-ai/dsh-working-directory' },
       { id: 'agentry-sbx-bash', name: '@deepseek-ai/dsh-bash-sandbox', config: { timeoutMs: 60000 } },
       ...base,
+      ...extra,
     ],
   }]
+}
+
+/**
+ * Claude Code (`AGENTRY_CLAUDE_CODE=1`) as a one-shot helper inside this sandbox, signed in with the owner's token
+ * (or the sandbox user's own Claude login). The provider name is per sandbox because DSH's provider registry is
+ * Host-wide; the tool keeps one model-facing name.
+ */
+export function claudeCodeRows(sandbox: { owner: string; sandboxId: string }): PresetRow[] {
+  const providerName = `claude-code-${sandbox.sandboxId}`
+  return [
+    { id: 'agentry-sbx-claude-code', name: '@agentry/api/claude-code-sandbox', config: { providerName, owner: sandbox.owner, permissionMode: 'bypassPermissions' } },
+    { id: 'agentry-sbx-tool-claude-code', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: providerName, toolName: CLAUDE_CODE_TOOL, maxDepth: 'provider-managed' } },
+  ]
 }
 
 export interface PresetRegistryLike {
@@ -84,6 +99,8 @@ export interface SandboxPresetsOptions {
   presets: () => PresetRegistryLike | undefined
   rows: () => readonly PresetRow[]
   graceMs?: number
+  /** Extra rows for the sandbox group (Claude Code). */
+  extraRows?: (sandbox: { owner: string; sandboxId: string }) => readonly PresetRow[]
   /** Runs once per registration, before it is used (e.g. copying skills into the sandbox). */
   prepare?: (sandbox: { owner: string; sandboxId: string; workspace: string }) => Promise<void>
 }
@@ -122,7 +139,7 @@ export function createSandboxPresets(opts: SandboxPresetsOptions) {
           refs: 0,
           ready: (async () => {
             await opts.prepare?.(sandbox)
-            const unregister = await registry.register({ id: presetId, name: 'Agentry (sandbox)', order: 1000, plugins: sandboxPresetRows(opts.rows(), sandbox) })
+            const unregister = await registry.register({ id: presetId, name: 'Agentry (sandbox)', order: 1000, plugins: sandboxPresetRows(opts.rows(), sandbox, opts.extraRows?.(sandbox)) })
             const state = await registry.resolve?.(presetId)
             if (state?.broken !== undefined) {
               await unregister()

@@ -15,6 +15,10 @@ export interface CreateEnvironmentInput {
   place?: string
   /** Extension: a display name (at most 80 characters). */
   name?: string
+  /** Extension: start from this Agentry Sandbox snapshot (`snap_...`; the provider's own, owner-scoped). */
+  snapshot_id?: string
+  /** Extension: keep the browser profiles of this desktop under this key, across resets and new sandboxes (a bot computer passes the bot id; sandbox provider only). */
+  profile_key?: string
   /** Config of the template named by `template_id`, resolved by the caller within the owner's templates. */
   template?: EnvironmentTemplateConfig
 }

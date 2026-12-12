@@ -2,8 +2,15 @@
  * Saved-agent record construction. Storage lives in `store/`.
  */
 
+import { cleanAlwaysAllow } from './approvals/levels.ts'
 import { randomUUID } from 'node:crypto'
-import type { CreateAgentParams, OAIAgent, UpdateAgentParams } from './types.ts'
+import { descriptionOf } from './agent-description.ts'
+import type { AgentDelegation, CreateAgentParams, OAIAgent, UpdateAgentParams } from './types.ts'
+
+/** Fallback for an agent saved before the delegation setting existed. */
+export function defaultDelegation(): AgentDelegation {
+  return { mode: 'any', agent_ids: [] }
+}
 
 /**
  * Copy optional agent fields that `exactOptionalPropertyTypes` forbids as
@@ -11,9 +18,10 @@ import type { CreateAgentParams, OAIAgent, UpdateAgentParams } from './types.ts'
  * @param params - create or update fields.
  * @returns spreadable optional properties.
  */
-function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'browser'> {
+function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'approval_mode' | 'always_allow' | 'browser' | 'learning'> {
   return {
     ...(params.multi_agent !== undefined ? { multi_agent: params.multi_agent } : {}),
+    ...(params.delegation !== undefined ? { delegation: params.delegation } : {}),
     ...(params.reasoning !== undefined ? { reasoning: params.reasoning } : {}),
     ...(params.service_tier !== undefined ? { service_tier: params.service_tier } : {}),
     ...(params.text !== undefined ? { text: params.text } : {}),
@@ -21,7 +29,10 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.skills !== undefined ? { skills: params.skills } : {}),
     ...(params.apps !== undefined ? { apps: params.apps } : {}),
     ...(params.send_policy !== undefined ? { send_policy: params.send_policy } : {}),
+    ...(params.approval_mode !== undefined ? { approval_mode: params.approval_mode } : {}),
+    ...(params.always_allow !== undefined ? { always_allow: cleanAlwaysAllow(params.always_allow) } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
+    ...(params.learning !== undefined ? { learning: params.learning } : {}),
   }
 }
 
@@ -40,10 +51,16 @@ export function materializeAgent(params: CreateAgentParams): OAIAgent {
     created_at: now,
     updated_at: now,
     name: params.name ?? null,
+    description: descriptionOf({ description: params.description, metadata: params.metadata ?? {}, instructions: params.instructions ?? null }),
     instructions: params.instructions ?? null,
     model: params.model,
     metadata: params.metadata ?? {},
     tools: params.tools ?? [],
+    delegation: params.delegation ?? defaultDelegation(),
+    // A new agent starts with no preset and no group changes (it follows the server default); null means the same.
+    ...(params.tool_groups != null && Object.keys(params.tool_groups).length > 0 ? { tool_groups: params.tool_groups } : {}),
+    ...(params.preset != null ? { preset: params.preset } : {}),
+    ...(params.mcp_servers != null && params.mcp_servers.length > 0 ? { mcp_servers: [...params.mcp_servers] } : {}),
     ...optionalAgentFields(params),
   }
 }
@@ -56,10 +73,21 @@ export function materializeAgent(params: CreateAgentParams): OAIAgent {
  * @returns the replacement record with a new `updated_at`.
  */
 export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAIAgent {
+  const { tool_groups: oldGroups, preset: oldPreset, mcp_servers: oldServers, ...rest } = existing
+  // A sent `tool_groups` replaces the stored overrides (`{}` or `null` clears them, so Reset to preset works);
+  // omitted keeps them. `preset: null` returns to the server default.
+  const groups = params.tool_groups === undefined ? (oldGroups ?? undefined) : params.tool_groups === null ? undefined : { ...params.tool_groups }
+  const preset = params.preset === undefined ? oldPreset : params.preset
+  // A sent `mcp_servers` replaces the stored list (`[]` or `null` clears it); omitted keeps it.
+  const servers = params.mcp_servers === undefined ? oldServers : params.mcp_servers === null ? undefined : [...params.mcp_servers]
   return {
-    ...existing,
+    ...rest,
+    ...(servers != null && servers.length > 0 ? { mcp_servers: servers } : {}),
+    ...(groups !== undefined && Object.keys(groups).length > 0 ? { tool_groups: groups } : {}),
+    ...(preset != null ? { preset } : {}),
     updated_at: Math.floor(Date.now() / 1000),
     name: params.name !== undefined ? params.name : existing.name,
+    ...(params.description !== undefined ? { description: params.description } : {}),
     instructions: params.instructions !== undefined ? params.instructions : existing.instructions,
     model: params.model !== undefined ? params.model : existing.model,
     metadata: params.metadata === undefined ? existing.metadata : (params.metadata ?? {}),

@@ -1,0 +1,456 @@
+/**
+ * Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host.
+ *
+ * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
+ */
+
+import type { Context } from '@deepseek-ai/cordis'
+import type { AgentSetup } from '@deepseek-ai/dsh-agent'
+import type { SkillProvider, SkillProviderControl } from '@deepseek-ai/dsh-skill'
+import type {} from '@deepseek-ai/dsh-agent-default-model'
+import type {} from '@deepseek-ai/dsh-tools'
+import type {} from '@deepseek-ai/dsh-llm'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import { errorMessage } from '../http.ts'
+import { AGENTRY_PRESET_ID } from '../preset.ts'
+import type { SandboxToolCache } from '../sandbox-tool-cache.ts'
+import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
+import { sandboxCredentials } from '../sandbox/presets.ts'
+import { createAgentrySkillProvider } from '../skills/provider.ts'
+import { sweepStaged, type InstallDeps } from '../skills/install.ts'
+import { recordingsDirOf } from '../sandbox/browser-live.ts'
+import { mountBrowserRecordingTools } from '../mount-browser-recording.ts'
+import { isWriteSlug } from '../composio-grants.ts'
+import { resolveAgentSkills } from '../skills/resolve.ts'
+import { mountMcpTools } from '../mount-mcp-tools.ts'
+import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from '../mount-owner-composio.ts'
+import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
+import type { AppToolRecord } from '../app-tools.ts'
+import { listInventory } from '../connectors/composio-status.ts'
+import { isDesktopEnvironment } from '../environment/browser-image.ts'
+import { desktopMcpTool, mountDesktopGuidance, mountSignInRequest } from '../mount-desktop.ts'
+import { BRIDGE_HOST_CWD, browserPorts, browserMcpTool, browserMode, mountBrowserGuidance, type BrowserSandbox } from '../mount-browser.ts'
+import { resolveComputerNote } from '../bot-computer.ts'
+import { PendingFunctionCalls } from '../pending-function-calls.ts'
+import { buildAgentSetup, type AgentSetupHost } from '../agent-setup.ts'
+import { resolveDelegateTargets } from '../delegate-catalog.ts'
+import { isBotAgent } from '../agent-kind.ts'
+import { resolveBotContacts } from '../bot-contacts.ts'
+import { mountBotRelay } from '../mount-bot-relay.ts'
+import { delegateActivation, liveDelegationDepth, mountDelegateTools } from '../mount-delegate-tools.ts'
+import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
+import type { OwnerId } from '../auth/authenticator.ts'
+import { mintEventId } from '../bridge.ts'
+import { kanbanLock } from '../kanban/lock.ts'
+import { mountKanbanTools } from '../mount-kanban-tools.ts'
+import type { GatewayHost } from './host.ts'
+
+/**
+ * Mount the profile's default agent preset so the session sees its tools.
+ * A profile without `agentPresets` keeps the global tool layer.
+ * @param agentCtx - agent-scoped context from `agents.create` setup.
+ */
+async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET_ID): Promise<void> {
+  const get = (agentCtx as { get?: (name: string) => unknown }).get
+  if (typeof get !== 'function') return
+  let presets: { mount?: (ctx: Context, id?: string) => Promise<unknown> } | undefined
+  try {
+    presets = get.call(agentCtx, 'agentPresets') as typeof presets
+  } catch {
+    return
+  }
+  if (presets === undefined || typeof presets.mount !== 'function') return
+  await presets.mount(agentCtx, id)
+}
+
+/** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
+export class SessionSetup {
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+
+  /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
+  installDeps(): InstallDeps {
+    const gateway = this
+    return {
+      get store() { return gateway.host.store },
+      root: this.host.skillsRoot,
+      reserved: () => new Set(this.host.builtinSkills().map(b => b.name)),
+      invalidate: owner => { this.host.skillInvalidations.invalidate(owner) },
+      builtins: () => this.host.builtinSkills(),
+    }
+  }
+
+  /** Delete skills left in review for more than a day. */
+  async sweepSkills(): Promise<void> {
+    try {
+      await sweepStaged(this.installDeps(), Math.floor(Date.now() / 1000))
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: skill sweep failed: ${error instanceof Error ? error.message : String(error)}`)
+    }
+  }
+
+  /**
+   * Register the agent-scoped `agentry` skill provider. It re-reads the saved
+   * agent's selection on every catalog read, so edits apply to live sessions;
+   * an agent that is not saved (the default chat) gets the default-chat set.
+   * @param agentCtx - agent-scoped context.
+   * @param agentId - session agent id.
+   * @param owner - session owner.
+   */
+  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId): void {
+    const registry = (agentCtx as { get?: (name: string) => unknown }).get?.call(agentCtx, 'skills') as
+      { registerProvider?: (create: (control: SkillProviderControl) => SkillProvider) => () => void } | undefined
+    if (typeof registry?.registerProvider !== 'function') return
+    const create = createAgentrySkillProvider({
+      root: this.host.skillsRoot,
+      resolve: async () => resolveAgentSkills({ agent: await this.host.store.agents.get(owner, agentId), owner, store: this.host.store, builtins: this.host.builtinSkills() }),
+      onLoad: (row) => { void this.host.store.skills.countUse(row.id, owner).catch(() => undefined) },
+    })
+    const unregister = registry.registerProvider((control) => {
+      const forget = this.host.skillInvalidations.add(owner, control.invalidate)
+      control.signal.addEventListener('abort', forget, { once: true })
+      return create(control)
+    })
+    ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => unregister)
+  }
+
+  /**
+   * Mount the session's preset: `agentry`, or for a session on an Agentry
+   * Sandbox environment that sandbox's preset (every tool runs inside it),
+   * held for the agent's lifetime.
+   * @returns the sandbox the session runs in, or `undefined` for a local chat.
+   */
+  async mountSessionPreset(agentCtx: Context, owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<Omit<BrowserSandbox, 'sessionId'> | undefined> {
+    const environmentId = environment?.type === 'sandbox' ? environment.environment_id : undefined
+    const record = environmentId === undefined ? undefined : await this.host.store.environments.get(owner, environmentId)
+    if (environmentId !== undefined && record === undefined) throw new Error(`environment ${environmentId} no longer exists; this session cannot run`)
+    if (record === undefined || record.provider === 'local') {
+      await mountDefaultPreset(agentCtx)
+      return undefined
+    }
+    // Never fall back to the host for a non-local environment: an unroutable session fails.
+    const sandboxId = record.provider_metadata['sandbox_id']
+    if (sandboxId === undefined) throw new Error(`environment ${record.id} has no sandbox (${record.status}${record.error ? `: ${record.error}` : ''}); this session cannot run`)
+    if (this.host.sandboxPresets === undefined) throw new Error('Agentry Sandbox sessions need an agent preset registry')
+    const workspace = record.provider_metadata['workspace_directory']
+    if (workspace === undefined) throw new Error(`environment ${record.id} has no workspace path`)
+    const lease = await this.host.sandboxPresets.acquire(owner, sandboxId, workspace)
+    ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { void lease[Symbol.asyncDispose]() })
+    await mountDefaultPreset(agentCtx, lease.presetId)
+    return { owner, sandboxId, workspace, provider: record.provider, environmentId: record.id, ...(isDesktopEnvironment(record) ? { desktop: true } : {}) }
+  }
+
+  /** Whether the sandbox has the browser, checked once and cached; a failed check counts as no and is not cached. */
+  probeBrowser(sandbox: BrowserSandbox): Promise<boolean> {
+    const cached = this.host.browserProbes.get(sandbox.sandboxId)
+    if (cached !== undefined) return cached
+    const probe = (async () => {
+      const provider = this.host.sandboxes.get(sandbox.provider ?? '') as Partial<AgentrySandboxProvider> | undefined
+      if (typeof provider?.api !== 'function') throw new Error('no sandbox provider')
+      return await this.host.sandboxHasBrowser(provider.api(sandbox.owner).envd(sandbox.sandboxId))
+    })()
+    this.host.browserProbes.set(sandbox.sandboxId, probe)
+    return probe.catch((error: unknown) => {
+      this.host.browserProbes.delete(sandbox.sandboxId)
+      this.host.ctx.logger.warn(`agents-api: could not check the browser in sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
+      return false
+    })
+  }
+
+  /**
+   * The web browser for an agent that has it on (or on auto with a sandbox that has it): in a sandbox chat, Playwright
+   * MCP inside the sandbox through the stdio bridge (in memory, never in the
+   * saved config); in a local chat, no tools and a prompt line saying why.
+   */
+  async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined): Promise<void> {
+    const mode = browserMode(resolved, this.host.browserDefault)
+    const credentials = sandboxCredentials()
+    // A desktop session always gets the desktop tools (the screen is the point of a desktop), even with the browser off.
+    if (sandbox?.desktop === true && credentials !== undefined) await this.mountDesktop(agentCtx, sandbox, credentials, resolved.name ?? 'The agent', resolved.id)
+    if (mode === 'off') return
+    if (sandbox === undefined || credentials === undefined) {
+      if (mode === 'on') mountBrowserGuidance(agentCtx, 'local')
+      return
+    }
+    if (mode === 'auto' && !await this.probeBrowser(sandbox)) {
+      mountBrowserGuidance(agentCtx, 'absent')
+      return
+    }
+    mountBrowserGuidance(agentCtx, 'sandbox', sandbox.desktop === true)
+    try {
+      await mountMcpTools(agentCtx, [browserMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
+      this.cacheSandboxTools(agentCtx)
+      this.mountBrowserRecording(agentCtx, sandbox)
+    } catch (error: unknown) {
+      // `required: false` already tolerates a server that fails to start; this covers the client itself.
+      this.host.ctx.logger.warn(`agents-api: the web browser did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
+    }
+  }
+
+  /** Record the browser and desktop tools this chat now has, for `GET /agents/tool_groups` (never fails a chat). */
+  cacheSandboxTools(agentCtx: Context): void {
+    try {
+      this.host.sandboxTools.fill(this.host.ctx.tools.schemas(agentCtx as Parameters<Context['tools']['schemas']>[0]) as unknown as Parameters<SandboxToolCache['fill']>[0])
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: could not record the sandbox tools: ${errorMessage(error)}`)
+    }
+  }
+
+  /** `desktop-mcp` and its guidance for a chat on a Desktop sandbox. */
+  async mountDesktop(agentCtx: Context, sandbox: BrowserSandbox, credentials: { url: string; key: string }, agentName: string, agentId?: string): Promise<void> {
+    mountDesktopGuidance(agentCtx)
+    mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
+    try {
+      await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
+      this.cacheSandboxTools(agentCtx)
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: the desktop tools did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
+    }
+  }
+
+  /** The recording tools for a sandbox chat that just got its browser tools. */
+  mountBrowserRecording(agentCtx: Context, sandbox: BrowserSandbox): void {
+    const provider = this.host.sandboxes.get(sandbox.provider ?? '') as Partial<AgentrySandboxProvider> | undefined
+    if (typeof provider?.api !== 'function' || sandbox.environmentId === undefined) return
+    const api = provider.api.bind(provider)
+    const { owner, sandboxId, sessionId, workspace } = sandbox
+    mountBrowserRecordingTools(agentCtx, this.host.browserRecorder, {
+      owner,
+      sessionId,
+      environmentId: sandbox.environmentId,
+      workspace,
+      start: () => this.host.startBrowserRelay(api(owner as OwnerId).envd(sandboxId), browserPorts.portOf(sandboxId, sessionId), this.host.browserLive.intervalMs, recordingsDirOf(workspace)),
+    })
+  }
+
+  /**
+   * Agent composition shared by create and resume.
+   * @param sessionId - the session being set up.
+   * @param resolved - session agent.
+   * @param pending - the session's parked function calls.
+   * @param cwd - session working directory.
+   * @returns the `agents.create` / `agents.resume` setup callback.
+   */
+  buildAgentSetup(sessionId: string, resolved: OAIAgent, pending: PendingFunctionCalls, cwd: string, owner: OwnerId, environment?: OAIEnvironmentConfig, metadata?: Record<string, string>): AgentSetup {
+    const roomId = metadata?.room_id
+    const botId = metadata?.bot_id
+    return buildAgentSetup(this.setupHost(resolved, owner), {
+      sessionId,
+      agent: resolved,
+      owner,
+      cwd,
+      environment,
+      pending,
+      ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
+      functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
+      extraTools: async (scopeCtx, sandbox, agentCtx) => {
+        // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
+        const cardId = metadata?.kanban_card
+        if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock })
+        const sandboxOf = sandbox === undefined ? undefined : {
+          owner: sandbox.owner,
+          sandboxId: sandbox.sandboxId,
+          workspace: sandbox.workspace,
+          ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
+        }
+        // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
+        if (this.host.delegatePresets !== undefined && isBotAgent(resolved)) {
+          const contacts = await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName())
+          mountBotRelay(scopeCtx, {
+            contacts,
+            depthOf: liveDelegationDepth,
+            start: async (target, task, exec) => {
+              const lease = await this.host.delegatePresets!.acquire(owner, target.id, sandboxOf)
+              try {
+                const started = await delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, lease.presetId, { delivery: 'caller' })
+                if (started.result !== undefined) {
+                  void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
+                } else await lease[Symbol.asyncDispose]()
+                return started
+              } catch (error) {
+                await lease[Symbol.asyncDispose]()
+                throw error
+              }
+            },
+          })
+        }
+        if (this.host.delegatePresets === undefined || resolved.multi_agent?.enabled !== true) return
+        const targets = await resolveDelegateTargets({
+          owner,
+          selfId: resolved.id,
+          store: this.host.store,
+          defaultModel: this.host.defaultModelName(),
+          delegation: resolved.delegation,
+          multiAgentEnabled: resolved.multi_agent?.enabled === true,
+        })
+        if (targets.length === 0) return
+        mountDelegateTools(scopeCtx, {
+          targets,
+          depthOf: liveDelegationDepth,
+          start: async (target, task, exec) => {
+            const lease = await this.host.delegatePresets!.acquire(
+              owner,
+              target.id,
+              sandbox === undefined ? undefined : {
+                owner: sandbox.owner,
+                sandboxId: sandbox.sandboxId,
+                workspace: sandbox.workspace,
+                ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
+              },
+            )
+            try {
+              const started = await delegateActivation(agentCtx, target, task, exec, lease.presetId)
+              if (started.result !== undefined) {
+                void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
+              } else await lease[Symbol.asyncDispose]()
+              return started
+            } catch (error) {
+              await lease[Symbol.asyncDispose]()
+              throw error
+            }
+          },
+        })
+      },
+    })
+  }
+
+  /**
+   * Mount a saved agent's composition into a delegated child. Called by the
+   * `@agentry/api/delegate-runtime` plugin row when DSH binds the child preset.
+   * @param agentCtx - child agent's scoped context.
+   * @param config - target id, owner and inherited sandbox.
+   */
+  async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> {
+    const owner = config.owner as OwnerId
+    const agent = builtinAgent(config.agentId, this.host.defaultModelName()) ?? await this.host.store.agents.get(owner, config.agentId)
+    if (agent === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
+    const setup = buildAgentSetup(this.setupHost(agent, owner), {
+      agent,
+      owner,
+      cwd: config.sandbox?.workspace ?? process.cwd(),
+      pending: new PendingFunctionCalls(),
+      ...(config.sandbox === undefined ? {} : { inheritedSandbox: config.sandbox }),
+    })
+    await setup(agentCtx)
+  }
+
+  /**
+   * The host services the shared agent composition needs.
+   * @returns closures over this gateway, safe to hand to a preset plugin.
+   */
+  setupHost(agent: OAIAgent, owner: OwnerId): AgentSetupHost {
+    return {
+      ctx: this.host.ctx,
+      store: this.host.store,
+      vault: this.host.vault,
+      sandboxes: this.host.sandboxes,
+      ...(this.host.composioRelay === undefined ? {} : { composioRelay: this.host.composioRelay }),
+      composio: this.host.composio,
+      tools: this.host.toolsConfig,
+      ...(this.host.skillsGithub === undefined ? {} : { skillsGithub: this.host.skillsGithub }),
+      schedule: this.host.schedule,
+      createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
+      builtinSkills: this.host.builtinSkills,
+      builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
+      mountAgentrySkills: (agentCtx, agentId, owner) => this.mountAgentrySkills(agentCtx, agentId, owner),
+      onAgentChange: async (agentId) => { await this.host.delegatePresets?.evictAgent(agentId) },
+      emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
+      hostToolSchemas: () => this.host.hostToolSchemas(),
+      schemasForAgent: (agent) => this.host.ctx.tools.schemas(agent as Parameters<Context['tools']['schemas']>[0]),
+      checkModel: async (model) => {
+        try {
+          await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, model })) })
+          return undefined
+        } catch {
+          return `model "${model}" is not available`
+        }
+      },
+      builtinLibraryItems: () => this.host.builtinLibraryApi.items(),
+      librarySourceAgents: (owner) => this.host.libraryApi.sourceAgents(owner),
+      libraryDraft: async (url) => this.host.libraryApi.draft(url, await this.host.hostToolCatalog()),
+      environmentJson: (owner, record) => this.host.environmentJson(owner, record),
+      moveChat: async (id, projectId) => {
+        const row = await this.host.store.sessions.get(id, owner)
+        return row !== undefined && await this.host.changeSettings(row, owner, { project_id: projectId }) !== undefined
+      },
+      installDeps: () => this.installDeps(),
+      provisionEnvironment: (owner, raw, inline) => this.host.provisionEnvironment(owner, raw, inline),
+      destroyEnvironment: (record) => this.host.destroyEnvironment(record),
+      ownerComposioKey: (owner) => this.ownerComposioKey(owner),
+      mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
+      mountBrowser: (agentCtx, agent, sandbox) => this.mountBrowser(agentCtx, agent, sandbox),
+      botComputerNote: (owner, botId, roomId, environmentId) => {
+        const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+        return resolveComputerNote({
+          store: this.host.store,
+          overview: async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined,
+          allowedBrowsers: () => this.host.allowedDesktopBrowsers(),
+        }, owner, botId, roomId, environmentId)
+      },
+      storedAppTools: (owner) => this.storedAppTools(owner),
+      isComposioWrite: (slug) => this.isComposioWrite(slug),
+      hostToolCatalog: () => this.host.hostToolCatalog(),
+      publish: this.host.publish,
+      watchConnection: (owner, sessionId, app) => this.watchConnection(owner, sessionId, app),
+    }
+  }
+
+  /** Whether running a Composio tool asks for approval by the configured rules. */
+  isComposioWrite(slug: string): boolean {
+    return isWriteSlug(slug, new Set(this.host.composio.approvalVerbs), new Set(this.host.composio.approvalSlugs))
+  }
+
+  /** The owner's stored app wrapper tools; a store failure means none (logged). */
+  async storedAppTools(owner: OwnerId): Promise<AppToolRecord[]> {
+    try {
+      return (await this.host.store.appTools.list(owner, { limit: 100, order: 'asc' })).data
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: the app tools of owner ${owner} could not be read: ${errorMessage(error)}`)
+      return []
+    }
+  }
+
+  /**
+   * Tell the chat when an app turns connected: polls the owner's connection every few seconds and posts one short
+   * message as the next input, starting a turn when the chat is idle.
+   */
+  watchConnection(owner: OwnerId, sessionId: string, app: string): void {
+    this.host.connectWatcher.watch({
+      sessionId,
+      app,
+      read: async () => {
+        const key = await this.ownerComposioKey(owner)
+        if (key === undefined) return undefined
+        const result = await listInventory(key, [app], this.host.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL)
+        const entry = result.ok ? result.inventory[app] : undefined
+        if (entry === undefined) return undefined
+        const label = entry.accounts.find(a => a.status === 'active')?.alias ?? undefined
+        return { active: entry.connected, ...(label ? { label } : {}) }
+      },
+      deliver: async (text) => {
+        const row = await this.host.store.sessions.get(sessionId, owner)
+        if (row === undefined) return false
+        try {
+          await this.host.ensureLive(row)
+          await this.host.triggerTurn(SessionId(sessionId), text)
+          return true
+        } catch (error: unknown) {
+          this.host.ctx.logger.warn(`agents-api: could not tell chat ${sessionId} that ${app} is connected: ${errorMessage(error)}`)
+          return false
+        }
+      },
+    })
+  }
+
+  /**
+   * The owner's stored Composio key for mounting; a store or unsealing failure means none (logged without the key).
+   * @param owner - session owner.
+   */
+  async ownerComposioKey(owner: OwnerId): Promise<string | undefined> {
+    try {
+      return await this.host.ownerSecrets.get(owner, COMPOSIO_SECRET)
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: the Composio key of owner ${owner} could not be read: ${error instanceof Error ? error.name : 'error'}`)
+      return undefined
+    }
+  }
+}

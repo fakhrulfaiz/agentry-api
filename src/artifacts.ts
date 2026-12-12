@@ -45,6 +45,8 @@ interface S3Module {
   S3Client: new (opts: Record<string, unknown>) => { send(command: unknown): Promise<S3ListResult & S3GetResult> }
   ListObjectsV2Command: new (input: Record<string, unknown>) => unknown
   GetObjectCommand: new (input: Record<string, unknown>) => unknown
+  PutObjectCommand: new (input: Record<string, unknown>) => unknown
+  DeleteObjectCommand: new (input: Record<string, unknown>) => unknown
 }
 
 /**
@@ -142,6 +144,41 @@ export async function getS3Artifact(
     const name = (error as { name?: string }).name
     if (status === 404 || name === 'NoSuchKey' || name === 'NotFound') return undefined
     throw error
+  }
+}
+
+/** A client for the configured store, with the S3 package loaded. */
+async function s3Client(config: ArtifactS3Config) {
+  const s3 = await loadS3()
+  const client = new s3.S3Client({ endpoint: config.endpoint, region: config.region, forcePathStyle: true, credentials: config.credentials })
+  return { s3, client }
+}
+
+/**
+ * Store one file under a session's artifacts prefix; an unsafe path is ignored.
+ * @param config - S3 config.
+ * @param sessionId - session id.
+ * @param relativePath - path relative to the session workspace.
+ * @param bytes - file contents.
+ */
+export async function putS3Artifact(config: ArtifactS3Config, sessionId: string, relativePath: string, bytes: Uint8Array): Promise<void> {
+  const safe = sanitizeRelativePath(relativePath)
+  if (safe === undefined) return
+  const { s3, client } = await s3Client(config)
+  await client.send(new s3.PutObjectCommand({ Bucket: config.bucket, Key: `${artifactsKeyPrefix(config, sessionId)}${safe}`, Body: bytes }))
+}
+
+/**
+ * Delete everything stored for a session.
+ * @param config - S3 config.
+ * @param sessionId - session id.
+ */
+export async function removeS3Artifacts(config: ArtifactS3Config, sessionId: string): Promise<void> {
+  const entries = await listS3Artifacts(config, sessionId)
+  if (entries.length === 0) return
+  const { s3, client } = await s3Client(config)
+  for (const entry of entries) {
+    await client.send(new s3.DeleteObjectCommand({ Bucket: config.bucket, Key: `${artifactsKeyPrefix(config, sessionId)}${entry.path}` }))
   }
 }
 

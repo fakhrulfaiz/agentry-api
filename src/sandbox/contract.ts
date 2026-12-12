@@ -19,6 +19,7 @@ export type TemplateField =
   | 'image'
   | 'resources'
   | 'gpus'
+  | 'isolation'
 
 /** What a provider supports; clients read this from `GET /agents/environments/providers`. */
 export interface SandboxCapabilities {

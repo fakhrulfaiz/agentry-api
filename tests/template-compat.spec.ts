@@ -144,3 +144,27 @@ describe('template resources', () => {
     expect(parseTemplateInput({ resources: 'big' })).toMatchObject({ error: expect.stringContaining('resources') })
   })
 })
+
+describe('template network modes and isolation', () => {
+  it('accepts the mode name, the old boolean and the SDK object, with allowed_sites and isolation', async () => {
+    const { parseTemplateInput, toSdkTemplate } = await import('../src/environment/template-compat.ts')
+    const config = (body: object) => (parseTemplateInput(body) as { config: import('../src/environment-types.ts').EnvironmentTemplateConfig }).config
+    expect(config({ network: true }).network).toEqual({ access: 'enabled', allowed_domains: [] })
+    expect(config({ network: false }).network).toEqual({ access: 'disabled', allowed_domains: [] })
+    const sites = config({ network: 'sites', allowed_sites: ['github.com', '*.github.com'], isolation: 'strong' })
+    expect(sites).toMatchObject({ network: { access: 'restricted', allowed_domains: ['github.com', '*.github.com'] }, isolation: 'strong' })
+    expect(requestedFields(sites)).toContain('isolation')
+    const out = toSdkTemplate({ id: 'tpl_1', object: 'environment.template', name: 'n', provider: 'sandbox', config: sites, created_at: 1 }, undefined)
+    expect(out).toMatchObject({ network_mode: 'sites', allowed_sites: ['github.com', '*.github.com'], isolation: 'strong' })
+    expect(parseTemplateInput({ network: 'wide' })).toMatchObject({ error: expect.stringContaining('network') })
+    expect(parseTemplateInput({ isolation: 'max' })).toMatchObject({ error: expect.stringContaining('isolation') })
+  })
+
+  it('sends the service the mode, the list and the isolation', async () => {
+    const { toServiceTemplate, placeOptions } = await import('../src/sandbox/agentry-sandbox-provider.ts')
+    expect(toServiceTemplate({ network: { access: 'restricted', allowed_domains: ['a.com'] }, isolation: 'strong' })).toMatchObject({ network: 'sites', allowed_sites: ['a.com'], isolation: 'strong' })
+    expect(toServiceTemplate({ network: { access: 'disabled' } })).toMatchObject({ network: false })
+    expect(placeOptions({ isolation: ['standard', 'strong'], network: ['open', 'sites', 'off'] })).toEqual({ network_modes: ['open', 'sites', 'off'], isolation: ['standard', 'strong'] })
+    expect(placeOptions({})).toEqual({ network_modes: ['open', 'off'], isolation: ['standard'] })
+  })
+})

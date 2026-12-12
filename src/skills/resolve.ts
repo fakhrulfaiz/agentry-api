@@ -68,7 +68,7 @@ export async function resolveAgentSkills(input: {
   const { agent, owner, store } = input
   const rows = await store.skills.list(owner, { status: 'active' })
   const library = rows.filter(r => r.scope === 'library')
-  const own = agent === undefined ? [] : rows.filter(r => r.scope === 'agent' && r.agent_id === agent.id)
+  const own = agent === undefined ? [] : rows.filter(r => r.scope === 'agent' && r.agent_id === agent.id && r.lifecycle !== 'archived')
   const selection = agent?.skills ?? null
   if (agent === undefined) return { builtins: [...input.builtins], installed: library }
   if (selection === null) return { builtins: [...input.builtins], installed: own }

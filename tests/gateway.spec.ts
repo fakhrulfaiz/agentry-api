@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { APP_TOOLS } from '../src/mount-composio-app-tools.ts'
+import { AGENTRY_TOOL_NAMES } from '../src/mount-agentry-tools.ts'
 import { materializeAgent } from '../src/agent-records.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import type { CreateAgentParams, OAIAgent } from '../src/types.ts'
@@ -16,6 +17,8 @@ import { createStaticKeyAuthenticator } from '../src/auth/static-key.ts'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { openAuthenticator } from './open-auth.ts'
 import { AgentsGateway } from '../src/gateway.ts'
+import { delegatePresetId, type DelegatePresets } from '../src/delegate/presets.ts'
+import { delegateRuntimeHost } from '../src/delegate/host.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { badRequest, json, notFound, readBody } from '../src/http.ts'
@@ -84,6 +87,7 @@ function fakeContext(options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
+  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
 } {
   mountedAgentTools.length = 0
   mountedPresets.length = 0
@@ -93,6 +97,7 @@ function fakeContext(options?: {
   const restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }> = []
   const promptSections: Array<{ name: string; order: number; text: string }> = []
   const pluginCalls: Array<Record<string, unknown>> = []
+  const activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }> = []
   const ctx = {
     agents: {
       create: async ({
@@ -104,6 +109,9 @@ function fakeContext(options?: {
           get: (name: string) => unknown
           systemPrompt?: { section: (section: { name: string; order: number; text: string }) => void; getSectionOrder: (name: string) => number }
           plugin: (plugin: unknown, config: Record<string, unknown>) => Promise<void>
+          subagents?: {
+            startActivation: (spec: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => Promise<{ childId: string; result: Promise<unknown> }>
+          }
           tools: {
             register: (definition: { name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }) => () => void
             restrict: (filter: { allow?: readonly string[]; deny?: readonly string[] }) => () => void
@@ -139,6 +147,12 @@ function fakeContext(options?: {
             ...(systemPrompt === undefined ? {} : { systemPrompt }),
             plugin: async (_plugin, config) => {
               pluginCalls.push(config)
+            },
+            subagents: {
+              startActivation: async ({ label, request }: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => {
+                activationCalls.push({ label, request })
+                return { childId: 'session_child', result: Promise.resolve({ status: 'completed' }) }
+              },
             },
             tools: {
               register: (definition) => {
@@ -182,7 +196,7 @@ function fakeContext(options?: {
       currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
     },
   } as unknown as Context
-  return { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls }
+  return { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls, activationCalls }
 }
 
 async function listen(handler: (req: IncomingMessage, res: ServerResponse) => Promise<void>): Promise<string> {
@@ -202,6 +216,7 @@ function gateway(apiKey = '', options?: {
   failFollowup?: boolean
   failDispose?: boolean
   omitSystemPrompt?: boolean
+  delegatePresets?: DelegatePresets
 }): {
   base: Promise<string>
   api: AgentsGateway
@@ -215,12 +230,16 @@ function gateway(apiKey = '', options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
+  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
 } {
-  const { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls } = fakeContext(options)
+  const { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls, activationCalls } = fakeContext(options)
   const store = new MemoryStore()
   const registry = new SessionRegistry()
   const query = new FakeSessionQuery()
-  const api = new AgentsGateway(ctx, apiKey ? createStaticKeyAuthenticator({ key: apiKey, owner: 'test', admin: true }) : openAuthenticator, '/v1', store, registry, testGatewayOptions(environments, query))
+  const api = new AgentsGateway(ctx, apiKey ? createStaticKeyAuthenticator({ key: apiKey, owner: 'test', admin: true }) : openAuthenticator, '/v1', store, registry, {
+    ...testGatewayOptions(environments, query),
+    ...(options?.delegatePresets === undefined ? {} : { delegatePresets: options.delegatePresets }),
+  })
   return {
     base: listen((req, res) => api.handle(req, res)),
     api,
@@ -236,6 +255,7 @@ function gateway(apiKey = '', options?: {
     restrictCalls,
     promptSections,
     pluginCalls,
+    activationCalls,
   }
 }
 
@@ -299,7 +319,7 @@ describe('AgentsGateway', () => {
     const created = await (await fetch(`${root}/v1/agents`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ model: 'deepseek-chat', name: 'coder', reasoning: { effort: 'low' } }),
+      body: JSON.stringify({ model: 'deepseek-chat', name: 'coder', description: 'Reviews code', reasoning: { effort: 'low' } }),
     })).json() as { id: string; name: string }
     expect(created.name).toBe('coder')
     expect((await fetch(`${root}/v1/agents/${created.id}`)).status).toBe(200)
@@ -322,7 +342,7 @@ describe('AgentsGateway', () => {
     const bad = await fetch(`${root}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', browser: 'yes' }) })
     expect(bad.status).toBe(400)
     expect(await bad.json()).toMatchObject({ error: { message: 'browser must be a boolean or null' } })
-    const created = await (await fetch(`${root}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', browser: true }) })).json() as { id: string; browser?: boolean | null }
+    const created = await (await fetch(`${root}/v1/agents`, { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', description: 'Browses the web', browser: true }) })).json() as { id: string; browser?: boolean | null }
     expect(created.browser).toBe(true)
     expect((await fetch(`${root}/v1/agents/${created.id}`, { method: 'POST', body: JSON.stringify({ browser: 1 }) })).status).toBe(400)
     const off = await (await fetch(`${root}/v1/agents/${created.id}`, { method: 'POST', body: JSON.stringify({ browser: false }) })).json() as { browser?: boolean | null }
@@ -821,7 +841,7 @@ describe('AgentsGateway', () => {
         },
       }),
     })).json() as { id: string }
-    expect(registeredTools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name))).toEqual(['get_weather'])
+    expect(registeredTools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && name !== 'show_app' && name !== 'publish_site' && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
 
     feed(created.id, logEvent('turn/start', { turn: 1 }, 1))
     const events: unknown[] = []
@@ -913,6 +933,7 @@ describe('AgentsGateway', () => {
       body: JSON.stringify({
         model: 'deepseek-chat',
         name: 'masked',
+        description: 'Reads the web',
         host_tools: { deny: ['web_search'] },
       }),
     })).json() as { id: string; host_tools: { deny: string[] } }
@@ -1035,7 +1056,7 @@ describe('AgentsGateway', () => {
       const root = await base
       const created = await (await fetch(`${root}/v1/agents`, {
         method: 'POST',
-        body: JSON.stringify({ model: 'deepseek-chat', tools }),
+        body: JSON.stringify({ model: 'deepseek-chat', description: 'Uses MCP tools', tools }),
       })).json() as { id: string }
       const responses = [
         JSON.stringify(created),
@@ -1178,11 +1199,11 @@ describe('AgentsGateway store and owner scoping', () => {
     const root = await listen((req, res) => api.handle(req, res))
     const as = (owner: string, init: RequestInit = {}) => ({ ...init, headers: { 'x-owner': owner, ...(init.headers ?? {}) } })
 
-    const agent = await (await fetch(`${root}/v1/agents`, as('alice', { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat' }) }))).json() as { id: string }
+    const agent = await (await fetch(`${root}/v1/agents`, as('alice', { method: 'POST', body: JSON.stringify({ model: 'deepseek-chat', description: 'Alice helper' }) }))).json() as { id: string }
     expect((await fetch(`${root}/v1/agents/${agent.id}`, as('bob'))).status).toBe(404)
     expect((await fetch(`${root}/v1/agents/${agent.id}`, as('bob', { method: 'POST', body: '{"name":"x"}' }))).status).toBe(404)
     expect((await fetch(`${root}/v1/agents/${agent.id}`, as('bob', { method: 'DELETE' }))).status).toBe(404)
-    expect((await (await fetch(`${root}/v1/agents`, as('bob'))).json() as { data: unknown[] }).data).toEqual([])
+    expect((await (await fetch(`${root}/v1/agents`, as('bob'))).json() as { data: unknown[] }).data.filter(a => !(a as { built_in?: boolean }).built_in)).toEqual([])
     expect((await fetch(`${root}/v1/agents/sessions`, as('bob', { method: 'POST', body: JSON.stringify({ agent_id: agent.id }) }))).status).toBe(404)
 
     const session = await (await fetch(`${root}/v1/agents/sessions`, as('alice', { method: 'POST', body: JSON.stringify({ agent_id: agent.id }) }))).json() as { id: string }
@@ -1256,6 +1277,26 @@ describe('AgentsGateway.createIdleSession', () => {
     await store.ensureOwner(TEST_OWNER)
     await expect(api.createIdleSession(TEST_OWNER, { agent_id: 'missing' })).rejects.toMatchObject({ status: 404, code: 'resource_not_found' })
     await expect(api.createIdleSession(TEST_OWNER, {})).rejects.toBeInstanceOf(AgentsApiRequestError)
+  })
+
+  it('lists the built-in Agentry agent first, refuses changes, and runs it on agent_id "agentry"', async () => {
+    const { base, api, store, registeredTools, restrictCalls } = gateway()
+    await store.ensureOwner(TEST_OWNER)
+    const root = await base
+    const list = await (await fetch(`${root}/v1/agents`)).json() as { data: Array<{ id: string; built_in?: boolean; model: string }> }
+    expect(list.data[0]).toMatchObject({ id: 'agentry', built_in: true, model: 'deepseek-flash' })
+    expect((await fetch(`${root}/v1/agents/agentry`)).status).toBe(200)
+    expect((await fetch(`${root}/v1/agents/agentry`, { method: 'POST', body: '{"name":"x"}' })).status).toBe(409)
+    expect((await fetch(`${root}/v1/agents/agentry`, { method: 'DELETE' })).status).toBe(409)
+    const session = await api.createIdleSession(TEST_OWNER, { agent_id: 'agentry' })
+    expect(session.agent).toMatchObject({ id: 'agentry', name: 'Agentry', model: 'deepseek-flash' })
+    // Scope tools: only those the built-in lists (no skill installs); the DSH mask names global tools only.
+    const names = registeredTools.map(tool => tool.name)
+    expect(names).toEqual(expect.arrayContaining(['project_create', 'library_add', 'environment_list']))
+    expect(names.filter(name => name.startsWith('skill_'))).toEqual([])
+    expect(restrictCalls.at(-1)?.allow).toEqual(expect.arrayContaining(['schedule_create', 'read', 'web_search']))
+    expect(restrictCalls.at(-1)?.allow).not.toContain('project_create')
+    expect(restrictCalls.at(-1)?.allow).not.toContain('bash')
   })
 
   it('rolls back the registration and writes no row when agents.create fails', async () => {
@@ -1544,7 +1585,7 @@ describe('built-in templates', () => {
       const call = await serve(withSandbox)
       const mine = (await (await call('/agents/environments/templates', { method: 'POST', body: JSON.stringify({ name: 'mine', provider: 'sandbox', config: {} }) })).json()) as { id: string }
       const listed = (await (await call('/agents/environments/templates')).json()) as { data: { id: string; name: string; provider: string; image?: string; built_in?: boolean }[] }
-      expect(listed.data.map((t) => t.name)).toEqual(['Data science', 'Web and scraping', 'Web and browser', 'Node and TypeScript', 'Offline', 'mine'])
+      expect(listed.data.map((t) => t.name)).toEqual(['Data science', 'Web and scraping', 'Web and browser', 'Desktop', 'Node and TypeScript', 'Coding agents', 'Offline', 'mine'])
       expect(listed.data.find((t) => t.id === 'tpl_builtin_web_browser')).toMatchObject({ name: 'Web and browser', image: 'ghcr.io/fakhrulfaiz/agentry-sandbox-browser:1' })
       expect(listed.data.filter((t) => t.built_in).every((t) => t.provider === 'sandbox')).toBe(true)
       expect(listed.data.find((t) => t.id === mine.id)?.built_in).toBeUndefined()
@@ -1927,5 +1968,373 @@ describe('project folders on sandbox environments', () => {
     expect((await call(`/agents/projects/${id}`, { method: 'POST', body: JSON.stringify({ environment: env }) })).status).toBe(400)
     const chat = await call('/agents/sessions', { method: 'POST', body: JSON.stringify({ agent: { model: 'deepseek-chat' }, project_id: id }) })
     expect(await chat.json()).toMatchObject({ environment: { directory: 'biology' } })
+  })
+})
+
+/** A stand-in sandbox service with in-memory sandboxes and snapshots, owner-scoped by `X-Agentry-Owner`. */
+async function snapshotService() {
+  type Snap = { id: string; object: 'snapshot'; sandbox_id: string | null; place: string; level: string; name: string; state: string; size_bytes: number | null; error: string | null; created_at: number; expires_at: number | null; owner: string }
+  const uploads: { owner: string; name: string | null; type: string; bytes: Buffer }[] = []
+  const archive = Buffer.concat([Buffer.from([0x1f, 0x8b]), Buffer.alloc(300, 7)])
+  const sandboxes = new Map<string, { id: string; owner: string; snapshot?: string }>()
+  const snaps = new Map<string, Snap>()
+  const calls: string[] = []
+  let n = 0
+  const hex = () => String(++n).padStart(32, '0')
+  const wire = ({ owner: _o, ...s }: Snap) => s
+  const server = createServer((req, res) => {
+    void (async () => {
+      const owner = String(req.headers['x-agentry-owner'])
+      const url = new URL(req.url ?? '/', 'http://x')
+      const chunks: Buffer[] = []
+      for await (const c of req) chunks.push(c as Buffer)
+      const raw = Buffer.concat(chunks)
+      const body = ((): Record<string, unknown> => { try { return raw.length > 0 ? JSON.parse(raw.toString()) as Record<string, unknown> : {} } catch { return {} } })()
+      const send = (status: number, data: unknown) => { res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data)) }
+      const fail = (status: number, code: string, message: string) => send(status, { error: { code, message } })
+      const path = url.pathname
+      calls.push(`${req.method} ${path}${url.search}`)
+      const sandboxWire = (s: { id: string }) => ({ id: s.id, object: 'sandbox', name: 'x', state: 'running', backend: 'local', place: 'local', gpus: 0, template_id: null, image: 'img', workspace_path: '/workspace', error: null, created_at: 1, started_at: 1, last_used_at: 1 })
+      if (path === '/v1/backends') return send(200, { data: [{ id: 'local', name: 'Local', default: true, kind: 'docker', available: true, version: '1', capabilities: { reset: true, keepFilesOnReset: true, isolated: true, gpu: false }, snapshots: ['workspace', 'disk'] }] })
+      if (path === '/v1/sandboxes' && req.method === 'POST') {
+        const id = `sbx_${hex()}`
+        const snap = typeof body['snapshot'] === 'string' ? snaps.get(body['snapshot']) : undefined
+        if (typeof body['snapshot'] === 'string' && (!snap || snap.owner !== owner)) return fail(404, 'not_found', 'snapshot not found')
+        sandboxes.set(id, { id, owner, ...(snap ? { snapshot: snap.id } : {}) })
+        return send(201, sandboxWire({ id }))
+      }
+      let m = /^\/v1\/sandboxes\/([^/]+)$/.exec(path)
+      if (m && req.method === 'GET') return sandboxes.get(m[1]!)?.owner === owner ? send(200, sandboxWire({ id: m[1]! })) : fail(404, 'not_found', 'sandbox not found')
+      if (m && req.method === 'DELETE') { sandboxes.delete(m[1]!); return send(204, undefined) }
+      m = /^\/v1\/sandboxes\/([^/]+)\/snapshots$/.exec(path)
+      if (m && req.method === 'POST') {
+        if (body['level'] === 'memory') return fail(400, 'invalid_request', 'This place takes workspace, disk snapshots, not memory.')
+        const snap: Snap = { id: `snap_${hex()}`, object: 'snapshot', sandbox_id: m[1]!, place: 'service', level: String(body['level'] ?? 'workspace'), name: String(body['name'] ?? 'snapshot'), state: 'saving', size_bytes: null, error: null, created_at: 100 + n, expires_at: null, owner }
+        snaps.set(snap.id, snap)
+        return send(202, wire(snap))
+      }
+      m = /^\/v1\/sandboxes\/([^/]+)\/ports\/(\d+)\/(.*)$/.exec(path)
+      if (m) {
+        if (sandboxes.get(m[1]!)?.owner !== owner) return fail(404, 'not_found', 'sandbox not found')
+        res.writeHead(200, { 'content-type': 'text/html' })
+        return void res.end(`<h1>port ${m[2]!} path ${m[3]!} ${req.method!} ${raw.toString()} auth=${String(req.headers['authorization'])} cookie=${String(req.headers['cookie'])}</h1>`)
+      }
+      m = /^\/v1\/sandboxes\/([^/]+)\/restore$/.exec(path)
+      if (m && req.method === 'POST') {
+        const snap = snaps.get(String(body['snapshot']))
+        if (!snap || snap.owner !== owner) return fail(404, 'not_found', 'snapshot not found')
+        return send(200, sandboxWire({ id: m[1]! }))
+      }
+      if (path === '/v1/snapshots') {
+        const only = url.searchParams.get('sandbox')
+        return send(200, { data: [...snaps.values()].filter(s => s.owner === owner && (only === null || s.sandbox_id === only)).map(wire) })
+      }
+      if (path === '/v1/snapshots/import' && req.method === 'POST') {
+        uploads.push({ owner, name: url.searchParams.get('name'), type: String(req.headers['content-type']), bytes: raw })
+        if (raw.toString() === 'bad') return fail(400, 'invalid_request', 'not a valid tar.gz archive')
+        const snap: Snap = { id: `snap_${hex()}`, object: 'snapshot', sandbox_id: null, place: 'service', level: 'workspace', name: url.searchParams.get('name') ?? 'Uploaded', state: 'ready', size_bytes: raw.length, error: null, created_at: 100 + n, expires_at: null, owner }
+        snaps.set(snap.id, snap)
+        return send(201, wire(snap))
+      }
+      m = /^\/v1\/snapshots\/([^/]+)\/download$/.exec(path)
+      if (m && req.method === 'GET') {
+        const snap = snaps.get(m[1]!)
+        if (!snap || snap.owner !== owner) return fail(404, 'not_found', 'snapshot not found')
+        if (snap.level !== 'workspace') return fail(400, 'invalid_request', 'only a files-only snapshot can be downloaded')
+        if (snap.state !== 'ready') return fail(409, 'snapshot_not_ready', 'The snapshot is saving')
+        res.writeHead(200, { 'content-type': 'application/gzip', 'content-length': String(archive.length), 'content-disposition': `attachment; filename="${snap.name}.tar.gz"` })
+        return void res.end(archive)
+      }
+      m = /^\/v1\/snapshots\/([^/]+)$/.exec(path)
+      if (m) {
+        const snap = snaps.get(m[1]!)
+        if (!snap || snap.owner !== owner) return fail(404, 'not_found', 'snapshot not found')
+        if (req.method === 'DELETE') { snaps.delete(snap.id); return send(204, undefined) }
+        return send(200, wire(snap))
+      }
+      fail(404, 'not_found', 'no route')
+    })()
+  })
+  servers.push(server)
+  await new Promise<void>(r => server.listen(0, '127.0.0.1', r))
+  return { url: `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`, snaps, calls, sandboxes, uploads, archive }
+}
+
+describe('environment snapshots through the gateway', () => {
+  const setup = async () => {
+    const svc = await snapshotService()
+    const { createAgentrySandboxProvider } = await import('../src/sandbox/agentry-sandbox-provider.ts')
+    const { SandboxRegistry } = await import('../src/sandbox/registry.ts')
+    const registry = new SandboxRegistry('local')
+    registry.register(createLocalProvider(join(tmpdir(), 'agentry-gateway-spec-snap')))
+    registry.register(createAgentrySandboxProvider({ url: svc.url, key: 'k', workspacesRoot: join(tmpdir(), 'agentry-gateway-spec-snap') }))
+    const api = new AgentsGateway(fakeContext().ctx, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(registry))
+    const base = await listen((req, res) => api.handle(req, res))
+    const call = (path: string, init?: RequestInit) => fetch(`${base}/v1${path}`, { ...init, headers: { 'content-type': 'application/json', 'OpenAI-Beta': 'agents=v1' } })
+    const env = await createSettled(call, JSON.stringify({ provider: 'sandbox', name: 'Box' }))
+    return { svc, call, env }
+  }
+  const post = (body: unknown) => ({ method: 'POST', body: JSON.stringify(body) })
+
+  it('lists snapshot levels per place and provider', async () => {
+    const { call } = await setup()
+    const rows = (await (await call('/agents/environments/providers')).json()) as { data: { name: string; snapshot_levels?: string[]; places?: { snapshot_levels: string[] }[] }[] }
+    const sandbox = rows.data.find(p => p.name === 'sandbox')!
+    expect(sandbox.snapshot_levels).toEqual(['workspace', 'disk'])
+    expect(sandbox.places![0]!.snapshot_levels).toEqual(['workspace', 'disk'])
+  })
+
+  it('saves (202 saving), polls, lists newest first, and deletes', async () => {
+    const { call, env, svc } = await setup()
+    const first = await call(`/agents/environments/${env.id}/snapshots`, post({ name: 'one' }))
+    expect(first.status).toBe(202)
+    const snap = (await first.json()) as Record<string, unknown>
+    expect(snap).toMatchObject({ object: 'snapshot', environment_id: env.id, name: 'one', state: 'saving', level: 'workspace' })
+    expect(snap).not.toHaveProperty('sandbox_id')
+    expect(snap).not.toHaveProperty('owner')
+    svc.snaps.get(snap['id'] as string)!.state = 'ready'
+    const second = (await (await call(`/agents/environments/${env.id}/snapshots`, post({ name: 'two', level: 'disk', stop_first: true }))).json()) as { id: string }
+    expect(((await (await call(`/agents/environments/snapshots/${snap['id'] as string}`)).json()) as { state: string }).state).toBe('ready')
+    const list = (await (await call(`/agents/environments/${env.id}/snapshots`)).json()) as { data: { id: string }[] }
+    expect(list.data.map(s => s.id)).toEqual([second.id, snap['id']])
+    const del = await call(`/agents/environments/snapshots/${second.id}`, { method: 'DELETE' })
+    expect(await del.json()).toEqual({ id: second.id, object: 'snapshot.deleted', deleted: true })
+    expect(((await (await call(`/agents/environments/${env.id}/snapshots`)).json()) as { data: unknown[] }).data).toHaveLength(1)
+  })
+
+  it('passes the service refusals through and rejects bad fields', async () => {
+    const { call, env } = await setup()
+    const refused = await call(`/agents/environments/${env.id}/snapshots`, post({ level: 'memory' }))
+    expect(refused.status).toBe(400)
+    expect(JSON.stringify(await refused.json())).toContain('not memory')
+    expect((await call(`/agents/environments/${env.id}/snapshots`, post({ level: 'tape' }))).status).toBe(400)
+    expect((await call(`/agents/environments/${env.id}/snapshots`, post({ name: 'x'.repeat(81) }))).status).toBe(400)
+    expect((await call('/agents/environments/env_missing/snapshots', post({}))).status).toBe(404)
+    const local = (await (await call('/agents/environments', { method: 'POST', body: JSON.stringify({}) })).json()) as { id: string }
+    expect((await call(`/agents/environments/${local.id}/snapshots`, post({}))).status).toBe(409)
+  })
+
+  it('passes port preview requests through the service, owner-scoped, without the caller credentials', async () => {
+    const { call, env, svc } = await setup()
+    const r = await fetch((await call(`/agents/environments/${env.id}/ports/8765/a/b.html?x=1`)).url, { method: 'POST', body: 'hi', headers: { 'OpenAI-Beta': 'agents=v1', cookie: 'sid=1', authorization: 'Bearer secret' } })
+    expect(r.status).toBe(200)
+    expect(r.headers.get('content-type')).toBe('text/html')
+    const text = await r.text()
+    expect(text).toContain('port 8765 path a/b.html POST hi')
+    expect(text).not.toContain('secret')
+    expect(text).toContain('cookie=undefined')
+    expect(svc.calls).toContain('POST /v1/sandboxes/' + [...svc.sandboxes.keys()][0]! + '/ports/8765/a/b.html?x=1')
+    const dir = await call(`/agents/environments/${env.id}/ports/8765/sub/`)
+    expect(await dir.text()).toContain('path sub/ ')
+    expect((await call('/agents/environments/env_missing/ports/8765/')).status).toBe(404)
+    expect((await call(`/agents/environments/${env.id}/ports/99999/`)).status).toBe(400)
+    const local = (await (await call('/agents/environments', { method: 'POST', body: JSON.stringify({}) })).json()) as { id: string }
+    expect((await call(`/agents/environments/${local.id}/ports/8765/`)).status).toBe(409)
+  })
+
+  it('scopes snapshots to their owner', async () => {
+    const { call, svc } = await setup()
+    svc.snaps.set('snap_' + 'a'.repeat(32), { id: 'snap_' + 'a'.repeat(32), object: 'snapshot', sandbox_id: 'sbx_x', place: 'service', level: 'workspace', name: 'theirs', state: 'ready', size_bytes: 1, error: null, created_at: 1, expires_at: null, owner: 'someone-else' })
+    expect((await call(`/agents/environments/snapshots/snap_${'a'.repeat(32)}`)).status).toBe(404)
+    expect((await call(`/agents/environments/snapshots/snap_${'a'.repeat(32)}`, { method: 'DELETE' })).status).toBe(404)
+    expect(((await (await call('/agents/environments/snapshots')).json()) as { data: unknown[] }).data).toEqual([])
+  })
+
+  it('streams a files-only snapshot download with the service headers; owner-scoped; refusals pass through', async () => {
+    const { call, env, svc } = await setup()
+    const snap = (await (await call(`/agents/environments/${env.id}/snapshots`, post({ name: 'my files' }))).json()) as { id: string }
+    expect((await call(`/agents/environments/snapshots/${snap.id}/content`)).status).toBe(409)
+    svc.snaps.get(snap.id)!.state = 'ready'
+    const res = await call(`/agents/environments/snapshots/${snap.id}/content`)
+    expect(res.status).toBe(200)
+    expect(res.headers.get('content-type')).toBe('application/gzip')
+    expect(res.headers.get('content-disposition')).toBe('attachment; filename="my files.tar.gz"')
+    expect(res.headers.get('content-length')).toBe(String(svc.archive.length))
+    expect(Buffer.from(await res.arrayBuffer()).equals(svc.archive)).toBe(true)
+    const disk = (await (await call(`/agents/environments/${env.id}/snapshots`, post({ level: 'disk' }))).json()) as { id: string }
+    svc.snaps.get(disk.id)!.state = 'ready'
+    expect((await call(`/agents/environments/snapshots/${disk.id}/content`)).status).toBe(400)
+    svc.snaps.set('snap_' + 'a'.repeat(32), { id: 'snap_' + 'a'.repeat(32), object: 'snapshot', sandbox_id: 'sbx_x', place: 'service', level: 'workspace', name: 'theirs', state: 'ready', size_bytes: 1, error: null, created_at: 1, expires_at: null, owner: 'someone-else' })
+    expect((await call(`/agents/environments/snapshots/snap_${'a'.repeat(32)}/content`)).status).toBe(404)
+  })
+
+  it('streams an upload to the service as a new snapshot with no environment; refusals pass through', async () => {
+    const { call, svc } = await setup()
+    const bytes = Buffer.concat([Buffer.from([0x1f, 0x8b]), Buffer.alloc(200_000, 3)])
+    const res = await call('/agents/environments/snapshots/import?name=Mine', { method: 'POST', body: bytes, headers: { 'content-type': 'application/gzip' } })
+    expect(res.status).toBe(201)
+    const snap = (await res.json()) as Record<string, unknown>
+    expect(snap).toMatchObject({ object: 'snapshot', environment_id: null, name: 'Mine', state: 'ready', level: 'workspace' })
+    expect(snap).not.toHaveProperty('sandbox_id')
+    expect(svc.uploads).toHaveLength(1)
+    expect(svc.uploads[0]).toMatchObject({ name: 'Mine', type: 'application/gzip' })
+    expect(svc.uploads[0]!.bytes.equals(bytes)).toBe(true)
+    // It is listed (no environment) and downloadable.
+    expect(((await (await call('/agents/environments/snapshots')).json()) as { data: { environment_id: string | null }[] }).data).toMatchObject([{ environment_id: null }])
+    expect((await call(`/agents/environments/snapshots/${snap['id'] as string}/content`)).status).toBe(200)
+    const bad = await call('/agents/environments/snapshots/import', { method: 'POST', body: 'bad', headers: { 'content-type': 'application/gzip' } })
+    expect(bad.status).toBe(400)
+    expect(JSON.stringify(await bad.json())).toContain('not a valid tar.gz')
+    expect((await call(`/agents/environments/snapshots/import?name=${'x'.repeat(201)}`, { method: 'POST', body: bytes })).status).toBe(400)
+  })
+
+  it('restores into the environment and answers it; unknown snapshots are 404', async () => {
+    const { call, env } = await setup()
+    const snap = (await (await call(`/agents/environments/${env.id}/snapshots`, post({}))).json()) as { id: string }
+    const restored = await call(`/agents/environments/${env.id}/restore`, post({ snapshot_id: snap.id }))
+    expect(restored.status).toBe(200)
+    expect(await restored.json()).toMatchObject({ id: env.id, sandbox: { state: 'running' } })
+    expect((await call(`/agents/environments/${env.id}/restore`, post({ snapshot_id: `snap_${'b'.repeat(32)}` }))).status).toBe(404)
+    expect((await call(`/agents/environments/${env.id}/restore`, post({ snapshot_id: 'nope' }))).status).toBe(400)
+  })
+
+  it('keeps snapshots when the environment is deleted, lists them without an environment, and starts a new environment from one', async () => {
+    const { call, env, svc } = await setup()
+    const snap = (await (await call(`/agents/environments/${env.id}/snapshots`, post({ name: 'keep' }))).json()) as { id: string }
+    svc.snaps.get(snap.id)!.state = 'ready'
+    expect((await call(`/agents/environments/${env.id}`, { method: 'DELETE' })).status).toBe(200)
+    const all = (await (await call('/agents/environments/snapshots')).json()) as { data: { id: string; environment_id: string | null }[] }
+    expect(all.data).toMatchObject([{ id: snap.id, environment_id: null }])
+    const fresh = await createSettled(call, JSON.stringify({ provider: 'sandbox', snapshot_id: snap.id }))
+    expect(fresh.status).toBe('connected')
+    expect([...svc.sandboxes.values()].some(s => s.snapshot === snap.id)).toBe(true)
+  })
+
+  it('refuses a snapshot that is saving, missing or malformed when creating', async () => {
+    const { call, env } = await setup()
+    const snap = (await (await call(`/agents/environments/${env.id}/snapshots`, post({}))).json()) as { id: string }
+    const saving = await call('/agents/environments', post({ provider: 'sandbox', snapshot_id: snap.id }))
+    expect(saving.status).toBe(400)
+    expect(JSON.stringify(await saving.json())).toContain('still being saved')
+    expect((await call('/agents/environments', post({ provider: 'sandbox', snapshot_id: `snap_${'c'.repeat(32)}` }))).status).toBe(404)
+    expect((await call('/agents/environments', post({ provider: 'sandbox', snapshot_id: 'x' }))).status).toBe(400)
+  })
+
+  it('deletes the environment\'s snapshots with it only on request', async () => {
+    const { call, env, svc } = await setup()
+    await call(`/agents/environments/${env.id}/snapshots`, post({}))
+    await call(`/agents/environments/${env.id}/snapshots`, post({}))
+    const other = await createSettled(call, JSON.stringify({ provider: 'sandbox' }))
+    await call(`/agents/environments/${other.id}/snapshots`, post({}))
+    expect((await call(`/agents/environments/${env.id}?delete_snapshots=true`, { method: 'DELETE' })).status).toBe(200)
+    expect(svc.snaps.size).toBe(1)
+    expect([...svc.snaps.values()][0]!.sandbox_id).toBe(other.provider_metadata ? (other.provider_metadata as Record<string, string>)['sandbox_id'] : undefined)
+    expect((await call(`/agents/environments/${other.id}`, { method: 'DELETE' })).status).toBe(200)
+    expect(svc.snaps.size).toBe(1)
+  })
+})
+
+describe('saved-agent delegation', () => {
+  /** Minimal preset registry: the real registry is covered in delegate-presets.spec.ts. */
+  function fakePresets() {
+    const acquire = vi.fn(async (owner: string, agentId: string, sandbox?: { owner: string; sandboxId: string; workspace: string }) => ({
+      presetId: delegatePresetId(owner, agentId, sandbox?.sandboxId),
+      [Symbol.asyncDispose]: vi.fn(async () => undefined),
+    }))
+    const evictAgent = vi.fn(async (_agentId: string) => undefined)
+    const presets = {
+      acquire,
+      evictAgent,
+      registered: () => [],
+      dispose: vi.fn(async () => undefined),
+    } as unknown as DelegatePresets
+    return { presets, acquire, evictAgent }
+  }
+
+  async function coordinator(store: MemoryStore, overrides: Record<string, unknown> = {}): Promise<OAIAgent> {
+    return seedAgent(store, {
+      model: 'deepseek-flash',
+      name: 'Coordinator',
+      description: 'Coordinates work',
+      multi_agent: { enabled: true },
+      delegation: { mode: 'any', agent_ids: [] },
+      ...overrides,
+    })
+  }
+
+  it('mounts delegation tools only when enabled and starts the chosen saved agent', async () => {
+    const { presets, acquire } = fakePresets()
+    const { base, store, registeredTools, activationCalls } = gateway(undefined, { delegatePresets: presets })
+    const root = await base
+    const writer = await seedAgent(store, { model: 'm2', name: 'Writer', description: 'Writes docs' })
+    const parent = await coordinator(store)
+    expect((await fetch(`${root}/v1/agents/sessions`, {
+      method: 'POST',
+      body: JSON.stringify({ agent_id: parent.id }),
+    })).status).toBe(200)
+    const names = registeredTools.map(tool => tool.name)
+    expect(names).toContain('delegate_to_agent')
+    expect(names).not.toContain('find_agent')
+
+    const exec = { callId: 'c1', signal: new AbortController().signal, agent: {} }
+    const call = registeredTools.find(tool => tool.name === 'delegate_to_agent')!.execute
+    expect(JSON.parse(await call({ agent: 'Writer (Yours)', task: 'Draft the notes' }, exec) as string)).toEqual({ started: true, subagent_id: 'session_child' })
+    expect(acquire).toHaveBeenCalledWith(TEST_OWNER, writer.id, undefined)
+    expect(activationCalls).toMatchObject([{
+      label: 'Writer',
+      request: {
+        agentPreset: delegatePresetId(TEST_OWNER, writer.id),
+        prompt: [{ text: 'Draft the notes' }],
+        agentOptions: { model: 'm2' },
+      },
+    }])
+    expect(JSON.parse(await call({ agent: 'Nobody (Yours)', task: 'x' }, exec) as string)).toMatchObject({ error: /Unknown agent/ })
+
+    for (const overrides of [{ multi_agent: { enabled: false } }, { delegation: { mode: 'off', agent_ids: [] } }]) {
+      const h = gateway(undefined, { delegatePresets: presets })
+      const r = await h.base
+      const p = await coordinator(h.store, overrides)
+      await fetch(`${r}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent_id: p.id }) })
+      expect(h.registeredTools.map(tool => tool.name)).not.toContain('delegate_to_agent')
+    }
+  })
+
+  it('evicts a saved agent\'s presets when it is updated or deleted', async () => {
+    const { presets, evictAgent } = fakePresets()
+    const { base, store } = gateway(undefined, { delegatePresets: presets })
+    const root = await base
+    const writer = await seedAgent(store, { model: 'm2', name: 'Writer', description: 'Writes docs' })
+    expect((await fetch(`${root}/v1/agents/${writer.id}`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Senior writer' }),
+    })).status).toBe(200)
+    expect((await fetch(`${root}/v1/agents/${writer.id}`, { method: 'DELETE' })).status).toBe(200)
+    expect(evictAgent).toHaveBeenCalledTimes(2)
+    expect(evictAgent).toHaveBeenNthCalledWith(1, writer.id)
+    expect(evictAgent).toHaveBeenNthCalledWith(2, writer.id)
+  })
+
+  it('mounts a child target without delegation tools and reuses the parent sandbox', async () => {
+    const { presets } = fakePresets()
+    const { api, store, registeredTools } = gateway(undefined, { delegatePresets: presets })
+    const target = await seedAgent(store, {
+      model: 'm2',
+      name: 'Writer',
+      description: 'Writes docs',
+      multi_agent: { enabled: true },
+      delegation: { mode: 'any', agent_ids: [] },
+    })
+    const host = delegateRuntimeHost()
+    expect(host).toBeDefined()
+    const mountSessionPreset = vi.spyOn(api as never as { mountSessionPreset: () => unknown }, 'mountSessionPreset')
+    const childCtx = {
+      get: (name: string) => name === 'systemPrompt' ? { section: () => undefined, getSectionOrder: () => 0 } : undefined,
+      systemPrompt: { section: () => undefined, getSectionOrder: () => 0 },
+      tools: {
+        register: (definition: { name: string }) => { registeredTools.push(definition as never); return () => undefined },
+        restrict: () => () => undefined,
+        guard: () => () => undefined,
+      },
+      plugin: async () => undefined,
+    }
+    await host!.applySetup(childCtx as never, {
+      owner: TEST_OWNER,
+      agentId: target.id,
+      sandbox: { owner: TEST_OWNER, sandboxId: 'sbx_9', workspace: '/workspace', environmentId: 'env_9' },
+    })
+    expect(mountSessionPreset).not.toHaveBeenCalled()
+    const names = registeredTools.map(tool => tool.name)
+    expect(names).not.toContain('delegate_to_agent')
+    expect(names).not.toContain('chat_move_to_project')
   })
 })

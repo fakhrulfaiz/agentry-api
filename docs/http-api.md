@@ -16,9 +16,15 @@ Requests should send `OpenAI-Beta: agents=v1`. Paths below are relative to the c
 | `POST` `GET` | `/agents/environments/templates` | Create or list environment templates |
 | `GET` `POST` `DELETE` | `/agents/environments/templates/{id}` | Retrieve, update, or delete one template |
 | `GET` | `/agents/environments/runtimes` | Extension. The bundled Node, Python and pnpm versions and Python packages shared by every agent, or `available: false` |
-| `GET` | `/agents/environments/providers` | Extension. List sandbox providers with their capabilities and the default |
-| `POST` `GET` | `/agents/environments` | Create or list environments (`agent.environment`). The default `local` provider makes a directory `<workspaces>/<owner>/<environment_id>/`; `template_id` or `provider` selects another. On the `sandbox` provider the create answers 201 at once with `status: pending` (`sandbox.state: provisioning`) and finishes in the background; poll the environment until `connected` or `failed`. While `sandbox.state` is `provisioning`, `sandbox.progress` (`stage`, `updated_at`; for `running_setup` also `step`, `steps`, `detail`) says where the setup is; a record whose sandbox does not exist yet reports `starting`. See [sandbox.md](sandbox.md) |
-| `GET` `POST` `DELETE` | `/agents/environments/{id}` | Retrieve (status `failed` when the directory is gone), rename (`POST {"name"}`, extension; empty clears it), or delete one environment and its directory |
+| `GET` | `/agents/environments/providers` | Extension. List sandbox providers with their capabilities and the default; the sandbox row has `snapshot_levels` (also per place) |
+| `POST` `GET` | `/agents/environments` | Create or list environments (`agent.environment`). The default `local` provider makes a directory `<workspaces>/<owner>/<environment_id>/`; `template_id` or `provider` selects another; `snapshot_id` (sandbox) starts from a snapshot. On the `sandbox` provider the create answers 201 at once with `status: pending` (`sandbox.state: provisioning`) and finishes in the background; poll the environment until `connected` or `failed`. While `sandbox.state` is `provisioning`, `sandbox.progress` (`stage`, `updated_at`; for `running_setup` also `step`, `steps`, `detail`) says where the setup is; a record whose sandbox does not exist yet reports `starting`. See [sandbox.md](sandbox.md) |
+| `GET` `POST` `DELETE` | `/agents/environments/{id}` | Retrieve (status `failed` when the directory is gone), rename (`POST {"name"}`, extension; empty clears it), or delete one environment and its directory (snapshots are kept; `?delete_snapshots=true` deletes them too) |
+| `POST` `GET` | `/agents/environments/{id}/snapshots` | Extension. Save a snapshot of a sandbox environment (`{name?, level?: workspace\|disk\|memory, stop_first?}`, 202 `saving`) or list the environment's snapshots, newest first. Poll `GET /agents/environments/snapshots/{id}` until `ready` or `failed`. See [changes/2026-11-28-snapshots.md](changes/2026-11-28-snapshots.md) |
+| `GET` | `/agents/environments/snapshots` | Extension. Every snapshot of the owner, including those whose environment was deleted (`environment_id: null`) |
+| `GET` `DELETE` | `/agents/environments/snapshots/{id}` | Extension. Retrieve (poll) or delete one snapshot |
+| `GET` | `/agents/environments/snapshots/{id}/content` | Extension. Download a files-only (workspace) snapshot as `.tar.gz`, streamed (400 for disk or memory snapshots, 409 while saving) |
+| `POST` | `/agents/environments/snapshots/import?name=` | Extension. Upload a `.tar.gz` (or `.tar`) as a new files-only snapshot, streamed; 201 with `environment_id: null`; 400 unsafe or invalid archive, 413 too large |
+| `POST` | `/agents/environments/{id}/restore` | Extension. `{snapshot_id}`: put a snapshot back (workspace files in place; disk and memory rebuild the sandbox). Answers the environment |
 | `POST` `GET` | `/agents/environments/{id}/files` | Write or list files in the environment workspace |
 | `GET` | `/agents/environments/{id}/files/{path}` | Read one environment file |
 | `GET` | `/agents/environments/{id}/folders` | Sub-folders of one workspace folder (`path`, relative; empty = root) for a folder picker; 404 when the folder is missing |
@@ -178,6 +184,26 @@ POST /agents/sessions/{id}/events   (or `input` of POST /agents/sessions)
 - `DELETE /agents/files/{file_id}` removes a staged file (`200` `{ id, object: "file.deleted", deleted: true }`); an attached file is `409` `file_attached`. Staged files that are never sent are removed after `uploads.stagedTtlMinutes` (default 1440).
 - Item parts: a user message item lists `input_text` (omitted when the message had no text) and then one part per file: `{ "type": "input_image" | "input_file", "file_id", "filename", "bytes", "media_type", "width"?, "height"? }`. `file_id` is absent for a file that was not uploaded through this API. The same parts appear after a restart, because they are derived from the Session log and the `files` table.
 - Limits and the staging directory come from the `uploads` config ([README](../README.md#configuration)). Without `uploads.dir` the upload route answers `501`.
+
+## Agent import
+
+`POST /agents/import` with `{ "url" }` or `{ "text" }` (exactly one) reads an agent definition into a draft for the agent form; nothing is saved. Write-up: [changes/2026-11-28-agent-import.md](changes/2026-11-28-agent-import.md).
+
+- Formats: a Claude Code / ECC agent file (YAML front matter `name`, `description`, `tools`, `model`, then the prompt) or an Agentry agent JSON (the `GET /agents/{id}` shape).
+- Answer: `{ "object": "agent.import.draft", "draft", "source": { "url"?, "format": "ecc" | "agentry" }, "notes": [] }`, or for a GitHub folder link `{ "object": "agent.import.candidates", "data": [{ "name", "description", "url" }] }` (up to 200 `.md` files with a `name`).
+- Links: `https` on `agents.importHosts` only (default `github.com`, `raw.githubusercontent.com`, `gist.github.com`, `gist.githubusercontent.com`); `…/blob/…` reads the raw file, `…/tree/…` lists the folder through the GitHub contents API; redirects are followed only onto allowed hosts; 256 KB; 10 s.
+- Errors: 400 `bad_request`, `import_unrecognized`, `import_too_large`, `import_host_not_allowed`; 404 `import_not_found`; 502 `import_fetch_failed`.
+
+## Connector keys (Composio)
+
+Each owner's Composio consumer key lives in the API, sealed (AES-256-GCM under a key derived with HKDF from `secrets.key` / `AGENTRY_SECRETS_KEY`, with the owner id and name as authenticated data). Write-up: [changes/2026-11-28-owner-connectors.md](changes/2026-11-28-owner-connectors.md).
+
+- `GET /agents/connectors/composio` → `{ "object": "connector.key", "configured", "last4", "updated_at" }`. Never the key.
+- `POST /agents/connectors/composio` `{ "key": "ck_..." }` → the same shape. `400 invalid_key` unless it starts with `ck_`.
+- `DELETE /agents/connectors/composio` → `{ "configured": false, ... }`.
+- `GET /agents/connectors/composio/connections?toolkits=gmail,github` → `{ "object": "connector.connections", "data": { "<slug>": { "connected", "accounts": [{ "id", "alias", "status" }] } } }` from one `COMPOSIO_MANAGE_CONNECTIONS` list call; `POST` with `{ "toolkits": [...] }` (at most 2000) for the whole catalog. `409 connector_key_missing` without a key; `502 connector_unavailable` with `error.reason` `rejected` (Composio refused the key) or `unavailable`.
+- Without `secrets.key` the three key routes answer `501 secrets_disabled`.
+- Whenever one of the owner's sessions is created or resumed (new chats, API clients, scheduled runs, restarts), the agent gets a `composio` MCP tool (`composio.mcpUrl`, header `x-consumer-api-key`, `required: false`) built from the stored key. It is never written to the session's saved configuration. A session whose own tools already have the `composio` label keeps its own; an agent whose `apps` allow no app gets none (it starts without contacting Composio). A changed or removed key applies from the next create or resume; a live chat keeps the key it started with.
 
 ## Skill catalog
 

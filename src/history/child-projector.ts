@@ -8,10 +8,10 @@
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
-import { toOAIUsage } from '../input.ts'
+import { toOAIUsage, turnUsageOf } from '../input.ts'
 import { itemsFromEvent } from '../items.ts'
 import { ItemTimer } from './item-timer.ts'
-import type { StoredSessionItem } from './projector.ts'
+import { stepUsagesOf, type StoredSessionItem } from './projector.ts'
 import type { OAITurn } from '../types.ts'
 
 /** `turn_id` used for items logged while no turn is open. */
@@ -87,8 +87,9 @@ export class ChildProjector {
     const data = event.data as { usage?: TokenUsage; reason?: { kind: string; error?: { message?: string; code?: string } } }
     const kind = data.reason?.kind
     turn.completed_at = at
-    const usage = toOAIUsage(data.usage)
-    if (usage !== null) turn.usage = usage
+    // DSH records usage on assistant/message steps; turn/end has none.
+    const usage = toOAIUsage(data.usage) ?? turnUsageOf(stepUsagesOf(this.items, turn.id))
+    if (usage !== null && usage !== undefined) turn.usage = usage
     if (kind === 'error') {
       turn.status = 'failed'
       turn.error = { code: data.reason?.error?.code ?? 'UNKNOWN', message: data.reason?.error?.message ?? 'turn failed' }

@@ -6,6 +6,7 @@
  * Reference: https://developers.openai.com/api/docs/guides/agents-api
  */
 
+import type { AgentLearning } from './learning-settings.ts'
 import type { AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import type {
   OAILocalEnvironment,
@@ -15,6 +16,7 @@ import type {
 import type { OwnerId } from './auth/authenticator.ts'
 
 import type { ConnectRequest } from './connect-request.ts'
+import type { ToolGroupModes, ToolMode } from './tool-groups.ts'
 
 /** Conversation roles accepted on input messages. */
 export type Role = 'user' | 'assistant' | 'system'
@@ -151,6 +153,12 @@ export interface OAIMultiAgentConfig {
   max_concurrent_subagents?: number | null
 }
 
+/** Which saved agents this agent may hand work to. Ids survive renames. */
+export interface AgentDelegation {
+  mode: 'any' | 'choose' | 'off'
+  agent_ids: string[]
+}
+
 /** Reasoning controls. */
 export interface OAIReasoningConfig {
   effort?: ReasoningEffort | null
@@ -229,6 +237,8 @@ export interface OAIAgent {
   created_at: number
   updated_at: number
   name: string | null
+  /** One-line summary used by the Agents page and the delegation catalog. */
+  description?: string
   instructions: string | null
   model: string
   metadata: Record<string, string>
@@ -238,21 +248,197 @@ export interface OAIAgent {
   apps?: AgentAppGrants | null
   /** Agentry extension: `ask` (default) approves each write on the user's behalf; `auto` does not ask. */
   send_policy?: 'ask' | 'auto' | null
+  /** Agentry extension: how much the agent may do without asking; absent is `ask`. See `ApprovalMode`. */
+  approval_mode?: ApprovalMode
+  /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
+  always_allow?: string[]
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
+  learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
+  /** Agentry extension: tool groups this agent changes from its preset or the server default (`src/tool-groups.ts`); absent or `{}` changes nothing. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: the Agentry preset (not a DSH agent preset) this agent starts from; absent or `null` follows the server default for its kind. */
+  preset?: string | null
+  /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
+  mcp_servers?: string[] | null
   multi_agent?: OAIMultiAgentConfig | null
+  /** Agentry extension: saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null
+  /** Read-only, on get and list: learned notes and skills of this agent still waiting for the owner. */
+  learning_pending?: number
+  /** Agentry extension: a built-in agent (`src/builtin-agents.ts`), listed for every owner and read-only. */
+  built_in?: boolean
+}
+
+/** Presence shown on a bot's contact card. */
+export type BotPresence = 'available' | 'working' | 'needs_you' | 'paused'
+export type BotMascotBody = 'pointer' | 'orb' | 'tile' | 'capsule' | 'drop' | 'prism' | 'comet'
+export type BotMascotFace = 'friendly' | 'curious' | 'focused' | 'sleepy' | 'playful' | 'calm' | 'wink' | 'surprised' | 'thoughtful'
+
+/**
+ * A bot's social layer. The bot itself is an agent row marked `metadata.kind =
+ * 'bot'`; this record holds the room-facing details that are not part of the
+ * saved agent. `id` and `bot_id` are the same value (the agent id).
+ */
+export interface BotProfile {
+  id: string
+  bot_id: string
+  object: 'bot'
+  owner_id: string
+  source_agent_id: string | null
+  name: string
+  description: string | null
+  handle: string
+  greeting: string | null
+  social_prompt: string | null
+  /** Avatar icon name from `AGENT_ICON_NAMES`, copied from the source agent. */
+  icon?: string
+  /** Avatar colour name from `AGENT_COLOR_NAMES`. */
+  color?: string
+  /** Agentry mascot body silhouette. */
+  mascot_body?: BotMascotBody
+  /** Agentry mascot face design. */
+  mascot_face?: BotMascotFace
+  presence: BotPresence
+  /** `null` means every bot of this owner; otherwise an explicit allow-list. */
+  contact_scope: string[] | null
+  /** Sandbox environment the bot works in; `null` or absent runs on this server. */
+  environment_id?: string | null
+  /** How the bot gets its computer. Absent on bots made before computers: `sandbox` when `environment_id` is set, else `server`. */
+  computer_kind?: BotComputerKind
+  /** Department folder; `null` or absent means the Bots section. */
+  department_id?: string | null
+  /** Record the screen of turns that use a desktop computer (Replay). Absent means on. */
+  record_screen?: boolean
+  /** Approval level of the bot's chats; absent means `ask`. */
+  approval_mode?: ApprovalMode
+  /** Remembered approvals ("Always allow"), at most 50. */
+  always_allow?: string[]
+  created_at: number
+  updated_at: number
+}
+
+/** A named folder of bots, per owner. Folders group bots; they never limit who a bot can ask. */
+export interface BotDepartment {
+  id: string
+  object: 'bot_department'
+  owner_id: string
+  name: string
+  /** Creation order; reserved for drag reordering. */
+  position: number
+  created_at: number
+  updated_at: number
+}
+
+/** `own` and `desktop` are made for the bot on first use; `sandbox` is one the owner picked; `server` has no sandbox. */
+export type BotComputerKind = 'own' | 'desktop' | 'sandbox' | 'server'
+
+/** A bot's computer on the wire. */
+export interface BotComputer {
+  kind: BotComputerKind
+  environment_id: string | null
+}
+
+/** A chat's computer override: a sandbox or the server. */
+export interface RoomComputer {
+  kind: 'sandbox' | 'server'
+  environment_id: string | null
+}
+
+/** Fields of `BotProfile` a caller may change. */
+export interface BotUpdate {
+  /** Sets the computer; `environment_id` is read only for `sandbox`. */
+  computer?: { kind: BotComputerKind; environment_id?: string | null }
+  environment_id?: string | null
+  department_id?: string | null
+  record_screen?: boolean
+  approval_mode?: ApprovalMode
+  always_allow?: string[]
+  name?: string
+  handle?: string
+  greeting?: string | null
+  social_prompt?: string | null
+  icon?: string
+  color?: string
+  mascot_body?: BotMascotBody
+  mascot_face?: BotMascotFace
+  presence?: BotPresence
+  contact_scope?: string[] | null
+}
+
+/** A 1:1 conversation or a group room shared by the human owner and bots. */
+export interface Room {
+  id: string
+  object: 'room'
+  owner_id: string
+  kind: 'dm' | 'group'
+  name: string | null
+  responder_mode: 'mentions' | 'lead' | 'everyone'
+  lead_bot_id: string | null
+  member_bot_ids: string[]
+  /** The bot answering ordinary lines after a handoff; `null` uses the room mode. */
+  active_bot_id: string | null
+  /** True while one bot turn owns the room; new lines are queued, not answered in parallel. */
+  busy: boolean
+  /** The computer this chat uses instead of the bot's; absent or `null` uses the bot's. */
+  computer?: RoomComputer | null
+  created_at: string
+  updated_at: string
+}
+
+/** Who wrote a room line. The human owner is not a member row. */
+export type RoomMessageAuthor = { kind: 'you' } | { kind: 'bot'; bot_id: string }
+
+/** Kinds of line kept in a room transcript. */
+export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval' | 'app' | 'files' | 'site'
+
+/** One durable line in a room transcript. */
+export interface RoomMessage {
+  id: string
+  object: 'room.message'
+  room_id: string
+  author: RoomMessageAuthor
+  role: RoomMessageRole
+  /**
+   * On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed (`show_app`).
+   * On a `files` line: JSON `{ files: [{ path, description? }] }` the bot delivered (`present`).
+   * On a `site` line: the `publish_site` result.
+   */
+  text: string
+  session_id: string | null
+  /** Source item id in the room session, used to reconcile a stored reply with a live stream. */
+  item_id?: string
+  /** The user line this bot line answers; keeps the reply above lines queued during its turn. */
+  reply_to?: string
+  /** On an `approval` line: the action asked, and how it ended once it has. */
+  action?: { id: string; status?: 'approved' | 'denied' | 'answered' | 'skipped' | 'cancelled'; answer?: string }
+  /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
+  queued?: boolean
+  created_at: string
+}
+
+/** One follow-up line waiting for the room's next turn. */
+export interface RoomQueueEntry {
+  id: string
+  room_id: string
+  message_id: string
+  /** Transcript position of the message, so same-millisecond lines keep their order. */
+  position: number
+  created_at: string
 }
 
 /** Body for `POST /v1/agents`. */
 export interface CreateAgentParams {
   model: string
   name?: string | null
+  description?: string
   instructions?: string | null
   metadata?: Record<string, string> | null
   tools?: OAIToolConfig[] | null
@@ -260,12 +446,26 @@ export interface CreateAgentParams {
   apps?: AgentAppGrants | null
   /** Agentry extension: `ask` (default) approves each write on the user's behalf; `auto` does not ask. */
   send_policy?: 'ask' | 'auto' | null
+  /** Agentry extension: how much the agent may do without asking; absent is `ask`. See `ApprovalMode`. */
+  approval_mode?: ApprovalMode
+  /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
+  always_allow?: string[]
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
+  learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
+  /** Agentry extension: tool groups to change from the preset or server default; on update, supplied groups merge into the stored ones and `null` clears them all. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
+  preset?: string | null
+  /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
+  mcp_servers?: string[] | null
   multi_agent?: OAIMultiAgentConfig | null
+  /** Agentry extension: saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null
@@ -275,6 +475,7 @@ export interface CreateAgentParams {
 export interface UpdateAgentParams {
   model?: string
   name?: string | null
+  description?: string
   instructions?: string | null
   metadata?: Record<string, string> | null
   tools?: OAIToolConfig[] | null
@@ -282,12 +483,26 @@ export interface UpdateAgentParams {
   apps?: AgentAppGrants | null
   /** Agentry extension: `ask` (default) approves each write on the user's behalf; `auto` does not ask. */
   send_policy?: 'ask' | 'auto' | null
+  /** Agentry extension: how much the agent may do without asking; absent is `ask`. See `ApprovalMode`. */
+  approval_mode?: ApprovalMode
+  /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
+  always_allow?: string[]
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
+  learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
+  /** Agentry extension: tool groups to change from the preset or server default; on update, supplied groups merge into the stored ones and `null` clears them all. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
+  preset?: string | null
+  /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
+  mcp_servers?: string[] | null
   multi_agent?: OAIMultiAgentConfig | null
+  /** Agentry extension: saved agents this one may delegate to. */
+  delegation?: AgentDelegation
   reasoning?: OAIReasoningConfig | null
   service_tier?: ServiceTier | null
   text?: OAITextConfig | null
@@ -330,6 +545,9 @@ export type OAIEnvironmentConfig =
   | OAISandboxEnvironment
   | OAISandboxSessionEnvironment
 
+/** Approval level: `ask` asks as today, `edits` also lets file reads and edits in the workspace through, `full` asks only for the always-ask items. */
+export type ApprovalMode = 'ask' | 'edits' | 'full'
+
 /** Action the application must complete before work can continue. */
 export type OAIRequiredAction =
   | {
@@ -359,6 +577,10 @@ export type OAIRequiredAction =
     questions?: AskUserQuestionItem[]
     /** Set when a subagent of this session asked (its Host session id, as in `/subagents`). */
     subagent_id?: string
+    /** Whether "Always allow" can remember this request (false for always-ask items and questions). */
+    can_remember?: boolean
+    /** What "Always allow" would remember (`cmd:<command>`, `composio:<SLUG>`, `tool:<name>`); absent when `can_remember` is false. */
+    remember_key?: string
   }
 
 /** Durable session resource. */
@@ -377,6 +599,12 @@ export interface OAIAgentSession {
   environment: OAIEnvironmentConfig
   required_actions: OAIRequiredAction[]
   usage: OAITokenUsage | null
+  /** Agentry extension: the effective approval level (this chat's own override, else the agent's or bot's). */
+  approval_mode?: ApprovalMode
+  /** Agentry extension, single-session read only: the mode of every tool group this chat gets. */
+  tool_groups?: Record<string, ToolMode>
+  /** Agentry extension, single-session read only: estimated tokens of this chat's tool list (characters / 4 over the tool schemas Agentry knows; tools it has no schema for are not counted). */
+  tool_tokens?: number
 }
 
 /**
@@ -411,6 +639,12 @@ export interface CreateSessionParams {
   vault_ids?: string[]
   input?: string | OAIInputMessage[]
   stream?: boolean
+  /** Agentry extension: tool groups for this chat only, over the agent's own; a group not named keeps the agent's mode. */
+  tool_groups?: ToolGroupModes | null
+  /** Agentry extension: start this chat from another Agentry preset; the agent's own preset and group changes are not used for it. */
+  preset?: string | null
+  /** Agentry extension: the registry MCP servers this chat uses, replacing the agent's list for this chat only (`[]` for none). */
+  mcp_servers?: string[] | null
 }
 
 /**
@@ -676,6 +910,8 @@ export interface OAIApprovalResponseInputEvent {
   /** `id` of the `approval` required action. */
   id: string
   decision: 'approve' | 'deny' | 'answer'
+  /** With `approve`: also remember the action ("Always allow") for the chat's agent or bot; ignored when the request has `can_remember: false`. */
+  remember?: boolean
   /** For `answer`: `{ selected, custom? }` (one question) or `{ answers: [{ id, selected, custom? }] }`. */
   payload?: unknown
 }
@@ -728,6 +964,20 @@ export interface PostSessionEventsBody {
 }
 
 /** Output event written on the session SSE stream. */
+/** Ephemeral: a review of this chat proposed a skill or note for its agent (`status: 'active'` when the agent auto-approves). */
+export interface OAILearningProposedEvent {
+  type: 'agent.session.learning.proposed'
+  event_id: string
+  session_id: string
+  agent_id: string
+  kind: 'skill' | 'note'
+  /** The skill's name; skills only. */
+  name?: string
+  /** At most 120 characters. */
+  preview: string
+  status: 'pending_review' | 'active'
+}
+
 export type OAISessionEvent =
   | { type: 'agent.session.created'; event_id: string; session: OAIAgentSession }
   | { type: 'agent.session.idle'; event_id: string; session: OAIAgentSession }
@@ -751,7 +1001,24 @@ export type OAISessionEvent =
   | { type: 'agent.session.subagent.item.added'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
   | { type: 'agent.session.subagent.item.done'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
   | { type: 'agent.session.job.updated'; event_id: string; session_id: string; job: OAIJob }
+  | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }
+  | OAIApprovalAutoEvent
+
+/** Ephemeral: a tool call was allowed without asking, by the chat's approval level or an "Always allow" entry. */
+export interface OAIApprovalAutoEvent {
+  type: 'agent.session.approval.auto'
+  event_id: string
+  session_id: string
+  approval_id: string
+  tool_name: string
+  call_id?: string
+  /** What would have been asked. */
+  prompt: string
+  decided_by: 'level' | 'always_allow'
+  /** Set when a subagent of this session made the call. */
+  subagent_id?: string
+}
 
 /** Output retained for one background job (`output` on `agent.session.job`). */
 export interface OAIJobOutput {
@@ -795,6 +1062,12 @@ export interface OAISubagent {
   closed_at?: number
   /** Model of the subagent's latest model request, from its Session log; `null` before its first request. */
   model: string | null
+  /** Agentry extension: display name of an external helper (`Claude Code`), which has no child Session. */
+  name?: string
+  /** Agentry extension: the external provider behind the helper (`claude-code`). */
+  provider?: string
+  /** Agentry extension: CLI session id used by `claude --resume`, when the CLI was spawned. */
+  transcript_id?: string
 }
 
 /** Local calendar time of an `at` timing. */
@@ -852,6 +1125,8 @@ export interface AgentSchedule {
   revision: string
   /** Session that receives each run. */
   session_id: string
+  /** Tell the owner in their paired channels when a run finishes. */
+  notify_on_finish: boolean
   /** A run is queued or executing in the session. */
   running: boolean
   last_run: AgentScheduleRun | null
@@ -867,6 +1142,8 @@ export interface CreateScheduleParams {
   agent_id?: string
   agent?: SessionAgentParams
   environment?: OAIEnvironmentConfig
+  /** Default false. */
+  notify_on_finish?: boolean
 }
 
 /** Body of `POST /v1/agents/schedules/{schedule_id}`. */
@@ -874,6 +1151,56 @@ export interface UpdateScheduleParams {
   title?: string
   prompt?: string
   timing?: ScheduleTiming
+  notify_on_finish?: boolean
   /** `revision` the client read; a different stored value answers 409 `schedule_conflict`. */
   revision?: string
+}
+
+/** An Agentry preset: a named bundle of tool-group modes an agent starts from. Not a DSH agent preset (which picks the plugins a session mounts). */
+export interface AgentryPreset {
+  id: string
+  object: 'agent.preset'
+  name: string
+  description: string
+  /** Mode per group; a group not named follows the server default for the agent's kind. */
+  tool_groups: ToolGroupModes
+  /** Modes that differ by kind of agent (`agent`, `bot`, `builtin`), applied over `tool_groups`; set in server config only. */
+  kind_groups?: Partial<Record<'agent' | 'bot' | 'builtin', ToolGroupModes>>
+  /** `true` for the presets shipped in server config (`tools.presets`); read-only. */
+  built_in: boolean
+  created_at: number
+  updated_at: number
+}
+
+/** What the last test of a registry MCP server found. */
+export interface McpLastTest {
+  ok: boolean
+  tools_count: number
+  /** Why it failed (`ok` false); the same codes as `POST /agents/mcp_servers/test`. */
+  error?: { code: string; message: string; header?: string }
+  /** Unix seconds. */
+  at: number
+}
+
+/** One tool of a registry MCP server as last seen (a test or a chat start). */
+export interface McpServerTool {
+  name: string
+  description: string | null
+  /** Estimated tokens of the tool's schema, or `null` when unknown. */
+  tokens: number | null
+}
+
+/** A registry MCP server as stored: the transport holds real header and env values, so it is redacted before it leaves the API. */
+export interface McpServerRecord {
+  id: string
+  object: 'agent.mcp_server'
+  server_label: string
+  description: string | null
+  transport: OAIMcpHttpTransport | OAIMcpStdioTransport
+  allowed_tools: string[] | null
+  required: boolean
+  tools: McpServerTool[] | null
+  last_test: McpLastTest | null
+  created_at: number
+  updated_at: number
 }

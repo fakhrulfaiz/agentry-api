@@ -6,6 +6,15 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Page | Summary |
 | --- | --- |
+| [2026-12-01-bot-mascot.md](changes/2026-12-01-bot-mascot.md) | Bot profile API fields for validated Agentry mascot body and face choices; no database migration |
+| [2026-12-01-chat-sdk-channels.md](changes/2026-12-01-chat-sdk-channels.md) | Chat SDK first-party adapter gateway, owner-scoped pairing, API setup and Agentry Web Channels page |
+| [2026-12-01-bots-are-agents.md](changes/2026-12-01-bots-are-agents.md) | Bots read and edit as agents, set themselves up, and can be created from nothing |
+| [2026-12-08-model-providers.md](changes/2026-12-08-model-providers.md) | Model providers over the API: add OpenRouter, Anthropic or a custom endpoint, server-wide, admin only |
+| [2026-12-01-bots-learn.md](changes/2026-12-01-bots-learn.md) | Every bot learns and remembers; the bot social prompt is retired |
+| [2026-11-30-bot-sandbox.md](changes/2026-11-30-bot-sandbox.md) | A sandbox per bot; a session that cannot start no longer leaves the chat busy |
+| [2026-11-30-room-sessions-hidden.md](changes/2026-11-30-room-sessions-hidden.md) | Bot room sessions are left out of the plain session list |
+| [2026-11-29-self-learning.md](changes/2026-11-29-self-learning.md) | Native self-learning plugin: install/remove, env vars, filesystem layout with hashed principals, pending drafts only, rollback and the native DSH gate |
+| [2026-11-29-claude-code-helper.md](changes/2026-11-29-claude-code-helper.md) | Claude Code as a helper in sandbox chats: per-owner sign-in (sealed token), CLI install, per-run env, a synthetic subagent record, per-agent choice |
 | [2026-11-26-turn-changes.md](changes/2026-11-26-turn-changes.md) | Changed files per turn with diffs (`/changes`, `/turns/{id}/changes[/{index}]`): DSH recorder for local chats, a shadow git repository inside the sandbox for sandbox chats; memory only |
 | [2026-11-26-office-render.md](changes/2026-11-26-office-render.md) | `GET /agents/sessions/{id}/renders/pdf/{path}`: Office files converted to PDF by DSH's `officeToPdf` in the API process |
 | [http-api.md](http-api.md) | Agents API routes, create/stream input, function-tool and approval wire contracts, live model and effort changes, scheduled tasks, slash commands |
@@ -14,6 +23,13 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Note | Summary |
 | --- | --- |
+| [2026-11-28-ask-agentry.md](changes/2026-11-28-ask-agentry.md) | Ask Agentry: the Agentry tools (projects, Library, environments) with approvals, the built-in Library served by the API, the built-in `agentry` setup agent |
+| [2026-11-28-session-start-speed.md](changes/2026-11-28-session-start-speed.md) | Parallel MCP mounts, opt-in per-server timing, measurement recipe, and deferred caching / prompt-prefix work |
+| [2026-11-28-agent-library.md](changes/2026-11-28-agent-library.md) | Agent Library sources: per-owner GitHub folder or gist sources, cached listings through the import fetch, library hints in the import parser |
+| [2026-11-28-agent-import.md](changes/2026-11-28-agent-import.md) | Agent import: drafts from Claude Code / ECC agent files and Agentry JSON, by GitHub or gist link or pasted text |
+| [2026-11-28-owner-connectors.md](changes/2026-11-28-owner-connectors.md) | Owner connector keys: sealed per-owner Composio keys, key and connections routes, mount-time Composio tool on every session |
+| [2026-11-28-port-preview.md](changes/2026-11-28-port-preview.md) | Sandbox port preview: listening ports and an owner-scoped pass-through to a port inside a sandbox |
+| [2026-11-28-snapshots.md](changes/2026-11-28-snapshots.md) | Sandbox snapshots: save, list, poll, restore, delete, create from a snapshot, `snapshot_levels` on providers, `delete_snapshots` on environment delete |
 | [2026-11-27-environment-create-background.md](changes/2026-11-27-environment-create-background.md) | `POST /agents/environments` on the sandbox provider answers `pending` at once and sets up in the background; timed-out creates adopt the sandbox; delete during setup; interrupted setups fail |
 | [2026-11-28-project-folders.md](changes/2026-11-28-project-folders.md) | Project folders: `directory` on sandbox session environments and Project defaults, `directory_unavailable` |
 | [2026-11-27-session-jobs.md](changes/2026-11-27-session-jobs.md) | Session background jobs: `/sessions/{id}/jobs`, `/jobs/{job_id}`, `/jobs/{job_id}/kill`, ephemeral `agent.session.job.*` stream events |
@@ -39,6 +55,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-08-durable-history.md](changes/2026-11-08-durable-history.md) | Items, turns, and SSE replay derived from the Session log; restart recovery; `sessions.body` (migration 0002); status written to the index |
 | [2026-11-08-api-keys-mode.md](changes/2026-11-08-api-keys-mode.md) | `apiKeys` auth mode with hashed named keys and `pnpm keys:create`; `workspaces` required; session update writes the store first |
 | [2026-11-08-postgres-store.md](changes/2026-11-08-postgres-store.md) | Agents, templates, environments, and the session index in Postgres with forward-only migrations; owner-scoped routes; local `EnvironmentProvider`; Codebox config rejected |
+| [2026-12-06-tool-groups-presets.md](changes/2026-12-06-tool-groups-presets.md) | Tool groups, Agentry presets, fixed tool order, Composio trim |
 | [2026-11-08-keycloak-auth.md](changes/2026-11-08-keycloak-auth.md) | `apiKey` replaced by an `auth` block: Keycloak JWT verification in production, a fixed dev key in development |
 | [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |

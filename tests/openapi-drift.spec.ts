@@ -17,8 +17,8 @@ import { join } from 'node:path'
 
 const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete'])
 
-/** Routes registered outside any gateway: `GET /health` is mounted by the plugin entry. */
-const PLUGIN_ROUTES = ['GET /health']
+/** Routes registered outside any gateway: `GET /health` and the screen-socket upgrade are mounted by the plugin entry. */
+const PLUGIN_ROUTES = ['GET /health', 'GET /v1/agents/screen-socket']
 
 /**
  * Convert a route pattern to OpenAPI path syntax: `:id` and `*path` become `{id}` and `{path}`.
