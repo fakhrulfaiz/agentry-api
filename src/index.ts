@@ -69,6 +69,7 @@ import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
+import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
 import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, selfLearningLimits, watchSelfLearningAdapter } from './self-learning-adapter.ts'
@@ -584,7 +585,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     workspacesRoot: runtime.workspacesRoot,
     runtimeInfoPath: `${process.env['AGENTRY_OFFICE_RUNTIME'] ?? `${process.env['HOME'] ?? ''}/.dsh/office-runtime/primary-runtime`}/runtime.json`,
     history: createSessionHistory(ctx.sessionQuery, {
-      persistence: () => ctx.sessionPersistence,
+      persistence: () => {
+        const persistence = ctx.sessionPersistence
+        speedUpSessionLookup(persistence)
+        return persistence
+      },
       // Session ids are branded strings; the registry keys them by the plain id.
       isLive: id => ctx.sessions.get(id as Parameters<typeof ctx.sessions.get>[0]) !== undefined,
     }),
