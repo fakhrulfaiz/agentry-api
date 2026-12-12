@@ -153,7 +153,14 @@ export class KanbanRoutes {
       this.checkRevision(card, raw)
       await this.assertAssignee(owner, parsed.value.assignee)
       if (parsed.value.parents !== undefined) assertParents(await this.all(owner), card.id, parsed.value.parents)
-      const next: KanbanCard = { ...card, ...parsed.value, revision: card.revision + 1, updated_at: Math.floor(Date.now() / 1000) }
+      const now = Math.floor(Date.now() / 1000)
+      let next: KanbanCard = { ...card, ...parsed.value, revision: card.revision + 1, updated_at: now }
+      // A ready card given a parent that is not finished waits for it (the move rule, applied to the edit).
+      if (parsed.value.parents !== undefined && (card.status === 'ready' || card.status === 'scheduled')) {
+        const all = await this.all(owner)
+        const open = next.parents.some(id => { const s = all.find(c => c.id === id)?.status; return s !== undefined && s !== 'done' && s !== 'archived' })
+        if (open) next = { ...next, status: 'todo', scheduled_at: null }
+      }
       await this.save(owner, [next])
       return next
     })

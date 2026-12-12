@@ -317,6 +317,7 @@ export class AgentsGateway {
       lock: kanbanLock,
       startCardSession: (owner, card, prompt) => g.startCardSession(owner, card, prompt),
       isLive: sessionId => g.handles.has(sessionId),
+      watchSession: sessionId => g.watchCardSession(sessionId),
       logger: g.ctx.logger,
     })
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner))
@@ -1175,18 +1176,22 @@ export class AgentsGateway {
     const row = await this.store.sessions.get(session.id, 'any')
     if (row === undefined) throw new Error(`session ${session.id} not found`)
     await this.sessionCreate.ensureLive(row)
-    const settled = new Promise<'idle' | 'failed'>((resolve) => {
+    const settled = this.watchCardSession(session.id)
+    return { sessionId: session.id, settled, begin: () => this.triggerTurn(session.id, prompt) }
+  }
+
+  /** How a card's chat ends: `idle` at the end of a turn with no open approval, `failed` when it fails or runs past two hours. */
+  private watchCardSession(sessionId: string): Promise<'idle' | 'failed'> {
+    return new Promise<'idle' | 'failed'>((resolve) => {
       let pending = 0
       const done = (outcome: 'idle' | 'failed'): void => { clearTimeout(cap); dispose(); resolve(outcome) }
       const cap = setTimeout(() => { done('failed') }, 7_200_000)
-      const dispose = this.sessionRegistry.subscribe(session.id, ((event: { type: string; session?: { required_actions?: { type?: string }[] } }) => {
+      const dispose = this.sessionRegistry.subscribe(sessionId, ((event: { type: string; session?: { required_actions?: { type?: string }[] } }) => {
         if (event.session !== undefined) pending = (event.session.required_actions ?? []).filter(a => a.type === 'approval').length
         if (event.type === 'agent.session.turn.failed' || event.type === 'agent.session.failed') done('failed')
         else if ((event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed') && pending === 0) done('idle')
       }) as never)
     })
-    await this.triggerTurn(session.id, prompt)
-    return { sessionId: session.id, settled }
   }
 
   async mountSessionPreset(agentCtx: Context, owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<Omit<BrowserSandbox, 'sessionId'> | undefined> { return this.sessionSetup.mountSessionPreset(agentCtx, owner, environment) }

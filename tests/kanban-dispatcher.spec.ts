@@ -24,16 +24,19 @@ async function setup(cards: KanbanCard[], opts: { agent?: boolean } = {}) {
   if (opts.agent !== false) await store.agents.create(ALICE, { ...materializeAgent({ model: 'm' }), id: 'agent_a' })
   for (const c of cards) await store.kanbanCards.create(ALICE, c)
   const sessions: { card: string; resolve: (v: 'idle' | 'failed') => void }[] = []
+  const beganWith: (string | undefined)[] = []
   const start = vi.fn(async (_owner: string, c: KanbanCard): Promise<CardSession> => {
     let resolve!: (v: 'idle' | 'failed') => void
     const settled = new Promise<'idle' | 'failed'>(r => { resolve = r })
     sessions.push({ card: c.id, resolve })
-    return { sessionId: `sess_${c.id}`, settled }
+    // The chat's id is on the run before the model gets its prompt (the card tools match on it).
+    return { sessionId: `sess_${c.id}`, settled, begin: async () => { beganWith.push((await store.kanbanCards.get(ALICE, c.id))?.runs.at(-1)?.session_id) } }
   })
   const live = new Set<string>()
-  const dispatcher = new KanbanDispatcher({ store, startCardSession: start, isLive: id => live.has(id), now: () => 100 })
+  const watched = new Map<string, Promise<'idle' | 'failed'>>()
+  const dispatcher = new KanbanDispatcher({ store, startCardSession: start, isLive: id => live.has(id), watchSession: id => watched.get(id) ?? new Promise(() => undefined), now: () => 100 })
   const get = async (id: string) => (await store.kanbanCards.get(ALICE, id))!
-  return { store, start, sessions, dispatcher, get, live }
+  return { store, start, sessions, dispatcher, get, live, watched, beganWith }
 }
 
 describe('KanbanDispatcher', () => {
@@ -112,6 +115,31 @@ describe('KanbanDispatcher', () => {
   it('higher priority starts first', async () => {
     const { dispatcher } = await setup([card('a', { priority: 0 }), card('b', { priority: 5 })])
     expect(await dispatcher.tick(ALICE)).toEqual(['b'])
+  })
+})
+
+describe('KanbanDispatcher restart and ordering', () => {
+  it('the chat id is on the run before the prompt is sent', async () => {
+    const { dispatcher, beganWith } = await setup([card('a')])
+    await dispatcher.tick(ALICE)
+    expect(beganWith).toEqual(['sess_a'])
+  })
+
+  it('reclaim re-watches a chat that is still live and sends the card to review when it ends', async () => {
+    const running = card('a', { status: 'running', runs: [{ id: 'r', session_id: 'sess_a', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })
+    const { dispatcher, get, live, watched } = await setup([running])
+    live.add('sess_a')
+    watched.set('sess_a', Promise.resolve('idle'))
+    await dispatcher.reclaim()
+    await dispatcher.whenIdle()
+    expect(await get('a')).toMatchObject({ status: 'review', runs: [{ outcome: 'review' }] })
+  })
+
+  it('reclaim moves a card whose parent was reopened to todo instead of leaving it running', async () => {
+    const running = card('a', { status: 'running', parents: ['p'], runs: [{ id: 'r', session_id: 'sess_a', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })
+    const { dispatcher, get } = await setup([card('p', { status: 'todo' }), running])
+    await dispatcher.reclaim()
+    expect(await get('a')).toMatchObject({ status: 'todo', runs: [{ outcome: 'reclaimed' }] })
   })
 })
 

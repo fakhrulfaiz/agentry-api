@@ -13,6 +13,8 @@ import { moveCard } from './machine.ts'
 export interface CardSession {
   sessionId: string
   settled: Promise<'idle' | 'failed'>
+  /** Sends the prompt. Called after the chat id is on the card's run, so the card tools recognise the chat. */
+  begin: () => Promise<void>
 }
 
 export interface DispatcherDeps {
@@ -21,6 +23,8 @@ export interface DispatcherDeps {
   startCardSession: (owner: OwnerId, card: KanbanCard, prompt: string) => Promise<CardSession>
   /** Whether a chat is running in this process (used to reclaim cards after a restart). */
   isLive: (sessionId: string) => boolean
+  /** How a chat that is already running ends (a chat resumed after a restart has no watcher until this attaches one). */
+  watchSession?: (sessionId: string) => Promise<'idle' | 'failed'>
   lock?: OwnerLock
   now?: () => number
   logger?: { warn: (message: string) => void }
@@ -86,13 +90,9 @@ export class KanbanDispatcher {
       try {
         const session = await this.#deps.startCardSession(owner, card, buildCardPrompt(card, parents))
         await this.#lock.run(owner, () => this.#attach(owner, card.id, runId, session.sessionId))
+        this.#watch(owner, card.id, runId, session.settled)
+        await session.begin()
         started.push(card.id)
-        const watch = session.settled.then(
-          outcome => this.#settle(owner, card.id, runId, outcome),
-          () => this.#settle(owner, card.id, runId, 'failed'),
-        ).catch((error: unknown) => { this.#deps.logger?.warn(`kanban settle for ${card.id} failed: ${String(error)}`) })
-        this.#inflight.add(watch)
-        void watch.finally(() => { this.#inflight.delete(watch) })
       } catch (error: unknown) {
         await this.#lock.run(owner, () => this.#fail(owner, card.id, runId, error instanceof Error ? error.message : String(error)))
       }
@@ -130,6 +130,16 @@ export class KanbanDispatcher {
       claimed.push({ card: running, parents: cards.filter(c => card.parents.includes(c.id)), runId })
     }
     return claimed
+  }
+
+  /** Settles the card when the chat ends. */
+  #watch(owner: OwnerId, cardId: string, runId: string, settled: Promise<'idle' | 'failed'>): void {
+    const watch = settled.then(
+      outcome => this.#settle(owner, cardId, runId, outcome),
+      () => this.#settle(owner, cardId, runId, 'failed'),
+    ).catch((error: unknown) => { this.#deps.logger?.warn(`kanban settle for ${cardId} failed: ${String(error)}`) })
+    this.#inflight.add(watch)
+    void watch.finally(() => { this.#inflight.delete(watch) })
   }
 
   async #attach(owner: OwnerId, cardId: string, runId: string, sessionId: string): Promise<void> {
@@ -177,12 +187,20 @@ export class KanbanDispatcher {
         const cards = await this.#all(owner)
         for (const card of cards) {
           if (card.status !== 'running') continue
-          const sessionId = card.runs.at(-1)?.session_id ?? ''
-          if (sessionId !== '' && this.#deps.isLive(sessionId)) continue
+          const run = card.runs.at(-1)
+          const sessionId = run?.session_id ?? ''
+          if (sessionId !== '' && this.#deps.isLive(sessionId)) {
+            // A chat resumed after a restart has no watcher: attach one so the card still settles.
+            if (run !== undefined && this.#deps.watchSession !== undefined) this.#watch(owner, card.id, run.id, this.#deps.watchSession(sessionId))
+            continue
+          }
           try {
             await this.#save(owner, moveCard(cards, card, 'ready', { now: this.#now() }).slice(0, 1))
           } catch (error: unknown) {
-            if (!(error instanceof KanbanError)) throw error
+            if (!(error instanceof KanbanError) || error.code !== 'parent_not_done') throw error
+            // A parent was reopened while the card ran: it waits for the parent again.
+            const now = this.#now()
+            await this.#save(owner, [{ ...card, status: 'todo', runs: card.runs.map(r => (r.outcome === 'running' ? { ...r, outcome: 'reclaimed' as const, ended_at: now } : r)), revision: card.revision + 1, updated_at: now }])
           }
         }
       })

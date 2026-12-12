@@ -87,6 +87,14 @@ describe('kanban routes', () => {
     expect(cycle.body.error.code).toBe('parent_cycle')
   })
 
+  it('giving a ready card an open parent sends it back to todo', async () => {
+    const { call, agent } = await start()
+    const parent = (await call('POST', '/agents/kanban/cards', { title: 'P', assignee: agent })).body
+    const ready = (await call('POST', '/agents/kanban/cards', { title: 'R', assignee: agent, status: 'ready' })).body
+    const res = await call('POST', `/agents/kanban/cards/${ready.id}`, { parents: [parent.id], revision: 1 })
+    expect(res.body).toMatchObject({ status: 'todo', parents: [parent.id] })
+  })
+
   it('a comment appends with author user and bumps the revision', async () => {
     const { call } = await start()
     const card = (await call('POST', '/agents/kanban/cards', { title: 'A' })).body
