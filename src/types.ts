@@ -1074,6 +1074,10 @@ export interface OAISubagent {
   provider?: string
   /** Agentry extension: CLI session id used by `claude --resume`, when the CLI was spawned. */
   transcript_id?: string
+  /** Agentry extension, coding runs only: the whole task the tool was given. */
+  task?: string
+  /** Agentry extension, coding runs only: the user sent the task straight to the tool, so it is also their message. */
+  direct?: boolean
   /** Agentry extension, coding runs only: the run's own status word (`status` stays `active` or `closed`). */
   run_status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   /** Agentry extension, coding runs only: why it did not complete; `null` when it completed, was stopped or still runs. */

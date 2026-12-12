@@ -71,6 +71,8 @@ export function claudeCodeAdapter(): CodingAdapter {
       ]
     },
     env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
+    // In -p mode Claude Code prefers these over the subscription token.
+    unset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
     skills: {
       dir: '~/.agentry/coding/claude-code/skills-plugin',
       subdir: 'skills',

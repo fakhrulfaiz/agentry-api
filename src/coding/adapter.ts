@@ -83,6 +83,8 @@ export interface CodingAdapter {
   argv(input: RunInput): string[]
   /** Environment for this one process: where the credential goes. Never persisted, never logged. */
   env(credential: string | undefined): Record<string, string>
+  /** Variables of the sandbox removed for a run that has a stored credential, because the tool would use them instead (an API key is billed). */
+  unset?: readonly string[]
   /** Files to place before a run and read back after it; undefined when the sign-in is an env value. */
   files?: { path: string; newer(a: string, b: string): string }
   /**

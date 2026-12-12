@@ -15,8 +15,9 @@ import { hostWith } from './support/coding-host.ts'
 import { ADAPTERS } from '../src/coding/adapter.ts'
 import { codingConfig } from '../src/coding/service.ts'
 import { codingRows } from '../src/sandbox/presets.ts'
-import { codingProvider, explainFailure, release, reserve, resultText, SandboxBusyError, type CodingRunOptions, type SubprocessService } from '../src/coding/run.ts'
+import { codingProvider, explainFailure, release, reserve, resultText, SandboxBusyError, type CodingRunOptions } from '../src/coding/run.ts'
 import type { ExternalRun } from '../src/coding/runs.ts'
+import { localSubprocess as subprocess } from './support/local-subprocess.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
 const TOKEN = 'sk-ant-oat01-FAKE_TOKEN_FOR_TESTS_abcdefghijklmnop'
@@ -30,7 +31,7 @@ process.stdin.on('data', (chunk) => { stdin += chunk })
 process.stdin.on('end', () => {
   const argv = process.argv.slice(2)
   const mode = process.env.FAKE_MODE || 'ok'
-  fs.appendFileSync(process.env.FAKE_OUT, JSON.stringify({ argv, stdin, token: process.env.CLAUDE_CODE_OAUTH_TOKEN, pid: process.pid }) + '\\n')
+  fs.appendFileSync(process.env.FAKE_OUT, JSON.stringify({ argv, stdin, token: process.env.CLAUDE_CODE_OAUTH_TOKEN, apiKey: process.env.ANTHROPIC_API_KEY, pid: process.pid }) + '\\n')
   const out = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n')
   if (mode === 'lost' && argv.includes('--resume')) { process.stderr.write('No conversation found with session ID: gone\\n'); process.exit(1) }
   out({ type: 'system', subtype: 'init', session_id: 'sess-fake' })
@@ -43,19 +44,9 @@ process.stdin.on('end', () => {
   if (mode === 'edit') fs.writeFileSync('changed.ts', 'one\\ntwo\\nthree\\n')
   out({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working on it' }] } })
   out({ type: 'result', subtype: 'success', is_error: false, result: 'All done', session_id: 'sess-fake' })
+  if (mode === 'background') setInterval(() => undefined, 1000)
 })
 `
-
-/** The sandbox's subprocess service, over the local machine. */
-const subprocess: SubprocessService = {
-  spawn(spec) {
-    const [command, ...args] = spec.argv
-    const stdio = spec.stdio as { stdin: string } | undefined
-    const child = spawn(command!, args, { cwd: spec.cwd, env: { ...process.env, ...spec.env }, stdio: [stdio?.stdin === 'pipe' ? 'pipe' : 'ignore', 'pipe', 'pipe'], detached: true })
-    const done = new Promise<{ exitCode: number | null }>((resolve) => { child.on('close', code => { resolve({ exitCode: code }) }) })
-    return { stdin: child.stdin, stdout: child.stdout, stderr: child.stderr, done, terminate: () => { try { process.kill(-child.pid!, 'SIGKILL') } catch { /* gone */ } }, waitForExit: () => done }
-  },
-}
 
 let dir: string
 /** The workspace the runs start in (the CLI and its log live beside it). */
@@ -94,8 +85,8 @@ afterEach(() => {
   delete process.env['FAKE_MODE']
 })
 
-const calls = (): Array<{ argv: string[]; stdin: string; token?: string; pid: number }> =>
-  readFileSync(outFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { argv: string[]; stdin: string; token?: string; pid: number })
+const calls = (): Array<{ argv: string[]; stdin: string; token?: string; apiKey?: string; pid: number }> =>
+  readFileSync(outFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as { argv: string[]; stdin: string; token?: string; apiKey?: string; pid: number })
 
 /** Reserve the sandbox and start a run the way `delegate` does. */
 async function begin(task: string, options: Partial<CodingRunOptions> = {}, signal = new AbortController().signal, parent = 'sess_a'): Promise<SubagentRun> {
@@ -132,6 +123,16 @@ describe('what reaches the CLI', () => {
     expect(JSON.stringify(recorded)).not.toContain(TOKEN)
     expect(recorded.map(r => r.status)).toContain('running')
     expect(recorded.at(-1)).toMatchObject({ status: 'completed', provider: 'claude-code', name: 'Claude Code', prompt: 'make a file', model: 'opus', session_id: 'sess_a', transcript_id: 'sess-fake' })
+  })
+
+  it('never uses an API key found in the sandbox while a subscription token is given', async () => {
+    process.env['ANTHROPIC_API_KEY'] = 'sk-ant-api03-FAKE'
+    try {
+      await (await begin('hi')).result
+      expect(calls()[0]!.apiKey).toBeUndefined()
+    } finally {
+      delete process.env['ANTHROPIC_API_KEY']
+    }
   })
 
   it('stores a helper\'s run on the chat it belongs to', async () => {
@@ -183,6 +184,18 @@ describe('one run per sandbox', () => {
     expect(() => process.kill(pid, 0)).toThrow()
     expect(() => reserve('sbx_1', { tool: 'codex' })).not.toThrow()
     expect(recorded.at(-1)).toMatchObject({ status: 'cancelled' })
+  })
+
+  it('a run stopped while its background work goes on is stopped, not completed, and keeps what it said', async () => {
+    process.env['FAKE_MODE'] = 'background'
+    const stop = new AbortController()
+    const run = await begin('start a server', {}, stop.signal)
+    await vi.waitFor(() => { expect(recorded.at(-1)?.steps?.some(step => step.kind === 'message')).toBe(true) }, 10_000)
+    await new Promise(resolve => setTimeout(resolve, 200))
+    stop.abort()
+    expect((await run.result).stopReason).toBe('aborted')
+    expect(recorded.at(-1)!.status).toBe('cancelled')
+    expect(recorded.at(-1)!.steps?.some(step => step.kind === 'message')).toBe(true)
   })
 
   it('a reservation the caller gives back frees the sandbox', () => {

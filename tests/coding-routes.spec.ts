@@ -351,7 +351,8 @@ describe('direct runs', () => {
     expect(h.events.map(event => event.type)).toContain('agent.session.subagent.created')
     expect(h.events.map(event => event.type)).toContain('agent.session.subagent.closed')
     const [stored] = await h.store.externalRuns.list(owner, 'sess_a')
-    expect(stored).toMatchObject({ id: started.body.id, status: 'completed', unreported: true, prompt: 'fix login' })
+    expect(stored).toMatchObject({ id: started.body.id, status: 'completed', unreported: true, direct: true, prompt: 'fix login' })
+    expect(started.body).toMatchObject({ direct: true, task: 'fix login' })
     // The stored run and the cut-down credential never mix.
     expect(JSON.stringify(h.seen)).not.toContain(SECRET)
   })

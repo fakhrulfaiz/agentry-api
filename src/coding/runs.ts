@@ -61,6 +61,8 @@ export interface ExternalRun {
   changes?: ChangedFile[]
   /** The result has not yet been told to the model (a run the user started directly). */
   unreported?: boolean
+  /** The user sent the task straight to the tool (not a delegation by the model). */
+  direct?: boolean
 }
 
 /**
@@ -81,6 +83,8 @@ export function runResource(run: ExternalRun, now: number = Math.floor(Date.now(
     name: run.name,
     provider: run.provider,
     ...(run.transcript_id === undefined ? {} : { transcript_id: run.transcript_id }),
+    task: run.prompt,
+    direct: run.direct === true,
     run_status: run.status,
     failure: run.failure ?? null,
     usage: run.usage ?? null,

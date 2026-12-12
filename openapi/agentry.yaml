@@ -11238,6 +11238,12 @@ components:
         transcript_id:
           type: string
           description: Agentry extension. The tool's own session id, once its CLI started.
+        task:
+          type: string
+          description: Agentry extension, coding runs only. The whole task the tool was given.
+        direct:
+          type: boolean
+          description: Agentry extension, coding runs only. True when the user sent the task straight to the tool (`POST /sessions/{id}/delegations`), so it is also their message in the chat.
         run_status:
           type: string
           enum: [running, completed, failed, cancelled, interrupted]

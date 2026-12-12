@@ -135,7 +135,10 @@ function skillShell(subprocess: SubprocessService): SkillShell {
   return {
     run: (script, args, cwd) => sh(subprocess, script, cwd, 60_000, { args }),
     async feed(script, args, cwd, bytes) {
-      const child = subprocess.spawn({ argv: ['bash', '-lc', script, 'sh', ...args], cwd, stdio: { stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' }, graceMs: 1000, signal: AbortSignal.timeout(60_000) }) as Handle
+      const child = subprocess.spawn({ argv: ['bash', '-lc', script, 'sh', ...args], cwd, stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' }, graceMs: 1000, signal: AbortSignal.timeout(60_000) }) as Handle
+      // The sandbox's subprocess service has no 'ignore' for output: read it and drop it.
+      child.stdout?.resume()
+      child.stderr?.resume()
       child.stdin?.on('error', () => undefined)
       child.stdin?.end(Buffer.from(bytes))
       try { return (await child.done).exitCode } catch { return null }
@@ -360,7 +363,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     status: 'running',
     created_at: now(),
     ...(options.continueRun === undefined ? {} : { continues: options.continueRun.id }),
-    ...(options.unreported === true ? { unreported: true } : {}),
+    ...(options.unreported === true ? { unreported: true, direct: true } : {}),
   }
   let steps: CodingStep[] = []
   let usage: RunUsage | undefined
@@ -424,6 +427,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         }
       }
       const changed = changedFiles(before, await snapshot(subprocess, request.cwd, before.heads))
+      // A tool that answered but kept working in the background (no clean exit) was stopped, not finished.
+      if (outcome.ok && abort.signal.aborted && exitCode !== 0) outcome = { ok: false, answer: outcome.answer, failure: 'other' }
       const aborted = abort.signal.aborted && !timedOut
       const failed = !outcome.ok
       const reason = failed ? explainFailure(adapter.name, { signedIn: credential !== undefined, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) }) : undefined
@@ -492,7 +497,7 @@ async function runOnce(
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   const child = deps.subprocess.spawn({
     // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
-    argv: ['bash', '-lc', `exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
+    argv: ['bash', '-lc', `${credential === undefined || adapter.unset === undefined ? '' : `unset ${adapter.unset.join(' ')}; `}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
     cwd: input.cwd,
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
     graceMs: 3000,
