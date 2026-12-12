@@ -397,7 +397,7 @@ export interface Room {
 export type RoomMessageAuthor = { kind: 'you' } | { kind: 'bot'; bot_id: string }
 
 /** Kinds of line kept in a room transcript. */
-export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval' | 'app'
+export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval' | 'app' | 'files' | 'site'
 
 /** One durable line in a room transcript. */
 export interface RoomMessage {
@@ -406,7 +406,11 @@ export interface RoomMessage {
   room_id: string
   author: RoomMessageAuthor
   role: RoomMessageRole
-  /** On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed (`show_app`). */
+  /**
+   * On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed (`show_app`).
+   * On a `files` line: JSON `{ files: [{ path, description? }] }` the bot delivered (`present`).
+   * On a `site` line: the `publish_site` result.
+   */
   text: string
   session_id: string | null
   /** Source item id in the room session, used to reconcile a stored reply with a live stream. */

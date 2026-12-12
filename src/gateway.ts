@@ -293,6 +293,7 @@ export class AgentsGateway {
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       botEnvironment: (owner, botId, roomId) => g.botComputers.environmentFor(owner, botId, roomId),
+      workspaceOf: async (sessionId) => g.sessionRegistry.get(sessionId)?.workspace ?? await g.history.workspace(sessionId),
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
       retargetSession: async (owner, sessionId, model) => {
         const row = await g.store.sessions.get(sessionId, owner)

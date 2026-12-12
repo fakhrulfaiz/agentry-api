@@ -166,6 +166,16 @@ export interface AgentSetupOptions {
   extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context) => void | Promise<void>) | undefined
 }
 
+/** What a `files` or `site` line handed over, in words. */
+function describeDelivery(role: 'files' | 'site', text: string): string {
+  try {
+    const body = JSON.parse(text) as { files?: Array<{ path: string }>; url?: string }
+    return role === 'files' ? `delivered ${(body.files ?? []).map(file => file.path).join(', ')}` : `published ${body.url ?? 'a site'}`
+  } catch {
+    return role === 'files' ? 'delivered files' : 'published a site'
+  }
+}
+
 /**
  * Read the room context a bot turn sees. `mountRoomInstructions` bounds the
  * transcript itself; the text is maker-independent room data, not harness text.
@@ -182,6 +192,7 @@ async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: stri
       try { title = String((JSON.parse(message.text) as { title?: unknown }).title ?? title) } catch { /* keep the generic name */ }
       return `Bot: [showed the mini app "${title}"]`
     }
+    if (message.role === 'files' || message.role === 'site') return `Bot: [${describeDelivery(message.role, message.text)}]`
     return `Bot: ${message.text}`
   })
   return { transcript }

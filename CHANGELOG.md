@@ -3,8 +3,9 @@
 All notable changes to `@agentry/api` are recorded here.
 Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
-## Unreleased
+## 0.5.0 - 2026-12-12
 
+- 2026-12-12: Bot chats keep what a bot hands over: new room message roles `files` (`present`) and `site` (`publish_site`). Fixed: mini apps (`show_app`) were never saved in a bot chat, because tool calls arrive as `item.added`.
 - 2026-12-12: Files an agent hands over are copied aside (a folder, or S3/SeaweedFS when configured) and still open after the sandbox or working folder is gone; deleting the chat removes them (`docs/artifact-storage.md`). With S3 configured, a local chat now lists its working folder, not the bucket.
 - 2026-12-12: `scripts/cleanup.sh` lists chat folders the database no longer mentions, and moves them aside with `--apply`.
 - 2026-12-12: `scripts/backup.sh` backs up the databases, chats, skills, published sites and keys to `~/agentry-backups` (`docs/backup.md`).
@@ -14,9 +15,6 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 - 2026-12-12: Kanban board: owner-scoped cards under `/v1/agents/kanban` (move rules, dependencies, comments, runs), a dispatcher that starts a chat for each ready, assigned card (one card per agent, three failures block it, reclaim after a restart), and `kanban_complete` / `kanban_block` / `kanban_comment` tools in those chats (`docs/changes/2026-12-12-kanban.md`).
 - 2026-12-12: Fix: sites published to an Agentry link answered 404; the `/p` route was registered with a trailing slash, which the web server never matched.
 - 2026-12-12: `publish_site` can publish to Vercel (the owner's Vault token `VERCEL_TOKEN`); Netlify is still preferred when both tokens exist.
-
-## 0.5.0 - 2026-12-11
-
 - 2026-12-08: The built-in Agentry bot's model can be changed (`POST /agents/agentry_bot` with only `model`); the rest of its setup stays managed.
 - 2026-12-08: A bot's existing chats move to the bot's new model on their next message. Before, they kept the model they were created with.
 - 2026-12-08: Model providers: `/v1/agents/model-providers` adds, changes and removes providers (OpenRouter, Anthropic, custom endpoints) for the whole server; writes are admin only ([note](docs/changes/2026-12-08-model-providers.md)).

@@ -245,8 +245,8 @@ describe('room turns', () => {
     const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
     const trigger = await line(h.store, h.owner, room.id, 'make a tip calculator')
     h.setDuringTurn(() => {
-      h.emit({ type: 'agent.session.item.done', item: { id: 'item_call_1', type: 'function_call', call_id: 'c1', name: 'show_app', arguments: JSON.stringify({ title: 'Tip', html: '<p>tip</p>' }) } })
-      h.emit({ type: 'agent.session.item.done', item: { id: 'item_out_1', type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip' }) } })
+      h.emit({ type: 'agent.session.turn.item.added', item: { id: 'item_call_1', type: 'function_call', call_id: 'c1', name: 'show_app', arguments: JSON.stringify({ title: 'Tip', html: '<p>tip</p>' }) } })
+      h.emit({ type: 'agent.session.turn.item.done', item: { id: 'item_out_1', type: 'function_call_output', call_id: 'c1', output: JSON.stringify({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip' }) } })
     })
 
     await h.turns.run(h.owner, room.id, profile.id, trigger.id)
@@ -255,6 +255,30 @@ describe('room turns', () => {
     const app = messages.find(message => message.role === 'app')
     expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', html: '<p>tip</p>' })
     expect(app).toMatchObject({ item_id: 'item_call_1', reply_to: trigger.id })
+  })
+
+  it('keeps delivered files and published sites as their own lines', async () => {
+    const h = await harness({ workspaceOf: async () => '/work/sess_1' })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'make a report and publish it')
+    const site = { id: 'site_1', name: 'Menu', url: 'https://menu.example.app', destination: 'netlify', files: 2, size_bytes: 10 }
+    h.setDuringTurn(() => {
+      const done = (item: Record<string, unknown>) => h.emit({ type: item.type === 'function_call' ? 'agent.session.turn.item.added' : 'agent.session.turn.item.done', item } as never)
+      done({ id: 'i1', type: 'function_call', call_id: 'c1', name: 'present', arguments: JSON.stringify({ files: [{ path: 'report.md', description: 'The report' }] }) })
+      done({ id: 'i2', type: 'function_call_output', call_id: 'c1', output: 'Presented /work/sess_1/report.md' })
+      done({ id: 'i3', type: 'function_call', call_id: 'c2', name: 'present', arguments: JSON.stringify({ files: [{ path: 'gone.md' }] }) })
+      done({ id: 'i4', type: 'function_call_output', call_id: 'c2', output: 'Error: Cannot present gone.md: file not found.' })
+      done({ id: 'i5', type: 'function_call', call_id: 'c3', name: 'publish_site', arguments: '{}' })
+      done({ id: 'i6', type: 'function_call_output', call_id: 'c3', output: JSON.stringify(site) })
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    const files = messages.filter(message => message.role === 'files')
+    expect(files.map(message => JSON.parse(message.text))).toEqual([{ files: [{ path: 'report.md', description: 'The report' }] }])
+    expect(JSON.parse(messages.find(message => message.role === 'site')?.text ?? '{}')).toEqual(site)
   })
 
   it('settles the turn once an approval is answered instead of waiting forever', async () => {

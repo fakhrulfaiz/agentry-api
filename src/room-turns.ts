@@ -64,6 +64,8 @@ export interface RoomTurnDeps {
   cancelTurn?: ((sessionId: string) => void | Promise<void>) | undefined
   /** Stops a live agent without deleting its log, so setup can be remounted on resume. */
   refreshSession?: ((owner: OwnerId, sessionId: string) => void | Promise<void>) | undefined
+  /** @returns the session's workspace folder, so delivered paths can be given relative to it. */
+  workspaceOf?: (sessionId: string) => Promise<string | undefined>
   /** Moves a chat's stored and live setup to another model. */
   retargetSession?: ((owner: OwnerId, sessionId: string, model: string) => Promise<void>) | undefined
   subscribe: (sessionId: string, listener: (event: RoomTurnEvent) => void) => () => void
@@ -102,6 +104,8 @@ interface Settled {
   approvals: Array<{ id: string; prompt: string }>
   /** `show_app` calls of the turn, in order (`appId` once the tool's result named it). */
   apps: Array<{ itemId?: string; callId: string; title: string; html: string; appId?: string }>
+  /** `present` and `publish_site` calls of the turn; `output` once the call answered. */
+  deliveries: Array<{ callId: string; tool: 'present' | 'publish_site'; args: unknown; output?: string }>
 }
 
 /** The live frames for one turn, disposed when it settles or fails. */
@@ -148,6 +152,41 @@ function collectApp(result: Settled, event: RoomTurnEvent): void {
       if (typeof out?.app_id === 'string') app.appId = out.app_id
     } catch { /* keep the id from the call, if any */ }
   }
+}
+
+/** Remember what a turn hands the user (`present`, `publish_site`), so it stays in the transcript. */
+function collectDelivery(result: Settled, event: RoomTurnEvent): void {
+  const item = event.item
+  if (item === undefined || typeof item.call_id !== 'string') return
+  if (item.type === 'function_call' && (item.name === 'present' || item.name === 'publish_site')) {
+    if (!result.deliveries.some(entry => entry.callId === item.call_id)) {
+      result.deliveries.push({ callId: item.call_id, tool: item.name, args: parsed(item.arguments) })
+    }
+  } else if (item.type === 'function_call_output' && typeof item.output === 'string') {
+    const delivery = result.deliveries.find(entry => entry.callId === item.call_id)
+    if (delivery !== undefined) delivery.output = item.output
+  }
+}
+
+/** @returns `value` read as JSON when it is a JSON string; anything else as it is. */
+function parsed(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) as unknown } catch { return undefined }
+}
+
+/** @returns the files a successful `present` named, with paths inside the workspace made relative. */
+function presentedFiles(args: unknown, output: string, workspace: string | undefined): Array<{ path: string; description?: string }> {
+  // A failed call answers with an error instead of one `Presented <path>` line per file.
+  const paths = output.split('\n').flatMap(text => text.startsWith('Presented ') ? [text.slice('Presented '.length)] : [])
+  const asked = (args as { files?: unknown } | undefined)?.files
+  const root = workspace === undefined ? undefined : `${workspace.replace(/\/+$/, '')}/`
+  return paths.map((path, index) => {
+    const description = Array.isArray(asked) ? (asked[index] as { description?: unknown } | undefined)?.description : undefined
+    return {
+      path: root !== undefined && path.startsWith(root) ? path.slice(root.length) : path,
+      ...(typeof description === 'string' && description !== '' ? { description } : {}),
+    }
+  })
 }
 
 /**
@@ -362,7 +401,7 @@ export class RoomTurns implements RoomTurnsLike {
 
   /** Captures assistant text and approval cards from a turn's live frames. */
   #waitForTurn(sessionId: string, prompt: string, onApproval: (approval: { id: string; prompt: string }) => Promise<void>): TurnWait {
-    const result: Settled = { text: '', approvals: [], apps: [] }
+    const result: Settled = { text: '', approvals: [], apps: [], deliveries: [] }
     let pending = 0
     /** Approval ids already written to the room, so a repeated status frame cannot duplicate the card line. */
     const seen = new Set<string>()
@@ -385,8 +424,14 @@ export class RoomTurns implements RoomTurnsLike {
     const onEvent = (event: RoomTurnEvent): void => {
       // Any frame is a sign of life: the quiet limit starts over (an open card keeps its longer wait).
       if (pending === 0) restart(quietMs)
+      // A tool call is announced as `added` (it waits for its output); its result and replies as `done`.
+      if (event.type === 'agent.session.turn.item.added') {
+        collectApp(result, event)
+        collectDelivery(result, event)
+      }
       if (event.type === 'agent.session.item.done' || event.type === 'agent.session.turn.item.done') {
         collectApp(result, event)
+        collectDelivery(result, event)
         const item = assistantItem(event)
         if (item !== undefined && item.text.length > 0) {
           result.text = item.text
@@ -447,6 +492,31 @@ export class RoomTurns implements RoomTurnsLike {
         reply_to: triggerMessageId,
         ...(result.itemId !== undefined ? { item_id: result.itemId } : {}),
       })
+    }
+    await this.#storeDeliveries(owner, roomId, botId, sessionId, result, triggerMessageId)
+  }
+
+  /** Delivered files and published sites follow the reply that talks about them. */
+  async #storeDeliveries(owner: OwnerId, roomId: string, botId: string, sessionId: string, result: Settled, triggerMessageId: string): Promise<void> {
+    const append = (role: 'files' | 'site', body: unknown) => appendRoomMessage(this.#deps.store, owner, roomId, {
+      author: { kind: 'bot', bot_id: botId },
+      role,
+      text: JSON.stringify(body),
+      session_id: sessionId,
+      reply_to: triggerMessageId,
+    })
+    const answered = result.deliveries.filter(delivery => delivery.output !== undefined)
+    const presents = answered.filter(delivery => delivery.tool === 'present')
+    if (presents.length > 0) {
+      const workspace = await this.#deps.workspaceOf?.(sessionId)
+      // One line per turn; a file presented again keeps its latest description.
+      const files = new Map(presents.flatMap(delivery => presentedFiles(delivery.args, delivery.output!, workspace)).map(file => [file.path, file]))
+      if (files.size > 0) await append('files', { files: [...files.values()] })
+    }
+    for (const delivery of answered) {
+      if (delivery.tool !== 'publish_site') continue
+      const site = parsed(delivery.output) as { url?: unknown } | undefined
+      if (typeof site?.url === 'string') await append('site', site)
     }
   }
 
