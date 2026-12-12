@@ -3,6 +3,7 @@
  */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { gzipSync } from 'node:zlib'
 import type { AgentsApiRequestError } from './errors.ts'
 
 /** Cursor options shared by list endpoints. */
@@ -34,17 +35,23 @@ export async function readBody(req: IncomingMessage): Promise<Record<string, unk
   }
 }
 
+/** Smaller answers are not worth compressing. */
+const GZIP_MIN_BYTES = 1024
+
 /**
- * Write a JSON response and close the stream.
+ * Write a JSON response and close the stream, gzipped when it is large and the client accepts that.
  * @param res - outgoing response.
  * @param status - HTTP status.
  * @param data - JSON-serializable body.
  */
 export function json(res: ServerResponse, status: number, data: unknown): void {
-  const body = JSON.stringify(data)
+  const text = JSON.stringify(data)
+  const gzip = Buffer.byteLength(text) >= GZIP_MIN_BYTES && /\bgzip\b/.test(String(res.req?.headers['accept-encoding'] ?? ''))
+  const body = gzip ? gzipSync(text) : text
   res.writeHead(status, {
     'Content-Type': 'application/json',
     'Content-Length': Buffer.byteLength(body),
+    ...(gzip ? { 'Content-Encoding': 'gzip', 'Vary': 'Accept-Encoding' } : {}),
   })
   res.end(body)
 }
