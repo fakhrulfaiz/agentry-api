@@ -40,6 +40,13 @@ describe('resolving a target name', () => {
     expect(resolveTarget(all, '')).toEqual({ error: expect.stringContaining('codex') })
   })
 
+  it('says why a tool the chat cannot use is missing, and does not offer another', () => {
+    const missing = [{ label: 'claude-code', aliases: ['Claude Code'], reason: 'Claude Code needs a chat that runs in a sandbox; this chat has none.' }]
+    expect(describeTargets(all, undefined, missing)).toContain('Not available in this chat: claude-code. Claude Code needs a chat that runs in a sandbox')
+    expect(resolveTarget(all, 'Claude Code', missing)).toEqual({ error: expect.stringContaining('needs a chat that runs in a sandbox') })
+    expect((resolveTarget(all, 'claude-code', missing) as { error: string }).error).not.toContain('Reviewer')
+  })
+
   it('a bot called codex is reached by @codex, the coding tool by codex', () => {
     expect(resolveTarget([codexBot, codex], '@codex')).toBe(codexBot)
     expect(resolveTarget([codexBot, codex], 'codex')).toBe(codex)

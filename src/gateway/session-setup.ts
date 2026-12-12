@@ -41,7 +41,7 @@ import { DelegationRefusal, type TargetKind, type TargetSource } from '../delega
 import { mountDelegation } from '../delegation/tool.ts'
 import { codingHost } from '../coding/host.ts'
 import { handOverText, withoutCoders } from '../coding/hand-over.ts'
-import { codingTargets } from '../coding/targets.ts'
+import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
@@ -335,12 +335,21 @@ export class SessionSetup {
       const section = (agentCtx as { get?: (name: string) => unknown }).get?.('systemPrompt') as { section(spec: { name: string; order: number; text: string }): void } | undefined
       section?.section({ name: 'agents-api:hand-over-coding', order: 12, text: handOverText({ sandbox: sandboxOf !== undefined, tools: codingLabels, preferred: preferredCoding }) })
     }
+    const unavailable = coding !== undefined && sandboxOf === undefined && kinds.has('coding') && resolved.multi_agent?.enabled !== false
+      ? codingNeedsSandbox(resolved.delegation, await coding.signedIn(owner))
+      : []
+    /** Why a child's last turn failed (a model without balance, a limit), as its own log says. */
+    const reasonOf = (id: string): string | undefined => {
+      const error = this.host.sessionRegistry.listSubagents(sessionId).find(child => child.id === id)?.turns.at(-1)?.error
+      return error?.message
+    }
     mountDelegation(scopeCtx, {
       targets,
+      unavailable,
       ...(preferredCoding === undefined ? {} : { preferredCoding }),
       list: async () => {
         const live = new Set(this.host.sessionRegistry.listSubagents(sessionId).filter(child => child.status === 'active').map(child => child.id))
-        return ledger.rows().map(row => ({ id: row.id, label: row.label, state: dshKinds.has(row.kind) && live.has(row.id) ? 'running' as const : row.state === 'running' && dshKinds.has(row.kind) ? 'done' as const : row.state }))
+        return ledger.rows().map(row => ({ id: row.id, label: row.label, state: dshKinds.has(row.kind) && live.has(row.id) ? 'running' as const : row.state === 'running' && dshKinds.has(row.kind) ? 'done' as const : row.state, ...(reasonOf(row.id) === undefined ? {} : { reason: reasonOf(row.id)! }) }))
       },
       continueRun: async (id, request) => {
         const entry = ledger.get(id)
@@ -351,7 +360,13 @@ export class SessionSetup {
           return target === undefined ? undefined : await target.start({ ...request, continueId: id })
         }
         if (entry.continueWith === undefined) throw new DelegationRefusal(`${entry.label} cannot be continued; start a new delegation.`)
-        return await entry.continueWith(request)
+        try {
+          return await entry.continueWith(request)
+        } catch (error: unknown) {
+          const reason = reasonOf(id)
+          if (reason === undefined || error instanceof DelegationRefusal) throw error
+          throw new DelegationRefusal(`${entry.label} failed and cannot be continued: ${reason}. Tell the user this reason.`)
+        }
       },
       stop: async (id) => {
         const entry = ledger.get(id)

@@ -6,7 +6,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { DelegationLedger } from '../delegation/ledger.ts'
-import { DelegationRefusal, type StartedDelegation, type StartRequest, type Target } from '../delegation/targets.ts'
+import { DelegationRefusal, type StartedDelegation, type StartRequest, type Target, type UnavailableTarget } from '../delegation/targets.ts'
 import { subagentsOf, type DelegateExec } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { AgentDelegation } from '../types.ts'
@@ -106,5 +106,13 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
       acceptsModel: true,
       start: begin,
     }]
+  })
+}
+
+/** @returns the signed-in tools the agent may use that a chat without a sandbox cannot, with the reason. */
+export function codingNeedsSandbox(delegation: AgentDelegation | undefined, signedIn: readonly CodingToolId[]): UnavailableTarget[] {
+  return allowedCoding(delegation, signedIn).flatMap((tool) => {
+    const adapter = ADAPTERS.get(tool)
+    return adapter === undefined ? [] : [{ label: tool, aliases: [adapter.name], reason: `${adapter.name} needs a chat that runs in a sandbox; this chat has none.` }]
   })
 }

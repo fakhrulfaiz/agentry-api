@@ -34,6 +34,9 @@ export interface Target {
   start(request: StartRequest): Promise<StartedDelegation>
 }
 
+/** A target the owner has but this chat cannot use, so the model can say why instead of guessing. */
+export interface UnavailableTarget { label: string; aliases: readonly string[]; reason: string }
+
 export type TargetSource = () => Promise<readonly Target[]>
 
 /** A refusal whose message is safe to show the model; the tool answers it as `{ error }` instead of failing the call. */
@@ -55,9 +58,10 @@ function labelsText(targets: readonly Target[]): string {
  * so a bot called `codex` never hides the coding tool `codex`.
  * @param targets - the targets this chat can use.
  * @param raw - the model's `to`.
+ * @param unavailable - known names this chat cannot use, refused with their reason.
  * @returns the one target, or a refusal that lists the valid labels.
  */
-export function resolveTarget(targets: readonly Target[], raw: string): Target | { error: string } {
+export function resolveTarget(targets: readonly Target[], raw: string, unavailable: readonly UnavailableTarget[] = []): Target | { error: string } {
   const wanted = norm(raw)
   if (wanted === '') return { error: `Say who to delegate to. Use one of: ${labelsText(targets)}.` }
   const handle = wanted.startsWith('@')
@@ -75,6 +79,8 @@ export function resolveTarget(targets: readonly Target[], raw: string): Target |
     if (hits.length === 1) return hits[0]!
     if (hits.length > 1) return { error: `"${raw.trim()}" matches more than one target. Use one of: ${hits.map(t => t.label).join(', ')}.` }
   }
+  const known = unavailable.find(row => [row.label, ...row.aliases].some(name => bare(name) === bare(wanted)))
+  if (known !== undefined) return { error: `${known.reason} Tell the user; do not give the work to someone else unless they agree.` }
   return { error: `Unknown target "${raw.trim()}". Use one of: ${labelsText(targets)}.` }
 }
 
@@ -83,8 +89,9 @@ export function resolveTarget(targets: readonly Target[], raw: string): Target |
  * are spelled out and `delegations` takes a `find` query for the rest.
  * @param targets - the targets this chat can use.
  * @param preferredCoding - the coding tool the user wants coding work to go to, when one is set.
+ * @param unavailable - names the user may ask for that this chat cannot use, with the reason.
  */
-export function describeTargets(targets: readonly Target[], preferredCoding?: string): string {
+export function describeTargets(targets: readonly Target[], preferredCoding?: string, unavailable: readonly UnavailableTarget[] = []): string {
   const lines = [
     'Hand work to a helper, a saved agent, a bot or a coding tool. `to` names who, `task` must be complete and self-contained (the target does not see this chat, except a fork). The result arrives when the work ends; a bot or coding tool you wait for answers at once. To follow up on earlier work pass `continue` with its id and the next task; start a new delegation for unrelated work. `delegations` lists them and stops one.',
   ]
@@ -92,6 +99,7 @@ export function describeTargets(targets: readonly Target[], preferredCoding?: st
   const shown = many ? targets.filter(target => target.kind === 'helper' || target.kind === 'fork' || target.kind === 'coding') : targets
   lines.push('Targets:', ...shown.map(target => `- ${target.label}: ${target.description}`))
   if (many) lines.push(`More targets exist (${String(targets.length - shown.length)} saved agents and bots): call delegations with find to search by name or purpose, then use the label it gives.`)
+  lines.push(...unavailable.map(row => `Not available in this chat: ${row.label}. ${row.reason}`))
   const preferred = preferredCoding === undefined ? undefined : targets.find(target => target.kind === 'coding' && (target.id === preferredCoding || target.label === preferredCoding))
   if (preferred !== undefined) lines.push(`Coding work goes to ${preferred.label}: give it to ${preferred.label} instead of writing the code yourself, except for tiny edits.`)
   return lines.join('\n')

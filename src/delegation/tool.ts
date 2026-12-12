@@ -6,16 +6,18 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { DelegateExec } from '../mount-delegate-tools.ts'
-import { DelegationRefusal, describeTargets, findTargets, resolveTarget, type StartedDelegation, type StartRequest, type Target } from './targets.ts'
+import { DelegationRefusal, describeTargets, findTargets, resolveTarget, type StartedDelegation, type StartRequest, type Target, type UnavailableTarget } from './targets.ts'
 
 export const DELEGATION_TOOL_NAMES = ['delegate', 'delegations'] as const
 
-export interface DelegationRow { id: string; label: string; state: 'running' | 'done' | 'failed' | 'stopped' }
+export interface DelegationRow { id: string; label: string; state: 'running' | 'done' | 'failed' | 'stopped'; /** Why it failed, when known. */ reason?: string }
 
 export interface DelegationToolDeps {
   targets: readonly Target[]
   /** The coding tool the user wants coding work to go to. */
   preferredCoding?: string
+  /** Targets the owner has that this chat cannot use, with the reason. */
+  unavailable?: readonly UnavailableTarget[]
   list(): Promise<DelegationRow[]>
   /** Follow up on an earlier delegation; `undefined` for an id this chat does not know. */
   continueRun(id: string, request: StartRequest): Promise<StartedDelegation | undefined>
@@ -66,7 +68,7 @@ export function mountDelegation(ctx: Context, deps: DelegationToolDeps): void {
   if (targets.length === 0) return
   ctx.tools.register(tool(
     'delegate',
-    describeTargets(targets, deps.preferredCoding),
+    describeTargets(targets, deps.preferredCoding, deps.unavailable),
     object({
       to: { type: 'string', description: 'Who does the work: a label from the list. Leave out when continuing.' },
       task: { type: 'string', minLength: 1, description: 'A complete, self-contained task; when continuing, what to do next.' },
@@ -83,7 +85,7 @@ export function mountDelegation(ctx: Context, deps: DelegationToolDeps): void {
         if (started === undefined) return { error: `No delegation with id "${continueId}" in this chat. Call delegations to see them.` }
         return outcome(started)
       }
-      const target = resolveTarget(targets, text(args.to))
+      const target = resolveTarget(targets, text(args.to), deps.unavailable)
       if ('error' in target) return { error: target.error }
       if (model !== '' && !target.acceptsModel) {
         return { error: target.kind === 'fork' ? "A fork keeps this chat's model." : `${target.label} does not take a model.` }
