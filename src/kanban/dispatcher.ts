@@ -248,7 +248,9 @@ export class KanbanDispatcher {
       }
       const message = error instanceof Error ? error.message : String(error)
       // A tool the owner has not signed in to, or that is gone, will not work on the next try either.
-      if (code === 'not_signed_in' || code === 'coding_tool_unavailable' || code === 'needs_sandbox') {
+      // The same goes for any refusal of the request itself (a 4xx): a configuration error is the same on every attempt.
+      const status = (error as { status?: unknown } | undefined)?.status
+      if (code === 'not_signed_in' || code === 'coding_tool_unavailable' || code === 'needs_sandbox' || (typeof status === 'number' && status >= 400 && status < 500)) {
         await this.#lock.run(owner, () => this.#block(owner, card.id, runId, message))
         return false
       }

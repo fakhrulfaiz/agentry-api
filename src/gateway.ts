@@ -129,6 +129,7 @@ import { KanbanRoutes } from './gateway/kanban.ts'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import type { KanbanCard } from './kanban/card.ts'
+import { ADAPTERS } from './coding/adapter.ts'
 import { cardChatMetadata } from './kanban/card-chat.ts'
 import type { CodingCardDeps } from './kanban/coding.ts'
 import { kanbanCodingDeps } from './gateway/kanban-coding.ts'
@@ -551,7 +552,7 @@ export class AgentsGateway {
     this.kanbanCoding = coding === undefined ? undefined : kanbanCodingDeps({
       store: () => this.store,
       direct: directDeps,
-      createChat: async (owner, card) => (await this.createIdleSession(owner, { metadata: cardChatMetadata(card, {}), environment: { type: 'sandbox', environment_id: card.coding!.environment_id } })).id,
+      createChat: async (owner, card) => (await this.createCodingCardChat(owner, card)).id,
       discardChat: (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId),
     })
     this.roomRoutes.useDirect(new RoomDirect({
@@ -584,9 +585,9 @@ export class AgentsGateway {
         credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
         saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
         record: async (owner, run) => {
-          // The root chat stays "open" while one of its coding runs is running.
-          if (run.status === 'running') this.openDelegations.opened(run.session_id, run.id)
-          else this.openDelegations.closed(run.session_id, run.id)
+          // No open/close here: a delegation stays open until its result has been delivered (`codingTargets` and the
+          // ledger close it when `activation.result` settles, after DSH woke the parent). Closing when the run is stored
+          // as ended would leave the chat looking idle just before the waking turn.
           await recorder.record(owner as OwnerId, run)
           // The plan windows the tool reported are kept per owner and tool, as of the run's end. Tokens and cost stay on the run.
           if (run.status !== 'running' && run.plan !== undefined && run.plan.length > 0) {
@@ -1191,6 +1192,21 @@ export class AgentsGateway {
   /** Drop cached command catalogs; called when the command registry or a session's preset changes. */
   invalidateCommands(): void {
     this.commandsApi.invalidate()
+  }
+
+  /**
+   * The chat a coding card's run goes in: an inline agent named after the tool (the run is made by the tool, not the
+   * model, so nothing here calls a model) in the card's sandbox, tagged with the card.
+   */
+  async createCodingCardChat(owner: OwnerId, card: KanbanCard): Promise<OAIAgentSession> {
+    const coding = card.coding
+    if (coding === null || coding === undefined) throw new Error(`card "${card.id}" has no coding tool`)
+    const name = ADAPTERS.get(coding.tool)?.name ?? coding.tool
+    return this.createIdleSession(owner, {
+      agent: { model: this.defaultModelName(), name, instructions: `You are the chat of a ${name} run for a Kanban card. The tool does the work; you only keep its record.` },
+      metadata: cardChatMetadata(card, {}),
+      environment: { type: 'sandbox', environment_id: coding.environment_id },
+    })
   }
 
   async createIdleSession(owner: OwnerId, params: Omit<CreateSessionParams, 'input' | 'stream'>): Promise<OAIAgentSession> { return this.sessionCreate.createIdleSession(owner, params) }

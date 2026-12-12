@@ -270,6 +270,22 @@ describe('coding cards in the dispatcher', () => {
   })
 })
 
+describe('a start that can never work', () => {
+  it('blocks the card at once with its message, not after three runs', async () => {
+    const w = await setup([card('a')])
+    w.start.mockRejectedValueOnce(Object.assign(new Error('Field "agent" or "agent_id" is required'), { status: 400, code: 'bad_request' }))
+    await w.dispatcher.tick(ALICE)
+    expect(await w.get('a')).toMatchObject({ status: 'blocked', blocked_reason: 'Field "agent" or "agent_id" is required', failures: 0 })
+  })
+
+  it('still counts a server-side start failure, and a busy sandbox just waits', async () => {
+    const w = await setup([card('a')])
+    w.start.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 502, code: 'coding_start_failed' }))
+    await w.dispatcher.tick(ALICE)
+    expect(await w.get('a')).toMatchObject({ status: 'ready', failures: 1 })
+  })
+})
+
 describe('a run nobody wants', () => {
   it('is stopped when the owner moved the card while the run was being started', async () => {
     let release!: () => void
