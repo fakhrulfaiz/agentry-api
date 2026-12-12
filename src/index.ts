@@ -51,9 +51,9 @@ import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { resolveAdmins } from './gateway/machines.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
-import { setClaudeCodeHost } from './claude-code/host.ts'
-import { claudeCodeConfig } from './claude-code/service.ts'
-import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { setCodingHost } from './coding/host.ts'
+import { codingConfig } from './coding/service.ts'
+import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { helperAgentOf, setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
@@ -526,7 +526,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     builtinSkills = loaded
     if (loaded.length === 0) ctx.logger.warn(`agents-api: no built-in skills under ${config.skills.builtinDir}`)
   })
-  const claudeCode = claudeCodeConfig()
+  const coding = codingConfig(process.env, message => ctx.logger.warn(message))
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
   const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
@@ -556,8 +556,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     sandboxPresets = createSandboxPresets({
       presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
       rows: () => presetRows,
-      // Claude Code helper in sandbox chats, only with AGENTRY_CLAUDE_CODE=1.
-      ...(claudeCode === undefined ? {} : { extraRows: claudeCodeRows }),
+      // The coding provider in sandbox chats, only with AGENTRY_CODING_TOOLS (or AGENTRY_CLAUDE_CODE=1).
+      ...(coding === undefined ? {} : { extraRows: codingRows }),
     })
     ctx.effect(() => () => { void sandboxPresets?.dispose() })
   }
@@ -607,7 +607,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     composio: config.composio,
     tools: resolveToolsConfig(config.tools ?? undefined),
     secretsKey: config.secrets?.key ?? undefined,
-    claudeCode,
+    coding,
     importHosts: config.agents?.importHosts ?? DEFAULT_IMPORT_HOSTS,
     ...(relay === undefined ? {} : { composioRelay: relay }),
     browserDefault: config.browser.default,
@@ -624,9 +624,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   })
 
   ctx.effect(() => () => {
-    setClaudeCodeHost(undefined)
+    setCodingHost(undefined)
     void gateway.disposeClaudeSignIn()
-  }, 'agents-api: claude code')
+  }, 'agents-api: coding tools')
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {
@@ -928,6 +928,13 @@ async function openStore(
     } catch (error: unknown) {
       ctx.logger.error(`agents-api: session recovery stopped early: ${errorMessage(error)}`)
     }
+  }
+  try {
+    // A coding run the restart cut off stays "running" forever otherwise; it can be continued.
+    const interrupted = await store.externalRuns.interruptRunning()
+    if (interrupted > 0) ctx.logger.info(`agents-api: recovery: ${String(interrupted)} coding run(s) marked interrupted`)
+  } catch (error: unknown) {
+    ctx.logger.warn(`agents-api: could not mark interrupted coding runs: ${errorMessage(error)}`)
   }
   const stopSweeper = sweep === undefined
     ? undefined

@@ -1,8 +1,8 @@
 /**
- * Bounded projection of the Claude Code CLI's SDK stdout into the item shapes the helper card already renders.
- * The parser sees the same bytes DSH reads; it never changes or owns the run.
+ * Bounded projection of the Claude Code CLI stream-json output into the item shapes the helper card already renders.
+ * The parser only reads the lines it is given; it never changes or owns the run.
  */
-import type { ClaudeCodeStep } from './runs.ts'
+import type { CodingStep } from './runs.ts'
 
 export const MAX_CLAUDE_STEPS = 200
 export const MAX_CLAUDE_TEXT = 8 * 1024
@@ -33,7 +33,7 @@ function contentText(value: unknown): string {
 /** Incremental NDJSON parser. `write` returns the steps added by that chunk; `onSteps` sees the same batches. */
 export class ClaudeCodeStdoutParser {
   private readonly decoder = new TextDecoder()
-  private readonly collected: ClaudeCodeStep[] = []
+  private readonly collected: CodingStep[] = []
   private readonly calls = new Map<string, string>()
   private buffer = ''
   private skipLine = false
@@ -41,29 +41,29 @@ export class ClaudeCodeStdoutParser {
 
   constructor(
     private readonly runId: string,
-    private readonly onSteps?: (steps: ClaudeCodeStep[]) => void,
+    private readonly onSteps?: (steps: CodingStep[]) => void,
     private readonly onError?: (error: unknown) => void,
   ) {}
 
   /** The steps emitted so far. */
-  get steps(): readonly ClaudeCodeStep[] {
+  get steps(): readonly CodingStep[] {
     return this.collected
   }
 
   /** Feed one stdout chunk. Malformed lines are ignored. */
-  write(chunk: string | Uint8Array): ClaudeCodeStep[] {
+  write(chunk: string | Uint8Array): CodingStep[] {
     this.buffer += typeof chunk === 'string' ? chunk : this.decoder.decode(chunk, { stream: true })
     return this.consume(false)
   }
 
   /** Flush a trailing unterminated line. */
-  end(): ClaudeCodeStep[] {
+  end(): CodingStep[] {
     this.buffer += this.decoder.decode()
     return this.consume(true)
   }
 
-  private consume(final: boolean): ClaudeCodeStep[] {
-    const emitted: ClaudeCodeStep[] = []
+  private consume(final: boolean): CodingStep[] {
+    const emitted: CodingStep[] = []
     const lines = this.buffer.split('\n')
     this.buffer = final ? '' : lines.pop() ?? ''
     for (const raw of lines) {
@@ -102,7 +102,7 @@ export class ClaudeCodeStdoutParser {
     }
   }
 
-  private parseLine(frame: unknown, emitted: ClaudeCodeStep[]): void {
+  private parseLine(frame: unknown, emitted: CodingStep[]): void {
     const row = object(frame)
     if (row?.['type'] !== 'assistant' && row?.['type'] !== 'user') return
     const content = object(row['message'])?.['content']
@@ -149,9 +149,9 @@ export class ClaudeCodeStdoutParser {
     return Math.floor(Date.now() / 1000)
   }
 
-  private emit(step: ClaudeCodeStep, emitted: ClaudeCodeStep[]): void {
+  private emit(step: CodingStep, emitted: CodingStep[]): void {
     if (this.collected.length >= MAX_CLAUDE_STEPS || this.bytes >= MAX_CLAUDE_TOTAL) return
-    const bounded: ClaudeCodeStep = step.kind === 'message'
+    const bounded: CodingStep = step.kind === 'message'
       ? { ...step, id: step.id || this.nextId(), text: bound(step.text) }
       : step.kind === 'tool_output'
         ? { ...step, id: step.id || this.nextId(), output: bound(step.output) }

@@ -8,7 +8,6 @@
  * reference-counted and unregistered a grace period after the last release,
  * or at once when the environment is deleted.
  */
-import { CLAUDE_CODE_TOOL } from '../claude-code/host.ts'
 import { readFileSync } from 'node:fs'
 import { parse } from 'yaml'
 
@@ -77,17 +76,18 @@ export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: 
 }
 
 /**
- * Claude Code (`AGENTRY_CLAUDE_CODE=1`) as a one-shot helper inside this sandbox, signed in with the owner's token
- * (or the sandbox user's own Claude login). The provider name is per sandbox because DSH's provider registry is
- * Host-wide; the tool keeps one model-facing name.
+ * The coding provider (`AGENTRY_CODING_TOOLS`) inside this sandbox: the CLIs run through the sandbox's own subprocess
+ * service, signed in with the owner's credentials. The provider name is per sandbox because DSH's provider registry is
+ * Host-wide. No model-facing tool is mounted here: `delegate` starts the runs.
  */
-export function claudeCodeRows(sandbox: { owner: string; sandboxId: string }): PresetRow[] {
-  const providerName = `claude-code-${sandbox.sandboxId}`
+export function codingRows(sandbox: { owner: string; sandboxId: string }): PresetRow[] {
   return [
-    { id: 'agentry-sbx-claude-code', name: '@agentry/api/claude-code-sandbox', config: { providerName, owner: sandbox.owner, permissionMode: 'bypassPermissions' } },
-    { id: 'agentry-sbx-tool-claude-code', name: '@deepseek-ai/dsh-tool-subagent', config: { provider: providerName, toolName: CLAUDE_CODE_TOOL, maxDepth: 'provider-managed' } },
+    { id: 'agentry-sbx-coding', name: '@agentry/api/coding-sandbox', config: { providerName: codingProviderName(sandbox.sandboxId), owner: sandbox.owner, sandboxId: sandbox.sandboxId } },
   ]
 }
+
+/** The provider name `codingRows` registers for a sandbox. */
+export const codingProviderName = (sandboxId: string): string => `coding-${sandboxId}`
 
 export interface PresetRegistryLike {
   register(definition: { id: string; name?: string; description?: string; order?: number; plugins: readonly PresetRow[] }): Promise<() => Promise<void>>
@@ -99,7 +99,7 @@ export interface SandboxPresetsOptions {
   presets: () => PresetRegistryLike | undefined
   rows: () => readonly PresetRow[]
   graceMs?: number
-  /** Extra rows for the sandbox group (Claude Code). */
+  /** Extra rows for the sandbox group (the coding provider). */
   extraRows?: (sandbox: { owner: string; sandboxId: string }) => readonly PresetRow[]
   /** Runs once per registration, before it is used (e.g. copying skills into the sandbox). */
   prepare?: (sandbox: { owner: string; sandboxId: string; workspace: string }) => Promise<void>

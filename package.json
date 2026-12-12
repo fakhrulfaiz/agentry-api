@@ -29,8 +29,8 @@
     "./self-learning": {
       "default": "./lib/self-learning.js"
     },
-    "./claude-code-sandbox": {
-      "default": "./lib/claude-code-sandbox.js"
+    "./coding-sandbox": {
+      "default": "./lib/coding-sandbox.js"
     },
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"

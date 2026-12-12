@@ -1,0 +1,502 @@
+/**
+ * One coding run in a sandbox, for any tool. The provider (`codingProvider`) is mounted inside a sandbox's preset
+ * group, so the CLI starts through that sandbox's `subprocess` service, as the sandbox user. Order of one run: take
+ * the sandbox's reservation, check or install the CLI, place credential files, snapshot the changed files, spawn
+ * `bash -lc 'exec <command> "$@"'`, let the adapter drive it, read credentials back, diff, record, release.
+ *
+ * The task goes to the CLI on stdin and the credential in the one process's environment: neither is ever in argv,
+ * in the sandbox's persistent environment, in a log or in a response.
+ */
+import { randomUUID } from 'node:crypto'
+import { StringDecoder } from 'node:string_decoder'
+import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
+import { ADAPTERS, type CodingAdapter, type CodingToolId, type RunIo, type RunOutcome } from './adapter.ts'
+import { codingHost } from './host.ts'
+import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
+
+/** The answer handed to the parent is cut here; the card keeps the whole of it. */
+export const MAX_RESULT_ANSWER = 4000
+const MAX_LINE = 64 * 1024
+const MAX_CHANGES = 200
+const MAX_LISTED_CHANGES = 30
+
+/** A failure the user can act on; the message is safe to show. */
+export class CodingError extends Error {
+  override name = 'CodingError'
+}
+
+/** A second run was asked for in a sandbox that is already running one. */
+export class SandboxBusyError extends Error {
+  override name = 'SandboxBusyError'
+  /** The id of the tool that is running. */
+  readonly running: string
+  constructor(running: string) {
+    super(`${ADAPTERS.get(running as CodingToolId)?.name ?? running} is still running in this sandbox. Wait for it to finish or stop it first.`)
+    this.running = running
+  }
+}
+
+export interface CodingRunOptions {
+  tool: CodingToolId
+  model?: string
+  /** The earlier run to continue, in the same tool. */
+  continueRun?: ExternalRun
+}
+
+interface Reservation { options: CodingRunOptions; taken: boolean }
+
+/** Shared through `globalThis`: the caller and the provider may be separate bundles. */
+const RESERVATIONS = Symbol.for('agentry.coding.reservations')
+function reservations(): Map<string, Reservation> {
+  const holder = globalThis as Record<symbol, unknown>
+  return (holder[RESERVATIONS] ??= new Map<string, Reservation>()) as Map<string, Reservation>
+}
+
+/**
+ * Claim a sandbox for one run before starting it; the provider's `start` for that sandbox takes the options.
+ * @throws SandboxBusyError when a run is already reserved or running there.
+ */
+export function reserve(sandboxId: string, options: CodingRunOptions): void {
+  const held = reservations().get(sandboxId)
+  if (held !== undefined) throw new SandboxBusyError(held.options.tool)
+  reservations().set(sandboxId, { options, taken: false })
+}
+
+/** Give a reservation back when the run never reached the provider (a later step failed). A run in progress frees itself. */
+export function release(sandboxId: string): void {
+  if (reservations().get(sandboxId)?.taken === false) reservations().delete(sandboxId)
+}
+
+/** The provider takes the options; from now on the run itself frees the sandbox. */
+function take(sandboxId: string): CodingRunOptions {
+  const held = reservations().get(sandboxId)
+  if (held === undefined) throw new CodingError('Coding tools start through delegate; nothing was reserved for this run.')
+  held.taken = true
+  return held.options
+}
+
+function finish(sandboxId: string): void {
+  reservations().delete(sandboxId)
+}
+
+interface Handle {
+  stdin?: NodeJS.WritableStream | undefined
+  stdout?: NodeJS.ReadableStream | undefined
+  stderr?: NodeJS.ReadableStream | undefined
+  done: Promise<{ exitCode: number | null }>
+  terminate?: () => void
+  waitForExit?: () => Promise<unknown>
+}
+interface SpawnSpec { argv: readonly string[]; cwd: string; env?: NodeJS.ProcessEnv | undefined; stdio?: unknown; graceMs?: number; signal?: AbortSignal; [key: string]: unknown }
+export interface SubprocessService { spawn(spec: SpawnSpec): unknown }
+
+export interface ProviderDeps {
+  /** Provider name on `ctx.subagents`: `coding-<sandboxId>` (the registry is Host-wide). */
+  name: string
+  /** The sandbox's owner, whose credentials the runs use. */
+  owner: string
+  sandboxId: string
+  subprocess: SubprocessService
+  logger: { warn(message: string): void }
+}
+
+/** Run a shell script in the sandbox's login shell and collect its output. `args` become `$1...`; `env` is for this one process. */
+async function sh(subprocess: SubprocessService, script: string, cwd: string, ms: number, options: { env?: NodeJS.ProcessEnv; args?: readonly string[]; maxOut?: number } = {}): Promise<{ code: number | null; out: string }> {
+  const child = subprocess.spawn({
+    argv: ['bash', '-lc', script, 'sh', ...(options.args ?? [])],
+    cwd,
+    stdio: { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+    graceMs: 1000,
+    signal: AbortSignal.timeout(ms),
+    ...(options.env === undefined ? {} : { env: options.env }),
+  }) as Handle
+  const limit = options.maxOut ?? 64 * 1024
+  let out = ''
+  child.stdout?.on('data', (chunk: Buffer) => { if (out.length < limit) out += chunk.toString('utf8') })
+  child.stderr?.on('data', (chunk: Buffer) => { if (out.length < limit) out += chunk.toString('utf8') })
+  try {
+    return { code: (await child.done).exitCode, out }
+  } catch {
+    return { code: null, out }
+  }
+}
+
+/**
+ * Make sure the sandbox can run the tool: the CLI is there (installed when missing) and, without a stored credential,
+ * the sandbox user is signed in.
+ * @returns a sentence for the answer when the CLI had to be installed, else `undefined`.
+ * @throws CodingError with the reason.
+ */
+export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; authCheck?: string | undefined; cwd: string; hasToken: boolean }): Promise<string | undefined> {
+  let note: string | undefined
+  const quoted = `'${opts.command.replace(/'/gu, `'\\''`)}'`
+  if ((await sh(subprocess, `command -v ${quoted} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
+    const install = await sh(subprocess, `npm install -g --prefix "$HOME/.local" ${opts.npmPackage}@${opts.version} 2>&1 | tail -n 5; exit \${PIPESTATUS[0]}`, opts.cwd, 5 * 60_000)
+    if (install.code !== 0) throw new CodingError(`${opts.name} is not installed in this sandbox and installing it failed: ${install.out.trim().split('\n').slice(-2).join(' ').slice(0, 300) || 'no output'}`)
+    note = `${opts.name} was not in this sandbox, so version ${opts.version} was installed first.`
+  }
+  if (!opts.hasToken && opts.authCheck !== undefined && (await sh(subprocess, `${quoted} ${opts.authCheck} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
+    throw new CodingError(`${opts.name} is not signed in. Sign in to ${opts.name === 'Claude Code' ? 'Claude' : opts.name} under Settings, then try again.`)
+  }
+  return note
+}
+
+/** What ended a run, for the reason a person reads. */
+export interface FailureFacts { signedIn: boolean; timedOut: boolean; timeoutMs: number; aborted?: boolean; exitCode?: number | null; detail?: string | undefined }
+
+/**
+ * The reason a run did not complete, in words the user can act on.
+ * @param name - the tool's display name.
+ * @param facts - what the runner knows: a credential was used, the run hit the time limit, how the process ended.
+ */
+export function explainFailure(name: string, facts: FailureFacts): string {
+  if (facts.timedOut) return `${name} timed out after ${String(Math.round(facts.timeoutMs / 60_000))} min and was stopped.`
+  if (facts.aborted === true) return `${name} was stopped.`
+  if (facts.detail !== undefined) return facts.detail
+  if (facts.exitCode === 127) return `${name} is not installed in this sandbox.`
+  const detail = facts.exitCode === undefined || facts.exitCode === null ? '' : ` (exit code ${String(facts.exitCode)})`
+  return facts.signedIn
+    ? `${name} could not finish. Its sign-in may have expired: sign in again under Settings.${detail}`
+    : `${name} could not finish. If it is not signed in, sign in under Settings.${detail}`
+}
+
+/**
+ * What the parent is told when a run ends: the answer (cut at 4,000 characters) and the files it changed, or what went
+ * wrong and not to do the coding itself. The full answer and the steps stay on the card.
+ */
+export function resultText(outcome: RunOutcome, changes: readonly ChangedFile[], runId: string): string {
+  const files = changes.length === 0 ? '' : `\n\nChanged files:\n${changes.slice(0, MAX_LISTED_CHANGES).map(file => `- ${file.path} +${String(file.added)} -${String(file.removed)}`).join('\n')}${changes.length > MAX_LISTED_CHANGES ? `\n- and ${String(changes.length - MAX_LISTED_CHANGES)} more` : ''}`
+  const id = `\n\nDelegation id: ${runId} (pass it as continue to follow up).`
+  if (outcome.ok) {
+    const answer = outcome.answer.length > MAX_RESULT_ANSWER ? `${outcome.answer.slice(0, MAX_RESULT_ANSWER)}\n... (cut; the whole answer is on the card)` : outcome.answer
+    return `${outcome.detail === undefined ? '' : `${outcome.detail}\n\n`}${answer}${files}${id}`
+  }
+  const never = 'Do not write the code yourself'
+  switch (outcome.failure) {
+    case 'limit':
+      return `${outcome.detail ?? "The coding tool's plan usage limit was reached."} ${never}: tell the user and offer another signed-in coding tool.${files}${id}`
+    case 'signed_out':
+      return `${outcome.detail ?? 'The coding tool is not signed in.'} Tell the user to sign in under Plugins, then Connect agents, and offer another signed-in coding tool. ${never}.${files}${id}`
+    case 'lost_session':
+    case 'other':
+      return `${outcome.detail ?? 'The coding tool could not finish.'} Report this to the user and offer another signed-in coding tool. ${never}.${files}${id}`
+    default:
+      return `${outcome.detail ?? 'The run ended without an answer.'}${files}${id}`
+  }
+}
+
+/** stdout as bounded lines: a line over the limit is dropped whole. */
+async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<string> {
+  const decoder = new StringDecoder('utf8')
+  let buffer = ''
+  let skipping = false
+  const complete = function* (): Generator<string> {
+    let at = buffer.indexOf('\n')
+    while (at >= 0) {
+      const line = buffer.slice(0, at)
+      buffer = buffer.slice(at + 1)
+      if (skipping) skipping = false
+      else if (line.length <= MAX_LINE) yield line.endsWith('\r') ? line.slice(0, -1) : line
+      at = buffer.indexOf('\n')
+    }
+  }
+  for await (const chunk of stream) {
+    buffer += decoder.write(typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer)
+    yield* complete()
+    if (buffer.length > MAX_LINE) { buffer = ''; skipping = true }
+  }
+  buffer += decoder.end()
+  if (!skipping && buffer !== '' && buffer.length <= MAX_LINE) yield buffer
+}
+
+const SNAPSHOT = [
+  'root="$1"; bases="$2"',
+  'for d in "$root" "$root"/*/; do',
+  '  d="${d%/}"',
+  '  [ -e "$d/.git" ] || continue',
+  '  rel="${d#"$root"}"; rel="${rel#/}"',
+  '  base=$(printf \'%s\\n\' "$bases" | awk -F\'\\t\' -v r="$rel" \'$1==r {print $2}\')',
+  '  head=$(git -C "$d" rev-parse -q --verify HEAD 2>/dev/null)',
+  '  printf \'R\\t%s\\t%s\\n\' "$rel" "$head"',
+  '  git -C "$d" -c core.quotepath=off diff --numstat "${base:-HEAD}" 2>/dev/null | sed \'s/^/N\\t/\'',
+  '  git -C "$d" -c core.quotepath=off ls-files --others --exclude-standard 2>/dev/null | while IFS= read -r f; do',
+  '    n=$(wc -l < "$d/$f" 2>/dev/null | tr -d \' \')',
+  '    printf \'U\\t%s\\t%s\\n\' "${n:-0}" "$f"',
+  '  done',
+  'done',
+].join('\n')
+
+interface Snapshot { heads: Map<string, string>; files: Map<string, { added: number; removed: number }> }
+
+/** Per repository under the workspace (the folder and its direct subfolders): HEAD and the lines changed since `bases`. */
+async function snapshot(subprocess: SubprocessService, cwd: string, bases?: ReadonlyMap<string, string>): Promise<Snapshot> {
+  const result: Snapshot = { heads: new Map(), files: new Map() }
+  const text = bases === undefined ? '' : [...bases].map(([rel, head]) => `${rel}\t${head}`).join('\n')
+  const { out } = await sh(subprocess, SNAPSHOT, cwd, 60_000, { args: [cwd, text], maxOut: 1024 * 1024 })
+  let rel = ''
+  for (const line of out.split('\n')) {
+    const [kind, a, b, c] = line.split('\t')
+    const key = (path: string): string => rel === '' ? path : `${rel}/${path}`
+    if (kind === 'R' && a !== undefined) { rel = a; if (b !== undefined && b !== '') result.heads.set(a, b) } else if (kind === 'N' && c !== undefined) {
+      result.files.set(key(c), { added: Number(a) || 0, removed: Number(b) || 0 })
+    } else if (kind === 'U' && b !== undefined) result.files.set(key(b), { added: Number(a) || 0, removed: 0 })
+  }
+  return result
+}
+
+/** The files whose state differs between two snapshots. */
+function changedFiles(before: Snapshot, after: Snapshot): ChangedFile[] {
+  const changed: ChangedFile[] = []
+  for (const [path, now] of after.files) {
+    const was = before.files.get(path)
+    if (was === undefined || was.added !== now.added || was.removed !== now.removed) changed.push({ path, added: now.added, removed: now.removed })
+  }
+  return changed.sort((a, b) => a.path < b.path ? -1 : 1).slice(0, MAX_CHANGES)
+}
+
+/** Put a credential file in place for one run: the value travels in the placing process's environment, never in argv. */
+async function placeFile(subprocess: SubprocessService, path: string, value: string, cwd: string): Promise<boolean> {
+  const script = 'p="$AGENTRY_FILE"; case "$p" in "~/"*) p="$HOME/${p#"~/"}";; esac; mkdir -p "$(dirname "$p")" && umask 077 && printf \'%s\' "$AGENTRY_VALUE" > "$p"'
+  return (await sh(subprocess, script, cwd, 30_000, { env: { AGENTRY_FILE: path, AGENTRY_VALUE: value } })).code === 0
+}
+
+/** Read a credential file back and remove it. */
+async function takeFile(subprocess: SubprocessService, path: string, cwd: string): Promise<string | undefined> {
+  const script = 'p="$AGENTRY_FILE"; case "$p" in "~/"*) p="$HOME/${p#"~/"}";; esac; [ -f "$p" ] && cat "$p"; rm -f "$p"'
+  const read = await sh(subprocess, script, cwd, 30_000, { env: { AGENTRY_FILE: path }, maxOut: 256 * 1024 })
+  return read.code === 0 && read.out !== '' ? read.out : undefined
+}
+
+const textOf = (blocks: ReadonlyArray<{ type: string; text?: string }>): string => blocks.map(block => block.type === 'text' ? block.text ?? '' : '').join('')
+const now = (): number => Math.floor(Date.now() / 1000)
+
+interface StartRequest extends Pick<ResolvedSubagentStartRequest, 'cwd' | 'signal' | 'prompt'> {
+  parent?: { session?: { id?: unknown } } | undefined
+}
+
+/**
+ * The coding provider for one sandbox. It has no start-time capabilities: the tool, model and continuation come from
+ * the reservation the caller made with `reserve`, which this provider takes.
+ */
+export function codingProvider(deps: ProviderDeps): SubagentProvider {
+  return {
+    name: deps.name,
+    capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
+    inheritsParentContext: false,
+    async start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
+      const options = take(deps.sandboxId)
+      try {
+        return await startRun(deps, request as StartRequest, options)
+      } catch (error: unknown) {
+        finish(deps.sandboxId)
+        throw error
+      }
+    },
+  }
+}
+
+async function startRun(deps: ProviderDeps, request: StartRequest, options: CodingRunOptions): Promise<SubagentRun> {
+  const host = codingHost()
+  if (host === undefined) throw new CodingError('Coding tools are not set up on this server.')
+  const adapter = ADAPTERS.get(options.tool)
+  if (adapter === undefined) throw new CodingError(`${options.tool} cannot run on this server.`)
+  const { subprocess, owner } = deps
+  const credential = await host.credential(owner, options.tool)
+  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, authCheck: adapter.authCheck, cwd: request.cwd, hasToken: credential !== undefined })
+  const task = textOf(request.prompt)
+  const parentId = String(request.parent?.session?.id ?? '')
+  const rootId = host.rootSession(parentId)
+  const id = randomUUID()
+  const before = await snapshot(subprocess, request.cwd)
+
+  const abort = new AbortController()
+  const stop = (): void => { abort.abort() }
+  if (request.signal.aborted) stop()
+  request.signal.addEventListener('abort', stop, { once: true })
+  let timedOut = false
+  const timer = setTimeout(() => { timedOut = true; stop() }, host.timeoutMs)
+
+  let run: ExternalRun = {
+    id,
+    object: 'external_run',
+    session_id: rootId,
+    ...(rootId === parentId ? {} : { parent_subagent_id: parentId }),
+    name: adapter.name,
+    provider: options.tool,
+    ...(options.model === undefined ? {} : { model: options.model }),
+    prompt: task,
+    status: 'running',
+    created_at: now(),
+    ...(options.continueRun === undefined ? {} : { continues: options.continueRun.id }),
+  }
+  let steps: CodingStep[] = []
+  let chain: Promise<void> = Promise.resolve()
+  const record = (next: ExternalRun): Promise<void> => {
+    run = next
+    chain = chain.then(async () => {
+      try { await host.record(owner, next) } catch (error: unknown) { deps.logger.warn(`coding: could not record run ${id}: ${error instanceof Error ? error.name : 'error'}`) }
+    })
+    return chain
+  }
+
+  let credentialFile: string | undefined
+  const cleanup = async (): Promise<void> => {
+    clearTimeout(timer)
+    request.signal.removeEventListener('abort', stop)
+    if (credentialFile !== undefined) await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
+    finish(deps.sandboxId)
+  }
+
+  const execute = (): Promise<SubagentResult> => {
+    return (async () => {
+      let note = installNote
+      let outcome: RunOutcome = { ok: false, answer: '', failure: 'other' }
+      let exitCode: number | null = null
+      try {
+        let resume = options.continueRun?.transcript_id
+        if (options.continueRun !== undefined && resume === undefined) note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const input = { task, cwd: request.cwd, ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+          const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
+            step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
+            session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
+          })
+          outcome = attemptRun.outcome
+          exitCode = attemptRun.exitCode
+          if (outcome.failure === 'lost_session' && resume !== undefined && !abort.signal.aborted) {
+            note = joinNotes(note, 'The earlier session was gone (the sandbox may have been reset), so this started a new session.')
+            resume = undefined
+            steps = []
+            continue
+          }
+          break
+        }
+      } catch (error: unknown) {
+        deps.logger.warn(`coding: run ${id} failed: ${error instanceof Error ? error.name : 'error'}`)
+        outcome = { ok: false, answer: '', failure: 'other' }
+      }
+      // A credential the tool refreshed while it ran: keep the newer one.
+      if (adapter.files !== undefined && credentialFile !== undefined && credential !== undefined) {
+        const after = await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
+        credentialFile = undefined
+        if (after !== undefined && after !== credential && adapter.files.newer(credential, after) === after) {
+          await host.saveCredential(owner, options.tool, after).catch((error: unknown) => { deps.logger.warn(`coding: could not keep the refreshed sign-in: ${error instanceof Error ? error.name : 'error'}`) })
+        }
+      }
+      const changed = changedFiles(before, await snapshot(subprocess, request.cwd, before.heads))
+      const aborted = abort.signal.aborted && !timedOut
+      const failed = !outcome.ok
+      const reason = failed ? explainFailure(adapter.name, { signedIn: credential !== undefined, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) }) : undefined
+      const closed: ExternalRun = {
+        ...run,
+        status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed',
+        closed_at: now(),
+        steps: [...steps],
+        ...(changed.length === 0 ? {} : { changes: changed }),
+        ...(reason === undefined ? {} : { error: reason }),
+      }
+      await chain
+      await record(outcome.ok ? finalizeRun(closed, outcome.answer, note) : closed)
+      await chain
+      await cleanup()
+      const forParent: RunOutcome = outcome.ok
+        ? { ...outcome, ...(note === undefined ? {} : { detail: note }) }
+        : timedOut || aborted
+          ? { ok: false, answer: '', detail: reason! }
+          : outcome.failure === 'limit' || outcome.failure === 'signed_out' ? outcome : { ...outcome, detail: reason! }
+      return {
+        output: [{ type: 'text', text: resultText(forParent, changed, id) }],
+        stopReason: outcome.ok ? 'completed' : aborted ? 'aborted' : 'error',
+      } as SubagentResult
+    })()
+  }
+
+  let result: Promise<SubagentResult>
+  try {
+    if (adapter.files !== undefined && credential !== undefined) {
+      if (!await placeFile(subprocess, adapter.files.path, credential, request.cwd)) throw new CodingError(`${adapter.name} could not be given its sign-in in this sandbox.`)
+      credentialFile = adapter.files.path
+    }
+    await record(run)
+    result = execute()
+  } catch (error: unknown) {
+    await cleanup()
+    throw error
+  }
+
+  return {
+    id: id as SubagentRun['id'],
+    result,
+    async dispose() {
+      stop()
+      await result.catch(() => undefined)
+    },
+  }
+}
+
+function joinNotes(a: string | undefined, b: string): string {
+  return a === undefined ? b : `${a} ${b}`
+}
+
+/** Spawn the tool once and let the adapter drive it; waits for the process to be gone. */
+async function runOnce(
+  deps: ProviderDeps,
+  adapter: CodingAdapter,
+  input: Parameters<CodingAdapter['drive']>[1],
+  credential: string | undefined,
+  signal: AbortSignal,
+  sink: { step(step: CodingStep): void; session(id: string): void },
+): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
+  const child = deps.subprocess.spawn({
+    // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
+    argv: ['bash', '-lc', `exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input)],
+    cwd: input.cwd,
+    stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
+    graceMs: 3000,
+    // The credential reaches this one process only: not the sandbox's persistent environment.
+    env: adapter.env(credential),
+  }) as Handle
+  let exited = false
+  const exit = Promise.resolve(child.done).then(
+    (value) => { exited = true; return value.exitCode },
+    () => { exited = true; return null },
+  )
+  const kill = (): void => {
+    if (exited) return
+    try { child.terminate?.() } catch { /* already gone */ }
+  }
+  // A process the tool left behind may hold a pipe open; once the tool itself is gone, give the streams a moment, then close them.
+  void exit.then(() => { setTimeout(() => { (child.stdout as { destroy?: () => void } | undefined)?.destroy?.(); (child.stderr as { destroy?: () => void } | undefined)?.destroy?.() }, 2000).unref() })
+  const onAbort = (): void => { kill() }
+  if (signal.aborted) kill()
+  signal.addEventListener('abort', onAbort, { once: true })
+  let tail = ''
+  const stderrEnded = new Promise<void>((resolve) => {
+    if (child.stderr === undefined) { resolve(); return }
+    child.stderr.on('data', (chunk: Buffer | string) => { tail = (tail + chunk.toString()).slice(-8 * 1024) })
+    child.stderr.on('end', resolve)
+    child.stderr.on('close', resolve)
+    child.stderr.on('error', resolve)
+  })
+  child.stdin?.on('error', () => undefined)
+  const io: RunIo = {
+    write: (text) => { child.stdin?.write(text) },
+    endInput: () => { child.stdin?.end() },
+    lines: (async function* () {
+      if (child.stdout !== undefined) yield* boundedLines(child.stdout)
+      await stderrEnded
+    })(),
+    step: sink.step,
+    session: sink.session,
+    stderr: () => tail,
+  }
+  try {
+    const outcome = await adapter.drive(io, input)
+    return { outcome, exitCode: await exit }
+  } finally {
+    signal.removeEventListener('abort', onAbort)
+    kill()
+    if (!exited) await Promise.resolve(child.waitForExit?.()).catch(() => undefined)
+    await exit
+  }
+}

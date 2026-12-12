@@ -59,8 +59,6 @@ import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
 import { mountSkillTools } from './skills/tools.ts'
 import type { InstallDeps } from './skills/install.ts'
 import type { GithubDeps } from './skills/github.ts'
-import { CLAUDE_CODE_TOOL, claudeCodeHost } from './claude-code/host.ts'
-import { agentUsesClaudeCode } from './claude-code/service.ts'
 import { mountSandboxTools } from './mount-sandbox-tools.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import type { SandboxRegistry } from './sandbox/registry.ts'
@@ -468,11 +466,9 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
     // which refuses names it does not know and fails the whole session.
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
-    // Claude Code is a preset tool of the sandbox's group: an agent that does not hand tasks to it has it masked.
-    const claudeMasked = claudeCodeHost() !== undefined && sandbox !== undefined && !(sessionId !== undefined && agentUsesClaudeCode(agent))
     // No old delegation name (nor `delegate`, which this API registers itself) may reach DSH's mask: it refuses unknown names.
     const maskTools = withoutDelegationNames(agent.host_tools)
-    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...maskTools, deny: [...(maskTools?.deny ?? []), CLAUDE_CODE_TOOL] } : maskTools,  scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
+    applyHostToolsRestrict(agentCtx, maskTools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
     await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)

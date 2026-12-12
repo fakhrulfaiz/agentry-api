@@ -5,7 +5,7 @@
 
 import type { KanbanCard } from '../../src/kanban/card.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
-import type { ExternalRun } from '../../src/claude-code/runs.ts'
+import type { ExternalRun } from '../../src/coding/runs.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../../src/environment-types.ts'
 import type { ListQuery } from '../../src/http.ts'
@@ -228,6 +228,15 @@ export class MemoryStore implements Store {
   readonly externalRuns: ExternalRunCollection = {
     put: (owner, run) => this.#async(() => { this.#runs.set(run.id, { owner, run: structuredClone(run), seq: this.#runs.get(run.id)?.seq ?? this.#seq++ }) }),
     list: (owner, sessionId) => this.#async(() => [...this.#runs.values()].filter(e => e.owner === owner && e.run.session_id === sessionId).sort((a, b) => a.seq - b.seq).map(e => structuredClone(e.run))),
+    interruptRunning: () => this.#async(() => {
+      let count = 0
+      for (const entry of this.#runs.values()) {
+        if (entry.run.status !== 'running') continue
+        entry.run = { ...entry.run, status: 'interrupted', closed_at: Math.floor(Date.now() / 1000) }
+        count += 1
+      }
+      return count
+    }),
   }
 
   readonly #usageEvents = new Map<string, UsageEventRow>()

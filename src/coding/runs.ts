@@ -1,29 +1,38 @@
 /**
- * Runs of Claude Code that a session delegated to. DSH starts an external coding agent without a child Session, so
- * `GET /sessions/{id}/subagents` would never list it; each run is kept as a row (`external_runs`) and shown as a
- * synthetic subagent: one turn, the task as its user message, the final answer (or the failure reason) as its
- * assistant message. Live changes reach the parent's stream as `agent.session.subagent.*` events.
+ * Runs of coding tools (Claude Code, Codex, ...) that a session delegated to. DSH starts an external coding agent without
+ * a child Session, so `GET /sessions/{id}/subagents` would never list it; each run is kept as a row (`external_runs`)
+ * and shown as a synthetic subagent: one turn, the task as its user message, the final answer (or the failure reason)
+ * as its assistant message. Live changes reach the parent's stream as `agent.session.subagent.*` events.
  */
-import { CLAUDE_CODE_TOOL } from './host.ts'
 import type { OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
+import type { CodingToolId } from './adapter.ts'
 
-/** A bounded step parsed from the Claude Code CLI's SDK stdout. */
-export type ClaudeCodeStep =
+/** The tool name of the one-shot helper this module replaced; chats that used it still hold its calls. */
+export const LEGACY_CODING_TOOL = 'subagent_claude_code'
+
+/** A bounded step parsed from a coding tool's output. */
+export type CodingStep =
   | { id: string; kind: 'tool_call'; call_id: string; name: string; arguments: string; at: number }
   | { id: string; kind: 'tool_output'; call_id: string; output: string; failed?: boolean; at: number }
   | { kind: 'message'; id: string; text: string; at: number }
 
+/** A file a run changed, with the lines it added and removed. */
+export interface ChangedFile { path: string; added: number; removed: number }
+
 /** One delegated run. Times are epoch seconds. */
 export interface ExternalRun {
-  /** The id DSH reports in `started subagent <id>`. */
+  /** The run's id (what `delegate` returns and `continue` takes). */
   id: string
   object: 'external_run'
+  /** The chat the run belongs to; a run a helper started is stored on the helper's chat. */
   session_id: string
-  /** Display name of the helper. */
+  /** Display name of the tool. */
   name: string
-  provider: 'claude-code'
+  provider: CodingToolId
+  model?: string
   prompt: string
-  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  /** `interrupted`: the API restarted while it ran; continue it to carry on. */
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   created_at: number
   closed_at?: number
   /** The final answer of a completed run. */
@@ -31,13 +40,18 @@ export interface ExternalRun {
   /** A readable reason when the run did not complete. */
   error?: string
   /** Steps parsed from the CLI's stdout while the run was active. */
-  steps?: ClaudeCodeStep[]
-  /** CLI session id used by `claude --resume`; set only once the CLI was spawned. */
+  steps?: CodingStep[]
+  /** The tool's own session id (what a continuation resumes); set once the CLI was spawned. */
   transcript_id?: string
+  /** The run this one follows up. */
+  continues?: string
+  /** The helper or saved agent that started it, when it was not the chat itself. */
+  parent_subagent_id?: string
+  /** Files the run changed, per repository under the workspace; absent without a repository. */
+  changes?: ChangedFile[]
+  /** The result has not yet been told to the model (a run the user started directly). */
+  unreported?: boolean
 }
-
-/** Name shown on the helper card. */
-export const CLAUDE_CODE_NAME = 'Claude Code'
 
 /** The subagent resource of a run. */
 export function runResource(run: ExternalRun): OAISubagent {
@@ -66,12 +80,12 @@ export function runTurn(run: ExternalRun, agentId: string): OAITurn {
     object: 'agent.session.turn',
     session_id: run.id,
     agent_id: agentId,
-    status: run.status === 'running' ? 'in_progress' : run.status,
+    status: run.status === 'running' ? 'in_progress' : run.status === 'interrupted' ? 'failed' : run.status,
     created_at: run.created_at,
     started_at: run.created_at,
     completed_at: run.closed_at ?? null,
     subagent_id: run.id,
-    error: failed ? { code: 'claude_code_failed', message: run.error ?? 'Claude Code failed' } : null,
+    error: failed || run.status === 'interrupted' ? { code: failed ? 'coding_failed' : 'coding_interrupted', message: run.error ?? (failed ? `${run.name} failed` : `${run.name} was interrupted by a restart`) } : null,
     usage: null,
   }
 }
@@ -92,7 +106,7 @@ const boundNote = (text: string): string => {
  * Absorb the CLI's final answer into the live steps when it was already shown as a message. An install note still
  * needs its own message, because DSH did not see it before the result.
  */
-export function finalizeClaudeRun(run: ExternalRun, answer: string, installNote?: string): ExternalRun {
+export function finalizeRun(run: ExternalRun, answer: string, installNote?: string): ExternalRun {
   const lastMessage = [...(run.steps ?? [])].reverse().find(step => step.kind === 'message')
   if (lastMessage?.text !== answer) {
     return { ...run, answer: installNote === undefined ? answer : `${installNote}\n\n${answer}` }
@@ -170,15 +184,16 @@ export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id
 
 /**
  * DSH's tool call item keeps the status `in_progress` in the log even after the call was answered. The call that
- * started Claude Code is answered at once (`started subagent <id>`), so once its output is in the list it is completed.
+ * started the old Claude Code helper is answered at once (`started subagent <id>`), so once its output is in the list it
+ * is completed.
  * @param items - a page of session items.
  * @returns the items with those calls completed.
  */
-export function settleClaudeCodeCalls<T extends { type: string }>(items: readonly T[]): T[] {
+export function settleCodingCalls<T extends { type: string }>(items: readonly T[]): T[] {
   const answered = new Set(items.flatMap(item => item.type === 'function_call_output' ? [(item as unknown as { call_id: string }).call_id] : []))
   return items.map((item) => {
     const call = item as unknown as { name?: string; call_id?: string; status?: string }
-    return item.type === 'function_call' && call.name === CLAUDE_CODE_TOOL && call.status === 'in_progress' && call.call_id !== undefined && answered.has(call.call_id)
+    return item.type === 'function_call' && call.name === LEGACY_CODING_TOOL && call.status === 'in_progress' && call.call_id !== undefined && answered.has(call.call_id)
       ? { ...item, status: 'completed' }
       : item
   })

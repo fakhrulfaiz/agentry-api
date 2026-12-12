@@ -1,7 +1,7 @@
 /** The `external_runs` table behind `Store.externalRuns`. */
 
 import type pg from 'pg'
-import type { ExternalRun } from '../claude-code/runs.ts'
+import type { ExternalRun } from '../coding/runs.ts'
 import type { ExternalRunCollection } from './store.ts'
 
 /**
@@ -20,6 +20,14 @@ export function externalRunCollection(pool: pg.Pool): ExternalRunCollection {
     async list(owner, sessionId) {
       const result = await pool.query<{ body: ExternalRun }>('select body from external_runs where owner_id = $1 and session_id = $2 order by created_at, id', [owner, sessionId])
       return result.rows.map(row => row.body)
+    },
+    async interruptRunning() {
+      const result = await pool.query(
+        `update external_runs
+         set body = body || jsonb_build_object('status', 'interrupted', 'closed_at', extract(epoch from now())::bigint), updated_at = now()
+         where body->>'status' = 'running'`,
+      )
+      return result.rowCount ?? 0
     },
   }
 }

@@ -38,10 +38,10 @@ import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
-import { CLAUDE_CODE_SECRET, setClaudeCodeHost } from './claude-code/host.ts'
+import { codingSecret, setCodingHost } from './coding/host.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
-import { ExternalRunRecorder } from './claude-code/service.ts'
+import { ExternalRunRecorder } from './coding/service.ts'
 import { ClaudeSignIn } from './claude-code/signin.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
@@ -499,17 +499,19 @@ export class AgentsGateway {
       },
     })
     this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch })
-    const claudeCode = options.claudeCode
-    const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
-    this.claudeCodeApi = new ClaudeCodeApi({ enabled: claudeCode !== undefined, secrets: this.ownerSecrets, signIn: claudeSignIn })
-    if (claudeCode === undefined) {
-      setClaudeCodeHost(undefined)
+    const coding = options.coding
+    const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
+    this.claudeCodeApi = new ClaudeCodeApi({ enabled: coding?.tools.includes('claude-code') === true, secrets: this.ownerSecrets, signIn: claudeSignIn })
+    if (coding === undefined) {
+      setCodingHost(undefined)
     } else {
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
-      setClaudeCodeHost({
-        settings: claudeCode.settings,
-        token: owner => this.ownerSecrets.get(owner as OwnerId, CLAUDE_CODE_SECRET),
+      setCodingHost({
+        timeoutMs: coding.timeoutMs,
+        credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
+        saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
         record: (owner, run) => recorder.record(owner as OwnerId, run),
+        rootSession: sessionId => this.sessionRegistry.parentOf(sessionId) ?? sessionId,
       })
     }
     this.disposeClaudeSignIn = () => claudeSignIn.dispose()

@@ -1,6 +1,6 @@
 /** Bounded projection of Claude Code SDK stdout lines into helper-card steps. */
 import { describe, expect, it, vi } from 'vitest'
-import { ClaudeCodeStdoutParser, MAX_CLAUDE_LINE, MAX_CLAUDE_STEPS, MAX_CLAUDE_TEXT, MAX_CLAUDE_TOTAL } from '../src/claude-code/stdout-steps.ts'
+import { ClaudeCodeStdoutParser, MAX_CLAUDE_LINE, MAX_CLAUDE_STEPS, MAX_CLAUDE_TEXT, MAX_CLAUDE_TOTAL } from '../src/coding/claude-steps.ts'
 
 const assistant = (content: unknown[]) => JSON.stringify({ type: 'assistant', message: { content } })
 const user = (content: unknown[]) => JSON.stringify({ type: 'user', message: { content } })

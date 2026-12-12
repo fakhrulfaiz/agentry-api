@@ -9,7 +9,7 @@
 
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AppToolRecord } from '../app-tools.ts'
-import type { ExternalRun } from '../claude-code/runs.ts'
+import type { ExternalRun } from '../coding/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -447,12 +447,14 @@ export interface LibrarySource {
   created_at: number
 }
 
-/** Runs of external coding agents a session delegated to (`claude-code/runs.ts`). */
+/** Runs of external coding agents a session delegated to (`coding/runs.ts`). */
 export interface ExternalRunCollection {
   /** Insert or replace by id; the session must exist. */
   put(owner: OwnerId, run: ExternalRun): Promise<void>
   /** @returns the session's runs of `owner`, oldest first. */
   list(owner: OwnerId, sessionId: string): Promise<ExternalRun[]>
+  /** Mark every run still `running` as `interrupted` (the API restarted while it ran); @returns how many. */
+  interruptRunning(): Promise<number>
 }
 
 /** One stored chat message of an agent that learns. */
@@ -842,6 +844,7 @@ export function guardStore(store: Store): Store {
     externalRuns: {
       put: guard(store.externalRuns.put.bind(store.externalRuns)),
       list: guard(store.externalRuns.list.bind(store.externalRuns)),
+      interruptRunning: guard(store.externalRuns.interruptRunning.bind(store.externalRuns)),
     },
     usage: Object.fromEntries(
       (Object.keys(store.usage) as Array<keyof UsageCollection>)

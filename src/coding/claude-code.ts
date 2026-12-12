@@ -1,0 +1,86 @@
+/**
+ * The Claude Code adapter: `claude -p --output-format stream-json`, the task on stdin, the owner's sign-in token in
+ * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
+ */
+import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
+import { ClaudeCodeStdoutParser } from './claude-steps.ts'
+
+/** Version installed in a sandbox that has no Claude Code (override with `AGENTRY_CLAUDE_CODE_VERSION`). */
+export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.332'
+
+const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
+
+/** @returns the frame a stdout line holds, or `undefined` for anything that is not a JSON object. */
+function frameOf(line: string): Record<string, unknown> | undefined {
+  try {
+    return object(JSON.parse(line))
+  } catch {
+    return undefined
+  }
+}
+
+/** "…usage limit reached|1760000000": the reset time Claude Code appends, as a sentence tail. */
+function resetNote(text: string): string {
+  const epoch = /\|(\d{9,11})\b/u.exec(text)?.[1]
+  if (epoch === undefined) return ''
+  const at = new Date(Number(epoch) * 1000)
+  return Number.isNaN(at.getTime()) ? '' : `, resets ${at.toISOString().slice(0, 16).replace('T', ' ')} UTC`
+}
+
+/**
+ * Read one `result` frame: success, or the kind of failure it names.
+ * @param frame - the `result` frame of the stream.
+ */
+function outcomeOfResult(frame: Record<string, unknown>): RunOutcome {
+  const text = typeof frame['result'] === 'string' ? frame['result'] : ''
+  const errors = Array.isArray(frame['errors']) ? frame['errors'].map(String).join('; ') : ''
+  if (frame['subtype'] === 'success' && frame['is_error'] !== true) return { ok: true, answer: text }
+  const said = `${text} ${errors}`
+  if (/usage limit|rate limit|limit reached|credit balance|out of (extra )?usage|5-hour limit|weekly limit/iu.test(said)) {
+    return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${resetNote(said)}.` }
+  }
+  if (/not logged in|\/login|invalid api key|oauth token has expired|authentication_error|failed to authenticate/iu.test(said)) {
+    return { ok: false, answer: text, failure: 'signed_out', detail: 'Claude Code is not signed in. Sign in to Claude under Settings, then try again.' }
+  }
+  if (/error_max_turns|error_max_budget/u.test(String(frame['subtype']))) {
+    return { ok: false, answer: text, failure: 'other', detail: 'Claude Code stopped at its own turn or budget limit before it finished.' }
+  }
+  return { ok: false, answer: text, failure: 'other' }
+}
+
+/** @returns the adapter; its command and version honour `AGENTRY_CLAUDE_CODE_COMMAND` and `AGENTRY_CLAUDE_CODE_VERSION` when read. */
+export function claudeCodeAdapter(): CodingAdapter {
+  return {
+    id: 'claude-code',
+    name: 'Claude Code',
+    get command() { return process.env['AGENTRY_CLAUDE_CODE_COMMAND'] ?? 'claude' },
+    npmPackage: '@anthropic-ai/claude-code',
+    authCheck: 'auth status',
+    get version() { return process.env['AGENTRY_CLAUDE_CODE_VERSION'] ?? DEFAULT_CLAUDE_CODE_VERSION },
+    argv(input: RunInput): string[] {
+      return [
+        '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions',
+        ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
+        ...(input.model === undefined ? [] : ['--model', input.model]),
+      ]
+    },
+    env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
+    async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
+      io.session(input.resume ?? input.sessionId)
+      io.write(input.task)
+      io.endInput()
+      const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
+      let result: RunOutcome | undefined
+      for await (const line of io.lines) {
+        parser.write(`${line}\n`)
+        const frame = frameOf(line)
+        if (frame?.['type'] === 'system' && frame['subtype'] === 'init' && typeof frame['session_id'] === 'string') io.session(frame['session_id'])
+        else if (frame?.['type'] === 'result') result = outcomeOfResult(frame)
+      }
+      parser.end()
+      if (result !== undefined) return result
+      if (/No conversation found with session ID/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'lost_session' }
+      return { ok: false, answer: '', failure: 'other' }
+    },
+  }
+}

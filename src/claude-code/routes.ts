@@ -7,19 +7,19 @@
  * - `DELETE /agents/connectors/claude-code/sign-in/{id}`: cancel a started sign-in.
  * - `DELETE /agents/connectors/claude-code`: sign out (deletes the stored token).
  *
- * Without `AGENTRY_CLAUDE_CODE=1` the sign-in routes answer 404 `claude_code_disabled`; without `secrets.key` 501 `secrets_disabled`.
+ * Without Claude Code in `AGENTRY_CODING_TOOLS` (or `AGENTRY_CLAUDE_CODE=1`) the sign-in routes answer 404 `claude_code_disabled`; without `secrets.key` 501 `secrets_disabled`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Route } from '../gateway.ts'
 import { json, readBody, routeParam } from '../http.ts'
 import type { OwnerSecrets, SecretStatus } from '../secrets/owner-secrets.ts'
-import { CLAUDE_CODE_DELEGATE_ID, CLAUDE_CODE_SECRET } from './host.ts'
+import { CLAUDE_CODE_DELEGATE_ID, CLAUDE_CODE_SECRET } from '../coding/host.ts'
 import { SignInError, type ClaudeSignIn } from './signin.ts'
 
 /** Dependencies of {@link ClaudeCodeApi}. */
 export interface ClaudeCodeApiDeps {
-  /** The deployment switch (`AGENTRY_CLAUDE_CODE=1`). */
+  /** Whether the deployment offers Claude Code (`AGENTRY_CODING_TOOLS` / `AGENTRY_CLAUDE_CODE=1`). */
   enabled: boolean
   secrets: OwnerSecrets
   signIn: ClaudeSignIn

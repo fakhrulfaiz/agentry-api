@@ -1,6 +1,6 @@
 /** Pure projection of Claude Code runs into the existing synthetic-subagent item shapes. */
 import { describe, expect, it } from 'vitest'
-import { finalizeClaudeRun, runItems, runResource, type ClaudeCodeStep, type ExternalRun } from '../src/claude-code/runs.ts'
+import { finalizeRun, runItems, runResource, type CodingStep, type ExternalRun } from '../src/coding/runs.ts'
 
 const run = (over: Partial<ExternalRun> = {}): ExternalRun => ({
   id: 'run-1',
@@ -16,7 +16,7 @@ const run = (over: Partial<ExternalRun> = {}): ExternalRun => ({
 
 const text = (item: { content: Array<{ text?: string }> }): string => item.content.map(part => part.text ?? '').join('')
 
-const steps: ClaudeCodeStep[] = [
+const steps: CodingStep[] = [
   { id: 'item_run-1_step_1', kind: 'tool_call', call_id: 'toolu_1', name: 'Bash', arguments: '{"command":"ls"}', at: 101 },
   { id: 'item_run-1_step_2', kind: 'tool_output', call_id: 'toolu_1', output: 'a.txt\n', at: 102 },
   { id: 'item_run-1_step_3', kind: 'message', text: 'Final answer', at: 103 },
@@ -24,7 +24,7 @@ const steps: ClaudeCodeStep[] = [
 
 describe('runItems', () => {
   it('interleaves bounded steps and suppresses an answer that already arrived as a live message', () => {
-    const items = runItems(finalizeClaudeRun(run({ status: 'completed', closed_at: 110, answer: 'Final answer', steps }), 'Final answer'))
+    const items = runItems(finalizeRun(run({ status: 'completed', closed_at: 110, answer: 'Final answer', steps }), 'Final answer'))
     expect(items.map(item => item.id)).toEqual([
       'item_run-1_user',
       'item_run-1_step_1',
@@ -43,7 +43,7 @@ describe('runItems', () => {
   })
 
   it('adds an install note as its own message when the final answer is a duplicate', () => {
-    const final = finalizeClaudeRun(run({ status: 'completed', closed_at: 110, answer: 'Final answer', steps }), 'Final answer', 'Claude Code was installed first.')
+    const final = finalizeRun(run({ status: 'completed', closed_at: 110, answer: 'Final answer', steps }), 'Final answer', 'Claude Code was installed first.')
     const items = runItems(final)
     const assistant = items.filter(item => item.type === 'message' && item.role === 'assistant')
     expect(assistant.map(item => text(item as { content: Array<{ text?: string }> }))).toEqual(['Final answer', 'Claude Code was installed first.'])

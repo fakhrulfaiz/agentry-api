@@ -1,6 +1,6 @@
 /**
- * Deployment settings of the Claude Code helper, the recorder that turns runs into synthetic subagents, and the
- * per-agent choice. The helper is on only with `AGENTRY_CLAUDE_CODE=1`.
+ * Deployment settings of the coding tools, and the recorder that turns runs into synthetic subagents.
+ * `AGENTRY_CODING_TOOLS` lists the tools to offer (default `claude-code` when `AGENTRY_CLAUDE_CODE=1`, else none).
  */
 import { accessSync, constants } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -9,30 +9,40 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import type { SessionRegistry } from '../session-registry.ts'
 import { mintEventId } from '../bridge.ts'
 import type { Store } from '../store/store.ts'
-import type { OAIAgent } from '../types.ts'
-import { CLAUDE_CODE_DELEGATE_ID, DEFAULT_CLAUDE_CODE_VERSION, type ClaudeCodeSettings } from './host.ts'
+import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId } from './adapter.ts'
 import { runItems, runResource, runTurn, type ExternalRun } from './runs.ts'
 
 /** What the deployment turned on. */
-export interface ClaudeCodeConfig {
-  settings: ClaudeCodeSettings
-  /** The CLI the sign-in helper runs on the API host. */
+export interface CodingConfig {
+  /** The tools to offer, in the order listed; each has an adapter. */
+  tools: readonly CodingToolId[]
+  /** A run is stopped after this long. */
+  timeoutMs: number
+  /** The CLI the Claude sign-in helper runs on the API host. */
   loginCli: string
 }
 
 /**
  * @param env - process environment.
- * @returns the settings, or `undefined` when `AGENTRY_CLAUDE_CODE` is not `1`.
+ * @param warn - told about an id with no adapter, which is skipped.
+ * @returns the settings, or `undefined` when no tool is on.
  */
-export function claudeCodeConfig(env: NodeJS.ProcessEnv = process.env): ClaudeCodeConfig | undefined {
-  if (env['AGENTRY_CLAUDE_CODE'] !== '1') return undefined
-  const minutes = Number(env['AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES'] ?? '20')
+export function codingConfig(env: NodeJS.ProcessEnv = process.env, warn: (message: string) => void = () => undefined): CodingConfig | undefined {
+  const listed = env['AGENTRY_CODING_TOOLS']
+  const ids = listed !== undefined && listed.trim() !== ''
+    ? [...new Set(listed.split(',').map(id => id.trim().toLowerCase()).filter(id => id !== ''))]
+    : env['AGENTRY_CLAUDE_CODE'] === '1' ? ['claude-code'] : []
+  const tools: CodingToolId[] = []
+  for (const id of ids) {
+    if (!(CODING_TOOL_IDS as readonly string[]).includes(id)) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which is not a coding tool; skipped`)
+    else if (!ADAPTERS.has(id as CodingToolId)) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which has no adapter in this build; skipped`)
+    else tools.push(id as CodingToolId)
+  }
+  if (tools.length === 0) return undefined
+  const minutes = Number(env['AGENTRY_CODING_TIMEOUT_MINUTES'] ?? env['AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES'] ?? '60')
   return {
-    settings: {
-      command: env['AGENTRY_CLAUDE_CODE_COMMAND'] ?? 'claude',
-      version: env['AGENTRY_CLAUDE_CODE_VERSION'] ?? DEFAULT_CLAUDE_CODE_VERSION,
-      timeoutMs: Math.round((Number.isFinite(minutes) && minutes > 0 ? minutes : 20) * 60_000),
-    },
+    tools,
+    timeoutMs: Math.round((Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60_000),
     loginCli: env['AGENTRY_CLAUDE_CODE_LOGIN_CLI'] ?? findClaude(env) ?? 'claude',
   }
 }
@@ -56,18 +66,6 @@ function findClaude(env: NodeJS.ProcessEnv): string | undefined {
   } catch {
     return undefined
   }
-}
-
-/**
- * Whether the agent hands tasks to Claude Code. It is one of the helpers an agent can delegate to, so the agent's
- * subagents switch must be on; then `Any` (the default) includes it, `Choose` only when it is picked, `Off` never.
- * @param agent - the saved agent.
- */
-export function agentUsesClaudeCode(agent: Pick<OAIAgent, 'delegation' | 'multi_agent'>): boolean {
-  if (agent.multi_agent?.enabled !== true) return false
-  const delegation = agent.delegation
-  if (delegation === undefined || delegation === null || delegation.mode === 'any') return true
-  return delegation.mode === 'choose' && delegation.agent_ids.includes(CLAUDE_CODE_DELEGATE_ID)
 }
 
 /** Keeps each run in the store and tells the parent session's stream. */
