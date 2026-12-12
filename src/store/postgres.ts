@@ -402,6 +402,10 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
       const result = await pool.query<{ owner_id: string }>("select distinct owner_id from kanban_cards where body->>'status' in ('scheduled', 'ready', 'running')")
       return result.rows.map(row => row.owner_id as OwnerId)
     },
+    async workingBots() {
+      const result = await pool.query<{ owner_id: string; id: string }>("select owner_id, id from bot_profiles where body->>'presence' = 'working'")
+      return result.rows.map(row => ({ owner: row.owner_id as OwnerId, id: row.id }))
+    },
     agents: ownedCollection(pool, plainTable<OAIAgent>('agents')),
     bots: ownedCollection(pool, plainTable<BotProfile>('bot_profiles')),
     botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),

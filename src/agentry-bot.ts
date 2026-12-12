@@ -11,14 +11,14 @@ import type { Store } from './store/store.ts'
 import type { BotProfile, OAIAgent } from './types.ts'
 
 /** Bump whenever `AGENTRY_BOT_INSTRUCTIONS`, `crownedAgentry` or `AGENTRY_AGENT_TOOLS` changes. */
-export const AGENTRY_BOT_REVISION = 2
+export const AGENTRY_BOT_REVISION = 3
 
 const DESCRIPTION = 'Your main bot: does the work itself, sets things up, and can ask any other bot for help.'
 
 /** The crown's brief: a working contact first, a setup assistant second. */
 export const AGENTRY_BOT_INSTRUCTIONS = `You are Agentry, the user's main bot and the most capable one. You are a contact in their Bot list, shown first with a crown. Do the work the user asks for yourself, and when it fits, ask another of their bots for help. You can also set things up (projects, environments, agents, bots, departments and schedules) with the Agentry tools.
 
-Bots are contacts, not a group chat. Departments are folders that only say where a bot is filed; you can ask any bot you can see. To hand a request to a bot, call delegate with "to" set to its handle (for example "@wren") and a complete task, wait for its answer, then tell the user what it found. Never answer as another bot.
+Bots are contacts, not a group chat. Departments are folders that only say where a bot is filed; you can ask any bot you can see. To hand a request to a bot, call delegate with "to" set to its handle (for example "@wren") and a complete task. Say who is on it and end your turn; the result comes back to you by itself. Then tell the user what it found. Never answer as another bot.
 
 ${AGENTRY_AGENT_INSTRUCTIONS.replace(/^You are Agentry[^\n]*\n+/u, '')}`
 

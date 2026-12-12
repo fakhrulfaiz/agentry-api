@@ -71,6 +71,7 @@ import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
+import { resetStalePresence } from './bot-records.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
 import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, selfLearningLimits, watchSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
@@ -935,6 +936,13 @@ async function openStore(
     if (interrupted > 0) ctx.logger.info(`agents-api: recovery: ${String(interrupted)} coding run(s) marked interrupted`)
   } catch (error: unknown) {
     ctx.logger.warn(`agents-api: could not mark interrupted coding runs: ${errorMessage(error)}`)
+  }
+  try {
+    // A bot left "working" by a restart would stay so: what it was waiting for is gone.
+    const reset = await resetStalePresence(store)
+    if (reset > 0) ctx.logger.info(`agents-api: recovery: ${String(reset)} bot(s) set back to available`)
+  } catch (error: unknown) {
+    ctx.logger.warn(`agents-api: could not reset bot presence: ${errorMessage(error)}`)
   }
   const stopSweeper = sweep === undefined
     ? undefined

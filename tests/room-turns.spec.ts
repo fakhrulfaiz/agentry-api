@@ -24,7 +24,8 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
   const sent: string[] = []
   const socialAtCreate: Array<string | null | undefined> = []
   const refresh = vi.fn(async () => {})
-  let listener: Listener | undefined
+  const listeners = new Set<Listener>()
+  const fire = (event: RoomTurnEvent): void => { for (const fn of [...listeners]) fn(event) }
   let reply = 'A reply from the bot'
   let approval = false
   let duringTurn: (() => void | Promise<void>) | undefined
@@ -68,12 +69,12 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
     },
     triggerTurn: async (_sessionId, text) => {
       sent.push(text)
-      listener?.({
+      fire({
         type: 'agent.session.item.done',
         item: { id: 'item_reply_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] },
       })
       if (approval) {
-        listener?.({
+        fire({
           type: 'agent.session.requires_action',
           session: {
             required_actions: [{
@@ -90,15 +91,13 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
       const pending = duringTurn
       duringTurn = undefined
       if (pending !== undefined) await pending()
-      listener?.({ type: 'agent.session.idle' })
+      fire({ type: 'agent.session.idle' })
     },
     cancelTurn: vi.fn(),
     refreshSession: refresh,
     subscribe: (_sessionId, fn) => {
-      listener = fn
-      return () => {
-        if (listener === fn) listener = undefined
-      }
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
     },
     logger: { warn: vi.fn() },
     ...extra,
@@ -122,7 +121,7 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
     setApproval: (value: boolean) => { approval = value },
     setDuringTurn: (fn: (() => void | Promise<void>) | undefined) => { duringTurn = fn },
     setDuringEnsure: (fn: (() => void | Promise<void>) | undefined) => { duringEnsure = fn },
-    emit: (event: RoomTurnEvent) => { listener?.(event) },
+    emit: fire,
     cancelTurn: deps.cancelTurn,
     addRoomSession: async (roomId: string, botId: string, extra: Record<string, string>) => {
       const id = `sched_${String(extra.schedule === 'true' ? 1 : 0)}`
@@ -210,28 +209,36 @@ describe('room turns', () => {
     expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
   })
 
-  it('stays open while a delegation runs, and stores the last reply', async () => {
+  it('a bot turn ends at its first idle while work is open: the line is stored, the chat is free, the result is a second line', async () => {
     const open = new OpenDelegations()
-    const h = await harness({ openDelegations: open, timeoutMs: 60, maxTurnMs: 5_000 })
+    // A result that wakes the bot sets its agent running at once, before the run is closed.
+    let working = false
+    const h = await harness({ openDelegations: open, settling: () => working, timeoutMs: 60, maxTurnMs: 5_000 })
     const { profile } = await h.bot('Ada', 'ada')
     const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
     const trigger = await line(h.store, h.owner, room.id, 'fix the build')
     h.setReply('On it')
-    h.setDuringTurn(() => {
-      open.opened('sess_1', 'run_1')
-      // Longer than the quiet limit: the run is still going, so the turn waits. Then the answer comes as a new turn.
-      setTimeout(() => {
-        open.closed('sess_1', 'run_1')
-        h.emit({ type: 'agent.session.item.done', item: { id: 'item_reply_2', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Fixed' }] } })
-        h.emit({ type: 'agent.session.idle' })
-      }, 200)
-    })
+    h.setDuringTurn(() => { open.opened('sess_1', 'run_1') })
 
     await h.turns.run(h.owner, room.id, profile.id, trigger.id)
 
-    const messages = await listRoomMessages(h.store, h.owner, room.id)
-    expect(messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['Fixed'])
-    expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
+    expect((await listRoomMessages(h.store, h.owner, room.id)).filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['On it'])
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+    // The result wakes the bot after the quiet limit: no timer ends the wait.
+    await new Promise(resolve => setTimeout(resolve, 150))
+    working = true
+    open.closed('sess_1', 'run_1')
+    h.emit({ type: 'agent.session.turn.created', turn: { id: 'turn_late' } } as RoomTurnEvent)
+    h.emit({ type: 'agent.session.item.done', item: { id: 'item_reply_2', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Fixed' }] } })
+    h.emit({ type: 'agent.session.turn.completed', turn: { id: 'turn_late' } } as RoomTurnEvent)
+    working = false
+    h.emit({ type: 'agent.session.idle' })
+
+    await vi.waitFor(async () => {
+      const messages = await listRoomMessages(h.store, h.owner, room.id)
+      expect(messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['On it', 'Fixed'])
+    })
+    expect((await listRoomMessages(h.store, h.owner, room.id)).some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
   })
 
   it('still ends a turn that goes quiet', async () => {

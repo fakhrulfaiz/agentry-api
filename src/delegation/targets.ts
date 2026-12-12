@@ -93,7 +93,7 @@ export function resolveTarget(targets: readonly Target[], raw: string, unavailab
  */
 export function describeTargets(targets: readonly Target[], preferredCoding?: string, unavailable: readonly UnavailableTarget[] = []): string {
   const lines = [
-    'Hand work to a helper, a saved agent, a bot or a coding tool. `to` names who, `task` must be complete and self-contained (the target does not see this chat, except a fork). The result arrives when the work ends; a bot or coding tool you wait for answers at once. To follow up on earlier work pass `continue` with its id and the next task; start a new delegation for unrelated work. `delegations` lists them and stops one.',
+    'Hand work to a helper, a saved agent, a bot or a coding tool. `to` names who, `task` must be complete and self-contained (the target does not see this chat, except a fork). The work goes on while you do; in a chat its result comes back to you by itself as a new message, so say who is on it and end your turn, then tell the user what it found. To follow up on earlier work pass `continue` with its id and the next task; start a new delegation for unrelated work. `delegations` lists them and stops one.',
   ]
   const many = targets.length > DELEGATE_SEARCH_THRESHOLD
   const shown = many ? targets.filter(target => target.kind === 'helper' || target.kind === 'fork' || target.kind === 'coding') : targets

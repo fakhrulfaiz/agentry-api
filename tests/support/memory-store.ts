@@ -89,7 +89,27 @@ export class MemoryStore implements Store {
       return removed
     },
   }
-  readonly bots: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
+  readonly #botRecords: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
+  /** Owner of each bot, for `workingBots`. */
+  readonly #botOwners = new Map<string, OwnerId>()
+  readonly bots: OwnedCollection<BotProfile> = {
+    ...this.#botRecords,
+    create: async (owner, value) => {
+      const made = await this.#botRecords.create(owner, value)
+      this.#botOwners.set(value.id, owner)
+      return made
+    },
+    delete: async (owner, id) => {
+      this.#botOwners.delete(id)
+      return this.#botRecords.delete(owner, id)
+    },
+  }
+  async workingBots(): Promise<Array<{ owner: OwnerId; id: string }>> {
+    this.#check()
+    const found: Array<{ owner: OwnerId; id: string }> = []
+    for (const [id, owner] of this.#botOwners) if ((await this.#botRecords.get(owner, id))?.presence === 'working') found.push({ owner, id })
+    return found
+  }
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
   readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()

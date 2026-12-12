@@ -547,6 +547,8 @@ export interface Store {
   ensureOwner(owner: OwnerId): Promise<void>
   /** Owners with a scheduled, ready or running kanban card (for the dispatcher's tick). */
   kanbanOwners(): Promise<OwnerId[]>
+  /** Bots whose presence is `working`, of every owner (after a restart none of them is). */
+  workingBots(): Promise<Array<{ owner: OwnerId; id: string }>>
   agents: OwnedCollection<OAIAgent>
   /** Social layer of bots; the bot's setup itself lives in `agents`. */
   bots: OwnedCollection<BotProfile>
@@ -806,6 +808,7 @@ export function guardStore(store: Store): Store {
   return {
     ensureOwner: guard(store.ensureOwner.bind(store)),
     kanbanOwners: guard(store.kanbanOwners.bind(store)),
+    workingBots: guard(store.workingBots.bind(store)),
     agents: guardCollection(store.agents),
     bots: guardCollection(store.bots),
     botDepartments: guardCollection(store.botDepartments),

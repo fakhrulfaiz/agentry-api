@@ -263,7 +263,7 @@ export class SessionSetup {
           workspace: sandbox.workspace,
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
-        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups)
+        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata)
       },
     })
   }
@@ -272,7 +272,8 @@ export class SessionSetup {
    * Register `delegate` and `delegations`: the helpers, the saved agents the chat may delegate to and, for a bot, the bots
    * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
    */
-  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>): Promise<void> {
+  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>): Promise<void> {
+    const roomId = metadata?.room_id
     const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
     const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
     const presets = this.host.delegatePresets
@@ -310,7 +311,9 @@ export class SessionSetup {
         sources.push(async () => botTargets({
           contacts: await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName()),
           ledger,
-          start: (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery: 'caller' })),
+          // A bot's own chat goes on while the other bot works; schedules and kanban cards wait inside the call, as before.
+          background: roomId !== undefined && metadata?.schedule !== 'true' && metadata?.kanban_card === undefined,
+          start: (target, task, exec, delivery) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery })),
         }))
       }
     }

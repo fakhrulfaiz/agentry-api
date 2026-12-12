@@ -92,6 +92,7 @@ export class RoomRoutes {
       return
     }
     await this.turns.cancel(owner, id)
+    this.turns.forget?.(id)
     await deleteRoom(this.host.store, owner, id)
     for (const sessionId of ids) await this.discardSession(owner, sessionId)
     json(res, 200, { id, object: 'room.deleted', deleted: true })

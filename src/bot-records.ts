@@ -381,3 +381,13 @@ export async function deleteBot(store: Store, owner: OwnerId, id: string): Promi
   if (deleted) await store.agents.delete(owner, id)
   return deleted
 }
+
+/**
+ * After a restart no bot is working: nothing is running that could finish its work.
+ * @returns how many bots were set back to `available`.
+ */
+export async function resetStalePresence(store: Store): Promise<number> {
+  const working = await store.workingBots()
+  for (const bot of working) await updateBotProfile(store, bot.owner, bot.id, { presence: 'available' })
+  return working.length
+}

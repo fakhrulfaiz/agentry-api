@@ -318,8 +318,12 @@ export class AgentsGateway {
       },
       subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
       openDelegations: g.openDelegations,
-      // A turn may wait for coding work: the time limit of a run plus half an hour.
-      maxTurnMs: (options.coding?.timeoutMs ?? 3_600_000) + 30 * 60_000,
+      // The agent is working or a result has just woken it (a waking delivery sets `running` at once).
+      settling: (sessionId) => {
+        const agent = g.handles.get(sessionId)?.agent as { status?: string } | undefined
+        return agent !== undefined && agent.status !== 'idle'
+      },
+      whenQuiet: async (sessionId) => { await (g.handles.get(sessionId)?.agent as { whenIdle?: () => Promise<void> } | undefined)?.whenIdle?.() },
       logger: g.ctx.logger,
     })
     this.agentRoutes = new AgentRoutes(host)

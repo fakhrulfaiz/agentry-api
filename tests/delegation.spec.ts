@@ -173,15 +173,35 @@ describe('describing the targets', () => {
 describe('bots as targets', () => {
   const contact = { id: 'bot_wren', name: 'Wren', handle: 'wren', department: 'Ops', departmentId: 'd', description: 'Watches the logs', model: 'm', crowned: false }
 
-  it('waits for the bot and hands back its answer under the child id', async () => {
+  const answer = Promise.resolve({ output: [{ type: 'output_text', text: 'All quiet' }], stopReason: 'completed' })
+  const exec = (depth = 0) => ({ signal: new AbortController().signal, agent: { options: { subagentDepth: depth } } })
+
+  it('in a bot chat the bot goes on: parent delivery, only the id comes back', async () => {
     const ledger = new DelegationLedger()
+    const deliveries: string[] = []
     const [bot] = botTargets({
       contacts: [contact],
       ledger,
-      start: async () => ({ childId: 'child_1', result: Promise.resolve({ output: [{ type: 'output_text', text: 'All quiet' }], stopReason: 'completed' }) }),
+      background: true,
+      start: async (_target, _task, _exec, delivery) => { deliveries.push(delivery); return { childId: 'child_1', result: answer } },
     })
     expect(bot).toMatchObject({ kind: 'bot', label: '@wren' })
-    expect(await bot!.start({ task: 'check', exec: { signal: new AbortController().signal } })).toEqual({ id: 'child_1', answer: 'All quiet', stopReason: 'completed' })
+    expect(await bot!.start({ task: 'check', exec: exec() })).toEqual({ id: 'child_1' })
+    expect(deliveries).toEqual(['parent'])
     await vi.waitFor(() => { expect(ledger.get('child_1')?.state).toBe('done') })
+  })
+
+  it('a bot asked by a bot, and a card or schedule chat, wait for the answer', async () => {
+    for (const [background, depth] of [[true, 1], [false, 0]] as const) {
+      const deliveries: string[] = []
+      const [bot] = botTargets({
+        contacts: [contact],
+        ledger: new DelegationLedger(),
+        background,
+        start: async (_target, _task, _exec, delivery) => { deliveries.push(delivery); return { childId: 'child_1', result: answer } },
+      })
+      expect(await bot!.start({ task: 'check', exec: exec(depth) })).toEqual({ id: 'child_1', answer: 'All quiet', stopReason: 'completed' })
+      expect(deliveries).toEqual(['caller'])
+    }
   })
 })
