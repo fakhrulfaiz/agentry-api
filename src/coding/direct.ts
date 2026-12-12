@@ -111,3 +111,18 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
     throw error
   }
 }
+
+/**
+ * Stop a coding run of a chat, as the Stop button does, without waiting for it to close.
+ * @returns whether the run could be interrupted (false when the chat is not live or the run is already over).
+ */
+export function stopDirect(deps: DirectDeps, sessionId: string, runId: string): boolean {
+  const agent = deps.liveAgent(sessionId)
+  if (agent === undefined) return false
+  try {
+    subagentsOf(deps.ctx).interrupt(runId, { kind: 'ancestor', agent })
+    return true
+  } catch {
+    return false
+  }
+}

@@ -8,7 +8,7 @@ import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError,
 import { ensureAgentryBot } from '../agentry-bot.ts'
 import { listBotComputers } from '../bot-computer.ts'
 import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
-import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import { badRequest, errorMessage, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
 import { cleanAlwaysAllow, validateApprovalFields } from '../approvals/levels.ts'
 import { AgentInputError, updateSavedAgent } from '../agent-service.ts'
@@ -128,7 +128,11 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 
 /** Bot profile CRUD. */
 export class BotRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>) {}
+  constructor(
+    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>,
+    /** Called when a bot is deleted: its chats stop being followed and its open coding runs stop. */
+    private readonly forgetBot: (owner: OwnerId, botId: string) => Promise<void> = () => Promise.resolve(),
+  ) {}
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     listQuery(url)
@@ -242,6 +246,7 @@ export class BotRoutes {
     }
     if (isCrownedBot(id)) { badRequest(res, 'Agentry cannot be deleted'); return }
     await removeBotFromRooms(this.host.store, owner, id)
+    await this.forgetBot(owner, id).catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not stop the work of deleted bot ${id}: ${errorMessage(error)}`) })
     if (!await deleteBot(this.host.store, owner, id)) {
       notFound(res, `Bot "${id}" not found`)
       return

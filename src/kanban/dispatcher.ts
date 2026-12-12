@@ -6,7 +6,7 @@
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Store } from '../store/store.ts'
 import { FAILURE_LIMIT, KanbanError, type KanbanCard } from './card.ts'
-import { codingTask, continuedRun, readyOrWait, settleCoding, type CodingCardDeps, type CodingCardResult } from './coding.ts'
+import { codingTask, continuedRun, keepsRun, readyOrWait, settleCoding, type CodingCardDeps, type CodingCardResult } from './coding.ts'
 import type { OwnerLock } from './lock.ts'
 import { moveCard } from './machine.ts'
 
@@ -223,7 +223,11 @@ export class KanbanDispatcher {
       }
       await this.#lock.run(owner, async () => {
         const current = await this.#deps.store.kanbanCards.get(owner, card.id)
-        if (!this.#open(current, runId)) return
+        if (!this.#open(current, runId) || !keepsRun(card, current)) {
+          // The owner moved, deleted or changed the card while the run was starting: nobody wants this run.
+          await deps.stop(owner, started.sessionId, started.runId).catch((error: unknown) => { this.#deps.logger?.warn(`kanban could not stop the run of ${card.id}: ${String(error)}`) })
+          if (!this.#open(current, runId)) return
+        }
         await this.#save(owner, [{
           ...current,
           runs: current.runs.map(r => (r.id === runId ? { ...r, session_id: started.sessionId, external_run_id: started.runId, coding: card.coding! } : r)),

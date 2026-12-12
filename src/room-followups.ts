@@ -137,6 +137,11 @@ export class RoomFollowUps {
     for (const [sessionId, follow] of [...this.#follows]) if (follow.chat.roomId === roomId) this.stop(sessionId)
   }
 
+  /** Stop following every session of a bot (the bot was deleted). */
+  stopBot(owner: string, botId: string): void {
+    for (const [sessionId, follow] of [...this.#follows]) if (follow.chat.botId === botId && String(follow.chat.owner) === owner) this.stop(sessionId)
+  }
+
   /** The room's lock was released: end any follow that has nothing left to wait for. */
   check(roomId: string): void {
     for (const follow of [...this.#follows.values()]) if (follow.chat.roomId === roomId) this.#maybeFinish(follow)

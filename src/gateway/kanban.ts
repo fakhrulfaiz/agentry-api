@@ -12,6 +12,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
+import { runToStop } from '../kanban/coding.ts'
 import { cardWire, KANBAN_STATUSES, KanbanError, parseCardInput, type CardCoding, type KanbanCard, type KanbanStatus } from '../kanban/card.ts'
 import { assertParents } from '../kanban/graph.ts'
 import { kanbanLock } from '../kanban/lock.ts'
@@ -28,6 +29,8 @@ export type DispatchOnce = (owner: OwnerId) => Promise<string[]>
 export interface CodingCards {
   /** The coding tools this deployment offers. */
   tools(): readonly string[]
+  /** Stops a coding run the owner no longer wants; does not wait for it to close. */
+  stop?(owner: OwnerId, sessionId: string, runId: string): Promise<void>
 }
 
 /** Kanban card routes. */
@@ -61,6 +64,12 @@ export class KanbanRoutes {
       if (!(error instanceof KanbanError)) throw error
       writeRequestError(res, new AgentsApiRequestError(error.message, error.http, error.code))
     }
+  }
+
+  /** Stops the coding run of `before` when the owner's change (`after`, `undefined` for a deleted card) leaves nobody wanting it. */
+  private async stopUnwanted(owner: OwnerId, before: KanbanCard, after: KanbanCard | undefined): Promise<void> {
+    const run = runToStop(before, after)
+    if (run !== undefined) await this.coding.stop?.(owner, run.sessionId, run.runId).catch(() => undefined)
   }
 
   /** Runs `work` after this owner's earlier writes. */
@@ -188,9 +197,12 @@ export class KanbanRoutes {
         if (open) next = { ...next, status: 'todo', scheduled_at: null }
       }
       await this.save(owner, [next])
-      return next
+      return { next, card }
     })
-    if (updated !== undefined) json(res, 200, cardWire(updated))
+    if (updated !== undefined) {
+      await this.stopUnwanted(owner, updated.card, updated.next)
+      json(res, 200, cardWire(updated.next))
+    }
   }
 
   async move(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -210,9 +222,12 @@ export class KanbanRoutes {
         ...(typeof raw.at === 'number' ? { at: raw.at } : {}),
       })
       await this.save(owner, changed)
-      return { card: cardWire(changed[0]!), changed: changed.map(cardWire) }
+      return { card: cardWire(changed[0]!), changed: changed.map(cardWire), before: card, after: changed[0]! }
     })
-    if (result !== undefined) json(res, 200, result)
+    if (result !== undefined) {
+      await this.stopUnwanted(owner, result.before, result.after)
+      json(res, 200, { card: result.card, changed: result.changed })
+    }
   }
 
   /** Review or Blocked: the owner's words are saved as a comment and the card goes to Ready, in one step. */
@@ -267,14 +282,17 @@ export class KanbanRoutes {
   async remove(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const removed = await this.serial(owner, async () => {
       const card = await this.cardFor(res, owner, params)
-      if (card === undefined) return false
+      if (card === undefined) return false as const
       if (card.status !== 'triage' && card.status !== 'archived') throw new KanbanError('card_active', `Card "${card.id}" is ${card.status}; archive it first`)
       const now = Math.floor(Date.now() / 1000)
       const children = (await this.all(owner)).filter(c => c.parents.includes(card.id))
       await this.save(owner, children.map(c => ({ ...c, parents: c.parents.filter(p => p !== card.id), revision: c.revision + 1, updated_at: now })))
       await this.host.store.kanbanCards.delete(owner, card.id)
-      return true
+      return card
     })
-    if (removed) json(res, 200, { id: params.card_id, deleted: true })
+    if (removed !== false) {
+      await this.stopUnwanted(owner, removed, undefined)
+      json(res, 200, { id: params.card_id, deleted: true })
+    }
   }
 }

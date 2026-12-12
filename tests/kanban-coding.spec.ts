@@ -31,7 +31,7 @@ function card(id: string, over: Partial<KanbanCard> = {}): KanbanCard {
 const done = (over: Partial<CodingCardResult> = {}): CodingCardResult => ({ status: 'completed', answer: 'The login page is at /login.', changes: [{ path: 'login.tsx', added: 120, removed: 8 }], ...over })
 
 /** A dispatcher with a fake coding runner: each `start` waits for the test to end its run. */
-async function setup(cards: KanbanCard[], opts: { sandboxes?: Record<string, { busy: boolean; name: string } | undefined> } = {}) {
+async function setup(cards: KanbanCard[], opts: { sandboxes?: Record<string, { busy: boolean; name: string } | undefined>; holdStart?: Promise<void> } = {}) {
   const store = new MemoryStore()
   await store.ensureOwner(ALICE)
   await store.agents.create(ALICE, { ...materializeAgent({ model: 'm' }), id: 'agent_a' })
@@ -40,6 +40,7 @@ async function setup(cards: KanbanCard[], opts: { sandboxes?: Record<string, { b
   const runs: Array<{ cardId: string; task: string; continueRunId: string | undefined; end: (result: CodingCardResult) => void; sessionId: string; runId: string }> = []
   let serial = 0
   const start = vi.fn(async (_owner: string, c: KanbanCard, task: string, continueRunId: string | undefined) => {
+    await opts.holdStart
     serial += 1
     let end!: (result: CodingCardResult) => void
     const result = new Promise<CodingCardResult>((resolve) => { end = resolve })
@@ -53,10 +54,11 @@ async function setup(cards: KanbanCard[], opts: { sandboxes?: Record<string, { b
     return { sessionId, runId: run.runId, result }
   })
   const resultOf = vi.fn<CodingCardDeps['resultOf']>(async () => undefined)
-  const coding: CodingCardDeps = { busy: async (_owner, env) => sandboxes[env], start, resultOf }
+  const stop = vi.fn<CodingCardDeps['stop']>(async () => undefined)
+  const coding: CodingCardDeps = { busy: async (_owner, env) => sandboxes[env], start, stop, resultOf }
   const dispatcher = new KanbanDispatcher({ store, startCardSession: vi.fn(), isLive: () => false, coding, now: () => 100 })
   const get = async (id: string) => (await store.kanbanCards.get(ALICE, id))!
-  return { store, dispatcher, start, runs, sandboxes, resultOf, get }
+  return { store, dispatcher, start, runs, sandboxes, resultOf, stop, get }
 }
 
 describe('what the tool is given', () => {
@@ -268,6 +270,40 @@ describe('coding cards in the dispatcher', () => {
   })
 })
 
+describe('a run nobody wants', () => {
+  it('is stopped when the owner moved the card while the run was being started', async () => {
+    let release!: () => void
+    const w = await setup([card('a')], { holdStart: new Promise<void>((resolve) => { release = resolve }) })
+    const ticking = w.dispatcher.tick(ALICE)
+    // The card is claimed (In progress) and the tool is starting; the owner moves it away.
+    await vi.waitFor(async () => { expect((await w.get('a')).status).toBe('running') })
+    const current = await w.get('a')
+    await w.store.kanbanCards.update(ALICE, 'a', { ...moveCard([current], current, 'blocked', { reason: 'not now', now: 100 })[0]! })
+    release()
+    await ticking
+    expect(w.stop).toHaveBeenCalledExactlyOnceWith(ALICE, 'sess_1', 'run_1')
+    expect(await w.get('a')).toMatchObject({ status: 'blocked', blocked_reason: 'not now' })
+    w.runs[0]!.end({ status: 'cancelled', answer: '', reason: 'Stopped', changes: [] })
+    await w.dispatcher.whenIdle()
+    expect(await w.get('a')).toMatchObject({ status: 'blocked', blocked_reason: 'not now' })
+  })
+
+  it('is stopped when the card was deleted while it started, and kept when nothing changed', async () => {
+    let release!: () => void
+    const w = await setup([card('a')], { holdStart: new Promise<void>((resolve) => { release = resolve }) })
+    const ticking = w.dispatcher.tick(ALICE)
+    await vi.waitFor(async () => { expect((await w.get('a')).status).toBe('running') })
+    await w.store.kanbanCards.delete(ALICE, 'a')
+    release()
+    await ticking
+    expect(w.stop).toHaveBeenCalledOnce()
+
+    const fine = await setup([card('b')])
+    await fine.dispatcher.tick(ALICE)
+    expect(fine.stop).not.toHaveBeenCalled()
+  })
+})
+
 describe('coding card routes', () => {
   const servers: Server[] = []
   afterEach(async () => { await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => { resolve() }) }))) })
@@ -279,7 +315,8 @@ describe('coding card routes', () => {
     const sandbox = (id: string): EnvironmentRecord => ({ id, object: 'environment', status: 'connected', provider: 'sandbox', provider_metadata: { sandbox_id: `sb_${id}`, name: `Sandbox ${id}` }, created_at: 1 })
     await store.environments.create(ALICE, sandbox('env_1'))
     await store.environments.create(ownerId('bob'), sandbox('env_bob'))
-    const routes = new KanbanRoutes({ store } as never, () => Promise.resolve([]), { tools: () => ['claude-code', 'codex'] }).routes()
+    const stop = vi.fn(async () => undefined)
+    const routes = new KanbanRoutes({ store } as never, () => Promise.resolve([]), { tools: () => ['claude-code', 'codex'], stop }).routes()
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? '/', 'http://x')
       for (const route of routes) {
@@ -301,8 +338,39 @@ describe('coding card routes', () => {
       const res = await fetch(`${origin}/v1${path}`, { method, headers: { 'x-owner': owner, 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
       return { status: res.status, body: await res.json() as any }
     }
-    return { call, store }
+    return { call, store, stop }
   }
+
+  /** A coding card the dispatcher is running: its chat and the tool's run are on the card. */
+  async function running(store: MemoryStore, id: string, coding: CardCoding = CODE): Promise<void> {
+    await store.kanbanCards.create(ALICE, card(id, { status: 'running', coding, runs: [{ id: 'kr_1', session_id: 'sess_1', started_at: 1, ended_at: null, outcome: 'running', summary: null, external_run_id: 'run_1', coding }] }))
+  }
+
+  it('stops the run when the owner moves the card out of In progress; the card keeps the move', async () => {
+    const { call, store, stop } = await boot()
+    await running(store, 'a')
+    const moved = await call('POST', '/agents/kanban/cards/a/move', { status: 'blocked', reason: 'not now', revision: 1 })
+    expect(moved).toMatchObject({ status: 200, body: { card: { status: 'blocked' } } })
+    expect(stop).toHaveBeenCalledExactlyOnceWith(ALICE, 'sess_1', 'run_1')
+  })
+
+  it('stops the run when the owner changes the tool or the sandbox, but not for other edits', async () => {
+    const { call, store, stop } = await boot()
+    await running(store, 'a')
+    expect((await call('POST', '/agents/kanban/cards/a', { title: 'Renamed', revision: 1 })).status).toBe(200)
+    expect((await call('POST', '/agents/kanban/cards/a', { coding: CODE, revision: 2 })).status).toBe(200)
+    expect(stop).not.toHaveBeenCalled()
+    const changed = await call('POST', '/agents/kanban/cards/a', { coding: { tool: 'codex', environment_id: 'env_1' }, revision: 3 })
+    expect(changed).toMatchObject({ status: 200, body: { coding: { tool: 'codex', environment_id: 'env_1' } } })
+    expect(stop).toHaveBeenCalledExactlyOnceWith(ALICE, 'sess_1', 'run_1')
+  })
+
+  it('leaves a card that is not running, or an agent card, alone', async () => {
+    const { call, store, stop } = await boot()
+    await store.kanbanCards.create(ALICE, card('idle', { status: 'review', runs: [{ id: 'kr_1', session_id: 'sess_1', started_at: 1, ended_at: 2, outcome: 'review', summary: null, external_run_id: 'run_1', coding: CODE }] }))
+    expect((await call('POST', '/agents/kanban/cards/idle/move', { status: 'ready', revision: 1 })).status).toBe(200)
+    expect(stop).not.toHaveBeenCalled()
+  })
 
   it('refuses coding and an agent together, an unknown tool, and another owner\'s sandbox', async () => {
     const { call } = await boot()

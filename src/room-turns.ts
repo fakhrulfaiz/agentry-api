@@ -95,6 +95,8 @@ export interface RoomTurnDeps {
    * `own` and `desktop`). `undefined` runs on the server. Without it the bot's `environment_id` is used.
    */
   botEnvironment?: ((owner: OwnerId, botId: string, roomId: string) => Promise<string | undefined>) | undefined
+  /** Stops a coding run of a chat (does not wait for it to close); used when a bot is deleted. */
+  stopCodingRun?: ((owner: OwnerId, sessionId: string, runId: string) => Promise<void>) | undefined
   /** Used to create the crowned Agentry when contacts are resolved. */
   defaultModel?: string | undefined
 }
@@ -110,6 +112,8 @@ export interface RoomTurnsLike {
   sessionOf?(owner: OwnerId, roomId: string, botId: string): Promise<string>
   /** The room was deleted: stop listening for results of work it handed over. */
   forget?(roomId: string): void
+  /** The bot was deleted: stop following its chats and stop its open coding runs. */
+  forgetBot?(owner: OwnerId, botId: string): Promise<void>
 }
 
 interface Settled {
@@ -256,6 +260,24 @@ export class RoomTurns implements RoomTurnsLike {
 
   /** The room was deleted: nothing it handed over can be answered any more. */
   forget(roomId: string): void { this.#followUps.stopRoom(roomId) }
+
+  /** The bot was deleted: following its chats stops and the coding runs still open in them are stopped. */
+  async forgetBot(owner: OwnerId, botId: string): Promise<void> {
+    this.#followUps.stopBot(owner, botId)
+    if (this.#deps.stopCodingRun === undefined) return
+    const store = this.#deps.store
+    let cursor: string | undefined
+    for (;;) {
+      const page = await store.sessions.list({ owner, metadata: { bot_id: botId }, limit: 100, ...(cursor === undefined ? {} : { cursor }) })
+      for (const row of page.data) {
+        for (const run of await store.externalRuns.list(owner, row.id)) {
+          if (run.status === 'running') await this.#deps.stopCodingRun(owner, row.id, run.id).catch(() => undefined)
+        }
+      }
+      if (page.nextCursor === null) return
+      cursor = page.nextCursor
+    }
+  }
 
   async sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string> {
     return (await this.#sessionFor(owner, roomId, botId)).id

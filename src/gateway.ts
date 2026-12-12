@@ -322,6 +322,7 @@ export class AgentsGateway {
       },
       subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
       openDelegations: g.openDelegations,
+      stopCodingRun: async (owner, sessionId, runId) => { await g.kanbanCoding?.stop(owner, sessionId, runId) },
       // The agent is working or a result has just woken it (a waking delivery sets `running` at once).
       settling: (sessionId) => {
         const agent = g.handles.get(sessionId)?.agent as { status?: string } | undefined
@@ -332,7 +333,7 @@ export class AgentsGateway {
     })
     this.agentRoutes = new AgentRoutes(host)
     this.toolRoutes = new ToolRoutes(host)
-    this.botRoutes = new BotRoutes(host)
+    this.botRoutes = new BotRoutes(host, (owner, botId) => this.roomTurns.forgetBot?.(owner, botId) ?? Promise.resolve())
     this.botDepartmentRoutes = new BotDepartmentRoutes(host)
     this.roomRoutes = new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId))
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
@@ -350,7 +351,7 @@ export class AgentsGateway {
       discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),
       logger: g.ctx.logger,
     })
-    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [] })
+    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } })
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)

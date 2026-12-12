@@ -29,12 +29,31 @@ export interface CodingCardDeps {
    * @throws a `DirectError` (`sandbox_busy`, `not_signed_in`, `coding_tool_unavailable`, ...) or `SandboxBusyError`.
    */
   start(owner: OwnerId, card: KanbanCard, task: string, continueRunId: string | undefined): Promise<{ sessionId: string; runId: string; result: Promise<CodingCardResult> }>
+  /** Stop a run the owner no longer wants (the card left In progress, was deleted, or got another tool or sandbox); does not wait for it to close. */
+  stop(owner: OwnerId, sessionId: string, runId: string): Promise<void>
   /** How a run ended, read from the store (after a restart); `undefined` when it is unknown. */
   resultOf(owner: OwnerId, sessionId: string, runId: string): Promise<CodingCardResult | undefined>
 }
 
 /** At most this many characters of a run's answer are kept on the card. */
 const SUMMARY_LIMIT = 8_000
+
+/**
+ * @returns the run of a card that must be stopped now that the card is `after` (`undefined` when it is gone): the card was
+ * In progress with a recorded coding run, and it left In progress or got another tool or sandbox.
+ */
+export function runToStop(before: KanbanCard, after: KanbanCard | undefined): { sessionId: string; runId: string } | undefined {
+  if (before.status !== 'running' || (before.coding ?? null) === null) return undefined
+  const run = before.runs.at(-1)
+  if (run?.outcome !== 'running' || !run.session_id || !run.external_run_id) return undefined
+  return keepsRun(before, after) ? undefined : { sessionId: run.session_id, runId: run.external_run_id }
+}
+
+/** Whether `after` is still In progress with the tool and sandbox `before` had. */
+export function keepsRun(before: KanbanCard, after: KanbanCard | undefined): boolean {
+  return after !== undefined && after.status === 'running' && after.coding != null && before.coding != null
+    && after.coding.tool === before.coding.tool && after.coding.environment_id === before.coding.environment_id
+}
 
 /** @returns the earlier run a coding card continues: its last run in the tool's session, unless the tool or sandbox changed since. */
 export function continuedRun(card: KanbanCard): KanbanRun | undefined {

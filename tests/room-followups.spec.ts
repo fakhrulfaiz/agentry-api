@@ -29,6 +29,7 @@ async function world() {
   /** What the session does when the room sends a prompt. */
   let onPrompt: (text: string) => Promise<void> = async () => undefined
   const cancelTurn = vi.fn()
+  const stopCodingRun = vi.fn(async () => undefined)
 
   const session = {
     begin: (id: string) => { working = true; fire({ type: 'agent.session.in_progress' }); fire({ type: 'agent.session.turn.created', turn: { id } }) },
@@ -55,6 +56,7 @@ async function world() {
     ensureLive: async () => undefined,
     triggerTurn: async (_sessionId, text) => { sent.push(text); await onPrompt(text) },
     cancelTurn,
+    stopCodingRun,
     subscribe: (_sessionId, fn) => { listeners.add(fn); return () => { listeners.delete(fn) } },
     openDelegations: open,
     settling: () => working,
@@ -76,7 +78,7 @@ async function world() {
   const answers = async () => (await lines('assistant')).map(message => message.text)
   const presence = async () => (await getBot(store, owner, bot.id))?.presence
   return {
-    store, owner, turns, open, session, room, bot, sent, cancelTurn, say, lines, answers, presence, fire,
+    store, owner, turns, open, session, room, bot, sent, cancelTurn, stopCodingRun, say, lines, answers, presence, fire,
     onPrompt: (fn: (text: string) => Promise<void>) => { onPrompt = fn },
   }
 }
@@ -234,6 +236,23 @@ describe('bot chats follow delegated work', () => {
     const w = await world()
     await startWork(w)
     w.turns.forget(w.room.id)
+    w.session.wake('run_1')
+    w.session.begin('turn_2'); w.session.say('turn_2', 'The page is ready'); w.session.end('turn_2')
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(await w.answers()).toEqual(['On it'])
+  })
+
+  it('deleting the bot stops following its chats and stops its open coding runs, and no one else\'s', async () => {
+    const w = await world()
+    await startWork(w)
+    const base = { object: 'external_run' as const, session_id: 'sess_1', name: 'Claude Code', provider: 'claude-code' as const, prompt: 'p', created_at: 1 }
+    await w.store.externalRuns.put(w.owner, { ...base, id: 'run_1', status: 'running' })
+    await w.store.externalRuns.put(w.owner, { ...base, id: 'run_done', status: 'completed' })
+    await w.turns.forgetBot(w.owner, 'bot_someone_else')
+    expect(w.stopCodingRun).not.toHaveBeenCalled()
+    await w.turns.forgetBot(w.owner, w.bot.id)
+    expect(w.stopCodingRun).toHaveBeenCalledExactlyOnceWith(w.owner, 'sess_1', 'run_1')
+    // Its result is not stored any more.
     w.session.wake('run_1')
     w.session.begin('turn_2'); w.session.say('turn_2', 'The page is ready'); w.session.end('turn_2')
     await new Promise(resolve => setTimeout(resolve, 30))

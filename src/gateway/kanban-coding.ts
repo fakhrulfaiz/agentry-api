@@ -4,7 +4,7 @@
  * No bot modules: a coding card is not a bot's.
  */
 import type { OwnerId } from '../auth/authenticator.ts'
-import { startDirect, untilDirectEnds, type DirectDeps } from '../coding/direct.ts'
+import { startDirect, stopDirect, untilDirectEnds, type DirectDeps } from '../coding/direct.ts'
 import { reservationOf } from '../coding/run.ts'
 import { resultFromRun, type CodingCardDeps, type CodingCardResult } from '../kanban/coding.ts'
 import type { KanbanCard } from '../kanban/card.ts'
@@ -66,6 +66,7 @@ export function kanbanCodingDeps(input: KanbanCodingInput): CodingCardDeps {
         throw error
       }
     },
+    async stop(_owner, sessionId, runId) { stopDirect(input.direct, sessionId, runId) },
     resultOf,
   }
 }
