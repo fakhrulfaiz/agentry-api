@@ -227,7 +227,7 @@ async function harness(options: Options = {}) {
     seen.push(text)
     return { status: res.status, body: text === '' ? undefined : JSON.parse(text) as any }
   }
-  return { call, store, secrets, events, agent, subagents, ensureLive, seen }
+  return { call, store, secrets, settings, events, agent, subagents, ensureLive, seen }
 }
 
 const signInClaude = async (h: Awaited<ReturnType<typeof harness>>): Promise<void> => {
@@ -314,6 +314,16 @@ describe('sign-in and settings', () => {
     // Another owner's setting is its own.
     await h.call('POST', '/agents/coding-tools/claude-code', { model: 'sonnet' })
     expect((await h.call('GET', '/agents/coding-tools', undefined, 'other')).body.data[0].model).toBeNull()
+  })
+
+  it('lists the plan windows kept for a tool, and drops them when it signs out', async () => {
+    const h = await harness()
+    await signInClaude(h)
+    expect((await h.call('GET', '/agents/coding-tools')).body.data[0]).toMatchObject({ plan: [], plan_seen_at: null })
+    const seen = Math.floor(Date.now() / 1000) - 60
+    await h.settings.recordPlan(owner, 'claude-code', [{ window: 'five_hour', label: '5-hour', used: 0.62, resets_at: seen + 9000, status: 'ok' }], seen)
+    expect((await h.call('GET', '/agents/coding-tools')).body.data[0]).toMatchObject({ plan: [{ window: 'five_hour', used: 0.62 }], plan_seen_at: seen })
+    expect((await h.call('DELETE', '/agents/coding-tools/claude-code')).body).toMatchObject({ signed_in: false, plan: [], plan_seen_at: null })
   })
 
   it('answers 501 for sign-in and settings without the secrets key, and still lists the tools', async () => {

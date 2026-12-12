@@ -7983,7 +7983,62 @@ components:
         model:
           type: [string, "null"]
           description: The default model; null for the tool's own.
-      required: [id, name, signed_in, sign_in, updated_at, model]
+        plan:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanWindow"
+          description: The plan windows the tool last reported (5-hour, weekly), kept per tool. They change only when a run ends. A window whose reset time has passed has `used` null. Empty when the tool reported none.
+        plan_seen_at:
+          type: [integer, "null"]
+          description: Unix seconds when the newest window was seen ("as of the last run"); null with no windows.
+      required: [id, name, signed_in, sign_in, updated_at, model, plan, plan_seen_at]
+    PlanWindow:
+      type: object
+      description: One plan window a coding tool reported. Numbers are the tool's own; a field it did not give is null.
+      properties:
+        window:
+          type: string
+          enum: [five_hour, weekly, other]
+        label:
+          type: string
+          description: Words for a person, for example `5-hour`, `Weekly`, `Weekly Opus`.
+        used:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: Share used, 0 to 1. Null when the tool gave none or the window has reset since.
+        resets_at:
+          type: [integer, "null"]
+          description: Unix seconds when the window resets; null when unknown.
+        status:
+          type: string
+          enum: [ok, warning, reached]
+      required: [window, label, used, resets_at, status]
+    RunUsage:
+      type: object
+      description: What a coding run used, from the tool's own report. Never counted toward Agentry's usage ledger or spending limits.
+      properties:
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        cached_tokens:
+          type: integer
+          description: Tokens read from the tool's prompt cache.
+        cost_estimate_usd:
+          type: [number, "null"]
+          description: The tool's own estimate in US dollars; null when it gave none.
+      required: [input_tokens, output_tokens, cached_tokens, cost_estimate_usd]
+    ChangedFile:
+      type: object
+      properties:
+        path:
+          type: string
+        added:
+          type: integer
+        removed:
+          type: integer
+      required: [path, added, removed]
     CodingToolList:
       type: object
       properties:
@@ -11180,6 +11235,32 @@ components:
         provider:
           type: string
           description: Agentry extension. The coding tool behind the helper (`claude-code`; `codex`, `opencode` and `gemini` are reserved ids).
+        transcript_id:
+          type: string
+          description: Agentry extension. The tool's own session id, once its CLI started.
+        run_status:
+          type: string
+          enum: [running, completed, failed, cancelled, interrupted]
+          description: Agentry extension, coding runs only. The run's own status word; `status` stays `active` or `closed`. `interrupted` means the API restarted while it ran (it can be continued).
+        failure:
+          type: [string, "null"]
+          enum: [limit, signed_out, lost_session, timeout, other, null]
+          description: Agentry extension, coding runs only. Why the run did not complete; null when it completed, was stopped (`cancelled`) or still runs.
+        usage:
+          oneOf:
+            - $ref: "#/components/schemas/RunUsage"
+            - type: "null"
+          description: Agentry extension, coding runs only. Null when the tool reported none.
+        plan:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanWindow"
+          description: Agentry extension, coding runs only. The plan windows the tool reported during the run; empty when none. A window that has reset since has `used` null.
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangedFile"
+          description: Agentry extension, coding runs only. Files the run changed with lines added and removed; empty when none.
       required:
         - id
         - object

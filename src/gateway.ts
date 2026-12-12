@@ -568,6 +568,10 @@ export class AgentsGateway {
           if (run.status === 'running') this.openDelegations.opened(run.session_id, run.id)
           else this.openDelegations.closed(run.session_id, run.id)
           await recorder.record(owner as OwnerId, run)
+          // The plan windows the tool reported are kept per owner and tool, as of the run's end. Tokens and cost stay on the run.
+          if (run.status !== 'running' && run.plan !== undefined && run.plan.length > 0) {
+            await codingSettings.recordPlan(owner as OwnerId, run.provider, run.plan, run.closed_at ?? Math.floor(Date.now() / 1000)).catch((error: unknown) => { this.ctx.logger.warn(`coding: could not keep plan windows: ${error instanceof Error ? error.name : 'error'}`) })
+          }
         },
         rootSession: sessionId => this.sessionRegistry.parentOf(sessionId) ?? sessionId,
         tools: coding.tools,

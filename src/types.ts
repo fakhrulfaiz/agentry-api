@@ -1074,6 +1074,16 @@ export interface OAISubagent {
   provider?: string
   /** Agentry extension: CLI session id used by `claude --resume`, when the CLI was spawned. */
   transcript_id?: string
+  /** Agentry extension, coding runs only: the run's own status word (`status` stays `active` or `closed`). */
+  run_status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+  /** Agentry extension, coding runs only: why it did not complete; `null` when it completed, was stopped or still runs. */
+  failure?: 'limit' | 'signed_out' | 'lost_session' | 'timeout' | 'other' | null
+  /** Agentry extension, coding runs only: tokens and the tool's own cost estimate; `null` when the tool reported none. */
+  usage?: { input_tokens: number; output_tokens: number; cached_tokens: number; cost_estimate_usd: number | null } | null
+  /** Agentry extension, coding runs only: plan windows the tool reported during the run; empty when none. */
+  plan?: Array<{ window: 'five_hour' | 'weekly' | 'other'; label: string; used: number | null; resets_at: number | null; status: 'ok' | 'warning' | 'reached' }>
+  /** Agentry extension, coding runs only: files the run changed, with lines added and removed. */
+  changes?: Array<{ path: string; added: number; removed: number }>
 }
 
 /** Local calendar time of an `at` timing. */

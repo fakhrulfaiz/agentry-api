@@ -103,6 +103,21 @@ describe('/agents listing with bots', () => {
 })
 
 describe('/v1/bots', () => {
+  it('updates "hand over all coding" on a bot and returns it, and refuses a non-boolean', async () => {
+    const { call, store } = await start()
+    const alice = ownerId('alice')
+    await store.ensureOwner(alice)
+    const source = await createSavedAgent(store, alice, { model: 'deepseek-chat', name: 'Ada', description: 'Helper' })
+    const bot = await evolveAgentToBot(store, alice, { source_agent_id: source.id })
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.hand_over_coding).toBe(false)
+    const on = await call('alice', 'POST', `/bots/${bot.id}/update`, { hand_over_coding: true })
+    expect(on.status).toBe(200)
+    expect(on.body.hand_over_coding).toBe(true)
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.hand_over_coding).toBe(true)
+    expect((await store.agents.get(alice, bot.id))?.hand_over_coding).toBe(true)
+    expect((await call('alice', 'POST', `/bots/${bot.id}/update`, { hand_over_coding: 'yes' })).status).toBe(400)
+  })
+
   it('creates a new bot from nothing, ready to set itself up', async () => {
     const { call, store } = await start()
     await store.ensureOwner(ownerId('alice'))

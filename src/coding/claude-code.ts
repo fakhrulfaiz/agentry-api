@@ -4,6 +4,7 @@
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
 import { ClaudeCodeStdoutParser } from './claude-steps.ts'
+import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
 
 /** Version installed in a sandbox that has no Claude Code (override with `AGENTRY_CLAUDE_CODE_VERSION`). */
 export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.332'
@@ -30,12 +31,17 @@ function resetNote(text: string): string {
 /**
  * Read one `result` frame: success, or the kind of failure it names.
  * @param frame - the `result` frame of the stream.
+ * @param rejected - the reset time (epoch seconds, or `null` when unknown) of a plan window a `rate_limit_event` reported as rejected.
  */
-function outcomeOfResult(frame: Record<string, unknown>): RunOutcome {
+function outcomeOfResult(frame: Record<string, unknown>, rejected?: { resetsAt: number | null }): RunOutcome {
   const text = typeof frame['result'] === 'string' ? frame['result'] : ''
   const errors = Array.isArray(frame['errors']) ? frame['errors'].map(String).join('; ') : ''
   if (frame['subtype'] === 'success' && frame['is_error'] !== true) return { ok: true, answer: text }
   const said = `${text} ${errors}`
+  if (rejected !== undefined) {
+    const when = rejected.resetsAt === null ? resetNote(said) : `, ${resetWords(rejected.resetsAt)}`
+    return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${when}.` }
+  }
   if (/usage limit|rate limit|limit reached|credit balance|out of (extra )?usage|5-hour limit|weekly limit/iu.test(said)) {
     return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${resetNote(said)}.` }
   }
@@ -70,15 +76,28 @@ export function claudeCodeAdapter(): CodingAdapter {
       io.write(input.task)
       io.endInput()
       const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
-      let result: RunOutcome | undefined
+      let result: Record<string, unknown> | undefined
+      let rejected: { resetsAt: number | null } | undefined
       for await (const line of io.lines) {
         parser.write(`${line}\n`)
         const frame = frameOf(line)
         if (frame?.['type'] === 'system' && frame['subtype'] === 'init' && typeof frame['session_id'] === 'string') io.session(frame['session_id'])
-        else if (frame?.['type'] === 'result') result = outcomeOfResult(frame)
+        else if (frame?.['type'] === 'rate_limit_event') {
+          const window = windowOfRateLimit(object(frame['rate_limit_info']) ?? {})
+          if (window !== undefined) {
+            io.plan(window)
+            if (window.status === 'reached') rejected = { resetsAt: window.resets_at }
+          }
+        } else if (frame?.['type'] === 'result') {
+          result = frame
+          const usage = usageOfResult(frame)
+          if (usage !== undefined) io.usage(usage)
+        }
       }
       parser.end()
-      if (result !== undefined) return result
+      // A window the tool rejected is the reason only when the run did not finish.
+      if (result !== undefined) return outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)
+      if (rejected !== undefined) return { ok: false, answer: '', failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${rejected.resetsAt === null ? '' : `, ${resetWords(rejected.resetsAt)}`}.` }
       if (/No conversation found with session ID/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'lost_session' }
       return { ok: false, answer: '', failure: 'other' }
     },

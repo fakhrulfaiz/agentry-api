@@ -5,7 +5,8 @@
  */
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { OwnerSecrets } from '../secrets/owner-secrets.ts'
-import { CODING_TOOL_IDS, type CodingToolId } from './adapter.ts'
+import { CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
+import { mergeWindows, plain, readStoredWindow, settleWindows, type StoredWindow } from './usage.ts'
 
 const ROW = 'coding-settings'
 const PLACEHOLDER = '-'
@@ -17,6 +18,19 @@ export interface CodingPrefs {
   /** The owner's own choice; it may be signed out now (see {@link effectivePreferred}). */
   preferred: CodingToolId | null
   models: Partial<Record<CodingToolId, string>>
+  /** The plan windows each tool last reported, with when each was seen. They change only when a run ends. */
+  plan: Partial<Record<CodingToolId, StoredWindow[]>>
+}
+
+/**
+ * @param prefs - the owner's settings.
+ * @param tool - a coding tool.
+ * @param now - epoch seconds; a window that has reset by then is returned without a share used.
+ * @returns the tool's plan windows for the API, and when the latest was seen (`null` with none).
+ */
+export function planOf(prefs: CodingPrefs, tool: CodingToolId, now: number = Math.floor(Date.now() / 1000)): { plan: PlanWindow[]; plan_seen_at: number | null } {
+  const stored = prefs.plan[tool] ?? []
+  return { plan: settleWindows(stored.map(plain), now), plan_seen_at: stored.length === 0 ? null : Math.max(...stored.map(window => window.seen_at)) }
 }
 
 /**
@@ -28,8 +42,10 @@ export function effectivePreferred(chosen: CodingToolId | null, signedIn: readon
   return chosen !== null && signedIn.includes(chosen) ? chosen : signedIn[0]
 }
 
-/** Reads and writes the settings row. */
+/** Reads and writes the settings row. Writes run one at a time, so two runs ending together lose nothing. */
 export class CodingSettings {
+  #tail: Promise<unknown> = Promise.resolve()
+
   constructor(private readonly secrets: OwnerSecrets) {}
 
   async read(owner: OwnerId): Promise<CodingPrefs> {
@@ -42,22 +58,67 @@ export class CodingSettings {
       const value = stored[tool]
       if (typeof value === 'string' && MODEL_NAME.test(value)) models[tool] = value
     }
-    return { preferred, models }
+    const plan: CodingPrefs['plan'] = {}
+    const keptPlan = typeof meta['plan'] === 'object' && meta['plan'] !== null ? meta['plan'] as Record<string, unknown> : {}
+    for (const tool of CODING_TOOL_IDS) {
+      const list = keptPlan[tool]
+      const windows = Array.isArray(list) ? list.flatMap((value) => { const window = readStoredWindow(value); return window === undefined ? [] : [window] }) : []
+      if (windows.length > 0) plan[tool] = windows
+    }
+    return { preferred, models, plan }
+  }
+
+  /** Run `change` after every earlier change has finished. */
+  #serial<T>(change: () => Promise<T>): Promise<T> {
+    const done = this.#tail.then(change, change)
+    this.#tail = done.catch(() => undefined)
+    return done
+  }
+
+  async #save(owner: OwnerId, next: CodingPrefs): Promise<void> {
+    const meta = { preferred: next.preferred, models: next.models, plan: next.plan }
+    if (!await this.secrets.setMeta(owner, ROW, meta)) await this.secrets.set(owner, ROW, PLACEHOLDER, meta)
   }
 
   /**
    * Change one setting; the others stay.
    * @throws SecretsDisabledError without `secrets.key`.
    */
-  async write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null } }): Promise<CodingPrefs> {
-    const current = await this.read(owner)
-    const next: CodingPrefs = { preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models } }
-    if (change.model !== undefined) {
-      if (change.model.model === null) delete next.models[change.model.tool]
-      else next.models[change.model.tool] = change.model.model
-    }
-    const meta = { preferred: next.preferred, models: next.models }
-    if (!await this.secrets.setMeta(owner, ROW, meta)) await this.secrets.set(owner, ROW, PLACEHOLDER, meta)
-    return next
+  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null } }): Promise<CodingPrefs> {
+    return this.#serial(async () => {
+      const current = await this.read(owner)
+      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models } }
+      if (change.model !== undefined) {
+        if (change.model.model === null) delete next.models[change.model.tool]
+        else next.models[change.model.tool] = change.model.model
+      }
+      await this.#save(owner, next)
+      return next
+    })
+  }
+
+  /**
+   * Keep the plan windows a run reported. A window replaces an earlier sighting of the same kind unless that one is newer
+   * (two runs may end out of order); other windows, other tools, models and the preferred tool stay.
+   * @param seenAt - epoch seconds when the run ended.
+   * @throws SecretsDisabledError without `secrets.key`.
+   */
+  recordPlan(owner: OwnerId, tool: CodingToolId, windows: readonly PlanWindow[], seenAt: number): Promise<void> {
+    if (windows.length === 0) return Promise.resolve()
+    return this.#serial(async () => {
+      const current = await this.read(owner)
+      await this.#save(owner, { ...current, plan: { ...current.plan, [tool]: mergeWindows(current.plan[tool] ?? [], windows, seenAt) } })
+    })
+  }
+
+  /** Forget a tool's plan windows (its sign-in went away, so they describe another account). */
+  clearPlan(owner: OwnerId, tool: CodingToolId): Promise<void> {
+    return this.#serial(async () => {
+      const current = await this.read(owner)
+      if (current.plan[tool] === undefined) return
+      const plan = { ...current.plan }
+      delete plan[tool]
+      await this.#save(owner, { ...current, plan })
+    })
   }
 }

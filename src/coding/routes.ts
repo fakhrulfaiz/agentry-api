@@ -22,11 +22,11 @@ import { subagentsOf } from '../mount-delegate-tools.ts'
 import { SecretsDisabledError, type OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { SignInError } from '../claude-code/signin.ts'
 import type { SessionIndexRow } from '../store/store.ts'
-import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId } from './adapter.ts'
+import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
 import { DirectError, startDirect, type DirectDeps } from './direct.ts'
 import { codingSecret } from './host.ts'
 import { runResource } from './runs.ts'
-import { effectivePreferred, MODEL_NAME, type CodingSettings } from './settings.ts'
+import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
 
 /** A coding tool as the web app sees it. */
@@ -40,6 +40,10 @@ export interface CodingTool {
   updated_at: number | null
   /** The default model; `null` for the tool's own. */
   model: string | null
+  /** The plan windows the tool last reported (empty until a run reports one); one that has reset shows no share used. */
+  plan: PlanWindow[]
+  /** Epoch seconds when the newest window was seen, "as of the last run"; `null` with none. */
+  plan_seen_at: number | null
 }
 
 export interface CodingToolsDeps {
@@ -84,7 +88,7 @@ export class CodingToolsApi {
     return signed
   }
 
-  async #tool(tool: CodingToolId, owner: OwnerId, models: Record<string, string | undefined>): Promise<CodingTool> {
+  async #tool(tool: CodingToolId, owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool> {
     const status = await this.deps.secrets.status(owner, codingSecret(tool))
     return {
       id: tool,
@@ -92,13 +96,14 @@ export class CodingToolsApi {
       signed_in: status.configured,
       sign_in: this.deps.signIns.get(tool)?.kind ?? 'terminal',
       updated_at: status.updated_at,
-      model: models[tool] ?? null,
+      model: prefs.models[tool] ?? null,
+      ...planOf(prefs, tool),
     }
   }
 
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
-    const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs.models)))
+    const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs)))
     return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled }
   }
 
@@ -157,7 +162,7 @@ export class CodingToolsApi {
     }
     if (this.#secretsOff(res)) return
     const prefs = await this.deps.settings.write(owner, { model: { tool, model: model === null ? null : model.trim() } })
-    json(res, 200, await this.#tool(tool, owner, prefs.models))
+    json(res, 200, await this.#tool(tool, owner, prefs))
   }
 
   async start(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -195,7 +200,7 @@ export class CodingToolsApi {
         return
       }
       await this.deps.secrets.set(owner, codingSecret(tool), done.credential)
-      json(res, 200, await this.#tool(tool, owner, (await this.deps.settings.read(owner)).models))
+      json(res, 200, await this.#tool(tool, owner, await this.deps.settings.read(owner)))
     } catch (error: unknown) {
       this.#signInFailure(res, error)
     }
@@ -216,7 +221,9 @@ export class CodingToolsApi {
     const prefs = await this.deps.settings.read(owner)
     // "Use for coding" does not stay on a tool that is signed out.
     if (prefs.preferred === tool) await this.deps.settings.write(owner, { preferred: null })
-    json(res, 200, await this.#tool(tool, owner, prefs.models))
+    // Its plan windows described the account that just left.
+    await this.deps.settings.clearPlan(owner, tool)
+    json(res, 200, await this.#tool(tool, owner, await this.deps.settings.read(owner)))
   }
 
   #signInFailure(res: ServerResponse, error: unknown): void {

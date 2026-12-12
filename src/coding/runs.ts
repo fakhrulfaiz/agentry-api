@@ -5,7 +5,8 @@
  * as its assistant message. Live changes reach the parent's stream as `agent.session.subagent.*` events.
  */
 import type { OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
-import type { CodingToolId } from './adapter.ts'
+import type { CodingToolId, PlanWindow, RunUsage } from './adapter.ts'
+import { settleWindows } from './usage.ts'
 
 /** The tool name of the one-shot helper this module replaced; chats that used it still hold its calls. */
 export const LEGACY_CODING_TOOL = 'subagent_claude_code'
@@ -18,6 +19,9 @@ export type CodingStep =
 
 /** A file a run changed, with the lines it added and removed. */
 export interface ChangedFile { path: string; added: number; removed: number }
+
+/** Why a run did not complete, in a form a program can act on (the sentence is `error`). */
+export type RunFailure = 'limit' | 'signed_out' | 'lost_session' | 'timeout' | 'other'
 
 /** One delegated run. Times are epoch seconds. */
 export interface ExternalRun {
@@ -39,6 +43,12 @@ export interface ExternalRun {
   answer?: string
   /** A readable reason when the run did not complete. */
   error?: string
+  /** The kind of failure; absent for a run that completed or was stopped. */
+  failure?: RunFailure
+  /** Tokens and the tool's cost estimate; absent when the tool reported none. Never part of Agentry's usage or limits. */
+  usage?: RunUsage
+  /** The plan windows the tool reported during the run. */
+  plan?: PlanWindow[]
   /** Steps parsed from the CLI's stdout while the run was active. */
   steps?: CodingStep[]
   /** The tool's own session id (what a continuation resumes); set once the CLI was spawned. */
@@ -53,8 +63,12 @@ export interface ExternalRun {
   unreported?: boolean
 }
 
-/** The subagent resource of a run. */
-export function runResource(run: ExternalRun): OAISubagent {
+/**
+ * The subagent resource of a run.
+ * @param run - the stored run.
+ * @param now - epoch seconds; a plan window that has reset by then is shown without a share used.
+ */
+export function runResource(run: ExternalRun, now: number = Math.floor(Date.now() / 1000)): OAISubagent {
   return {
     id: run.id,
     object: 'agent.session.subagent',
@@ -67,6 +81,11 @@ export function runResource(run: ExternalRun): OAISubagent {
     name: run.name,
     provider: run.provider,
     ...(run.transcript_id === undefined ? {} : { transcript_id: run.transcript_id }),
+    run_status: run.status,
+    failure: run.failure ?? null,
+    usage: run.usage ?? null,
+    plan: settleWindows(run.plan ?? [], now),
+    changes: run.changes ?? [],
   }
 }
 

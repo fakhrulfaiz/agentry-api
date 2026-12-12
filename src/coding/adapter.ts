@@ -11,6 +11,27 @@ export type CodingToolId = 'claude-code' | 'codex' | 'opencode' | 'gemini'
 /** Every tool id the product knows; only those with an adapter in {@link ADAPTERS} can run. */
 export const CODING_TOOL_IDS: readonly CodingToolId[] = ['claude-code', 'codex', 'opencode', 'gemini']
 
+/** What a run used, from the tool's own report. Every field is the tool's number; none is computed here. */
+export interface RunUsage {
+  input_tokens: number
+  output_tokens: number
+  cached_tokens: number
+  /** The tool's own estimate in US dollars; `null` when it gave none. Never counted toward Agentry's usage or limits. */
+  cost_estimate_usd: number | null
+}
+
+/** One plan window a tool reported (the 5-hour or weekly share of a subscription). */
+export interface PlanWindow {
+  window: 'five_hour' | 'weekly' | 'other'
+  /** Words for a person: `5-hour`, `Weekly`, `Weekly Opus`. */
+  label: string
+  /** Share used, 0 to 1; `null` when the tool gave none or the window has reset since. */
+  used: number | null
+  /** Epoch seconds when the window resets; `null` when unknown. */
+  resets_at: number | null
+  status: 'ok' | 'warning' | 'reached'
+}
+
 export interface RunInput {
   task: string
   cwd: string
@@ -31,6 +52,10 @@ export interface RunIo {
   session(id: string): void
   /** The tail of the process's stderr (bounded); complete once {@link lines} has ended. */
   stderr(): string
+  /** What the run used, once the tool says (the last call wins). */
+  usage(usage: RunUsage): void
+  /** A plan window the tool reported; a later one of the same kind replaces an earlier one. */
+  plan(window: PlanWindow): void
 }
 
 export interface RunOutcome {

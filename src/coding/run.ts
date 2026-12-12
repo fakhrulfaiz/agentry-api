@@ -10,9 +10,10 @@
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
-import { ADAPTERS, type CodingAdapter, type CodingToolId, type RunIo, type RunOutcome } from './adapter.ts'
+import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { codingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
+import { planNote, settleWindows, windowKey } from './usage.ts'
 
 /** The answer handed to the parent is cut here; the card keeps the whole of it. */
 export const MAX_RESULT_ANSWER = 4000
@@ -171,9 +172,10 @@ export function explainFailure(name: string, facts: FailureFacts): string {
  * What the parent is told when a run ends: the answer (cut at 4,000 characters) and the files it changed, or what went
  * wrong and not to do the coding itself. The full answer and the steps stay on the card.
  */
-export function resultText(outcome: RunOutcome, changes: readonly ChangedFile[], runId: string): string {
+export function resultText(outcome: RunOutcome, changes: readonly ChangedFile[], runId: string, plan: readonly PlanWindow[] = []): string {
   const files = changes.length === 0 ? '' : `\n\nChanged files:\n${changes.slice(0, MAX_LISTED_CHANGES).map(file => `- ${file.path} +${String(file.added)} -${String(file.removed)}`).join('\n')}${changes.length > MAX_LISTED_CHANGES ? `\n- and ${String(changes.length - MAX_LISTED_CHANGES)} more` : ''}`
-  const id = `\n\nDelegation id: ${runId} (pass it as continue to follow up).`
+  const near = planNote(plan)
+  const id = `${near === undefined ? '' : `\n\n${near}`}\n\nDelegation id: ${runId} (pass it as continue to follow up).`
   if (outcome.ok) {
     const answer = outcome.answer.length > MAX_RESULT_ANSWER ? `${outcome.answer.slice(0, MAX_RESULT_ANSWER)}\n... (cut; the whole answer is on the card)` : outcome.answer
     return `${outcome.detail === undefined ? '' : `${outcome.detail}\n\n`}${answer}${files}${id}`
@@ -338,6 +340,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     ...(options.unreported === true ? { unreported: true } : {}),
   }
   let steps: CodingStep[] = []
+  let usage: RunUsage | undefined
+  const windows = new Map<string, PlanWindow>()
   let chain: Promise<void> = Promise.resolve()
   const record = (next: ExternalRun): Promise<void> => {
     run = next
@@ -368,6 +372,11 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
             step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
             session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
+            usage: (value) => { usage = value },
+            plan: (window) => {
+              windows.set(windowKey(window), window)
+              if (run.status === 'running') void record({ ...run, plan: [...windows.values()], steps: [...steps] })
+            },
           })
           outcome = attemptRun.outcome
           exitCode = attemptRun.exitCode
@@ -402,6 +411,9 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         steps: [...steps],
         ...(changed.length === 0 ? {} : { changes: changed }),
         ...(reason === undefined ? {} : { error: reason }),
+        ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure ?? 'other' as const } : {}),
+        ...(usage === undefined ? {} : { usage }),
+        ...(windows.size === 0 ? {} : { plan: [...windows.values()] }),
       }
       await chain
       await record(outcome.ok ? finalizeRun(closed, outcome.answer, note) : closed)
@@ -413,7 +425,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           ? { ok: false, answer: '', detail: reason! }
           : outcome.failure === 'limit' || outcome.failure === 'signed_out' ? outcome : { ...outcome, detail: reason! }
       return {
-        output: [{ type: 'text', text: resultText(forParent, changed, id) }],
+        output: [{ type: 'text', text: resultText(forParent, changed, id, settleWindows([...windows.values()], now())) }],
         stopReason: outcome.ok ? 'completed' : aborted ? 'aborted' : 'error',
       } as SubagentResult
     })()
@@ -453,7 +465,7 @@ async function runOnce(
   input: Parameters<CodingAdapter['drive']>[1],
   credential: string | undefined,
   signal: AbortSignal,
-  sink: { step(step: CodingStep): void; session(id: string): void },
+  sink: { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void },
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   const child = deps.subprocess.spawn({
     // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
@@ -496,6 +508,8 @@ async function runOnce(
     })(),
     step: sink.step,
     session: sink.session,
+    usage: sink.usage,
+    plan: sink.plan,
     stderr: () => tail,
   }
   try {
