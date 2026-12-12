@@ -102,6 +102,8 @@ export class CodexSignIn {
     const child = run(this.#options.cli, ['login', '--device-auth', '-c', 'cli_auth_credentials_store="file"'], {
       env: { PATH: process.env['PATH'] ?? '/usr/local/bin:/usr/bin:/bin', HOME: home, CODEX_HOME: join(home, 'codex'), BROWSER: 'true', NO_COLOR: '1' },
       stdio: ['ignore', 'pipe', 'pipe'],
+      // Its own process group: the `codex` an npm install gives is a launcher that starts the real binary as a child.
+      detached: true,
     })
     const flow: Flow = { id: randomUUID(), owner, child, home, output: '', timer: setTimeout(() => undefined, 0), watch: undefined, exited: false, exitCode: null }
     clearTimeout(flow.timer)
@@ -180,7 +182,17 @@ export class CodexSignIn {
     if (!this.#flows.delete(flow.id)) return
     clearTimeout(flow.timer)
     flow.output = ''
-    if (!flow.exited) flow.child.kill('SIGKILL')
+    if (!flow.exited) {
+      // The whole group (the launcher's child would write `auth.json` again); only while the flow is open, so a recycled id is never signalled.
+      const pid = flow.child.pid
+      if (pid !== undefined) {
+        try { process.kill(-pid, 'SIGKILL') } catch { flow.child.kill('SIGKILL') }
+      } else flow.child.kill('SIGKILL')
+      await new Promise<void>((resolve) => {
+        const wait = setTimeout(resolve, 2000)
+        flow.child.once('close', () => { clearTimeout(wait); resolve() })
+      })
+    }
     await rm(flow.home, { recursive: true, force: true }).catch(() => undefined)
   }
 }

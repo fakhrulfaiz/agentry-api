@@ -202,6 +202,39 @@ setInterval(() => {
     }
   })
 
+  it('cancelling ends the real process behind a launcher too, so nothing writes the sign-in afterwards', async () => {
+    // `npm install -g @openai/codex` gives a Node launcher that starts the real binary as a child: SIGKILL to the launcher alone leaves the child.
+    const dir = mkdtempSync(join(tmpdir(), 'codex-login-'))
+    const real = join(dir, 'real.js')
+    const script = join(dir, 'codex')
+    writeFileSync(real, `const fs = require('fs'), path = require('path')
+setTimeout(() => {
+  fs.mkdirSync(process.env.CODEX_HOME, { recursive: true })
+  fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), 'orphan wrote this')
+}, 700)
+setInterval(() => undefined, 1000)
+`)
+    writeFileSync(script, `#!${process.execPath}
+const { spawn } = require('child_process')
+require('fs').writeFileSync(${JSON.stringify(join(dir, 'home'))}, process.env.HOME)
+const child = spawn(process.execPath, [${JSON.stringify(real)}], { stdio: 'inherit', env: process.env })
+child.on('exit', (code) => process.exit(code ?? 1))
+process.stdout.write(${JSON.stringify(OUTPUT)})
+`)
+    chmodSync(script, 0o755)
+    const signIn = new CodexSignIn({ cli: script })
+    try {
+      const started = await signIn.start('o1')
+      const home = readFileSync(join(dir, 'home'), 'utf8')
+      await signIn.cancel('o1', started.id)
+      expect(existsSync(home)).toBe(false)
+      await new Promise(resolve => setTimeout(resolve, 1500))
+      expect(existsSync(home)).toBe(false)
+    } finally {
+      await signIn.dispose()
+    }
+  })
+
   it('says so when the CLI is missing, and cancel removes the folder', async () => {
     await expect(new CodexSignIn({ cli: '/nonexistent/codex' }).start('o1')).rejects.toMatchObject({ code: 'cli_missing', message: expect.stringContaining('AGENTRY_CODEX_LOGIN_CLI') })
     const dir = mkdtempSync(join(tmpdir(), 'codex-login-'))
