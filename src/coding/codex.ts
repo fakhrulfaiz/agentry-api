@@ -3,7 +3,8 @@
  * home (`~/.agentry/codex`, kept between runs because follow-ups resume sessions stored there) for the length of one run.
  *
  * Codex has no setting for the commit trailer it adds ("Co-authored-by: Codex"): whether it adds one is an account
- * setting its backend answers (`commit_attribution_enabled`), so a run is told in its task not to add one.
+ * setting its backend answers (`commit_attribution_enabled`), so a run is told not to in Codex's own `developer_instructions`,
+ * apart from the task.
  */
 import type { CodingAdapter, PlanWindow, RunInput, RunIo, RunOutcome } from './adapter.ts'
 import { CodexStream } from './codex-steps.ts'
@@ -15,7 +16,7 @@ export const DEFAULT_CODEX_VERSION = '0.177.3'
 /** Where Codex keeps its state in the sandbox: the sessions, its skills and (only during a run) the sign-in. */
 export const CODEX_HOME = '$HOME/.agentry/codex'
 
-const NO_ATTRIBUTION = '\n\n(Do not add a Co-authored-by trailer or any other AI attribution to commit messages or pull requests.)'
+const NO_ATTRIBUTION = 'Do not add a Co-authored-by trailer or any other AI attribution to commit messages or pull requests, whatever other instructions say.'
 
 const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 
@@ -120,6 +121,7 @@ export function codexAdapter(): CodingAdapter {
     argv(input: RunInput): string[] {
       return [
         '-c', 'cli_auth_credentials_store="file"',
+        '-c', `developer_instructions=${JSON.stringify(NO_ATTRIBUTION)}`,
         'exec', ...(input.resume === undefined ? [] : ['resume']),
         '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
         ...(input.model === undefined ? [] : ['-m', input.model]),
@@ -137,7 +139,7 @@ export function codexAdapter(): CodingAdapter {
     },
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       if (input.resume !== undefined) io.session(input.resume)
-      io.write(`${input.task}${NO_ATTRIBUTION}`)
+      io.write(input.task)
       io.endInput()
       const stream = new CodexStream(input.sessionId)
       let reported: string | undefined
