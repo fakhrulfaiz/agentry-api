@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { isBotCardChat } from '../kanban/card-chat.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -51,7 +52,8 @@ export class SessionRoutes {
     const memo: Parameters<ApprovalLevels['effectiveMode']>[2] = new Map()
     json(res, 200, {
       object: 'list',
-      data: await Promise.all(page.data.map(row => this.withMode(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), row, memo))),
+      // A bot's card chats are bot conversations: listed only when asked for by bot.
+      data: await Promise.all(page.data.filter(row => metadata?.['bot_id'] !== undefined || !isBotCardChat(row.body?.metadata)).map(row => this.withMode(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), row, memo))),
       first_id: page.data[0]?.id ?? null,
       last_id: page.data.at(-1)?.id ?? null,
       has_more: page.nextCursor !== null,

@@ -118,6 +118,7 @@ import { KanbanRoutes } from './gateway/kanban.ts'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import type { KanbanCard } from './kanban/card.ts'
+import { cardChatMetadata } from './kanban/card-chat.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -1173,7 +1174,9 @@ export class AgentsGateway {
    * Settles `idle` when the turn ends with no open approval, `failed` when the chat fails or exceeds two hours.
    */
   private async startCardSession(owner: OwnerId, card: KanbanCard, prompt: string): Promise<CardSession> {
-    const session = await this.createIdleSession(owner, { agent_id: card.assignee!, metadata: { kanban_card: card.id, kind: 'kanban_card', title: card.title } })
+    const agent = await this.store.agents.get(owner, card.assignee!)
+    if (agent === undefined) throw new Error(`agent ${card.assignee!} not found`)
+    const session = await this.createIdleSession(owner, { agent_id: card.assignee!, metadata: cardChatMetadata(card, agent) })
     const row = await this.store.sessions.get(session.id, 'any')
     if (row === undefined) throw new Error(`session ${session.id} not found`)
     try {
