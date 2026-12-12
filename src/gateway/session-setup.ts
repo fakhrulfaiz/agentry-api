@@ -318,15 +318,23 @@ export class SessionSetup {
     }
     const targets = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
     const dshKinds = new Set<TargetKind>(['helper', 'fork', 'agent'])
+    // The tool the owner wants coding work to go to (their choice while signed in, else the first signed in).
+    const preferredCoding = coding === undefined || sandboxOf === undefined ? undefined : await coding.preferred(owner)
     mountDelegation(scopeCtx, {
       targets,
+      ...(preferredCoding === undefined ? {} : { preferredCoding }),
       list: async () => {
         const live = new Set(this.host.sessionRegistry.listSubagents(sessionId).filter(child => child.status === 'active').map(child => child.id))
         return ledger.rows().map(row => ({ id: row.id, label: row.label, state: dshKinds.has(row.kind) && live.has(row.id) ? 'running' as const : row.state === 'running' && dshKinds.has(row.kind) ? 'done' as const : row.state }))
       },
       continueRun: async (id, request) => {
         const entry = ledger.get(id)
-        if (entry === undefined) return undefined
+        if (entry === undefined) {
+          // A coding run the user started directly, or one from before an API restart: the chat's stored runs know it.
+          const run = coding === undefined ? undefined : await coding.findRun(owner, sessionId, id)
+          const target = run === undefined ? undefined : targets.find(candidate => candidate.kind === 'coding' && candidate.id === run.provider)
+          return target === undefined ? undefined : await target.start({ ...request, continueId: id })
+        }
         if (entry.continueWith === undefined) throw new DelegationRefusal(`${entry.label} cannot be continued; start a new delegation.`)
         return await entry.continueWith(request)
       },

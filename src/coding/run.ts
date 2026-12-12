@@ -41,6 +41,8 @@ export interface CodingRunOptions {
   model?: string
   /** The earlier run to continue, in the same tool. */
   continueRun?: ExternalRun
+  /** The user started this run directly: the model is told its result with the next message. */
+  unreported?: boolean
 }
 
 interface Reservation { options: CodingRunOptions; taken: boolean }
@@ -65,6 +67,11 @@ export function reserve(sandboxId: string, options: CodingRunOptions): void {
 /** Give a reservation back when the run never reached the provider (a later step failed). A run in progress frees itself. */
 export function release(sandboxId: string): void {
   if (reservations().get(sandboxId)?.taken === false) reservations().delete(sandboxId)
+}
+
+/** @returns the options a sandbox's reservation holds, or `undefined` when it has none (for tests and diagnostics). */
+export function reservationOf(sandboxId: string): CodingRunOptions | undefined {
+  return reservations().get(sandboxId)?.options
 }
 
 /** The provider takes the options; from now on the run itself frees the sandbox. */
@@ -328,6 +335,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     status: 'running',
     created_at: now(),
     ...(options.continueRun === undefined ? {} : { continues: options.continueRun.id }),
+    ...(options.unreported === true ? { unreported: true } : {}),
   }
   let steps: CodingStep[] = []
   let chain: Promise<void> = Promise.resolve()

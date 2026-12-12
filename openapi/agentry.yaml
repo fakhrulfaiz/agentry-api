@@ -3025,6 +3025,283 @@ paths:
                 type: object
         "401":
           $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/coding-tools:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The coding tools and the caller's sign-in to each
+      description: "Agentry extension. One entry per coding tool the deployment offers (`AGENTRY_CODING_TOOLS`), in its order. `preferred` is the tool coding work goes to (\"Use for coding\"): the caller's choice while it is signed in, else the first tool signed in, else null. Never returns a credential."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingToolList"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      summary: Choose the tool coding work goes to
+      description: Agentry extension. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preferred:
+                  type: [string, "null"]
+                  enum: [claude-code, codex, opencode, gemini, null]
+              required: [preferred]
+      responses:
+        "200":
+          description: The list, as `GET` answers it
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingToolList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`: the deployment does not offer that tool."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`not_signed_in`: sign in to the tool first."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-tools/{tool}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+    post:
+      summary: Set a coding tool's default model
+      description: Agentry extension. The model a run uses when the call names none; `null` returns to the tool's own default. A model name has no spaces and does not start with a dash.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                model:
+                  type: [string, "null"]
+              required: [model]
+      responses:
+        "200":
+          description: The tool
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+    delete:
+      summary: Sign out of a coding tool
+      description: Agentry extension. Deletes the stored sign-in. Clears "Use for coding" when it named this tool. The default model stays.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The tool, signed out
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-tools/{tool}/sign-in:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+    post:
+      summary: Start signing in to a coding tool
+      description: Agentry extension. For a `code` tool (Claude Code) the answer holds the page to open, which shows a code to paste back. For a `device` tool it also holds `user_code`, to enter on the page. Starting again cancels the caller's unfinished sign-in. A `terminal` tool has no flow here.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The page to open
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingSignInStart"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`sign_in_in_terminal`: this tool signs in inside the sandbox's terminal."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+        "502":
+          description: "`sign_in_no_link`, `sign_in_cli_missing` or `sign_in_failed`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/coding-tools/{tool}/sign-in/complete:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+    post:
+      summary: Finish signing in to a coding tool
+      description: "Agentry extension. A `code` tool takes the pasted `code`. A `device` tool takes only `id` and answers 202 `{ pending: true }` until the person has finished on the page; ask again about every 2 seconds. The credential is sealed (AES-256-GCM, bound to the owner) and never returned."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                code:
+                  type: string
+              required: [id]
+      responses:
+        "200":
+          description: Signed in
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "202":
+          description: A device sign-in still waits for the person
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending:
+                    const: true
+                required: [pending]
+        "400":
+          description: "`bad_request` (no `id`), `sign_in_bad_code` or `sign_in_rejected`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`sign_in_unknown_flow` (no longer running) or `sign_in_in_terminal`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+        "502":
+          description: "`sign_in_timeout`, `sign_in_cancelled` or `sign_in_failed`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/coding-tools/{tool}/sign-in/{sign_in_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+      - name: sign_in_id
+        in: path
+        required: true
+        schema:
+          type: string
+    delete:
+      summary: Cancel a started sign-in
+      description: Agentry extension.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  cancelled:
+                    const: true
+                required: [id, cancelled]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/agents/connectors/composio/connections:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7089,6 +7366,96 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/delegations:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      summary: Send work straight to a coding tool
+      description: Agentry extension. Starts a run of the tool in the chat's sandbox without a model turn; it continues the tool's last run in this chat unless `new_session` is true. The answer is the new run as a subagent (status `active`); follow it on the chat's event stream and under `/subagents`. The model is not woken; it hears the result once, with the user's next message. The chat's own helpers and runs count toward "one run per sandbox".
+      tags:
+        - Subagents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to:
+                  type: string
+                  enum: [claude-code, codex, opencode, gemini]
+                task:
+                  type: string
+                  minLength: 1
+                  maxLength: 100000
+                new_session:
+                  type: boolean
+              required: [to, task]
+      responses:
+        "200":
+          description: The run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subagent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`resource_not_found` (no such chat) or `coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`needs_sandbox` (a chat on the server), `not_signed_in` or `sandbox_busy` (a run is still going in this sandbox)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: "`coding_start_failed`: the tool could not be installed or started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/subagents/{subagent_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - $ref: "#/components/parameters/SubagentId"
+    post:
+      summary: Stop a helper or a coding run
+      description: Agentry extension. Works for the chat's helpers and for coding runs, for the chat's owner only. The call waits up to 3 seconds for the child to close and answers it as it is then (a coding run closes as `cancelled`); a child that already ended is answered as it is.
+      tags:
+        - Subagents
+      responses:
+        "200":
+          description: The subagent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subagent"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`cannot_stop`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/subagents/{subagent_id}/turns:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7595,6 +7962,56 @@ components:
           type: [integer, "null"]
           description: Unix seconds of the last save; null when none.
       required: [object, configured, last4, updated_at]
+    CodingTool:
+      type: object
+      properties:
+        id:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+        name:
+          type: string
+          description: Display name, for example `Claude Code`.
+        signed_in:
+          type: boolean
+        sign_in:
+          type: string
+          enum: [code, device, terminal]
+          description: "How the person signs in: `code` (paste a code back), `device` (enter a code on the tool's page; the API waits), `terminal` (in the sandbox's own terminal; no flow here)."
+        updated_at:
+          type: [integer, "null"]
+          description: Unix seconds of the stored sign-in; null when signed out.
+        model:
+          type: [string, "null"]
+          description: The default model; null for the tool's own.
+      required: [id, name, signed_in, sign_in, updated_at, model]
+    CodingToolList:
+      type: object
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CodingTool"
+        preferred:
+          type: [string, "null"]
+          description: The tool coding work goes to; null when none is signed in.
+        secrets_enabled:
+          type: boolean
+          description: The server can store sign-in tokens (`AGENTRY_SECRETS_KEY`).
+      required: [object, data, preferred, secrets_enabled]
+    CodingSignInStart:
+      type: object
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          description: The page to open.
+        user_code:
+          type: string
+          description: The code to enter on the page (`device` tools only).
+      required: [id, url]
     ClaudeCodeStatus:
       type: object
       properties:

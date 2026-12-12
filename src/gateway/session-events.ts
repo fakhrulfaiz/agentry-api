@@ -5,6 +5,8 @@
  */
 
 import { settleCodingCalls } from '../coding/runs.ts'
+import { NOTE_FLAG } from '../coding/note-block.ts'
+import { takeNote } from '../coding/notes.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -462,13 +464,20 @@ export class SessionEvents {
     return this.#send(sessionId, userText, attached)
   }
 
-  #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+  async #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+    // What a coding run the user started directly came to rides with this message, once.
+    const note = await takeNote(this.host.store, sessionId).catch((error: unknown) => {
+      this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)
+      return undefined
+    })
     return new Promise((resolve, reject) => {
       try {
         const agent = this.host.ctx.agents.get(SessionId(sessionId))
         if (!agent) throw new Error(`Agent "${sessionId}" is not running`)
         const message = createUserMessage({
           content: [
+            // Our own block, first and flagged: the item list hides it, and a typed tag is never taken for it.
+            ...(note === undefined ? [] : [{ type: 'text' as const, text: note.text, [NOTE_FLAG]: true }]),
             ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
             ...(attached === undefined ? [] : [...attached.blocks, { type: 'text' as const, text: attached.note }]),
           ],
@@ -486,7 +495,7 @@ export class SessionEvents {
         })
         return
       }
-      void (attached?.commit() ?? Promise.resolve()).then(() => {
+      void Promise.all([attached?.commit(), note?.commit().catch(() => undefined)]).then(() => {
         resolve()
       })
     })

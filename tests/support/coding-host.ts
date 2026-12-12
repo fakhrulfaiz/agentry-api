@@ -11,6 +11,8 @@ export const hostWith = (over: Partial<CodingHost>): CodingHost => ({
   tools: ['claude-code'],
   signedIn: async () => ['claude-code'],
   findRun: async () => undefined,
+  preferred: async () => undefined,
+  defaultModel: async () => undefined,
   open: new OpenDelegations(),
   chats: new Map(),
   ...over,

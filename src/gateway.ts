@@ -45,6 +45,9 @@ import { watchCardTurn } from './kanban/watch.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
+import { CodingToolsApi } from './coding/routes.ts'
+import { CodingSettings, effectivePreferred } from './coding/settings.ts'
+import { signInRegistry } from './coding/sign-in.ts'
 import { ClaudeSignIn } from './claude-code/signin.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
@@ -254,6 +257,7 @@ export class AgentsGateway {
   private readonly artifactRoutes: ArtifactRoutes
   private readonly subagentRoutes: SubagentRoutes
   private readonly claudeCodeApi: ClaudeCodeApi
+  private readonly codingToolsApi: CodingToolsApi
   /** Stops running Claude sign-ins. */
   readonly disposeClaudeSignIn: () => Promise<void>
   /** Delegated work still running per chat: a bot turn or a kanban card waits for it. */
@@ -510,6 +514,33 @@ export class AgentsGateway {
     const coding = options.coding
     const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
     this.claudeCodeApi = new ClaudeCodeApi({ enabled: coding?.tools.includes('claude-code') === true, secrets: this.ownerSecrets, signIn: claudeSignIn })
+    const signIns = signInRegistry(claudeSignIn)
+    for (const [tool, flow] of options.codingSignIns ?? []) signIns.set(tool, flow)
+    const codingSettings = new CodingSettings(this.ownerSecrets)
+    const signedInTools = async (owner: string): Promise<CodingToolId[]> => {
+      const signed: CodingToolId[] = []
+      for (const tool of coding?.tools ?? []) if (await this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)) !== undefined) signed.push(tool)
+      return signed
+    }
+    this.codingToolsApi = new CodingToolsApi({
+      tools: coding?.tools ?? [],
+      secrets: this.ownerSecrets,
+      settings: codingSettings,
+      signIns,
+      direct: {
+        ctx: this.ctx,
+        store: () => this.store,
+        ensureLive: row => this.sessionCreate.ensureLive(row),
+        liveAgent: sessionId => this.ctx.agents.get(SessionId(sessionId)),
+        sandboxIdOf: async (owner, sessionId) => {
+          const sandbox = await this.sandboxOfSession(owner, sessionId)
+          const id = sandbox?.record.provider_metadata['sandbox_id']
+          return typeof id === 'string' ? id : undefined
+        },
+      },
+      requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
+      subagentOf: async (row, id) => (await this.subagentRoutes.subagentsOf(row, id))[0],
+    })
     if (coding === undefined) {
       setCodingHost(undefined)
     } else {
@@ -526,17 +557,15 @@ export class AgentsGateway {
         },
         rootSession: sessionId => this.sessionRegistry.parentOf(sessionId) ?? sessionId,
         tools: coding.tools,
-        signedIn: async (owner) => {
-          const signed: CodingToolId[] = []
-          for (const tool of coding.tools) if (await this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)) !== undefined) signed.push(tool)
-          return signed
-        },
+        signedIn: signedInTools,
+        preferred: async owner => effectivePreferred((await codingSettings.read(owner as OwnerId)).preferred, await signedInTools(owner)),
+        defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
         findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
         open: this.openDelegations,
         chats: new Map(),
       })
     }
-    this.disposeClaudeSignIn = () => claudeSignIn.dispose()
+    this.disposeClaudeSignIn = async () => { await Promise.all([...signIns.values()].map(flow => flow.dispose?.())) }
     const importApi = new AgentImportApi({
       github: options.skillsGithub ?? DEFAULT_GITHUB,
       hosts: options.importHosts ?? DEFAULT_IMPORT_HOSTS,
@@ -780,6 +809,7 @@ export class AgentsGateway {
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
       ...this.claudeCodeApi.routes(),
+      ...this.codingToolsApi.routes(),
       ...new ModelProvidersApi(() => {
         const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
         return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined

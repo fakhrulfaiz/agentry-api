@@ -111,6 +111,8 @@ export interface GatewayOptions {
   secretsKey?: string | undefined
   /** The coding tools (`AGENTRY_CODING_TOOLS`); absent means none is on. */
   coding?: import('../coding/service.ts').CodingConfig | undefined
+  /** Sign-in flows that replace the built-in ones, by tool (tests; a tool's own flow is registered in `coding/sign-in.ts`). */
+  codingSignIns?: ReadonlyMap<import('../coding/adapter.ts').CodingToolId, import('../coding/sign-in.ts').SignInFlow> | undefined
   /** Hosts agent-import links may point at (`agents.importHosts`; default GitHub and gists). */
   importHosts?: readonly string[]
   /** Fetch for Composio connection lookups (tests point it at a fake). */

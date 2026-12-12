@@ -61,8 +61,10 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
         if (continueRun === undefined) throw new DelegationRefusal(`No ${adapter.name} run with id "${request.continueId}" in this chat.`)
         if (continueRun.provider !== tool) throw new DelegationRefusal(`That run was ${continueRun.name}; continue it with ${continueRun.provider}.`)
       }
+      // A model the call names wins; else the owner's default for the tool; else the tool's own.
+      const model = request.model ?? await host.defaultModel(input.owner, tool)
       try {
-        reserve(sandboxId, { tool, ...(request.model === undefined ? {} : { model: request.model }), ...(continueRun === undefined ? {} : { continueRun }) })
+        reserve(sandboxId, { tool, ...(model === undefined ? {} : { model }), ...(continueRun === undefined ? {} : { continueRun }) })
       } catch (error: unknown) {
         if (error instanceof SandboxBusyError) throw new DelegationRefusal(error.message)
         throw error

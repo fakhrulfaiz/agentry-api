@@ -8,7 +8,7 @@ import { ownerId } from '../src/auth/authenticator.ts'
 import { childCodingTargets, childDelegate } from '../src/coding/child.ts'
 import { setCodingHost } from '../src/coding/host.ts'
 import { codingTargets, allowedCoding } from '../src/coding/targets.ts'
-import { release } from '../src/coding/run.ts'
+import { release, reservationOf } from '../src/coding/run.ts'
 import { DelegationLedger } from '../src/delegation/ledger.ts'
 import { OpenDelegations } from '../src/delegation/open.ts'
 import { watchCardTurn } from '../src/kanban/watch.ts'
@@ -84,6 +84,25 @@ describe('starting a run', () => {
     expect(fake.started[0]).toMatchObject({ provider: 'coding-sbx_1', delivery: 'parent' })
     expect(fake.started[0]!.request['maxDepth']).toBeUndefined()
     expect(ledger.get('run_1')).toMatchObject({ label: 'Claude Code', kind: 'coding' })
+  })
+
+  it("uses the owner's default model when the call names none, and the call's model when it does", async () => {
+    setCodingHost(hostWith({ defaultModel: async (_owner, tool) => tool === 'claude-code' ? 'opus' : undefined }))
+    const fake = fakeCtx()
+    // The fake service never takes the reservation, so it still holds what the call asked for.
+    const done = (childId: string) => ({ childId, result: Promise.resolve({ output: [{ type: 'text', text: 'ok' }], stopReason: 'completed' }) })
+    const [target] = codingTargets(input({ agentCtx: fake.ctx }))
+    const exec = { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal }
+    fake.subagents.startActivation.mockImplementationOnce(async () => { expect(reservationOf('sbx_1')).toMatchObject({ tool: 'claude-code', model: 'opus' }); return done('run_1') })
+    await target!.start({ task: 'one', exec })
+    release('sbx_1')
+    fake.subagents.startActivation.mockImplementationOnce(async () => { expect(reservationOf('sbx_1')).toMatchObject({ tool: 'claude-code', model: 'sonnet' }); return done('run_2') })
+    await target!.start({ task: 'two', model: 'sonnet', exec })
+    release('sbx_1')
+    setCodingHost(hostWith({}))
+    const [plain] = codingTargets(input({ agentCtx: fake.ctx }))
+    fake.subagents.startActivation.mockImplementationOnce(async () => { expect(reservationOf('sbx_1')?.model).toBeUndefined(); return done('run_3') })
+    await plain!.start({ task: 'three', exec })
   })
 
   it('refuses a second run in the sandbox while one is reserved', async () => {

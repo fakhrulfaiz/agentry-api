@@ -33,6 +33,10 @@ export interface CodingHost {
   signedIn(owner: string): Promise<CodingToolId[]>
   /** One run of a chat, to continue it. */
   findRun(owner: string, rootSessionId: string, runId: string): Promise<ExternalRun | undefined>
+  /** The tool the owner wants coding work to go to: their choice when it is signed in, else the first signed-in tool; `undefined` when none is. */
+  preferred(owner: string): Promise<CodingToolId | undefined>
+  /** The model the owner set as a tool's default; `undefined` for the tool's own default. */
+  defaultModel(owner: string, tool: CodingToolId): Promise<string | undefined>
   /** Work still running per chat. */
   open: OpenDelegations
   /** Live chats that can delegate coding, by session id (a helper looks up the chat it belongs to). */
