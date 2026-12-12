@@ -30,8 +30,8 @@ export const AGENTRY_AGENT_TOOLS: readonly string[] = [
   'apps_list', 'apps_tools_search', 'apps_connect', 'app_tool_create', 'app_tool_list', 'app_tool_delete',
   // Saved agents (`mount-agent-tools.ts`).
   'agent_tools', 'agent_list', 'agent_get', 'agent_create', 'agent_update',
-  // Delegation (`mount-delegate-tools.ts`); a delegated child never sees these.
-  'delegate_to_agent', 'find_agent',
+  // Delegation (`src/delegation/tool.ts`); a delegated child never sees these.
+  'delegate', 'delegations',
   // Sandboxes (`mount-sandbox-tools.ts`): list, templates, create and start; no commands inside them, no delete.
   'sandbox_list', 'sandbox_templates', 'sandbox_create', 'sandbox_start',
   // Owner-scoped schedules.

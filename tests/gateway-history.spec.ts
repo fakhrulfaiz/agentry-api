@@ -19,6 +19,7 @@ import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway, type GatewayOptions } from '../src/gateway.ts'
 import { createSessionHistory } from '../src/history/session-history.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
+import { DELEGATION_TOOL_NAMES } from '../src/delegation/tool.ts'
 import { MemoryStore } from './support/memory-store.ts'
 import { FakeSessionQuery, logEvent, testGatewayOptions } from './support/fake-session-query.ts'
 import { openAuthenticator } from './open-auth.ts'
@@ -604,7 +605,7 @@ describe('resume', () => {
     ])
     expect(posted.map(response => response.status)).toEqual([200, 200])
     expect(second.resume).toHaveBeenCalledOnce()
-    expect(second.tools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && name !== 'show_app' && name !== 'publish_site' && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
+    expect(second.tools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && name !== 'show_app' && name !== 'publish_site' && !(DELEGATION_TOOL_NAMES as readonly string[]).includes(name) && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
     expect(second.agents.get(id)!.followup).toHaveBeenCalledOnce()
 
     // The call parked before the restart was closed by the Session layer; a late result for it is refused.

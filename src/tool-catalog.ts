@@ -14,8 +14,7 @@ import { APP_TOOLS, mountComposioAppTools } from './mount-composio-app-tools.ts'
 import { mountAgentTools } from './mount-agent-tools.ts'
 import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import { mountAgentryTools } from './mount-agentry-tools.ts'
-import { mountBotRelay } from './mount-bot-relay.ts'
-import { mountDelegateTools } from './mount-delegate-tools.ts'
+import { mountDelegation } from './delegation/tool.ts'
 import { mountLearnTool } from './mount-learn-tool.ts'
 import { mountPublish } from './mount-publish.ts'
 import { mountRememberTool } from './mount-remember-tool.ts'
@@ -86,9 +85,7 @@ export function ownToolCatalog(): ReadonlyMap<string, CatalogTool> {
   mountRememberTool(ctx, { owner, store: stub, agentId: 'catalog' })
   mountSessionSearchTool(ctx, { store: stub, owner, agentId: 'catalog' })
   mountLearnTool(ctx, { owner, agentId: 'catalog', memory: true, autoApprove: false, service: () => undefined })
-  const target = { id: 'agent_example', name: 'Example', label: 'Example', description: 'Example agent', model: 'model', builtIn: false }
-  mountDelegateTools(ctx, { targets: [target], start: stub })
-  mountBotRelay(ctx, { contacts: [{ id: 'bot_example', name: 'Example', handle: 'example', description: 'Example bot', department: null, model: 'model' } as never], start: stub })
+  mountDelegation(ctx, { targets: [{ kind: 'helper', id: 'helper', label: 'helper', aliases: [], description: 'Example helper', acceptsModel: true, start: stub }], list: stub, continueRun: stub, stop: stub })
   mountScheduleTools(ctx, {
     schedule: () => ({ deliveryLimits: () => ({ newSessionIntervalSeconds: 60 }) }) as never,
     ownersOf: stub,

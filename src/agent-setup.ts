@@ -38,10 +38,10 @@ import { mountSessionSearchTool } from './self-learning-recall.ts'
 import { learningOf } from './learning-settings.ts'
 import type { OAILearningProposedEvent } from './types.ts'
 import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
-import { DELEGATE_TOOL_NAMES } from './mount-delegate-tools.ts'
+import { DELEGATION_TOOL_NAMES } from './delegation/tool.ts'
+import { OLD_DELEGATION_TOOLS, REPLACED_CONTROL_TOOLS, withoutDelegationNames } from './delegation/compat.ts'
 import { SANDBOX_TOOL_NAMES } from './mount-sandbox-tools.ts'
 import { AGENTRY_APP_TOOL_NAMES } from './mount-agentry-apps.ts'
-import { BOT_RELAY_TOOL_NAMES } from './mount-bot-relay.ts'
 import { AGENTRY_TOOL_NAMES, mountAgentryTools } from './mount-agentry-tools.ts'
 import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import type { AppToolRecord } from './app-tools.ts'
@@ -81,7 +81,7 @@ import type {
 } from './types.ts'
 
 /** Every tool name the API may register on a session's own scope (never DSH globals). */
-const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATE_TOOL_NAMES, ...BOT_RELAY_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATION_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -163,7 +163,7 @@ export interface AgentSetupOptions {
   /** A delegated child uses its parent's sandbox; no preset lease is taken here. */
   inheritedSandbox?: InheritedSandbox | undefined
   /** Extra tools registered on the filtered scope, before `host_tools` restrictions. */
-  extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context) => void | Promise<void>) | undefined
+  extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context, info: { hiddenGroups: ReadonlySet<string> }) => void | Promise<void>) | undefined
 }
 
 /** What a `files` or `site` line handed over, in words. */
@@ -285,7 +285,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // tools are registered in one fixed order (shared tools, then kind groups, then per-agent ones, by name) so the
     // model request's cached prefix is as long as it can be; nothing here depends on the turn.
     const plan = await planTools(host.store, owner, toolsConfig, agent)
-    const groupHidden = hiddenToolNames(plan.modes)
+    // The tools `delegate` replaced are never offered, whatever the groups say; the lenient list drops the ones a setup lacks.
+    const groupHidden = [...hiddenToolNames(plan.modes), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS]
     const scopeNames = new Set<string>()
     const denied = new Set([...(agent.host_tools?.deny ?? []), ...groupHidden])
     const allowed = agent.built_in === true && agent.host_tools?.allow != null ? new Set(agent.host_tools.allow) : undefined
@@ -406,7 +407,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       agentId: async () => (await host.store.agents.get(owner, agent.id))?.id,
       ...(host.skillsGithub === undefined ? {} : { github: host.skillsGithub }),
     })
-    if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx)
+    if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx, { hiddenGroups: new Set(Object.entries(plan.modes).filter(([, mode]) => mode === 'off').map(([id]) => id)) })
     // The owner's Composio tool and the app wrappers that ride on it (decided here so the wrappers join the ordered flush).
     const composioPrefix = `mcp__${host.composio.serverLabel}__`
     let mcpTools = mcpToolsFrom(agent.tools).filter(tool => plan.modes['apps'] !== 'off' || tool.server_label !== host.composio.serverLabel)
@@ -463,13 +464,15 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       })
     }
     flushRegistrations(agentCtx, sink, (a, b) => compareToolKeys(toolOrderKey(a, appToolNames), toolOrderKey(b, appToolNames)))
-    // Our scope tools are registered only when they apply (find_agent above 20 targets, sandbox tools with a sandbox
+    // Our scope tools are registered only when they apply (`delegate` with no targets, sandbox tools with a sandbox
     // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
     // which refuses names it does not know and fails the whole session.
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
     // Claude Code is a preset tool of the sandbox's group: an agent that does not hand tasks to it has it masked.
     const claudeMasked = claudeCodeHost() !== undefined && sandbox !== undefined && !(sessionId !== undefined && agentUsesClaudeCode(agent))
-    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
+    // No old delegation name (nor `delegate`, which this API registers itself) may reach DSH's mask: it refuses unknown names.
+    const maskTools = withoutDelegationNames(agent.host_tools)
+    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...maskTools, deny: [...(maskTools?.deny ?? []), CLAUDE_CODE_TOOL] } : maskTools,  scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
     await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)

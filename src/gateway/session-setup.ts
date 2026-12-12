@@ -34,10 +34,15 @@ import { resolveComputerNote } from '../bot-computer.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { buildAgentSetup, type AgentSetupHost } from '../agent-setup.ts'
 import { resolveDelegateTargets } from '../delegate-catalog.ts'
+import { allowedKinds } from '../delegation/compat.ts'
+import { DelegationLedger } from '../delegation/ledger.ts'
+import { agentTargets, forkTarget, helperTarget } from '../delegation/sources.ts'
+import { DelegationRefusal, type TargetKind, type TargetSource } from '../delegation/targets.ts'
+import { mountDelegation } from '../delegation/tool.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
-import { mountBotRelay } from '../mount-bot-relay.ts'
-import { delegateActivation, liveDelegationDepth, mountDelegateTools } from '../mount-delegate-tools.ts'
+import { botTargets } from '../mount-bot-relay.ts'
+import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
@@ -62,6 +67,9 @@ async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET
   if (presets === undefined || typeof presets.mount !== 'function') return
   await presets.mount(agentCtx, id)
 }
+
+/** The sandbox a delegated child inherits. */
+type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: string; environmentId?: string }
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
@@ -242,7 +250,7 @@ export class SessionSetup {
       pending,
       ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
       functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
-      extraTools: async (scopeCtx, sandbox, agentCtx) => {
+      extraTools: async (scopeCtx, sandbox, agentCtx, info) => {
         // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
         const cardId = metadata?.kanban_card
         if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock })
@@ -252,63 +260,71 @@ export class SessionSetup {
           workspace: sandbox.workspace,
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
-        // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
-        if (this.host.delegatePresets !== undefined && isBotAgent(resolved)) {
-          const contacts = await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName())
-          mountBotRelay(scopeCtx, {
-            contacts,
-            depthOf: liveDelegationDepth,
-            start: async (target, task, exec) => {
-              const lease = await this.host.delegatePresets!.acquire(owner, target.id, sandboxOf)
-              try {
-                const started = await delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, lease.presetId, { delivery: 'caller' })
-                if (started.result !== undefined) {
-                  void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
-                } else await lease[Symbol.asyncDispose]()
-                return started
-              } catch (error) {
-                await lease[Symbol.asyncDispose]()
-                throw error
-              }
-            },
-          })
-        }
-        if (this.host.delegatePresets === undefined || resolved.multi_agent?.enabled !== true) return
-        const targets = await resolveDelegateTargets({
-          owner,
-          selfId: resolved.id,
-          store: this.host.store,
-          defaultModel: this.host.defaultModelName(),
-          delegation: resolved.delegation,
-          multiAgentEnabled: resolved.multi_agent?.enabled === true,
-        })
-        if (targets.length === 0) return
-        mountDelegateTools(scopeCtx, {
-          targets,
-          depthOf: liveDelegationDepth,
-          start: async (target, task, exec) => {
-            const lease = await this.host.delegatePresets!.acquire(
-              owner,
-              target.id,
-              sandbox === undefined ? undefined : {
-                owner: sandbox.owner,
-                sandboxId: sandbox.sandboxId,
-                workspace: sandbox.workspace,
-                ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
-              },
-            )
-            try {
-              const started = await delegateActivation(agentCtx, target, task, exec, lease.presetId)
-              if (started.result !== undefined) {
-                void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
-              } else await lease[Symbol.asyncDispose]()
-              return started
-            } catch (error) {
-              await lease[Symbol.asyncDispose]()
-              throw error
-            }
-          },
-        })
+        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups)
+      },
+    })
+  }
+
+  /**
+   * Register `delegate` and `delegations`: the helpers, the saved agents the chat may delegate to and, for a bot, the bots
+   * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
+   */
+  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>): Promise<void> {
+    const ledger = new DelegationLedger()
+    const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
+    const presets = this.host.delegatePresets
+    /** Hold a preset lease for as long as the child runs. */
+    const withLease = async (agentId: string, run: (presetId: string) => Promise<DelegateStart>): Promise<DelegateStart> => {
+      const lease = await presets!.acquire(owner, agentId, sandboxOf)
+      try {
+        const started = await run(lease.presetId)
+        if (started.result !== undefined) {
+          void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
+        } else await lease[Symbol.asyncDispose]()
+        return started
+      } catch (error) {
+        await lease[Symbol.asyncDispose]()
+        throw error
+      }
+    }
+    if (presets !== undefined) {
+      sources.push(async () => agentTargets(agentCtx, ledger, await resolveDelegateTargets({
+        owner,
+        selfId: resolved.id,
+        store: this.host.store,
+        defaultModel: this.host.defaultModelName(),
+        delegation: resolved.delegation,
+        multiAgentEnabled: resolved.multi_agent?.enabled,
+      }), (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, target, task, exec, presetId))))
+      // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
+      if (isBotAgent(resolved)) {
+        sources.push(async () => botTargets({
+          contacts: await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName()),
+          ledger,
+          start: (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery: 'caller' })),
+        }))
+      }
+    }
+    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, hiddenGroups })
+    const targets = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
+    const dshKinds = new Set<TargetKind>(['helper', 'fork', 'agent'])
+    mountDelegation(scopeCtx, {
+      targets,
+      list: async () => {
+        const live = new Set(this.host.sessionRegistry.listSubagents(sessionId).filter(child => child.status === 'active').map(child => child.id))
+        return ledger.rows().map(row => ({ id: row.id, label: row.label, state: dshKinds.has(row.kind) && live.has(row.id) ? 'running' as const : row.state === 'running' && dshKinds.has(row.kind) ? 'done' as const : row.state }))
+      },
+      continueRun: async (id, request) => {
+        const entry = ledger.get(id)
+        if (entry === undefined) return undefined
+        if (entry.continueWith === undefined) throw new DelegationRefusal(`${entry.label} cannot be continued; start a new delegation.`)
+        return await entry.continueWith(request)
+      },
+      stop: async (id) => {
+        const entry = ledger.get(id)
+        if (entry?.stop === undefined || entry.state !== 'running') return false
+        await entry.stop()
+        return true
       },
     })
   }

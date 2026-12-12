@@ -64,7 +64,7 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     block: 'kind',
     label: 'Bots',
     summary: 'See and file bots, set their presence, create new ones and hand work to them. Plain saved agents do not need these.',
-    tools: ['bot_list', 'bot_new', 'bot_move', 'bot_set_presence', 'delegate_to_bot', 'find_bot'],
+    tools: ['bot_list', 'bot_new', 'bot_move', 'bot_set_presence'],
   },
   {
     id: 'manage',
@@ -104,8 +104,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     id: 'helpers',
     block: 'kind',
     label: 'Helpers',
-    summary: 'Subagents, workflows, goals, messaging other sessions, and handing work to other agents or bots.',
-    tools: ['subagent', 'subagent_fork', 'workflow', 'list_subagent_models', 'interrupt_agent', 'send_message', 'delegate_to_agent', 'find_agent', 'create_goal', 'get_goal', 'update_goal'],
+    summary: 'Workflows, goals, and handing work to helpers, saved agents and coding tools.',
+    tools: ['workflow', 'list_subagent_models', 'create_goal', 'get_goal', 'update_goal'],
   },
   {
     id: 'learning',

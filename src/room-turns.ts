@@ -393,7 +393,7 @@ export class RoomTurns implements RoomTurnsLike {
     const notes: string[] = []
     for (const handle of new Set(found)) {
       const contact = contacts.find(row => row.handle.toLowerCase() === handle || row.name.toLowerCase() === handle)
-      if (contact !== undefined) notes.push(`[The user addressed @${contact.handle}. Hand this request to ${contact.name} with delegate_to_bot and answer with what ${contact.name} found. Do not answer on ${contact.name}'s behalf.]`)
+      if (contact !== undefined) notes.push(`[The user addressed @${contact.handle}. Hand this request to ${contact.name} with delegate (to: "@${contact.handle}") and answer with what ${contact.name} found. Do not answer on ${contact.name}'s behalf.]`)
       else if (all.some(bot => bot.handle.toLowerCase() === handle || bot.name.toLowerCase() === handle)) notes.push(`[The user addressed @${handle}, but you cannot reach that bot. Say so instead of answering for it.]`)
     }
     return notes.length === 0 ? '' : `${notes.join('\n')}\n`
