@@ -236,6 +236,33 @@ const signInClaude = async (h: Awaited<ReturnType<typeof harness>>): Promise<voi
   expect((await h.call('POST', '/agents/coding-tools/claude-code/sign-in/complete', { id: started.body.id, code: 'GOODCODE#abc' })).status).toBe(200)
 }
 
+describe('git identity setting', () => {
+  it('is null at first, set with both fields trimmed, kept by a later preferred change, and cleared with null', async () => {
+    const h = await harness()
+    const first = await h.call('GET', '/agents/coding-tools')
+    expect(first.body.git).toBeNull()
+    matches('GET', '/v1/agents/coding-tools', first)
+    const set = await h.call('POST', '/agents/coding-tools', { git: { name: ' Ada ', email: 'ada@example.com ' } })
+    expect(set).toMatchObject({ status: 200, body: { git: { name: 'Ada', email: 'ada@example.com' } } })
+    matches('POST', '/v1/agents/coding-tools', set)
+    await signInClaude(h)
+    const kept = await h.call('POST', '/agents/coding-tools', { preferred: 'claude-code' })
+    expect(kept.body).toMatchObject({ preferred: 'claude-code', git: { name: 'Ada', email: 'ada@example.com' } })
+    expect((await h.call('POST', '/agents/coding-tools', { git: null })).body).toMatchObject({ preferred: 'claude-code', git: null })
+  })
+
+  it('refuses a bad identity with bad_git_identity and an empty body with 400', async () => {
+    const h = await harness()
+    for (const git of [{ name: '', email: 'a@b.co' }, { name: 'Ada' }, { name: 'A<', email: 'a@b.co' }, { name: 'Ada', email: 'nope' }, 'Ada']) {
+      const bad = await h.call('POST', '/agents/coding-tools', { git })
+      expect(bad).toMatchObject({ status: 400, body: { error: { code: 'bad_git_identity' } } })
+      matches('POST', '/v1/agents/coding-tools', bad)
+    }
+    expect((await h.call('POST', '/agents/coding-tools', {})).status).toBe(400)
+    expect((await h.call('GET', '/agents/coding-tools')).body.git).toBeNull()
+  })
+})
+
 describe('sign-in and settings', () => {
   it('never returns a credential, from any route', async () => {
     const h = await harness()

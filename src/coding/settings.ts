@@ -5,6 +5,7 @@
  */
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { OwnerSecrets } from '../secrets/owner-secrets.ts'
+import { checkGitIdentity, type GitIdentity } from './git-identity.ts'
 import { CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
 import { mergeWindows, plain, readStoredWindow, settleWindows, type StoredWindow } from './usage.ts'
 
@@ -20,6 +21,8 @@ export interface CodingPrefs {
   models: Partial<Record<CodingToolId, string>>
   /** The plan windows each tool last reported, with when each was seen. They change only when a run ends. */
   plan: Partial<Record<CodingToolId, StoredWindow[]>>
+  /** The name and email coding runs commit as; `null` leaves git's own. */
+  git: GitIdentity | null
 }
 
 /**
@@ -65,7 +68,8 @@ export class CodingSettings {
       const windows = Array.isArray(list) ? list.flatMap((value) => { const window = readStoredWindow(value); return window === undefined ? [] : [window] }) : []
       if (windows.length > 0) plan[tool] = windows
     }
-    return { preferred, models, plan }
+    const checked = meta['git'] === undefined || meta['git'] === null ? undefined : checkGitIdentity(meta['git'])
+    return { preferred, models, plan, git: checked?.ok === true ? checked.identity : null }
   }
 
   /** Run `change` after every earlier change has finished. */
@@ -76,7 +80,7 @@ export class CodingSettings {
   }
 
   async #save(owner: OwnerId, next: CodingPrefs): Promise<void> {
-    const meta = { preferred: next.preferred, models: next.models, plan: next.plan }
+    const meta = { preferred: next.preferred, models: next.models, plan: next.plan, git: next.git }
     if (!await this.secrets.setMeta(owner, ROW, meta)) await this.secrets.set(owner, ROW, PLACEHOLDER, meta)
   }
 
@@ -84,10 +88,10 @@ export class CodingSettings {
    * Change one setting; the others stay.
    * @throws SecretsDisabledError without `secrets.key`.
    */
-  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null } }): Promise<CodingPrefs> {
+  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null }; git?: GitIdentity | null }): Promise<CodingPrefs> {
     return this.#serial(async () => {
       const current = await this.read(owner)
-      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models } }
+      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models }, git: change.git === undefined ? current.git : change.git }
       if (change.model !== undefined) {
         if (change.model.model === null) delete next.models[change.model.tool]
         else next.models[change.model.tool] = change.model.model

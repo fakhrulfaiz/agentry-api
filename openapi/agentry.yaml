@@ -3055,7 +3055,7 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
     post:
       summary: Choose the tool coding work goes to
-      description: Agentry extension. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
+      description: Agentry extension. Send `preferred`, `git` or both; the other stays. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
       tags:
         - Agents
       requestBody:
@@ -3068,7 +3068,12 @@ paths:
                 preferred:
                   type: [string, "null"]
                   enum: [claude-code, codex, opencode, gemini, null]
-              required: [preferred]
+                git:
+                  description: The name and email coding runs commit as (`GIT_AUTHOR_*` and `GIT_COMMITTER_*` in the run's process; no git config is written). null clears it. Both fields are required and trimmed; `name` 1 to 100 characters without control characters, `<` or `>`; `email` a plain address of at most 254 characters (400 `bad_git_identity`). Fields left out stay as they are.
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/components/schemas/CodingGitIdentity"
+              minProperties: 1
       responses:
         "200":
           description: The list, as `GET` answers it
@@ -8065,7 +8070,20 @@ components:
         secrets_enabled:
           type: boolean
           description: The server can store sign-in tokens (`AGENTRY_SECRETS_KEY`).
-      required: [object, data, preferred, secrets_enabled]
+        git:
+          description: The name and email coding runs commit as; null when not set.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/CodingGitIdentity"
+      required: [object, data, preferred, secrets_enabled, git]
+    CodingGitIdentity:
+      type: object
+      properties:
+        name:
+          type: string
+        email:
+          type: string
+      required: [name, email]
     CodingSignInStart:
       type: object
       properties:

@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
+import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
@@ -537,7 +538,8 @@ async function runOnce(
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
     graceMs: 3000,
     // The credential reaches this one process only: not the sandbox's persistent environment.
-    env: adapter.env(credential),
+    // The owner's git name and email reach this one process too: they win over a repository's own user.name.
+    env: { ...adapter.env(credential), ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
   }) as Handle
   let exited = false
   const exit = Promise.resolve(child.done).then(

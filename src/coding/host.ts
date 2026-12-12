@@ -6,6 +6,7 @@
 import type { CodingToolId } from './adapter.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
+import type { GitIdentity } from './git-identity.ts'
 import type { ExternalRun } from './runs.ts'
 import type { SkillFolder } from './skills.ts'
 
@@ -38,6 +39,8 @@ export interface CodingHost {
   preferred(owner: string): Promise<CodingToolId | undefined>
   /** The model the owner set as a tool's default; `undefined` for the tool's own default. */
   defaultModel(owner: string, tool: CodingToolId): Promise<string | undefined>
+  /** The git name and email the owner set for coding runs; `undefined` when none (git keeps its own). */
+  gitIdentity(owner: string): Promise<GitIdentity | undefined>
   /**
    * The skills the calling agent has enabled, from the same source and rule the chat itself uses. The caller is the
    * helper or saved agent that made the call when it is known (`callerAgents`), else the chat's own agent.

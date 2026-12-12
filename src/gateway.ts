@@ -597,6 +597,7 @@ export class AgentsGateway {
         signedIn: signedInTools,
         preferred: async owner => effectivePreferred((await codingSettings.read(owner as OwnerId)).preferred, await signedInTools(owner)),
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
+        gitIdentity: async owner => (await codingSettings.read(owner as OwnerId)).git ?? undefined,
         findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
         // The caller's agent when a saved agent made the call, else the chat's own agent (the default chat has none).
         skills: async (owner, rootSessionId, callerSessionId) => enabledSkillFolders({

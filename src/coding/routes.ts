@@ -1,8 +1,8 @@
 /**
  * Coding tools over HTTP (Agentry extension, owner scoped): sign-in, settings, direct runs and stopping a delegation.
  *
- * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled }`; never a credential.
- * - `POST /agents/coding-tools` `{ preferred }`: "Use for coding"; answers like the GET.
+ * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential.
+ * - `POST /agents/coding-tools` `{ preferred?, git? }`: "Use for coding" and the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`); answers like the GET.
  * - `POST /agents/coding-tools/{tool}` `{ model }`: the tool's default model (`null` clears); answers the `CodingTool`.
  * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
  * - `POST /agents/coding-tools/{tool}/sign-in/complete` `{ id, code? }`: the `CodingTool`, or 202 `{ pending: true }` while a device sign-in waits.
@@ -23,7 +23,9 @@ import { SecretsDisabledError, type OwnerSecrets } from '../secrets/owner-secret
 import { SignInError } from '../claude-code/signin.ts'
 import type { SessionIndexRow } from '../store/store.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
+import type { GitIdentity } from './git-identity.ts'
 import { DirectError, startDirect, type DirectDeps } from './direct.ts'
+import { checkGitIdentity } from './git-identity.ts'
 import { codingSecret } from './host.ts'
 import { runResource } from './runs.ts'
 import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
@@ -104,7 +106,7 @@ export class CodingToolsApi {
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
     const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs)))
-    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled }
+    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
   }
 
   /** The tool named in the path, or an answered 404. */
@@ -132,22 +134,40 @@ export class CodingToolsApi {
   async setPreferred(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await readBody(req)
     const wanted = body['preferred']
-    if (wanted !== null && (typeof wanted !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(wanted))) {
+    const hasPreferred = wanted !== undefined
+    const hasGit = body['git'] !== undefined
+    if (!hasPreferred && !hasGit) {
+      badRequest(res, 'Send preferred, git, or both')
+      return
+    }
+    if (hasPreferred && wanted !== null && (typeof wanted !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(wanted))) {
       badRequest(res, `preferred must be null or one of: ${this.deps.tools.join(', ')}`)
       return
     }
+    let git: GitIdentity | null | undefined
+    if (hasGit) {
+      if (body['git'] === null) git = null
+      else {
+        const checked = checkGitIdentity(body['git'])
+        if (!checked.ok) {
+          fail(res, 400, 'bad_git_identity', checked.reason)
+          return
+        }
+        git = checked.identity
+      }
+    }
     if (this.#secretsOff(res)) return
-    if (wanted !== null) {
+    if (hasPreferred && wanted !== null) {
       if (!this.deps.tools.includes(wanted as CodingToolId)) {
-        fail(res, 404, 'coding_tool_unavailable', `"${wanted}" is not a coding tool this server offers.`)
+        fail(res, 404, 'coding_tool_unavailable', `"${wanted as string}" is not a coding tool this server offers.`)
         return
       }
       if (!(await this.signedIn(owner)).includes(wanted as CodingToolId)) {
-        fail(res, 409, 'not_signed_in', `Sign in to ${ADAPTERS.get(wanted as CodingToolId)?.name ?? wanted} first.`)
+        fail(res, 409, 'not_signed_in', `Sign in to ${ADAPTERS.get(wanted as CodingToolId)?.name ?? wanted as string} first.`)
         return
       }
     }
-    await this.deps.settings.write(owner, { preferred: wanted as CodingToolId | null })
+    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }) })
     json(res, 200, await this.#listBody(owner))
   }
 
