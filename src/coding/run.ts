@@ -49,7 +49,7 @@ export interface CodingRunOptions {
   unreported?: boolean
 }
 
-interface Reservation { options: CodingRunOptions; taken: boolean }
+interface Reservation { options: CodingRunOptions; taken: boolean; /** Ends the run that took the reservation and waits for its end. */ halt?: () => Promise<void> }
 
 /** Shared through `globalThis`: the caller and the provider may be separate bundles. */
 const RESERVATIONS = Symbol.for('agentry.coding.reservations')
@@ -71,6 +71,14 @@ export function reserve(sandboxId: string, options: CodingRunOptions): void {
 /** Give a reservation back when the run never reached the provider (a later step failed). A run in progress frees itself. */
 export function release(sandboxId: string): void {
   if (reservations().get(sandboxId)?.taken === false) reservations().delete(sandboxId)
+}
+
+/**
+ * End the run that holds a sandbox (for a deleted sandbox or chat) and wait until it has closed and freed the sandbox.
+ * Needs no chat or stored row. Does nothing when no run has started there.
+ */
+export async function stopSandboxRun(sandboxId: string): Promise<void> {
+  await reservations().get(sandboxId)?.halt?.().catch(() => undefined)
 }
 
 /** @returns the options a sandbox's reservation holds, or `undefined` when it has none (for tests and diagnostics). */
@@ -173,7 +181,7 @@ export async function preflight(subprocess: SubprocessService, opts: { name: str
     note = `${opts.name} was not in this sandbox, so version ${opts.version} was installed first.`
   }
   if (!opts.hasToken && opts.authCheck !== undefined && (await sh(subprocess, `${opts.setup ?? ''}${quoted} ${opts.authCheck} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
-    throw new CodingError(`${opts.name} is not signed in. Sign in to ${opts.name === 'Claude Code' ? 'Claude' : opts.name} under Settings, then try again.`)
+    throw new CodingError(`${opts.name} is not signed in. Sign in to ${opts.name === 'Claude Code' ? 'Claude' : opts.name} under Plugins, then Connect agents, then try again.`)
   }
   return note
 }
@@ -193,8 +201,8 @@ export function explainFailure(name: string, facts: FailureFacts): string {
   if (facts.exitCode === 127) return `${name} is not installed in this sandbox.`
   const detail = facts.exitCode === undefined || facts.exitCode === null ? '' : ` (exit code ${String(facts.exitCode)})`
   return facts.signedIn
-    ? `${name} could not finish. Its sign-in may have expired: sign in again under Settings.${detail}`
-    : `${name} could not finish. If it is not signed in, sign in under Settings.${detail}`
+    ? `${name} could not finish. Its sign-in may have expired: sign in again under Plugins, then Connect agents.${detail}`
+    : `${name} could not finish. If it is not signed in, sign in under Plugins, then Connect agents.${detail}`
 }
 
 /**
@@ -238,10 +246,15 @@ async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<stri
       at = buffer.indexOf('\n')
     }
   }
-  for await (const chunk of stream) {
-    buffer += decoder.write(typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer)
-    yield* complete()
-    if (buffer.length > MAX_LINE) { buffer = ''; skipping = true }
+  try {
+    for await (const chunk of stream) {
+      buffer += decoder.write(typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer)
+      yield* complete()
+      if (buffer.length > MAX_LINE) { buffer = ''; skipping = true }
+    }
+  } catch (error: unknown) {
+    // The stream is cut after the tool exited when something it started keeps the pipe open: what was read stands.
+    if ((error as { code?: unknown } | null)?.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error
   }
   buffer += decoder.end()
   if (!skipping && buffer !== '' && buffer.length <= MAX_LINE) yield buffer
@@ -418,8 +431,11 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   const cleanup = async (): Promise<void> => {
     clearTimeout(timer)
     request.signal.removeEventListener('abort', stop)
-    if (credentialFile !== undefined) await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
-    finish(deps.sandboxId)
+    try {
+      if (credentialFile !== undefined) await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
+    } finally {
+      finish(deps.sandboxId)
+    }
   }
 
   const execute = (): Promise<SubagentResult> => {
@@ -455,66 +471,71 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         deps.logger.warn(`coding: run ${id} failed: ${error instanceof Error ? error.name : 'error'}`)
         outcome = { ok: false, answer: '', failure: 'other' }
       }
-      // A credential the tool refreshed while it ran: keep it when it is newer than what is stored now.
-      if (adapter.files !== undefined && credentialFile !== undefined && credential !== undefined) {
-        const after = await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
-        credentialFile = undefined
-        if (after !== undefined && after !== credential) {
-          await keepNewer(host, owner, options.tool, adapter.files.newer, after).catch((error: unknown) => { deps.logger.warn(`coding: could not keep the refreshed sign-in: ${error instanceof Error ? error.name : 'error'}`) })
+      try {
+        // A credential the tool refreshed while it ran: keep it when it is newer than what is stored now.
+        if (adapter.files !== undefined && credentialFile !== undefined && credential !== undefined) {
+          const after = await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
+          credentialFile = undefined
+          if (after !== undefined && after !== credential) {
+            await keepNewer(host, owner, options.tool, adapter.files.newer, after).catch((error: unknown) => { deps.logger.warn(`coding: could not keep the refreshed sign-in: ${error instanceof Error ? error.name : 'error'}`) })
+          }
         }
-      }
-      // What the tool left about the plan (Codex writes it to its session file, not to its output).
-      if (adapter.afterRun !== undefined && run.transcript_id !== undefined) {
-        try {
-          const step = adapter.afterRun(run.transcript_id)
-          const read = await sh(subprocess, step.script, request.cwd, 30_000, { args: step.args, maxOut: 128 * 1024 })
-          for (const window of read.code === 0 ? step.parse(read.out) : []) windows.set(windowKey(window), window)
-        } catch {
-          // no plan is shown
+        // What the tool left about the plan (Codex writes it to its session file, not to its output).
+        if (adapter.afterRun !== undefined && run.transcript_id !== undefined) {
+          try {
+            const step = adapter.afterRun(run.transcript_id)
+            const read = await sh(subprocess, step.script, request.cwd, 30_000, { args: step.args, maxOut: 128 * 1024 })
+            for (const window of read.code === 0 ? step.parse(read.out) : []) windows.set(windowKey(window), window)
+          } catch {
+            // no plan is shown
+          }
+          const reached = [...windows.values()].find(window => window.status === 'reached' && window.resets_at !== null)
+          if (outcome.failure === 'limit' && reached?.resets_at != null && !/resets/u.test(outcome.detail ?? '')) {
+            outcome = { ...outcome, detail: `${(outcome.detail ?? '').replace(/\.$/u, '')}, ${resetWords(reached.resets_at)}.` }
+          }
         }
-        const reached = [...windows.values()].find(window => window.status === 'reached' && window.resets_at !== null)
-        if (outcome.failure === 'limit' && reached?.resets_at != null && !/resets/u.test(outcome.detail ?? '')) {
-          outcome = { ...outcome, detail: `${(outcome.detail ?? '').replace(/\.$/u, '')}, ${resetWords(reached.resets_at)}.` }
+        // A sandbox that is already gone has no changes to list.
+        const changed = changedFiles(before, await snapshot(subprocess, request.cwd, before.heads).catch(() => before))
+        // A tool that answered but kept working in the background (no clean exit) was stopped, not finished.
+        if (outcome.ok && abort.signal.aborted && exitCode !== 0) outcome = { ok: false, answer: outcome.answer, failure: 'other' }
+        const aborted = abort.signal.aborted && !timedOut
+        const failed = !outcome.ok
+        const reason = failed ? explainFailure(adapter.name, { signedIn: credential !== undefined, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) }) : undefined
+        const closed: ExternalRun = {
+          ...run,
+          status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed',
+          closed_at: now(),
+          steps: [...steps],
+          ...(changed.length === 0 ? {} : { changes: changed }),
+          ...(reason === undefined ? {} : { error: reason }),
+          ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure ?? 'other' as const } : {}),
+          ...(usage === undefined ? {} : { usage }),
+          ...(windows.size === 0 ? {} : { plan: [...windows.values()] }),
         }
+        await chain
+        await record(outcome.ok ? finalizeRun(closed, outcome.answer, note) : closed)
+        await chain
+        const forParent: RunOutcome = outcome.ok
+          ? { ...outcome, ...(note === undefined ? {} : { detail: note }) }
+          : timedOut || aborted
+            ? { ok: false, answer: '', detail: reason! }
+            : outcome.failure === 'limit' || outcome.failure === 'signed_out' ? outcome : { ...outcome, detail: reason! }
+        return {
+          output: [{ type: 'text', text: resultText(forParent, changed, id, settleWindows([...windows.values()], now())) }],
+          stopReason: outcome.ok ? 'completed' : aborted ? 'aborted' : 'error',
+        } as SubagentResult
+      } finally {
+        await cleanup()
       }
-      const changed = changedFiles(before, await snapshot(subprocess, request.cwd, before.heads))
-      // A tool that answered but kept working in the background (no clean exit) was stopped, not finished.
-      if (outcome.ok && abort.signal.aborted && exitCode !== 0) outcome = { ok: false, answer: outcome.answer, failure: 'other' }
-      const aborted = abort.signal.aborted && !timedOut
-      const failed = !outcome.ok
-      const reason = failed ? explainFailure(adapter.name, { signedIn: credential !== undefined, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) }) : undefined
-      const closed: ExternalRun = {
-        ...run,
-        status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed',
-        closed_at: now(),
-        steps: [...steps],
-        ...(changed.length === 0 ? {} : { changes: changed }),
-        ...(reason === undefined ? {} : { error: reason }),
-        ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure ?? 'other' as const } : {}),
-        ...(usage === undefined ? {} : { usage }),
-        ...(windows.size === 0 ? {} : { plan: [...windows.values()] }),
-      }
-      await chain
-      await record(outcome.ok ? finalizeRun(closed, outcome.answer, note) : closed)
-      await chain
-      await cleanup()
-      const forParent: RunOutcome = outcome.ok
-        ? { ...outcome, ...(note === undefined ? {} : { detail: note }) }
-        : timedOut || aborted
-          ? { ok: false, answer: '', detail: reason! }
-          : outcome.failure === 'limit' || outcome.failure === 'signed_out' ? outcome : { ...outcome, detail: reason! }
-      return {
-        output: [{ type: 'text', text: resultText(forParent, changed, id, settleWindows([...windows.values()], now())) }],
-        stopReason: outcome.ok ? 'completed' : aborted ? 'aborted' : 'error',
-      } as SubagentResult
     })()
   }
 
   let result: Promise<SubagentResult>
   try {
     if (adapter.files !== undefined && credential !== undefined) {
-      if (!await placeFile(subprocess, adapter.files.path, credential, request.cwd)) throw new CodingError(`${adapter.name} could not be given its sign-in in this sandbox.`)
+      // Set before placing: a placement that timed out after writing still leaves the file to remove.
       credentialFile = adapter.files.path
+      if (!await placeFile(subprocess, adapter.files.path, credential, request.cwd)) throw new CodingError(`${adapter.name} could not be given its sign-in in this sandbox.`)
     }
     await record(run)
     result = execute()
@@ -523,13 +544,16 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     throw error
   }
 
+  const halt = async (): Promise<void> => {
+    stop()
+    await result.catch(() => undefined)
+  }
+  const held = reservations().get(deps.sandboxId)
+  if (held !== undefined) held.halt = halt
   return {
     id: id as SubagentRun['id'],
     result,
-    async dispose() {
-      stop()
-      await result.catch(() => undefined)
-    },
+    dispose: halt,
   }
 }
 

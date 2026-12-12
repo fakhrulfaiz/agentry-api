@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { setCodingHost, CLAUDE_CODE_SECRET } from '../src/coding/host.ts'
+import { setCodingHost } from '../src/coding/host.ts'
 import { settleCodingCalls, type CodingStep, type ExternalRun } from '../src/coding/runs.ts'
 import { ExternalRunRecorder } from '../src/coding/service.ts'
 import { cleanCode, ClaudeSignIn, findCliError, findSignInLink, findToken, redactedTail, SignInError } from '../src/claude-code/signin.ts'
@@ -113,29 +113,12 @@ async function gateway(options: { claudeCode: boolean; secretsKey?: string }) {
   return { call, store }
 }
 
-describe('Claude Code routes', () => {
-  it('seals the token, never returns it, and signs out', async () => {
-    const { call, store } = await gateway({ claudeCode: true, secretsKey: 'k'.repeat(48) })
-    expect(JSON.parse((await call('GET', '/connectors/claude-code')).text)).toMatchObject({ enabled: true, configured: false })
-    const started = JSON.parse((await call('POST', '/connectors/claude-code/sign-in')).text) as { id: string; url: string }
-    expect(started.url).toContain('claude.com')
-    const done = await call('POST', '/connectors/claude-code/sign-in/complete', { id: started.id, code: 'GOODCODE#abc' })
-    expect(done.status).toBe(200)
-    expect(done.text).not.toContain(TOKEN)
-    expect(JSON.parse(done.text)).toMatchObject({ configured: true, updated_at: expect.any(Number) })
-    expect((await call('GET', '/connectors/claude-code')).text).not.toContain(TOKEN)
-    const row = await store.secrets.get(ownerId('test'), CLAUDE_CODE_SECRET)
-    expect(JSON.stringify(row)).not.toContain(TOKEN)
-    expect(JSON.parse((await call('DELETE', '/connectors/claude-code')).text)).toMatchObject({ configured: false })
-    expect(await store.secrets.get(ownerId('test'), CLAUDE_CODE_SECRET)).toBeUndefined()
-  }, 30_000)
-
-  it('is off without the deployment switch and needs the secrets key', async () => {
-    const off = await gateway({ claudeCode: false, secretsKey: 'k'.repeat(48) })
-    expect(JSON.parse((await off.call('GET', '/connectors/claude-code')).text)).toMatchObject({ enabled: false, configured: false })
-    expect((await off.call('POST', '/connectors/claude-code/sign-in')).status).toBe(404)
-    const noKey = await gateway({ claudeCode: true })
-    expect((await noKey.call('POST', '/connectors/claude-code/sign-in')).status).toBe(501)
+describe('the old Claude Code routes', () => {
+  it('are gone: sign-in lives under /coding-tools', async () => {
+    const { call } = await gateway({ claudeCode: true, secretsKey: 'k'.repeat(48) })
+    for (const [method, path] of [['GET', '/connectors/claude-code'], ['DELETE', '/connectors/claude-code'], ['POST', '/connectors/claude-code/sign-in'], ['POST', '/connectors/claude-code/sign-in/complete'], ['DELETE', '/connectors/claude-code/sign-in/x']] as const) {
+      expect((await call(method, path)).status, `${method} ${path}`).toBe(404)
+    }
   })
 })
 

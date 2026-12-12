@@ -52,6 +52,7 @@ import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { resolveAdmins } from './gateway/machines.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { setCodingHost } from './coding/host.ts'
+import { collectSandboxLeftover } from './sandbox/leftover.ts'
 import { codingConfig } from './coding/service.ts'
 import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
@@ -552,6 +553,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       const api = createSandboxApi({ ...sandboxConfig, owner })
       const copied = await copySkillsInto(api, sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
       ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
+      // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
+      await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
     })
     ctx.effect(() => () => { setSandboxPrepare(undefined) })
     sandboxPresets = createSandboxPresets({

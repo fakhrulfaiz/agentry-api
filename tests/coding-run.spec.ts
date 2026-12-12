@@ -15,7 +15,7 @@ import { hostWith } from './support/coding-host.ts'
 import { ADAPTERS } from '../src/coding/adapter.ts'
 import { codingConfig } from '../src/coding/service.ts'
 import { codingRows } from '../src/sandbox/presets.ts'
-import { codingProvider, explainFailure, release, reserve, resultText, SandboxBusyError, type CodingRunOptions } from '../src/coding/run.ts'
+import { codingProvider, explainFailure, release, reserve, resultText, SandboxBusyError, stopSandboxRun, type CodingRunOptions, type SubprocessService } from '../src/coding/run.ts'
 import type { ExternalRun } from '../src/coding/runs.ts'
 import { localSubprocess as subprocess } from './support/local-subprocess.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -40,6 +40,7 @@ process.stdin.on('end', () => {
     out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: 'Claude AI usage limit reached|1760000000' })
     process.exit(1)
   }
+  if (mode === 'orphan') require('child_process').spawn('sleep', ['4'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref()
   if (mode === 'refresh') fs.writeFileSync(process.env.FAKE_CRED_FILE, 'refreshed')
   if (mode === 'edit') fs.writeFileSync('changed.ts', 'one\\ntwo\\nthree\\n')
   out({ type: 'assistant', message: { content: [{ type: 'text', text: 'Working on it' }] } })
@@ -211,6 +212,105 @@ describe('one run per sandbox', () => {
     await expect(begin('x')).rejects.toThrow('vault down')
     expect(() => reserve('sbx_1', { tool: 'claude-code' })).not.toThrow()
   })
+})
+
+describe('a sandbox that goes away in the middle of a run', () => {
+  /** The sandbox's subprocess service once its preset is evicted: `spawn` throws at once (not as a rejected promise). */
+  const dying = (): { service: SubprocessService; kill(): void } => {
+    let dead = false
+    return {
+      service: { spawn: spec => { if (dead) throw new Error('the subprocess service was disposed'); return subprocess.spawn(spec) } },
+      kill: () => { dead = true },
+    }
+  }
+  const beginIn = async (service: SubprocessService, signal: AbortSignal): Promise<SubagentRun> => {
+    reserve('sbx_1', { tool: 'claude-code' })
+    const provider = codingProvider({ name: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1', subprocess: service, logger: { warn } })
+    return await provider.start!({ cwd: work, signal, prompt: [{ type: 'text', text: 'long job' }], parent: { session: { id: 'sess_a' } } } as never)
+  }
+
+  it('still settles the run, records its end and frees the sandbox', async () => {
+    process.env['FAKE_MODE'] = 'hang'
+    const stop = new AbortController()
+    const sandbox = dying()
+    const run = await beginIn(sandbox.service, stop.signal)
+    await vi.waitFor(() => { expect(calls()).toHaveLength(1) })
+    sandbox.kill()
+    stop.abort()
+    // The result does not reject, the last record is not "running", and the sandbox takes a new run.
+    expect((await run.result).stopReason).toBe('aborted')
+    expect(recorded.at(-1)).toMatchObject({ status: 'cancelled' })
+    expect(() => reserve('sbx_1', { tool: 'codex' })).not.toThrow()
+  })
+
+  it('removes the credential file when the sandbox can still be reached after the run', async () => {
+    process.env['FAKE_MODE'] = 'hang'
+    const file = join(dir, 'cred', 'auth.json')
+    const claude = ADAPTERS.get('claude-code')!
+    const real = ADAPTERS.get('codex')!
+    ;(ADAPTERS as Map<string, unknown>).set('codex', { ...claude, id: 'codex', name: 'Codex', env: () => ({}), files: { path: file, newer: (a: string) => a } })
+    try {
+      setCodingHost(hostWith({ credential: async () => 'old', record: async (_owner, run) => { recorded.push(structuredClone(run)) } }))
+      const stop = new AbortController()
+      reserve('sbx_1', { tool: 'codex' })
+      const provider = codingProvider({ name: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1', subprocess, logger: { warn } })
+      const run = await provider.start!({ cwd: work, signal: stop.signal, prompt: [{ type: 'text', text: 'x' }], parent: { session: { id: 'sess_a' } } } as never)
+      await vi.waitFor(() => { expect(existsSync(file)).toBe(true) })
+      stop.abort()
+      await run.result
+      expect(existsSync(file)).toBe(false)
+    } finally {
+      ;(ADAPTERS as Map<string, unknown>).set('codex', real)
+    }
+  })
+
+  it('removes a credential file whose placement failed after writing it', async () => {
+    const file = join(dir, 'cred', 'auth.json')
+    const claude = ADAPTERS.get('claude-code')!
+    const real = ADAPTERS.get('codex')!
+    ;(ADAPTERS as Map<string, unknown>).set('codex', { ...claude, id: 'codex', name: 'Codex', env: () => ({}), files: { path: file, newer: (a: string) => a } })
+    try {
+      setCodingHost(hostWith({ credential: async () => 'secret-copy' }))
+      // The placing step writes the file, then the service reports a failure (a timeout after the write).
+      const failing: SubprocessService = { spawn: (spec) => {
+        const child = subprocess.spawn(spec) as { done: Promise<unknown> }
+        if (spec.env?.['AGENTRY_VALUE'] === undefined) return child
+        return { ...child, done: child.done.then(() => ({ exitCode: null })) }
+      } }
+      reserve('sbx_1', { tool: 'codex' })
+      const provider = codingProvider({ name: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1', subprocess: failing, logger: { warn } })
+      await expect(provider.start!({ cwd: work, signal: new AbortController().signal, prompt: [{ type: 'text', text: 'x' }], parent: { session: { id: 'sess_a' } } } as never)).rejects.toThrow(/sign-in/u)
+      expect(existsSync(file)).toBe(false)
+      expect(() => reserve('sbx_1', { tool: 'codex' })).not.toThrow()
+    } finally {
+      ;(ADAPTERS as Map<string, unknown>).set('codex', real)
+    }
+  })
+
+  it('stopSandboxRun ends the run in a sandbox and waits for its end; it does nothing for a free sandbox', async () => {
+    process.env['FAKE_MODE'] = 'hang'
+    await stopSandboxRun('sbx_1')
+    const run = await begin('long job')
+    await vi.waitFor(() => { expect(calls()).toHaveLength(1) })
+    await stopSandboxRun('sbx_1')
+    expect(recorded.at(-1)).toMatchObject({ status: 'cancelled' })
+    expect((await run.result).stopReason).toBe('aborted')
+    expect(() => reserve('sbx_1', { tool: 'codex' })).not.toThrow()
+  })
+})
+
+describe('a tool that leaves a process holding its output', () => {
+  it('a finished run stays finished when the stream is cut after the tool exited', async () => {
+    process.env['FAKE_MODE'] = 'orphan'
+    reserve('sbx_1', { tool: 'claude-code' })
+    const exiting: SubprocessService = { spawn: spec => subprocess.spawn({ ...spec, doneOnExit: true }) }
+    const provider = codingProvider({ name: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1', subprocess: exiting, logger: { warn } })
+    const run = await provider.start!({ cwd: work, signal: new AbortController().signal, prompt: [{ type: 'text', text: 'x' }], parent: { session: { id: 'sess_a' } } } as never)
+    const result = await run.result
+    expect(result.stopReason).toBe('completed')
+    expect(recorded.at(-1)).toMatchObject({ status: 'completed' })
+    expect(JSON.stringify(result.output)).toContain('All done')
+  }, 15_000)
 })
 
 describe('what the parent is told', () => {

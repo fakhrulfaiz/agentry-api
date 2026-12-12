@@ -15,6 +15,7 @@ import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '
 import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { SandboxApiError } from '@agentry/sandbox/client'
 import { forgetWorkspaceAlias } from '../sandbox/workspace-alias.ts'
+import { collectSandboxLeftover } from '../sandbox/leftover.ts'
 import { newestFirst, snapshotJson, snapshotMessage } from '../sandbox/snapshots.ts'
 import { browserPorts } from '../mount-browser.ts'
 import type { EnvironmentRecord } from '../environment-types.ts'
@@ -23,7 +24,7 @@ import type { GatewayHost } from './host.ts'
 
 /** Sandbox snapshots: save, list, download, import and restore. */
 export class SnapshotRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'browserLive' | 'browserProbes' | 'getEnvironment' | 'sandboxes' | 'store' | 'terminals'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'browserLive' | 'browserProbes' | 'ctx' | 'getEnvironment' | 'sandboxes' | 'store' | 'terminals'>) {}
 
   /** The Agentry Sandbox provider, or `undefined` when none is registered. */
   snapshotProvider(): AgentrySandboxProvider | undefined {
@@ -79,6 +80,8 @@ export class SnapshotRoutes {
     if (body.name !== undefined && body.name !== null && (typeof body.name !== 'string' || body.name.trim().length > 80)) return badRequest(res, 'Field "name" must be a string of at most 80 characters')
     if (body.level !== undefined && body.level !== null && body.level !== 'workspace' && body.level !== 'disk' && body.level !== 'memory') return badRequest(res, 'Field "level" must be workspace, disk or memory')
     if (body.stop_first !== undefined && typeof body.stop_first !== 'boolean') return badRequest(res, 'Field "stop_first" must be a boolean')
+    // A coding tool's sign-in file a hard-ended run left behind must not be kept in the snapshot.
+    await collectSandboxLeftover(owner, target.sandboxId, message => { this.host.ctx.logger.warn(message) }).catch(() => undefined)
     try {
       const snap = await target.provider.api(owner).snapshot(target.sandboxId, {
         ...(typeof body.name === 'string' && body.name.trim() !== '' ? { name: body.name.trim() } : {}),

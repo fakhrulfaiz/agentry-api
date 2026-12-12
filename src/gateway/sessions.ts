@@ -16,6 +16,7 @@ import { isApprovalMode } from '../approvals/levels.ts'
 import { SESSION_APPROVAL_KEY, type ApprovalLevels } from './approval-levels.ts'
 import { errorMessage, json, listQuery, metadataFilter, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { browserPorts } from '../mount-browser.ts'
+import { subagentsOf } from '../mount-delegate-tools.ts'
 import { applySessionUpdate, configOf, sessionFromRow } from '../session-resource.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { encodeSessionCursor, type SessionIndexRow } from '../store/store.ts'
@@ -245,6 +246,8 @@ export class SessionRoutes {
    * @throws StoreUnavailableError when the store is unavailable.
    */
   async discardSession(owner: OwnerId, sessionId: string): Promise<void> {
+    // The chat's coding runs end first: the run's row goes with the session, and its sandbox may go with the environments.
+    await this.stopLiveAgent(sessionId)
     await this.host.deleteEnvironmentsForSession(owner, sessionId)
     await this.host.store.files.deleteForSession(owner, sessionId)
     await this.host.keptFiles.remove(sessionId).catch((error: unknown) => {
@@ -277,7 +280,16 @@ export class SessionRoutes {
     this.host.approvals.cancelAll(sessionId)
     this.host.pendingBySession.get(sessionId)?.rejectAll(new Error(`Session "${sessionId}" was deleted`))
     this.host.pendingBySession.delete(sessionId)
-    this.host.ctx.agents.get(SessionId(sessionId))?.cancel({ kind: 'user' }, { keepInbox: true })
+    const live = this.host.ctx.agents.get(SessionId(sessionId))
+    live?.cancel({ kind: 'user' }, { keepInbox: true })
+    if (live !== undefined) {
+      // DSH keeps an accepted coding run independent of its parent: only this ends it (it needs no stored row).
+      try {
+        await subagentsOf(this.host.ctx).drainDescendants([live])
+      } catch (error: unknown) {
+        this.host.ctx.logger.warn(`agents-api: could not stop the work of ${sessionId}: ${errorMessage(error)}`)
+      }
+    }
     const handle = this.host.handles.get(sessionId)
     this.host.handles.delete(sessionId)
     if (handle) {

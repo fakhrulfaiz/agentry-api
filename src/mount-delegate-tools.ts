@@ -54,6 +54,8 @@ export interface SubagentsService {
   }): Promise<{ childId: string; result?: Promise<unknown> }>
   sendMessage(sender: unknown, targetId: string, content: Array<{ type: 'text'; text: string }>, options: { signal: AbortSignal }): Promise<unknown>
   interrupt(targetId: string, authority: { kind: 'ancestor'; agent: unknown }): void
+  /** Stop every managed descendant of these live parents (the only way, besides `interrupt`, to end an accepted external run). */
+  drainDescendants(parents: readonly unknown[]): Promise<void>
 }
 
 /** The session's `subagents` service. A Cordis context throws on a plain property read of a service it does not inject; look it up with get(). */

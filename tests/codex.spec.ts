@@ -20,7 +20,7 @@ import { localSubprocess } from './support/local-subprocess.ts'
 
 const fixture = (name: string): string[] => readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8').trim().split('\n')
 const THREAD = '00000000-0000-7000-8000-000000000001'
-const auth = (lastRefresh: string | undefined, access = 'a'): string => JSON.stringify({ auth_mode: 'chatgpt', ...(lastRefresh === undefined ? {} : { last_refresh: lastRefresh }), tokens: { access_token: access, refresh_token: 'r', id_token: 'i', account_id: 'x' } })
+const auth = (lastRefresh: string | undefined, access = 'a', account = 'x'): string => JSON.stringify({ auth_mode: 'chatgpt', ...(lastRefresh === undefined ? {} : { last_refresh: lastRefresh }), tokens: { access_token: access, refresh_token: 'r', id_token: 'i', account_id: account } })
 
 /** A line of a session file as Codex writes it, from the recorded shape. */
 const RATE_LINE = JSON.stringify({ timestamp: '2026-12-12T10:00:00.000Z', type: 'event_msg', payload: { type: 'token_count', info: null, rate_limits: { limit_id: 'codex', primary: { used_percent: 0.0, window_minutes: 43200, resets_at: 1799686217 }, secondary: null, credits: { has_credits: false }, plan_type: 'free', rate_limit_reached_type: null } } })
@@ -101,6 +101,14 @@ describe('the newer sign-in', () => {
     expect(newerAuth(auth('2026-12-12T12:00:00+01:00'), auth('2026-12-12T11:30:00Z', 'b'))).toBe(auth('2026-12-12T11:30:00Z', 'b'))
   })
 
+  it('never replaces one account by another, however late the other was refreshed', () => {
+    const stored = auth('2026-12-12T10:00:00Z', 'new', 'acct_new')
+    const oldRun = auth('2026-12-12T12:00:00Z', 'old', 'acct_old')
+    expect(newerAuth(stored, oldRun)).toBe(stored)
+    // The same account still takes the later refresh.
+    expect(newerAuth(stored, auth('2026-12-12T12:00:00Z', 'b', 'acct_new'))).toBe(auth('2026-12-12T12:00:00Z', 'b', 'acct_new'))
+  })
+
   it('lets the readable time win over a missing or broken one', () => {
     const good = auth('2026-12-12T10:00:00Z')
     expect(newerAuth(auth(undefined), good)).toBe(good)
@@ -160,11 +168,16 @@ describe('the device sign-in output', () => {
 const fs = require('fs'), path = require('path')
 fs.writeFileSync(${JSON.stringify(join(dir, 'seen.json'))}, JSON.stringify({ argv: process.argv.slice(2), home: process.env.CODEX_HOME, HOME: process.env.HOME }))
 process.stdout.write(${JSON.stringify(OUTPUT)})
-fs.watchFile(${JSON.stringify(go)}, { interval: 20 }, () => {
+// Read the file's content on a timer: a watch records its first state when it starts, so a change made between the
+// output above and the watch starting (a loaded machine) would never be seen.
+setInterval(() => {
+  let now = ''
+  try { now = fs.readFileSync(${JSON.stringify(go)}, 'utf8') } catch { return }
+  if (now !== 'now') return
   fs.writeFileSync(path.join(process.env.CODEX_HOME, 'auth.json'), ${JSON.stringify(authText)})
   process.stdout.write('Successfully logged in\\n')
   process.exit(0)
-})
+}, 20)
 `)
     chmodSync(script, 0o755)
     writeFileSync(go, '')

@@ -29,7 +29,9 @@ function answerOf(run: ExternalRun): string {
 /** @returns the note text for runs that finished since the model last heard. */
 export function noteFor(runs: readonly ExternalRun[]): string {
   const body = runs.map((run) => {
-    const facts: RunOutcome = { ok: run.status === 'completed', answer: answerOf(run), failure: 'other', ...(run.error === undefined ? {} : { detail: run.error }) }
+    // The run's own failure; a run the user stopped (or a restart cut off) has none, so the model is not told to report an error.
+    const failure = run.failure === undefined || run.failure === 'timeout' ? (run.status === 'failed' ? 'other' as const : undefined) : run.failure
+    const facts: RunOutcome = { ok: run.status === 'completed', answer: answerOf(run), ...(failure === undefined ? {} : { failure }), ...(run.error === undefined ? {} : { detail: run.error }) }
     const task = run.prompt.length > 300 ? `${run.prompt.slice(0, 300)}...` : run.prompt
     return `${run.name} (run ${run.id}), asked directly by the user: ${task}\n${resultText(facts, run.changes ?? [], run.id)}`
   }).join('\n\n')

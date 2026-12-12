@@ -35,11 +35,22 @@ function lastRefresh(file: string): [number, string] | undefined {
   try { return refreshTime(object(JSON.parse(file))?.['last_refresh']) } catch { return undefined }
 }
 
+function accountOf(file: string): string | undefined {
+  try {
+    const id = object(object(JSON.parse(file))?.['tokens'])?.['account_id']
+    return typeof id === 'string' && id !== '' ? id : undefined
+  } catch { return undefined }
+}
+
 /**
- * Of two `auth.json` texts, the one Codex refreshed later (`last_refresh`). A text without a readable time loses to
+ * Of two `auth.json` texts, the one Codex refreshed later (`last_refresh`). A text of another account (`tokens.account_id`) never wins. A text without a readable time loses to
  * one with; when neither can be told apart, or the times are equal, `a` (the one already kept) stays.
  */
 export function newerAuth(a: string, b: string): string {
+  // A run that began under another account must not replace a newer sign-in with it, however late it refreshed.
+  const first = accountOf(a)
+  const second = accountOf(b)
+  if (first !== undefined && second !== undefined && first !== second) return a
   const x = lastRefresh(a)
   const y = lastRefresh(b)
   if (y === undefined) return a

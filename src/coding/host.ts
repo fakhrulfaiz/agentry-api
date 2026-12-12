@@ -77,5 +77,3 @@ export function codingSecret(tool: CodingToolId): string {
 
 /** Name of the owner secret that holds the Claude Code sign-in token. */
 export const CLAUDE_CODE_SECRET = 'claude-code'
-/** Id the agent editor stores in `delegation.agent_ids` for Claude Code. */
-export const CLAUDE_CODE_DELEGATE_ID = 'claude-code'

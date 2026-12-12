@@ -44,7 +44,6 @@ import { isDesktopEnvironment } from './environment/browser-image.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
-import { ClaudeCodeApi } from './claude-code/routes.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
@@ -266,7 +265,6 @@ export class AgentsGateway {
   private readonly environmentFileRoutes: EnvironmentFileRoutes
   private readonly artifactRoutes: ArtifactRoutes
   private readonly subagentRoutes: SubagentRoutes
-  private readonly claudeCodeApi: ClaudeCodeApi
   private readonly codingToolsApi: CodingToolsApi
   /** Stops running Claude sign-ins. */
   readonly disposeClaudeSignIn: () => Promise<void>
@@ -531,7 +529,6 @@ export class AgentsGateway {
     this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch })
     const coding = options.coding
     const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
-    this.claudeCodeApi = new ClaudeCodeApi({ enabled: coding?.tools.includes('claude-code') === true, secrets: this.ownerSecrets, signIn: claudeSignIn })
     const signIns = signInRegistry(claudeSignIn, new CodexSignIn({ cli: coding?.codexLoginCli ?? 'codex', log: message => this.ctx.logger.warn(message) }))
     for (const [tool, flow] of options.codingSignIns ?? []) signIns.set(tool, flow)
     const codingSettings = new CodingSettings(this.ownerSecrets)
@@ -861,7 +858,6 @@ export class AgentsGateway {
       { method: 'DELETE', pattern: '/agents/sessions/:session_id', handler: (_req, res, _url, params, p) => this.sessionRoutes.deleteSession(res, params, p.owner) },
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
-      ...this.claudeCodeApi.routes(),
       ...this.codingToolsApi.routes(),
       ...new ModelProvidersApi(() => {
         const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))

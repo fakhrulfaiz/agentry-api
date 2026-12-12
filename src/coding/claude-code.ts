@@ -49,7 +49,7 @@ function outcomeOfResult(frame: Record<string, unknown>, rejected?: { resetsAt: 
     return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${resetNote(said)}.` }
   }
   if (/not logged in|\/login|invalid api key|oauth token has expired|authentication_error|failed to authenticate/iu.test(said)) {
-    return { ok: false, answer: text, failure: 'signed_out', detail: 'Claude Code is not signed in. Sign in to Claude under Settings, then try again.' }
+    return { ok: false, answer: text, failure: 'signed_out', detail: 'Claude Code is not signed in. Sign in to Claude under Plugins, then Connect agents, then try again.' }
   }
   if (/error_max_turns|error_max_budget/u.test(String(frame['subtype']))) {
     return { ok: false, answer: text, failure: 'other', detail: 'Claude Code stopped at its own turn or budget limit before it finished.' }
