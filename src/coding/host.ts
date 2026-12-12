@@ -41,6 +41,8 @@ export interface CodingHost {
   defaultModel(owner: string, tool: CodingToolId): Promise<string | undefined>
   /** The git name and email the owner set for coding runs; `undefined` when none (git keeps its own). */
   gitIdentity(owner: string): Promise<GitIdentity | undefined>
+  /** Whether the sandbox is a Desktop computer (its environment's template or image, as the desktop tools decide): a run there may use the screen. */
+  desktop(owner: string, sandboxId: string): Promise<boolean>
   /**
    * The skills the calling agent has enabled, from the same source and rule the chat itself uses. The caller is the
    * helper or saved agent that made the call when it is known (`callerAgents`), else the chat's own agent.

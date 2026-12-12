@@ -43,6 +43,8 @@ export interface RunInput {
   sessionId: string
   /** The folder holding the agent's skills for this run (`CodingAdapter.skills`), when there is one. */
   skillsDir?: string
+  /** Set when the run is on a Desktop computer: what to add so the tool can use the screen (`CodingAdapter.screen`) and the note. */
+  screen?: { args: readonly string[]; note: string }
 }
 
 export interface RunIo {
@@ -112,6 +114,11 @@ export interface CodingAdapter {
    * output. `session` is the tool's own session id of the run. Nothing is read when the run has no session.
    */
   afterRun?(session: string): { script: string; args: readonly string[]; parse(out: string): PlanWindow[] }
+  /**
+   * The tool's arguments that give it the screen server (`desktop-mcp`) without the `hiddenTools`. Used only for a run
+   * on a Desktop; `argv` places them (and adds the note from `RunInput.screen`). Absent: the tool cannot use the screen.
+   */
+  screen?(server: { command: string; args: string[]; env: Record<string, string> }, hiddenTools: readonly string[]): string[]
   /** Feed the task, read the output and say how the run ended. */
   drive(io: RunIo, input: RunInput): Promise<RunOutcome>
 }

@@ -7,6 +7,7 @@
  * apart from the task.
  */
 import type { CodingAdapter, PlanWindow, RunInput, RunIo, RunOutcome } from './adapter.ts'
+import { SCREEN_SERVER_NAME, tomlArray, tomlString, tomlTable } from './screen.ts'
 import { CodexStream } from './codex-steps.ts'
 import { WARN_AT } from './usage.ts'
 
@@ -121,12 +122,23 @@ export function codexAdapter(): CodingAdapter {
     argv(input: RunInput): string[] {
       return [
         '-c', 'cli_auth_credentials_store="file"',
-        '-c', `developer_instructions=${JSON.stringify(NO_ATTRIBUTION)}`,
+        // The screen note joins the no-attribution rule; it never replaces it.
+        '-c', `developer_instructions=${tomlString(input.screen === undefined ? NO_ATTRIBUTION : `${NO_ATTRIBUTION}\n\n${input.screen.note}`)}`,
+        ...(input.screen?.args ?? []),
         'exec', ...(input.resume === undefined ? [] : ['resume']),
         '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
         ...(input.model === undefined ? [] : ['-m', input.model]),
         ...(input.resume === undefined ? [] : [input.resume]),
         '-',
+      ]
+    },
+    screen(server, hiddenTools) {
+      const at = `mcp_servers.${SCREEN_SERVER_NAME}`
+      return [
+        '-c', `${at}.command=${tomlString(server.command)}`,
+        '-c', `${at}.args=${tomlArray(server.args)}`,
+        '-c', `${at}.env=${tomlTable(server.env)}`,
+        '-c', `${at}.disabled_tools=${tomlArray(hiddenTools)}`,
       ]
     },
     env: () => ({}),

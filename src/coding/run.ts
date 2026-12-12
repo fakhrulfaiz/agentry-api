@@ -14,6 +14,7 @@ import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type 
 import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
+import { HIDDEN_SCREEN_TOOLS, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
 import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 
@@ -75,6 +76,16 @@ export function release(sandboxId: string): void {
 /** @returns the options a sandbox's reservation holds, or `undefined` when it has none (for tests and diagnostics). */
 export function reservationOf(sandboxId: string): CodingRunOptions | undefined {
   return reservations().get(sandboxId)?.options
+}
+
+/**
+ * The run that holds a sandbox's screen: reserved or running there. It ends with the run, whatever the end (finish,
+ * failure, stop, timeout), because the reservation is what ends then.
+ * @returns the tool's id and display name, or `undefined` when no run holds the sandbox.
+ */
+export function activeRun(sandboxId: string): { tool: CodingToolId; name: string } | undefined {
+  const tool = reservations().get(sandboxId)?.options.tool
+  return tool === undefined ? undefined : { tool, name: ADAPTERS.get(tool)?.name ?? tool }
 }
 
 /** The provider takes the options; from now on the run itself frees the sandbox. */
@@ -363,6 +374,10 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
       deps.logger.warn(`coding: skills were not placed: ${error instanceof Error ? error.name : 'error'}`)
     }
   }
+  // On a Desktop computer the tool may use its screen (the host knows from the environment's template or image).
+  const screen = adapter.screen !== undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
+    ? { args: adapter.screen(structuredClone(SCREEN_SERVER), HIDDEN_SCREEN_TOOLS), note: SCREEN_NOTE }
+    : undefined
   const id = randomUUID()
   const before = await snapshot(subprocess, request.cwd)
 
@@ -416,7 +431,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         let resume = options.continueRun?.transcript_id
         if (options.continueRun !== undefined && resume === undefined) note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          const input = { task, cwd: request.cwd, ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+          const input = { task, cwd: request.cwd, ...(screen === undefined ? {} : { screen }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
           const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
             step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
             session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },

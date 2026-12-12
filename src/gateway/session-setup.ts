@@ -28,7 +28,7 @@ import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import type { AppToolRecord } from '../app-tools.ts'
 import { listInventory } from '../connectors/composio-status.ts'
 import { isDesktopEnvironment } from '../environment/browser-image.ts'
-import { desktopMcpTool, mountDesktopGuidance, mountSignInRequest } from '../mount-desktop.ts'
+import { desktopMcpTool, mountDesktopGuidance, mountScreenGuard, mountSignInRequest } from '../mount-desktop.ts'
 import { BRIDGE_HOST_CWD, browserPorts, browserMcpTool, browserMode, mountBrowserGuidance, type BrowserSandbox } from '../mount-browser.ts'
 import { resolveComputerNote } from '../bot-computer.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
@@ -209,6 +209,7 @@ export class SessionSetup {
   /** `desktop-mcp` and its guidance for a chat on a Desktop sandbox. */
   async mountDesktop(agentCtx: Context, sandbox: BrowserSandbox, credentials: { url: string; key: string }, agentName: string, agentId?: string): Promise<void> {
     mountDesktopGuidance(agentCtx)
+    mountScreenGuard(agentCtx, sandbox.sandboxId)
     mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
     try {
       await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)

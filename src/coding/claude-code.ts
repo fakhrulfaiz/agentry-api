@@ -3,6 +3,7 @@
  * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
+import { SCREEN_SERVER_NAME } from './screen.ts'
 import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
 
@@ -72,6 +73,14 @@ export function claudeCodeAdapter(): CodingAdapter {
         '--settings', NO_ATTRIBUTION,
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
         ...(input.model === undefined ? [] : ['--model', input.model]),
+        // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
+        ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
+      ]
+    },
+    screen(server, hiddenTools) {
+      return [
+        '--disallowedTools', ...hiddenTools.map(tool => `mcp__${SCREEN_SERVER_NAME}__${tool}`),
+        '--mcp-config', JSON.stringify({ mcpServers: { [SCREEN_SERVER_NAME]: { type: 'stdio', command: server.command, args: server.args, env: server.env } } }),
       ]
     },
     env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },

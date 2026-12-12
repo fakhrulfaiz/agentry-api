@@ -13,7 +13,9 @@ import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type { ApprovalOutcome, ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types'
 import type { OwnerId } from './auth/authenticator.ts'
-import { DESKTOP_DISPLAY } from './environment/browser-image.ts'
+import { DESKTOP_DISPLAY, DESKTOP_MCP_PATH, DESKTOP_SERVER_LABEL } from './environment/browser-image.ts'
+import { activeRun } from './coding/run.ts'
+import { screenRefusal } from './coding/screen.ts'
 import { noteLoginReset, takeLoginGiven } from './secrets/secret-outcomes.ts'
 import { checkSite, isSecretName, VaultError, type Vault } from './secrets/vault.ts'
 import { secretsDir } from './secrets/vault-session.ts'
@@ -21,11 +23,7 @@ import { BRIDGE_ENV } from './sandbox/remote/stdio-bridge.ts'
 import { DEFAULT_BRIDGE_PATH, type BrowserSandbox } from './mount-browser.ts'
 import type { OAIMcpTool } from './types.ts'
 
-/** MCP server label; tools are `mcp__desktop__screenshot` and so on. */
-export const DESKTOP_SERVER_LABEL = 'desktop'
-
-/** Where the Desktop image keeps the MCP server. */
-export const DESKTOP_MCP_PATH = '/usr/local/lib/agentry/desktop-mcp.mjs'
+export { DESKTOP_MCP_PATH, DESKTOP_SERVER_LABEL }
 
 /** Section name for the desktop guidance on the agent scope. */
 export const AGENTRY_DESKTOP_SECTION = 'agentry:desktop'
@@ -56,6 +54,19 @@ export function desktopMcpTool(sandbox: BrowserSandbox, credentials: { url: stri
       },
     },
   }
+}
+
+/**
+ * While a coding tool runs on this sandbox it uses the screen: the chat's own actions on it are refused (`screenshot`
+ * stays). Only this chat's calls pass here, so other sandboxes and the tool's own `desktop-mcp` process are not touched;
+ * the run's end (finish, fail, stop, timeout) frees the sandbox and with it this guard.
+ */
+export function mountScreenGuard(agentCtx: Context, sandboxId: string): void {
+  if (typeof (agentCtx as { on?: unknown }).on !== 'function') return
+  agentCtx.on('tools/pre-execute', (async (exec: { name: string }, next: () => Promise<unknown>) => {
+    const reason = screenRefusal(exec.name, activeRun(sandboxId))
+    return reason === undefined ? next() : { kind: 'deny' as const, reason }
+  }) as never)
 }
 
 /** Guidance for a desktop chat. */

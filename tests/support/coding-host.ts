@@ -14,6 +14,7 @@ export const hostWith = (over: Partial<CodingHost>): CodingHost => ({
   preferred: async () => undefined,
   defaultModel: async () => undefined,
   gitIdentity: async () => undefined,
+  desktop: async () => false,
   skills: async () => [],
   callerAgents: new Map(),
   open: new OpenDelegations(),

@@ -40,6 +40,7 @@ import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import type { CodingToolId } from './coding/adapter.ts'
 import { codingSecret, setCodingHost, codingHost } from './coding/host.ts'
+import { isDesktopEnvironment } from './environment/browser-image.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
@@ -602,6 +603,7 @@ export class AgentsGateway {
         preferred: async owner => effectivePreferred((await codingSettings.read(owner as OwnerId)).preferred, await signedInTools(owner)),
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
         gitIdentity: async owner => (await codingSettings.read(owner as OwnerId)).git ?? undefined,
+        desktop: (owner, sandboxId) => this.sandboxIsDesktop(owner as OwnerId, sandboxId),
         findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
         // The caller's agent when a saved agent made the call, else the chat's own agent (the default chat has none).
         skills: async (owner, rootSessionId, callerSessionId) => enabledSkillFolders({
@@ -1434,6 +1436,18 @@ export class AgentsGateway {
   private async sessionFile(owner: OwnerId, sessionId: string, path: string): Promise<SessionFile | undefined> { return this.artifactRoutes.sessionFile(owner, sessionId, path) }
 
   private async attachFiles(owner: OwnerId, sessionId: string, fileIds: readonly string[], agent: OAIAgent): Promise<AttachedFiles> { return this.sessionEvents.attachFiles(owner, sessionId, fileIds, agent) }
+
+  /** Whether the owner's environment on this sandbox is a Desktop (template or image), found by scanning their environments. */
+  private async sandboxIsDesktop(owner: OwnerId, sandboxId: string): Promise<boolean> {
+    let after: string | undefined
+    for (;;) {
+      const page = await this.store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
+      const record = page.data.find(candidate => candidate.provider_metadata['sandbox_id'] === sandboxId)
+      if (record !== undefined) return isDesktopEnvironment(record)
+      if (!page.has_more || page.last_id === null) return false
+      after = page.last_id
+    }
+  }
 
   /** Whether a session environment is an Agentry Sandbox environment. */
   private async sandboxEnvironmentOf(owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<boolean> {
