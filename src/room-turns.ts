@@ -78,6 +78,8 @@ export interface RoomTurnDeps {
   timeoutMs?: number | undefined
   /** The most a whole turn may take, however busy it stays (default 1 hour). */
   maxTurnMs?: number | undefined
+  /** Delegated work still running per chat: an idle frame while any is open is a pause, not the end of the turn. */
+  openDelegations?: Pick<import('./delegation/open.ts').OpenDelegations, 'isOpen' | 'onIdle'> | undefined
   /** How long a turn waits while an approval card is open. */
   approvalTimeoutMs?: number | undefined
   /**
@@ -410,20 +412,32 @@ export class RoomTurns implements RoomTurnsLike {
     const promise = new Promise<Settled>((resolve, reject) => { done = resolve; fail = reject })
     // The limit can expire while the turn is still being sent, before anyone awaits this; the caller still sees it.
     promise.catch(() => undefined)
+    const delegations = this.#deps.openDelegations
+    /** Set once an idle was held back for delegated work; if no follow-up turn comes, what the turn has is its answer. */
+    let waiting = false
+    let stopWaitingForIdle: () => void = () => undefined
     const expire = (): void => {
+      // Work delegated and still running is waited for; only the turn cap ends a stuck one.
+      if (delegations?.isOpen(sessionId) === true) return
+      stopTimers()
+      dispose()
+      if (waiting) done(result)
+      else fail(new Error(`room turn for session ${sessionId} timed out`))
+    }
+    const expireCap = (): void => {
       stopTimers()
       dispose()
       fail(new Error(`room turn for session ${sessionId} timed out`))
     }
     const quietMs = this.#deps.timeoutMs ?? 300_000
     let timer = setTimeout(expire, quietMs)
-    const cap = setTimeout(expire, this.#deps.maxTurnMs ?? 3_600_000)
-    function stopTimers(): void { clearTimeout(timer); clearTimeout(cap) }
+    const cap = setTimeout(expireCap, this.#deps.maxTurnMs ?? 3_600_000)
+    function stopTimers(): void { clearTimeout(timer); clearTimeout(cap); stopWaitingForIdle() }
     // An open approval card is the user's to answer: wait longer, and start over when it is answered.
     const restart = (ms: number): void => { clearTimeout(timer); timer = setTimeout(expire, ms) }
     const onEvent = (event: RoomTurnEvent): void => {
       // Any frame is a sign of life: the quiet limit starts over (an open card keeps its longer wait).
-      if (pending === 0) restart(quietMs)
+      if (pending === 0 && delegations?.isOpen(sessionId) !== true) restart(quietMs)
       // A tool call is announced as `added` (it waits for its output); its result and replies as `done`.
       if (event.type === 'agent.session.turn.item.added') {
         collectApp(result, event)
@@ -455,7 +469,17 @@ export class RoomTurns implements RoomTurnsLike {
         }
       }
       // Idle while a card is open is a pause, not the end of the turn.
-      if (settles(event) && !(pending > 0 && (event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed'))) {
+      const paused = event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed'
+      // Idle while delegated work still runs is a pause too: its answer arrives as the next turn of this chat.
+      if (paused && pending === 0 && delegations?.isOpen(sessionId) === true) {
+        waiting = true
+        stopWaitingForIdle()
+        stopWaitingForIdle = delegations.onIdle(sessionId, () => { restart(quietMs) })
+        // Quiet frames are expected while it runs; the turn cap still ends a stuck one.
+        clearTimeout(timer)
+        return
+      }
+      if (settles(event) && !(pending > 0 && paused)) {
         stopTimers()
         dispose()
         done(result)

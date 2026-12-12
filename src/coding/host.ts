@@ -4,7 +4,16 @@
  * credentials, because the runner is loaded as a separate module by DSH's preset registry.
  */
 import type { CodingToolId } from './adapter.ts'
+import type { OpenDelegations } from '../delegation/open.ts'
+import type { AgentDelegation } from '../types.ts'
 import type { ExternalRun } from './runs.ts'
+
+/** What a chat's delegation setting allows for coding, kept for the helpers that run under it. */
+export interface ChatCoding {
+  owner: string
+  /** The chat's effective delegation setting for coding tools (off when its tool groups or multi-agent setting turn them off). */
+  delegation: AgentDelegation | undefined
+}
 
 /** The gateway's side of the runner. */
 export interface CodingHost {
@@ -18,6 +27,16 @@ export interface CodingHost {
   record(owner: string, run: ExternalRun): Promise<void>
   /** The chat a child belongs to; runs are stored on it. */
   rootSession(sessionId: string): string
+  /** The tools this deployment offers. */
+  tools: readonly CodingToolId[]
+  /** Which of the offered tools the owner has signed in to. */
+  signedIn(owner: string): Promise<CodingToolId[]>
+  /** One run of a chat, to continue it. */
+  findRun(owner: string, rootSessionId: string, runId: string): Promise<ExternalRun | undefined>
+  /** Work still running per chat. */
+  open: OpenDelegations
+  /** Live chats that can delegate coding, by session id (a helper looks up the chat it belongs to). */
+  chats: Map<string, ChatCoding>
 }
 
 const HOST = Symbol.for('agentry.coding.host')

@@ -102,6 +102,8 @@ export interface GatewayHost {
   readonly connectWatcher: ConnectWatcher
   readonly ctx: Context
   readonly defaultModelName: () => string
+  /** Delegated work still running per chat. */
+  readonly openDelegations: import('../delegation/open.ts').OpenDelegations
   readonly delegatePresets: { acquire(owner: string, agentId: string, sandbox?: DelegateSandbox): Promise<DelegatePresetLease>; evictAgent(agentId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
   readonly deleteEnvironmentsForSession: (owner: OwnerId, sessionId: string) => Promise<void>
   readonly deliverablesCache: DeliverablesCache<DeliverableEntry>

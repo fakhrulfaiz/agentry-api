@@ -38,7 +38,10 @@ import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
+import type { CodingToolId } from './coding/adapter.ts'
 import { codingSecret, setCodingHost } from './coding/host.ts'
+import { OpenDelegations } from './delegation/open.ts'
+import { watchCardTurn } from './kanban/watch.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
@@ -253,6 +256,8 @@ export class AgentsGateway {
   private readonly claudeCodeApi: ClaudeCodeApi
   /** Stops running Claude sign-ins. */
   readonly disposeClaudeSignIn: () => Promise<void>
+  /** Delegated work still running per chat: a bot turn or a kanban card waits for it. */
+  readonly openDelegations = new OpenDelegations()
   #store: Store | undefined
   #storeError: string | undefined
   /** Owners whose `owners` row this store already holds. */
@@ -304,6 +309,9 @@ export class AgentsGateway {
         g.sessionRegistry.delete(sessionId)
       },
       subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
+      openDelegations: g.openDelegations,
+      // A turn may wait for coding work: the time limit of a run plus half an hour.
+      maxTurnMs: (options.coding?.timeoutMs ?? 3_600_000) + 30 * 60_000,
       logger: g.ctx.logger,
     })
     this.agentRoutes = new AgentRoutes(host)
@@ -510,8 +518,22 @@ export class AgentsGateway {
         timeoutMs: coding.timeoutMs,
         credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
         saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
-        record: (owner, run) => recorder.record(owner as OwnerId, run),
+        record: async (owner, run) => {
+          // The root chat stays "open" while one of its coding runs is running.
+          if (run.status === 'running') this.openDelegations.opened(run.session_id, run.id)
+          else this.openDelegations.closed(run.session_id, run.id)
+          await recorder.record(owner as OwnerId, run)
+        },
         rootSession: sessionId => this.sessionRegistry.parentOf(sessionId) ?? sessionId,
+        tools: coding.tools,
+        signedIn: async (owner) => {
+          const signed: CodingToolId[] = []
+          for (const tool of coding.tools) if (await this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)) !== undefined) signed.push(tool)
+          return signed
+        },
+        findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
+        open: this.openDelegations,
+        chats: new Map(),
       })
     }
     this.disposeClaudeSignIn = () => claudeSignIn.dispose()
@@ -820,6 +842,7 @@ export class AgentsGateway {
       get ctx() { return g.ctx },
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
       get delegatePresets() { return g.delegatePresets },
+      get openDelegations() { return g.openDelegations },
       deleteEnvironmentsForSession: ((...args: unknown[]) => Reflect.apply(g.deleteEnvironmentsForSession, g, args)) as GatewayHost['deleteEnvironmentsForSession'],
       get deliverablesCache() { return g.deliverablesCache },
       destroyEnvironment: ((...args: unknown[]) => Reflect.apply(g.destroyEnvironment, g, args)) as GatewayHost['destroyEnvironment'],
@@ -1208,16 +1231,7 @@ export class AgentsGateway {
 
   /** How a card's chat ends: `idle` at the end of a turn with no open approval, `failed` when it fails or runs past two hours. */
   private watchCardSession(sessionId: string): Promise<'idle' | 'failed'> {
-    return new Promise<'idle' | 'failed'>((resolve) => {
-      let pending = 0
-      const done = (outcome: 'idle' | 'failed'): void => { clearTimeout(cap); dispose(); resolve(outcome) }
-      const cap = setTimeout(() => { done('failed') }, 7_200_000)
-      const dispose = this.sessionRegistry.subscribe(sessionId, ((event: { type: string; session?: { required_actions?: { type?: string }[] } }) => {
-        if (event.session !== undefined) pending = (event.session.required_actions ?? []).filter(a => a.type === 'approval').length
-        if (event.type === 'agent.session.turn.failed' || event.type === 'agent.session.failed') done('failed')
-        else if ((event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed') && pending === 0) done('idle')
-      }) as never)
-    })
+    return watchCardTurn({ subscribe: (id, listener) => this.sessionRegistry.subscribe(id, listener as never), open: this.openDelegations }, sessionId)
   }
 
   async mountSessionPreset(agentCtx: Context, owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<Omit<BrowserSandbox, 'sessionId'> | undefined> { return this.sessionSetup.mountSessionPreset(agentCtx, owner, environment) }

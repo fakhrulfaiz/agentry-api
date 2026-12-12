@@ -39,6 +39,8 @@ import { DelegationLedger } from '../delegation/ledger.ts'
 import { agentTargets, forkTarget, helperTarget } from '../delegation/sources.ts'
 import { DelegationRefusal, type TargetKind, type TargetSource } from '../delegation/targets.ts'
 import { mountDelegation } from '../delegation/tool.ts'
+import { codingHost } from '../coding/host.ts'
+import { codingTargets } from '../coding/targets.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
@@ -73,7 +75,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -270,7 +272,7 @@ export class SessionSetup {
    * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
    */
   private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>): Promise<void> {
-    const ledger = new DelegationLedger()
+    const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
     const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
     const presets = this.host.delegatePresets
     /** Hold a preset lease for as long as the child runs. */
@@ -306,6 +308,14 @@ export class SessionSetup {
       }
     }
     const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, hiddenGroups })
+    // Coding tools: only in a sandbox chat, signed-in tools the agent may use. Helpers under this chat read the same setting.
+    const coding = codingHost()
+    if (coding !== undefined && sandboxOf !== undefined) {
+      const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
+      sources.push(async () => codingTargets({ owner, sandboxId: sandboxOf.sandboxId, delegation, signedIn: await coding.signedIn(owner), wait: false, agentCtx, ledger }))
+      coding.chats.set(sessionId, { owner, delegation })
+      ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
+    }
     const targets = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
     const dshKinds = new Set<TargetKind>(['helper', 'fork', 'agent'])
     mountDelegation(scopeCtx, {

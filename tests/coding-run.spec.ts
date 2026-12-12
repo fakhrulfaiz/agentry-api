@@ -11,6 +11,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { setCodingHost } from '../src/coding/host.ts'
+import { hostWith } from './support/coding-host.ts'
 import { ADAPTERS } from '../src/coding/adapter.ts'
 import { codingConfig } from '../src/coding/service.ts'
 import { codingRows } from '../src/sandbox/presets.ts'
@@ -77,13 +78,12 @@ beforeEach(() => {
   process.env['FAKE_MODE'] = 'ok'
   recorded = []
   saved = []
-  setCodingHost({
-    timeoutMs: 60_000,
+  setCodingHost(hostWith({
     credential: async () => TOKEN,
     saveCredential: async (_owner, tool, value) => { saved.push({ tool, value }) },
     record: async (_owner, run) => { recorded.push(structuredClone(run)) },
     rootSession: id => id === 'helper_1' ? 'sess_a' : id,
-  })
+  }))
 })
 
 afterEach(() => {
@@ -192,7 +192,7 @@ describe('one run per sandbox', () => {
   })
 
   it('a run that cannot start frees the sandbox', async () => {
-    setCodingHost({ ...{ timeoutMs: 1000, credential: async () => TOKEN, saveCredential: async () => undefined, record: async () => undefined, rootSession: (id: string) => id }, credential: async () => { throw new Error('vault down') } })
+    setCodingHost(hostWith({ credential: async () => { throw new Error('vault down') } }))
     await expect(begin('x')).rejects.toThrow('vault down')
     expect(() => reserve('sbx_1', { tool: 'claude-code' })).not.toThrow()
   })
@@ -259,7 +259,7 @@ describe('a tool whose sign-in is a file', () => {
     const claude = ADAPTERS.get('claude-code')!
     ;(ADAPTERS as Map<string, unknown>).set('codex', { ...claude, id: 'codex', name: 'Codex', env: () => ({ FAKE_CRED_FILE: file }), files: { path: file, newer: (a: string, b: string) => b > a ? b : a } })
     try {
-      setCodingHost({ timeoutMs: 60_000, credential: async () => 'old', saveCredential: async (_owner, tool, value) => { saved.push({ tool, value }) }, record: async () => undefined, rootSession: id => id })
+      setCodingHost(hostWith({ credential: async () => 'old', saveCredential: async (_owner, tool, value) => { saved.push({ tool, value }) } }))
       process.env['FAKE_MODE'] = 'refresh'
       const run = await begin('x', { tool: 'codex' })
       await run.result

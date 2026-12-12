@@ -9,6 +9,7 @@ import { ownerId, type OwnerId } from '../src/auth/authenticator.ts'
 import { evolveAgentToBot, getBot, updateBotProfile } from '../src/bot-records.ts'
 import { queueRoomLine } from '../src/room-queue.ts'
 import { appendRoomMessage, createRoom, getRoom, listRoomMessages } from '../src/room-routing.ts'
+import { OpenDelegations } from '../src/delegation/open.ts'
 import { RoomTurns, type RoomTurnDeps, type RoomTurnEvent } from '../src/room-turns.ts'
 import type { OAIAgentSession } from '../src/types.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -206,6 +207,30 @@ describe('room turns', () => {
 
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     expect(messages.find(message => message.role === 'assistant')).toMatchObject({ text: 'Done after a while' })
+    expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
+  })
+
+  it('stays open while a delegation runs, and stores the last reply', async () => {
+    const open = new OpenDelegations()
+    const h = await harness({ openDelegations: open, timeoutMs: 60, maxTurnMs: 5_000 })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'fix the build')
+    h.setReply('On it')
+    h.setDuringTurn(() => {
+      open.opened('sess_1', 'run_1')
+      // Longer than the quiet limit: the run is still going, so the turn waits. Then the answer comes as a new turn.
+      setTimeout(() => {
+        open.closed('sess_1', 'run_1')
+        h.emit({ type: 'agent.session.item.done', item: { id: 'item_reply_2', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Fixed' }] } })
+        h.emit({ type: 'agent.session.idle' })
+      }, 200)
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['Fixed'])
     expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
   })
 
