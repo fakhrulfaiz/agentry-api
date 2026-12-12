@@ -281,9 +281,15 @@ export class SessionSetup {
       const lease = await presets!.acquire(owner, agentId, sandboxOf)
       try {
         const started = await run(lease.presetId)
+        // A coding run this agent makes uses its skills (`CodingHost.skills`) until the agent's run ends.
+        const callers = codingHost()?.callerAgents
+        callers?.set(started.childId, agentId)
         if (started.result !== undefined) {
-          void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
-        } else await lease[Symbol.asyncDispose]()
+          void started.result.catch(() => undefined).finally(() => { callers?.delete(started.childId); void lease[Symbol.asyncDispose]() })
+        } else {
+          callers?.delete(started.childId)
+          await lease[Symbol.asyncDispose]()
+        }
         return started
       } catch (error) {
         await lease[Symbol.asyncDispose]()

@@ -7,6 +7,7 @@ import type { CodingToolId } from './adapter.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
 import type { ExternalRun } from './runs.ts'
+import type { SkillFolder } from './skills.ts'
 
 /** What a chat's delegation setting allows for coding, kept for the helpers that run under it. */
 export interface ChatCoding {
@@ -37,6 +38,15 @@ export interface CodingHost {
   preferred(owner: string): Promise<CodingToolId | undefined>
   /** The model the owner set as a tool's default; `undefined` for the tool's own default. */
   defaultModel(owner: string, tool: CodingToolId): Promise<string | undefined>
+  /**
+   * The skills the calling agent has enabled, from the same source and rule the chat itself uses. The caller is the
+   * helper or saved agent that made the call when it is known (`callerAgents`), else the chat's own agent.
+   * @param rootSessionId - the chat the run belongs to.
+   * @param callerSessionId - the session that made the call (the chat itself, or a helper under it).
+   */
+  skills(owner: string, rootSessionId: string, callerSessionId?: string): Promise<SkillFolder[]>
+  /** The saved agent a helper session runs as, by its session id (absent for a plain helper or fork). */
+  callerAgents: Map<string, string>
   /** Work still running per chat. */
   open: OpenDelegations
   /** Live chats that can delegate coding, by session id (a helper looks up the chat it belongs to). */

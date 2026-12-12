@@ -13,6 +13,7 @@ import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, Su
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { codingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
+import { placeSkills, type SkillShell } from './skills.ts'
 import { planNote, settleWindows, windowKey } from './usage.ts'
 
 /** The answer handed to the parent is cut here; the card keeps the whole of it. */
@@ -126,6 +127,19 @@ async function sh(subprocess: SubprocessService, script: string, cwd: string, ms
     return { code: (await child.done).exitCode, out }
   } catch {
     return { code: null, out }
+  }
+}
+
+/** The shell steps `placeSkills` needs, over a sandbox's subprocess service. */
+function skillShell(subprocess: SubprocessService): SkillShell {
+  return {
+    run: (script, args, cwd) => sh(subprocess, script, cwd, 60_000, { args }),
+    async feed(script, args, cwd, bytes) {
+      const child = subprocess.spawn({ argv: ['bash', '-lc', script, 'sh', ...args], cwd, stdio: { stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' }, graceMs: 1000, signal: AbortSignal.timeout(60_000) }) as Handle
+      child.stdin?.on('error', () => undefined)
+      child.stdin?.end(Buffer.from(bytes))
+      try { return (await child.done).exitCode } catch { return null }
+    },
   }
 }
 
@@ -315,6 +329,15 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   const task = textOf(request.prompt)
   const parentId = String(request.parent?.session?.id ?? '')
   const rootId = host.rootSession(parentId)
+  // The agent's skills, rebuilt for every run (outside the workspace and the user's own tool settings).
+  let skillsDir: string | undefined
+  if (adapter.skills !== undefined) {
+    try {
+      skillsDir = await placeSkills(skillShell(subprocess), adapter.skills, await host.skills(owner, rootId, parentId), request.cwd, message => { deps.logger.warn(message) })
+    } catch (error: unknown) {
+      deps.logger.warn(`coding: skills were not placed: ${error instanceof Error ? error.name : 'error'}`)
+    }
+  }
   const id = randomUUID()
   const before = await snapshot(subprocess, request.cwd)
 
@@ -368,7 +391,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         let resume = options.continueRun?.transcript_id
         if (options.continueRun !== undefined && resume === undefined) note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          const input = { task, cwd: request.cwd, ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+          const input = { task, cwd: request.cwd, ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
           const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
             step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
             session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
@@ -469,7 +492,7 @@ async function runOnce(
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   const child = deps.subprocess.spawn({
     // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
-    argv: ['bash', '-lc', `exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input)],
+    argv: ['bash', '-lc', `exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
     cwd: input.cwd,
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
     graceMs: 3000,

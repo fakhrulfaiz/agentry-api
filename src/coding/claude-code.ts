@@ -71,6 +71,12 @@ export function claudeCodeAdapter(): CodingAdapter {
       ]
     },
     env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
+    skills: {
+      dir: '~/.agentry/coding/claude-code/skills-plugin',
+      subdir: 'skills',
+      manifest: { path: '.claude-plugin/plugin.json', text: `${JSON.stringify({ name: 'agentry-skills', description: "The agent's Agentry skills", version: '1.0.0' })}\n` },
+      argv: dir => ['--plugin-dir', dir],
+    },
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       io.session(input.resume ?? input.sessionId)
       io.write(input.task)

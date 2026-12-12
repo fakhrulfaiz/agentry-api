@@ -40,6 +40,7 @@ import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import type { CodingToolId } from './coding/adapter.ts'
 import { codingSecret, setCodingHost } from './coding/host.ts'
+import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
@@ -558,6 +559,7 @@ export class AgentsGateway {
     if (coding === undefined) {
       setCodingHost(undefined)
     } else {
+      const callerAgents = new Map<string, string>()
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
       setCodingHost({
         timeoutMs: coding.timeoutMs,
@@ -579,6 +581,15 @@ export class AgentsGateway {
         preferred: async owner => effectivePreferred((await codingSettings.read(owner as OwnerId)).preferred, await signedInTools(owner)),
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
         findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
+        // The caller's agent when a saved agent made the call, else the chat's own agent (the default chat has none).
+        skills: async (owner, rootSessionId, callerSessionId) => enabledSkillFolders({
+          store: this.store,
+          owner: owner as OwnerId,
+          agentId: (callerSessionId === undefined ? undefined : callerAgents.get(callerSessionId)) ?? this.sessionRegistry.get(rootSessionId)?.projector.base.agent.id,
+          builtins: this.builtinSkills(),
+          root: this.skillsRoot,
+        }),
+        callerAgents,
         open: this.openDelegations,
         chats: new Map(),
       })

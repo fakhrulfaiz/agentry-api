@@ -13,6 +13,8 @@ export const hostWith = (over: Partial<CodingHost>): CodingHost => ({
   findRun: async () => undefined,
   preferred: async () => undefined,
   defaultModel: async () => undefined,
+  skills: async () => [],
+  callerAgents: new Map(),
   open: new OpenDelegations(),
   chats: new Map(),
   ...over,

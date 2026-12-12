@@ -40,6 +40,8 @@ export interface RunInput {
   resume?: string
   /** A new session id for a fresh run (the tool may name its own, see {@link RunIo.session}). */
   sessionId: string
+  /** The folder holding the agent's skills for this run (`CodingAdapter.skills`), when there is one. */
+  skillsDir?: string
 }
 
 export interface RunIo {
@@ -83,6 +85,18 @@ export interface CodingAdapter {
   env(credential: string | undefined): Record<string, string>
   /** Files to place before a run and read back after it; undefined when the sign-in is an env value. */
   files?: { path: string; newer(a: string, b: string): string }
+  /**
+   * Where the agent's Agentry skills go for this tool, as a plugin-style folder outside the workspace and the user's
+   * own tool settings. `dir` is under `~/.agentry/coding/<tool>/`; `argv` adds the flags that load it.
+   */
+  skills?: {
+    dir: string
+    /** Folder inside `dir` that holds one folder per skill. */
+    subdir: string
+    /** A file the tool needs in `dir` before it loads the folder (path relative to `dir`). */
+    manifest?: { path: string; text: string }
+    argv(dir: string): string[]
+  }
   /** Feed the task, read the output and say how the run ended. */
   drive(io: RunIo, input: RunInput): Promise<RunOutcome>
 }
