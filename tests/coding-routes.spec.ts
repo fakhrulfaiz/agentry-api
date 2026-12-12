@@ -23,7 +23,7 @@ import type { ExternalRun } from '../src/coding/runs.ts'
 import { ExternalRunRecorder } from '../src/coding/service.ts'
 import { CodingSettings, effectivePreferred } from '../src/coding/settings.ts'
 import type { SignInFlow } from '../src/coding/sign-in.ts'
-import { untilDirectEnds } from '../src/coding/direct.ts'
+import { startDirect, untilDirectEnds } from '../src/coding/direct.ts'
 import type { CodingToolId } from '../src/coding/adapter.ts'
 import { SessionEvents } from '../src/gateway/session-events.ts'
 import { matchRoute } from '../src/http.ts'
@@ -178,18 +178,19 @@ async function harness(options: Options = {}) {
   }
   const ensureLive = vi.fn(options.ensureLive ?? (async () => undefined))
   const ctx = { get: (name: string) => name === 'subagents' ? subagents : undefined, logger: { warn: vi.fn(), info: vi.fn() } } as unknown as Context
+  const direct = {
+    ctx,
+    store: () => store,
+    ensureLive,
+    liveAgent: () => agent,
+    sandboxIdOf: async () => 'sandboxId' in options ? options.sandboxId : 'sbx_1',
+  }
   const api = new CodingToolsApi({
     tools,
     secrets,
     settings,
     signIns: options.signIns ?? new Map([['claude-code', codeFlow()]]),
-    direct: {
-      ctx,
-      store: () => store,
-      ensureLive,
-      liveAgent: () => agent,
-      sandboxIdOf: async () => 'sandboxId' in options ? options.sandboxId : 'sbx_1',
-    },
+    direct,
     requireSession: async (res, who, id) => {
       const row = await store.sessions.get(id, who)
       if (row === undefined) { res.statusCode = 404; res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ error: { code: 'resource_not_found' } })) }
@@ -227,7 +228,7 @@ async function harness(options: Options = {}) {
     seen.push(text)
     return { status: res.status, body: text === '' ? undefined : JSON.parse(text) as any }
   }
-  return { call, store, secrets, settings, events, agent, subagents, ensureLive, seen }
+  return { call, store, secrets, settings, events, agent, subagents, ensureLive, seen, direct }
 }
 
 const signInClaude = async (h: Awaited<ReturnType<typeof harness>>): Promise<void> => {
@@ -375,6 +376,20 @@ describe('direct runs', () => {
     for (const argv of [a, b, c]) expect(argv).toEqual(expect.arrayContaining(['--model', 'opus']))
     const stored = await h.store.externalRuns.list(owner, 'sess_a')
     expect(stored.map(r => r.continues)).toEqual([undefined, first.body.id, undefined])
+  })
+
+  it('continues the run it is told to, not the last one', async () => {
+    const h = await harness()
+    await signInClaude(h)
+    const first = await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'one' })
+    await untilDirectEnds(first.body.id)
+    const second = await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'two', new_session: true })
+    await untilDirectEnds(second.body.id)
+    const third = await startDirect(h.direct as never, { owner, sessionId: 'sess_a', to: 'claude-code', task: 'three', newSession: false, continueRunId: first.body.id })
+    await untilDirectEnds(third.id)
+    const [, , c] = argvOfCalls()
+    expect(c).toEqual(expect.arrayContaining(['--resume', 'sess-fake']))
+    expect((await h.store.externalRuns.list(owner, 'sess_a')).find(run => run.id === third.id)?.continues).toBe(first.body.id)
   })
 
   it('409 needs_sandbox in a local chat, 409 not_signed_in, 404 for a tool the server lacks, 400 for a bad body', async () => {

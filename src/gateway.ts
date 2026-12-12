@@ -39,7 +39,7 @@ import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import type { CodingToolId } from './coding/adapter.ts'
-import { codingSecret, setCodingHost } from './coding/host.ts'
+import { codingSecret, setCodingHost, codingHost } from './coding/host.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
@@ -130,6 +130,8 @@ import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import type { KanbanCard } from './kanban/card.ts'
 import { cardChatMetadata } from './kanban/card-chat.ts'
+import type { CodingCardDeps } from './kanban/coding.ts'
+import { kanbanCodingDeps } from './gateway/kanban-coding.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -243,6 +245,8 @@ export class AgentsGateway {
   private readonly roomRoutes: RoomRoutes
   private readonly channelRoutes: ChannelRoutes
   private readonly roomTurns: RoomTurnsLike
+  /** Runs of kanban cards given to a coding tool; none without coding tools. */
+  private kanbanCoding: CodingCardDeps | undefined
   private readonly botComputers: BotComputers
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
@@ -342,10 +346,11 @@ export class AgentsGateway {
       startCardSession: (owner, card, prompt) => g.startCardSession(owner, card, prompt),
       isLive: sessionId => g.handles.has(sessionId),
       watchSession: sessionId => g.watchCardSession(sessionId),
+      get coding() { return g.kanbanCoding },
       discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),
       logger: g.ctx.logger,
     })
-    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner))
+    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [] })
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)
@@ -541,6 +546,13 @@ export class AgentsGateway {
         return typeof id === 'string' ? id : undefined
       },
     }
+    // Kanban cards given to a coding tool run in a chat of their own in the card's sandbox.
+    this.kanbanCoding = coding === undefined ? undefined : kanbanCodingDeps({
+      store: () => this.store,
+      direct: directDeps,
+      createChat: async (owner, card) => (await this.createIdleSession(owner, { metadata: cardChatMetadata(card, {}), environment: { type: 'sandbox', environment_id: card.coding!.environment_id } })).id,
+      discardChat: (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId),
+    })
     this.roomRoutes.useDirect(new RoomDirect({
       store: () => this.store,
       signedIn: owner => signedInTools(owner),

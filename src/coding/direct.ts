@@ -53,6 +53,8 @@ export interface DirectInput {
   task: string
   /** Start a new session of the tool instead of continuing its last run in this chat. */
   newSession: boolean
+  /** Continue this run (of the same tool, in this chat) instead of "the last run in this chat"; a missing run starts a new session. */
+  continueRunId?: string | undefined
 }
 
 /**
@@ -71,7 +73,8 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   if (sandboxId === undefined) throw new DirectError(409, 'needs_sandbox', `${adapter.name} runs in a sandbox. This chat has none.`)
   if (!(await host.signedIn(input.owner)).includes(input.to)) throw new DirectError(409, 'not_signed_in', `${adapter.name} is not signed in. Sign in under Plugins, then Connect agents.`)
   const root = host.rootSession(input.sessionId)
-  const last = input.newSession ? undefined : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to).at(-1)
+  const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
+  const last = input.continueRunId === undefined ? runs.at(-1) : runs.find(run => run.id === input.continueRunId)
   const model = await host.defaultModel(input.owner, input.to)
   // Take the sandbox first: a busy sandbox must not wake the session for nothing.
   try {

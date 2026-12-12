@@ -287,7 +287,7 @@ paths:
         "200": { description: The cards. }
     post:
       summary: Create a kanban card
-      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), parents? (card ids), status? (triage, todo or ready) }`. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`."
+      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), coding? ({ tool, environment_id }: a coding tool and one of the owner's sandboxes, or null), parents? (card ids), status? (triage, todo or ready) }`. A card has an `assignee` or `coding`, not both. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`, `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`. Every card carries `coding` (`{ tool, environment_id }` or null) and `waiting_for` (the name of the sandbox a Ready coding card waits for while it is busy, else null); a run may carry `external_run_id`, `coding`, `changes` (`{ path, added, removed }[]`), `failure` (`limit`, `signed_out`, `lost_session`, `timeout`, `other`) and `sent_back`."
       tags: [Agents]
       responses:
         "201": { description: The new card. }
@@ -303,7 +303,7 @@ paths:
         "404": { description: Missing or another owner's. }
     post:
       summary: Edit a kanban card
-      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `parents`, plus the required `revision`. 409 `stale_revision` when the card changed."
+      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `coding`, `parents`, plus the required `revision`. Changing `coding` clears `waiting_for`, and a different tool or sandbox starts a new coding session. 400 `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`; 409 `stale_revision` when the card changed."
       tags: [Agents]
       responses:
         "200": { description: The card. }
@@ -333,12 +333,23 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The card. }
+  /v1/agents/kanban/cards/{card_id}/send-back:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Send a card in review or blocked back with a comment
+      description: "Extension. `{ text, revision }`: saves `text` as the owner's comment and moves the card to Ready in one step; the next run of a coding card continues its session with only the new comments, an agent's card starts a new chat. Answers `{ card, changed }` like `move`. 400 `revision_required` or an empty `text`; 409 `not_waiting` (the card is not in review or blocked), `stale_revision` (so it works once per revision) or `parent_not_done`."
+      tags: [Agents]
+      responses:
+        "200": { description: "`{ card, changed }`." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: "`not_waiting`, `stale_revision` or `parent_not_done`." }
   /v1/agents/kanban/dispatch:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
     post:
       summary: Run the kanban dispatcher once
-      description: "Extension. Starts a chat for each ready, assigned card whose agent is idle. `{ started: card ids }`."
+      description: "Extension. Starts a chat for each ready, assigned card whose agent is idle, and the coding tool of each Ready coding card whose sandbox is free (a busy sandbox keeps the card Ready with `waiting_for`). `{ started: card ids }`."
       tags: [Agents]
       responses:
         "200": { description: The ids started. }

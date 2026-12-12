@@ -60,6 +60,8 @@ export function moveCard(cards: readonly KanbanCard[], card: KanbanCard, to: Kan
     failures: fresh ? 0 : card.failures,
     blocked_reason: to === 'blocked' ? (arg.reason ?? null) : null,
     scheduled_at: to === 'scheduled' ? (arg.at ?? null) : null,
+    // The dispatcher says again which sandbox a Ready coding card waits for.
+    waiting_for: null,
   })
   const changed: KanbanCard[] = [moved]
   const next = cards.map(c => (c.id === moved.id ? moved : c))
@@ -68,7 +70,7 @@ export function moveCard(cards: readonly KanbanCard[], card: KanbanCard, to: Kan
   const reopened = !SETTLED.has(to) && SETTLED.has(card.status)
   for (const child of cards) {
     if (!child.parents.includes(card.id)) continue
-    if (becameSettled && child.status === 'todo' && child.assignee !== null && parentsSettled(next, child)) {
+    if (becameSettled && child.status === 'todo' && (child.assignee !== null || (child.coding ?? null) !== null) && parentsSettled(next, child)) {
       changed.push(bump(child, now, { status: 'ready' }))
     } else if (reopened && child.status === 'ready') {
       changed.push(bump(child, now, { status: 'todo' }))

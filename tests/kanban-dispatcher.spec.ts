@@ -14,7 +14,7 @@ const ALICE = ownerId('alice')
 function card(id: string, over: Partial<KanbanCard> = {}): KanbanCard {
   return {
     id, title: id, body: `do ${id}`, priority: 0, status: 'ready', assignee: 'agent_a', parents: [], comments: [], runs: [],
-    blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
+    coding: null, waiting_for: null, blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
   }
 }
 

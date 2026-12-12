@@ -15,7 +15,7 @@ function card(id: string, over: Partial<KanbanCard> = {}): KanbanCard {
   return {
     id, title: id, body: '', priority: 0, status: 'running', assignee: 'agent_a', parents: [], comments: [],
     runs: [{ id: 'r', session_id: 'sess_1', started_at: 1, ended_at: null, outcome: 'running', summary: null }],
-    blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
+    coding: null, waiting_for: null, blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
   }
 }
 
