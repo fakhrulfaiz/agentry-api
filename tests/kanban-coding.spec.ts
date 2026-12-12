@@ -39,7 +39,7 @@ async function setup(cards: KanbanCard[], opts: { sandboxes?: Record<string, { b
   const sandboxes: Record<string, { busy: boolean; name: string } | undefined> = opts.sandboxes ?? { env_1: { busy: false, name: 'Test sandbox' }, env_2: { busy: false, name: 'Other sandbox' } }
   const runs: Array<{ cardId: string; task: string; continueRunId: string | undefined; end: (result: CodingCardResult) => void; sessionId: string; runId: string }> = []
   let serial = 0
-  const start = vi.fn(async (_owner: string, c: KanbanCard, task: string, continueRunId: string | undefined) => {
+  const start = vi.fn(async (_owner: string, c: KanbanCard, task: string, continueRunId: string | undefined, _whole?: string) => {
     await opts.holdStart
     serial += 1
     let end!: (result: CodingCardResult) => void
@@ -262,6 +262,14 @@ describe('coding cards in the dispatcher', () => {
     // The next run resumes the tool's own session in the same chat.
     await w.dispatcher.tick(ALICE)
     expect(w.runs.at(-1)).toMatchObject({ cardId: 'cut', continueRunId: 'run_cut', sessionId: 'sess_cut' })
+  })
+
+  it('a continuation also carries the whole card, for the case the tool\'s own session is gone', async () => {
+    const earlier = card('a', { body: 'details of a', runs: [{ id: 'r1', session_id: 'sess_1', started_at: 1, ended_at: 2, outcome: 'review', summary: 'x', external_run_id: 'run_1', coding: CODE }], comments: [{ id: 'c', author: 'user', text: 'use blue', created_at: 50 }] })
+    const w = await setup([earlier])
+    await w.dispatcher.tick(ALICE)
+    const [, , task, continueRunId, whole] = w.start.mock.calls[0]!
+    expect([continueRunId, task.includes('asks for more'), whole?.includes('details of a')]).toEqual(['run_1', true, true])
   })
 
   it('starts over with the whole card when the earlier chat is gone', async () => {

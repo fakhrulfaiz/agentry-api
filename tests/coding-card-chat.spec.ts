@@ -58,7 +58,7 @@ describe('the chat of a coding card', () => {
     await store.environments.create(OWNER, { id: 'env_1', object: 'environment', status: 'connected', provider: 'local', provider_metadata: { workspace_directory: join(tmpdir(), 'agentry-coding-card-chat-spec-ws') }, created_at: 1 })
     const session = await api.createCodingCardChat(OWNER, card)
     const row = (await store.sessions.get(session.id, OWNER))!
-    expect(row.body?.metadata).toMatchObject({ kanban_card: 'kb_1', kind: 'kanban_card', title: 'Add login' })
+    expect(row.body?.metadata).toMatchObject({ kanban_card: 'kb_1', kind: 'kanban_card', title: 'Add login', kanban_coding: 'true' })
     expect(row.body?.agent).toMatchObject({ name: 'Claude Code', model: 'deepseek-flash' })
     expect(row.body?.environment).toMatchObject({ type: 'sandbox', environment_id: 'env_1' })
   })

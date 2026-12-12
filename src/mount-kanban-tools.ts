@@ -21,6 +21,8 @@ export interface KanbanToolDeps {
   cardId: string
   sessionId: string
   lock: Pick<OwnerLock, 'run'>
+  /** The chat belongs to a coding card: only its run finishes the card, so the model gets no tool to complete or block it. */
+  coding?: boolean
 }
 
 type Args = Record<string, unknown>
@@ -33,6 +35,8 @@ export async function runKanbanTool(deps: KanbanToolDeps, name: string, args: Ar
   return deps.lock.run(deps.owner, async () => {
     const card = await deps.store.kanbanCards.get(deps.owner, deps.cardId)
     if (card === undefined) return refuse('this card no longer exists')
+    // A coding card never moves to Done or Blocked by what a model says here: the run decides when it ends.
+    if ((card.coding ?? null) !== null && name !== 'kanban_comment') return refuse('this card is run by a coding tool; its run ends it, and you cannot finish or block it from this chat')
     if (name === 'kanban_comment') {
       if (card.runs.at(-1)?.session_id !== deps.sessionId) return refuse('this card has moved on to another chat')
       const now = Math.floor(Date.now() / 1000)
@@ -66,6 +70,7 @@ const DEFS: Record<(typeof KANBAN_TOOLS)[number], { description: string; field: 
 /** Register the card tools on an agent scope. */
 export function mountKanbanTools(agentCtx: Context, deps: KanbanToolDeps): void {
   for (const name of KANBAN_TOOLS) {
+    if (deps.coding === true && name !== 'kanban_comment') continue
     const def = DEFS[name]
     agentCtx.tools.register({
       name,

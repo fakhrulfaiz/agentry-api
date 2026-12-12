@@ -7241,7 +7241,7 @@ paths:
       - $ref: "#/components/parameters/SessionId"
     post:
       summary: Send work straight to a coding tool
-      description: Agentry extension. Starts a run of the tool in the chat's sandbox without a model turn; it continues the tool's last run in this chat unless `new_session` is true. The answer is the new run as a subagent (status `active`); follow it on the chat's event stream and under `/subagents`. The model is not woken; it hears the result once, with the user's next message. The chat's own helpers and runs count toward "one run per sandbox".
+      description: Agentry extension. Starts a run of the tool in the chat's sandbox without a model turn; it continues the tool's last run in this chat unless `new_session` is true or `continue` names another run of this chat and tool. The answer is the new run as a subagent (status `active`); follow it on the chat's event stream and under `/subagents`. The model is not woken; it hears the result once, with the user's next message. The chat's own helpers and runs count toward "one run per sandbox".
       tags:
         - Subagents
       requestBody:
@@ -7260,6 +7260,9 @@ paths:
                   maxLength: 100000
                 new_session:
                   type: boolean
+                continue:
+                  type: string
+                  description: The id of an earlier run of this chat and this tool to go on with (its session), instead of the tool's last run. Not together with `new_session`.
               required: [to, task]
       responses:
         "200":
@@ -7275,7 +7278,7 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
-          description: "`resource_not_found` (no such chat) or `coding_tool_unavailable`."
+          description: "`resource_not_found` (no such chat), `coding_tool_unavailable`, or `run_not_found` (`continue` names no run of this chat and tool)."
           content:
             application/json:
               schema:

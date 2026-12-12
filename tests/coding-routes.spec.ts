@@ -419,6 +419,25 @@ describe('direct runs', () => {
     expect((await h.store.externalRuns.list(owner, 'sess_a')).find(run => run.id === third.id)?.continues).toBe(first.body.id)
   })
 
+  it('continues the run named by `continue` over the HTTP route (not the tool\'s last run), and refuses a run that is not this chat\'s or this tool\'s', async () => {
+    const h = await harness()
+    await signInClaude(h)
+    const first = await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'one' })
+    await untilDirectEnds(first.body.id)
+    const second = await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'two', new_session: true })
+    await untilDirectEnds(second.body.id)
+    // Continue run A after run B exists: the instruction belongs to A's session.
+    const third = await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'continue where you left off', continue: first.body.id })
+    expect(third.status).toBe(200)
+    await untilDirectEnds(third.body.id)
+    expect((await h.store.externalRuns.list(owner, 'sess_a')).find(run => run.id === third.body.id)?.continues).toBe(first.body.id)
+    expect(argvOfCalls().at(-1)).toEqual(expect.arrayContaining(['--resume', 'sess-fake']))
+    // An unknown run, and a run of another tool, are 404; a run id together with new_session is a 400.
+    expect(await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'x', continue: 'run_nope' })).toMatchObject({ status: 404, body: { error: { code: 'run_not_found' } } })
+    expect(await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'x', continue: first.body.id, new_session: true })).toMatchObject({ status: 400, body: { error: { code: 'bad_request' } } })
+    expect(await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'x', continue: 5 })).toMatchObject({ status: 400 })
+  })
+
   it('409 needs_sandbox in a local chat, 409 not_signed_in, 404 for a tool the server lacks, 400 for a bad body', async () => {
     const local = await harness({ sandboxId: undefined })
     await signInClaude(local)

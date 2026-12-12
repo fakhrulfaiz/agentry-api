@@ -171,6 +171,36 @@ describe('continuing', () => {
   })
 })
 
+describe('a card that has to start over', () => {
+  const previous = (over: Partial<ExternalRun> = {}): ExternalRun => ({ id: 'run_0', object: 'external_run', session_id: 'sess_a', name: 'Claude Code', provider: 'claude-code', prompt: 'first', status: 'completed', created_at: 1, transcript_id: 'sess-prev', ...over })
+  const WHOLE = 'Add login\n\nthe whole card, with every detail'
+
+  it('gives the tool the whole card when the earlier session is gone (the sandbox was reset), not the short follow-up', async () => {
+    process.env['FAKE_MODE'] = 'lost'
+    const run = await begin('The owner looked at "Add login" and asks for more:\n- use blue', { continueRun: previous(), freshTask: WHOLE })
+    await run.result
+    const [first, second] = calls()
+    expect(first!.stdin).toContain('asks for more')
+    expect(second!.argv).not.toContain('--resume')
+    expect(second!.stdin).toBe(WHOLE)
+    expect(recorded.at(-1)).toMatchObject({ status: 'completed', prompt: WHOLE })
+  })
+
+  it('gives the tool the whole card from the start when the earlier run kept no session', async () => {
+    const run = await begin('Carry on with "Add login" where you stopped.', { continueRun: (({ transcript_id: _none, ...kept }) => kept)(previous()), freshTask: WHOLE })
+    await run.result
+    expect(calls()).toHaveLength(1)
+    expect(calls()[0]!.stdin).toBe(WHOLE)
+    expect(calls()[0]!.argv).not.toContain('--resume')
+  })
+
+  it('a resumed session still gets the short task', async () => {
+    const run = await begin('short', { continueRun: previous(), freshTask: WHOLE })
+    await run.result
+    expect(calls()[0]!.stdin).toBe('short')
+  })
+})
+
 describe('one run per sandbox', () => {
   it('refuses a second run while one is reserved or running, and allows one after it is stopped', async () => {
     process.env['FAKE_MODE'] = 'hang'

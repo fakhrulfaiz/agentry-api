@@ -7,7 +7,7 @@
  * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
  * - `POST /agents/coding-tools/{tool}/sign-in/complete` `{ id, code? }`: the `CodingTool`, or 202 `{ pending: true }` while a device sign-in waits.
  * - `DELETE /agents/coding-tools/{tool}/sign-in/{id}`: cancel. `DELETE /agents/coding-tools/{tool}`: sign out.
- * - `POST /agents/sessions/{id}/delegations` `{ to, task, new_session? }`: a direct run; answers the subagent resource.
+ * - `POST /agents/sessions/{id}/delegations` `{ to, task, new_session?, continue? }`: a direct run (`continue` is a run id of this chat and tool: that run's session goes on); answers the subagent resource.
  * - `POST /agents/sessions/{id}/subagents/{sid}/stop`: stop a helper or a coding run; answers the subagent resource.
  *
  * Without secrets.key sign-in and settings answer 501 `secrets_disabled`.
@@ -26,7 +26,7 @@ import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from '.
 import type { GitIdentity } from './git-identity.ts'
 import { DirectError, startDirect, type DirectDeps } from './direct.ts'
 import { checkGitIdentity } from './git-identity.ts'
-import { codingSecret } from './host.ts'
+import { codingHost, codingSecret } from './host.ts'
 import { runResource } from './runs.ts'
 import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
@@ -275,8 +275,27 @@ export class CodingToolsApi {
       badRequest(res, 'Field "new_session" must be true or false')
       return
     }
+    const continued = body['continue']
+    if (continued !== undefined && (typeof continued !== 'string' || continued === '')) {
+      badRequest(res, 'Field "continue" must be the id of a run')
+      return
+    }
+    if (continued !== undefined && body['new_session'] === true) {
+      badRequest(res, 'Fields "continue" and "new_session" cannot be used together')
+      return
+    }
+    if (continued !== undefined) {
+      // A run of this chat and of this tool; anything else is not a run to continue.
+      const host = codingHost()
+      const root = host?.rootSession(sessionId) ?? sessionId
+      const known = (await this.deps.direct.store().externalRuns.list(owner, root)).find(run => run.id === continued && run.provider === to)
+      if (known === undefined) {
+        fail(res, 404, 'run_not_found', `No ${to} run with id "${continued}" in this chat.`)
+        return
+      }
+    }
     try {
-      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true })
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))
     } catch (error: unknown) {
       if (error instanceof DirectError) fail(res, error.status, error.code, error.message)

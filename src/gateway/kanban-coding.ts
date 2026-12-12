@@ -39,7 +39,7 @@ export function kanbanCodingDeps(input: KanbanCodingInput): CodingCardDeps {
       if (sandboxId === undefined) return record.status === 'failed' ? undefined : { busy: true, name }
       return { busy: reservationOf(sandboxId) !== undefined, name }
     },
-    async start(owner, card, task, continueRunId) {
+    async start(owner, card, task, continueRunId, wholeTask) {
       const coding = card.coding
       if (coding === null) throw new Error(`card "${card.id}" has no coding tool`)
       let sessionId: string | undefined
@@ -47,13 +47,16 @@ export function kanbanCodingDeps(input: KanbanCodingInput): CodingCardDeps {
         const earlier = card.runs.find(run => run.external_run_id === continueRunId)
         const chat = earlier?.session_id ?? ''
         const known = chat === '' ? undefined : await input.store().externalRuns.list(owner, chat)
-        if (known?.some(run => run.id === continueRunId) !== true) throw new ContinueLost('The earlier run of this card is gone.')
+        const kept = known?.find(run => run.id === continueRunId)
+        if (kept === undefined) throw new ContinueLost('The earlier run of this card is gone.')
+        // A run that failed before the tool began a session (signed out, no network) has nothing to continue.
+        if (kept.transcript_id === undefined) throw new ContinueLost('The earlier run of this card kept no session.')
         sessionId = chat
       }
       const fresh = sessionId === undefined
       sessionId ??= await input.createChat(owner, card)
       try {
-        const run = await startDirect(input.direct, { owner, sessionId, to: coding.tool, task, newSession: fresh, continueRunId })
+        const run = await startDirect(input.direct, { owner, sessionId, to: coding.tool, task, newSession: fresh, continueRunId, ...(wholeTask === undefined ? {} : { freshTask: wholeTask }) })
         const chat = sessionId
         return {
           sessionId: chat,

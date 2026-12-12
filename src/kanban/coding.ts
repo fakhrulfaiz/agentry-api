@@ -25,10 +25,11 @@ export interface CodingCardDeps {
   /** @returns whether the sandbox is running a coding run, and its name; `undefined` when the sandbox is gone. */
   busy(owner: OwnerId, environmentId: string): Promise<{ busy: boolean; name: string } | undefined>
   /**
-   * Start the tool in the card's chat (the one of `continueRunId` when given and still there, else a new one).
+   * Start the tool in the card's chat (the one of `continueRunId` when given and still there, else a new one). `task` may
+   * be only a follow-up; `wholeTask` is the whole card, for when the tool's session is gone and it starts over.
    * @throws a `DirectError` (`sandbox_busy`, `not_signed_in`, `coding_tool_unavailable`, ...) or `SandboxBusyError`.
    */
-  start(owner: OwnerId, card: KanbanCard, task: string, continueRunId: string | undefined): Promise<{ sessionId: string; runId: string; result: Promise<CodingCardResult> }>
+  start(owner: OwnerId, card: KanbanCard, task: string, continueRunId: string | undefined, wholeTask?: string): Promise<{ sessionId: string; runId: string; result: Promise<CodingCardResult> }>
   /** Stop a run the owner no longer wants (the card left In progress, was deleted, or got another tool or sandbox); does not wait for it to close. */
   stop(owner: OwnerId, sessionId: string, runId: string): Promise<void>
   /** How a run ended, read from the store (after a restart); `undefined` when it is unknown. */

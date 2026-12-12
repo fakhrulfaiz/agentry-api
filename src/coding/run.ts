@@ -47,6 +47,11 @@ export interface CodingRunOptions {
   continueRun?: ExternalRun
   /** The user started this run directly: the model is told its result with the next message. */
   unreported?: boolean
+  /**
+   * What to send when there is no session of the tool to resume (the earlier run kept none, or the sandbox was reset and
+   * the tool no longer has it): the whole task. The run's own task may be only a follow-up to the earlier session.
+   */
+  freshTask?: string | undefined
 }
 
 interface Reservation { options: CodingRunOptions; taken: boolean; /** Ends the run that took the reservation and waits for its end. */ halt?: () => Promise<void> }
@@ -445,9 +450,19 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
       let exitCode: number | null = null
       try {
         let resume = options.continueRun?.transcript_id
-        if (options.continueRun !== undefined && resume === undefined) note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
+        let sent = task
+        // A new session starts with the whole task, not with a follow-up to a session it does not have.
+        const startOver = (): void => {
+          if (options.freshTask === undefined || options.freshTask === sent) return
+          sent = options.freshTask
+          void record({ ...run, prompt: sent })
+        }
+        if (options.continueRun !== undefined && resume === undefined) {
+          note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
+          startOver()
+        }
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          const input = { task, cwd: request.cwd, ...(screen === undefined ? {} : { screen }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+          const input = { task: sent, cwd: request.cwd, ...(screen === undefined ? {} : { screen }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
           const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
             step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
             session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
@@ -463,6 +478,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
             note = joinNotes(note, 'The earlier session was gone (the sandbox may have been reset), so this started a new session.')
             resume = undefined
             steps = []
+            startOver()
             continue
           }
           break

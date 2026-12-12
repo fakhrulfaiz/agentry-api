@@ -258,7 +258,7 @@ export class SessionSetup {
       extraTools: async (scopeCtx, sandbox, agentCtx, info) => {
         // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
         const cardId = metadata?.kanban_card
-        if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock })
+        if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock, coding: metadata?.kanban_coding === 'true' })
         const sandboxOf = sandbox === undefined ? undefined : {
           owner: sandbox.owner,
           sandboxId: sandbox.sandboxId,

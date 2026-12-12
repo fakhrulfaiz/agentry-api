@@ -5,8 +5,8 @@
 import { isBotAgent } from '../agent-kind.ts'
 import type { KanbanCard } from './card.ts'
 
-export function cardChatMetadata(card: Pick<KanbanCard, 'id' | 'title' | 'assignee'>, agent: { metadata?: Record<string, string> | null }): Record<string, string> {
-  const base = { kanban_card: card.id, kind: 'kanban_card', title: card.title }
+export function cardChatMetadata(card: Pick<KanbanCard, 'id' | 'title' | 'assignee'> & { coding?: KanbanCard['coding'] }, agent: { metadata?: Record<string, string> | null }): Record<string, string> {
+  const base = { kanban_card: card.id, kind: 'kanban_card', title: card.title, ...(card.coding == null ? {} : { kanban_coding: 'true' }) }
   return isBotAgent(agent) && card.assignee !== null ? { ...base, bot_id: card.assignee } : base
 }
 

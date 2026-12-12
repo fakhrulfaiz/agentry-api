@@ -215,7 +215,7 @@ export class KanbanDispatcher {
     try {
       let started
       try {
-        started = await deps.start(owner, card, codingTask(card, parents, earlier !== undefined), earlier?.external_run_id)
+        started = await deps.start(owner, card, codingTask(card, parents, earlier !== undefined), earlier?.external_run_id, earlier === undefined ? undefined : codingTask(card, parents, false))
       } catch (error: unknown) {
         // The chat of the earlier run is gone (a sandbox reset, a deleted chat): start over with the whole card.
         if ((error as { code?: unknown } | undefined)?.code !== 'continue_lost' || earlier === undefined) throw error

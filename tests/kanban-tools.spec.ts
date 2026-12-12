@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
 import type { KanbanCard } from '../src/kanban/card.ts'
 import { OwnerLock } from '../src/kanban/lock.ts'
-import { runKanbanTool } from '../src/mount-kanban-tools.ts'
+import { mountKanbanTools, runKanbanTool } from '../src/mount-kanban-tools.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
 const ALICE = ownerId('alice')
@@ -59,5 +59,26 @@ describe('kanban tools', () => {
     const { store, deps } = await setup([card('a')])
     expect(await runKanbanTool({ ...deps, sessionId: 'sess_old' }, 'kanban_comment', { text: 'late' })).toMatchObject({ ok: false })
     expect((await store.kanbanCards.get(ALICE, 'a'))?.comments).toEqual([])
+  })
+})
+
+describe('the chat of a coding card', () => {
+  const CODE = { tool: 'claude-code' as const, environment_id: 'env_1' }
+
+  it('cannot finish or block the card: only the run does, and the run is still going', async () => {
+    const { store, deps } = await setup([card('a', { assignee: null, coding: CODE }), card('b', { assignee: 'agent_a', status: 'todo', parents: ['a'], runs: [] })])
+    expect(await runKanbanTool(deps, 'kanban_complete', { summary: 'how is it going?' })).toMatchObject({ ok: false })
+    expect(await runKanbanTool(deps, 'kanban_block', { reason: 'stuck' })).toMatchObject({ ok: false })
+    expect(await store.kanbanCards.get(ALICE, 'a')).toMatchObject({ status: 'running' })
+    // Its dependent card was not promoted into a run of its own.
+    expect((await store.kanbanCards.get(ALICE, 'b'))?.status).toBe('todo')
+    // A note is still fine.
+    expect(await runKanbanTool(deps, 'kanban_comment', { text: 'a question' })).toMatchObject({ ok: true })
+  })
+
+  it('does not get the finishing tools at all', () => {
+    const registered: string[] = []
+    mountKanbanTools({ tools: { register: (tool: { name: string }) => { registered.push(tool.name) } } } as never, { ...{ owner: ALICE, store: new MemoryStore(), cardId: 'a', sessionId: 'sess_1', lock: new OwnerLock() }, coding: true })
+    expect(registered).toEqual(['kanban_comment'])
   })
 })

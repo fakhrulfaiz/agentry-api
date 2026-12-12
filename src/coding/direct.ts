@@ -55,6 +55,8 @@ export interface DirectInput {
   newSession: boolean
   /** Continue this run (of the same tool, in this chat) instead of "the last run in this chat"; a missing run starts a new session. */
   continueRunId?: string | undefined
+  /** The whole task, for when the tool's session to continue is gone: `task` may be only a follow-up to it. */
+  freshTask?: string | undefined
 }
 
 /**
@@ -78,7 +80,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   const model = await host.defaultModel(input.owner, input.to)
   // Take the sandbox first: a busy sandbox must not wake the session for nothing.
   try {
-    reserve(sandboxId, { tool: input.to, ...(model === undefined ? {} : { model }), ...(last === undefined ? {} : { continueRun: last }), unreported: true })
+    reserve(sandboxId, { tool: input.to, ...(model === undefined ? {} : { model }), ...(last === undefined ? {} : { continueRun: last }), ...(input.freshTask === undefined ? {} : { freshTask: input.freshTask }), unreported: true })
   } catch (error: unknown) {
     if (error instanceof SandboxBusyError) throw new DirectError(409, 'sandbox_busy', error.message)
     throw error
