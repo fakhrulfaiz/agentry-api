@@ -157,7 +157,7 @@ describe('coding cards in the dispatcher', () => {
     expect(await w.get('a')).toMatchObject({ status: 'blocked', failures: 3, blocked_reason: 'failed 3 times: timed out' })
   })
 
-  it('stopped by the owner blocks the card with "Stopped"; a restart puts it back to ready without a failure', async () => {
+  it('stopped by the owner blocks the card with "Stopped"; a restart puts it back to ready and counts one failure', async () => {
     const w = await setup([card('a'), card('b', { coding: { ...CODE, environment_id: 'env_2' } })])
     await w.dispatcher.tick(ALICE)
     w.runs[0]!.end({ status: 'cancelled', answer: '', changes: [] })
@@ -166,7 +166,17 @@ describe('coding cards in the dispatcher', () => {
     await vi.waitFor(async () => { expect((await w.get('b')).status).toBe('ready') })
     await w.dispatcher.whenIdle()
     expect(await w.get('a')).toMatchObject({ status: 'blocked', blocked_reason: 'Stopped' })
-    expect(await w.get('b')).toMatchObject({ status: 'ready', failures: 0 })
+    expect(await w.get('b')).toMatchObject({ status: 'ready', failures: 1 })
+  })
+
+  it('a card whose run keeps being cut off (it takes the API down) is blocked after three interruptions in a row', async () => {
+    const w = await setup([card('a')])
+    for (let i = 0; i < 3; i += 1) {
+      await w.dispatcher.tick(ALICE)
+      w.runs[i]!.end({ status: 'interrupted', answer: '', changes: [] })
+      await w.dispatcher.whenIdle()
+    }
+    expect(await w.get('a')).toMatchObject({ status: 'blocked', failures: 3, blocked_reason: expect.stringContaining('failed 3 times') })
   })
 
   it('a busy sandbox keeps the card ready, says which, and counts no failure', async () => {
@@ -248,7 +258,7 @@ describe('coding cards in the dispatcher', () => {
     w.resultOf.mockImplementation(async (_owner, _session, runId) => (runId === 'run_fin' ? done() : { status: 'interrupted', answer: '', changes: [] }))
     await w.dispatcher.reclaim()
     expect(await w.get('finished')).toMatchObject({ status: 'review', runs: [{ summary: 'The login page is at /login.' }] })
-    expect(await w.get('cut')).toMatchObject({ status: 'ready', failures: 0 })
+    expect(await w.get('cut')).toMatchObject({ status: 'ready', failures: 1 })
     // The next run resumes the tool's own session in the same chat.
     await w.dispatcher.tick(ALICE)
     expect(w.runs.at(-1)).toMatchObject({ cardId: 'cut', continueRunId: 'run_cut', sessionId: 'sess_cut' })

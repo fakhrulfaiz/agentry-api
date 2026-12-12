@@ -70,7 +70,7 @@ describe('a coding run stored as ended', () => {
     const host = codingHost()!
     const open = api.openDelegations
     const finished = vi.fn()
-    const follows = new RoomFollowUps({ subscribe: () => () => undefined, open, locked: () => false, capture: async () => undefined, finished, settling: () => false })
+    const follows = new RoomFollowUps({ subscribe: () => () => undefined, open, locked: () => false, capture: async () => undefined, approval: async () => undefined, needsYou: () => undefined, finished, settling: () => false })
     const chat: FollowedChat = { owner: OWNER, roomId: 'room_1', botId: 'bot_1', sessionId: 'sess_1', replyTo: 'm1' }
     const run: ExternalRun = { id: 'run_1', object: 'external_run', session_id: 'sess_1', name: 'Claude Code', provider: 'claude-code', prompt: 'p', created_at: 1, status: 'running' }
     try {

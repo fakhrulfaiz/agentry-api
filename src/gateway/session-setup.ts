@@ -43,6 +43,7 @@ import { codingHost } from '../coding/host.ts'
 import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
 import { isBotAgent } from '../agent-kind.ts'
+import { isCrownedBot } from '../bot-records.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
 import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
@@ -318,9 +319,14 @@ export class SessionSetup {
         }))
       }
     }
-    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, hiddenGroups })
+    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, withoutHelpers: isCrownedBot(resolved.id), hiddenGroups })
     // Coding tools: only in a sandbox chat, signed-in tools the agent may use. Helpers under this chat read the same setting.
     const coding = codingHost()
+    if (coding !== undefined) {
+      // What this agent knows about the owner's coding tools; a change is picked up at the next message with no turn and no open work.
+      coding.mounted.set(sessionId, { owner, revision: await coding.revision(owner) })
+      ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.mounted.delete(sessionId) })
+    }
     if (coding !== undefined && sandboxOf !== undefined) {
       const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
       sources.push(async () => codingTargets({ owner, sandboxId: sandboxOf.sandboxId, delegation, signedIn: await coding.signedIn(owner), wait: false, agentCtx, ledger }))

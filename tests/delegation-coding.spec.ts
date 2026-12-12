@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { childCodingTargets, childDelegate } from '../src/coding/child.ts'
-import { setCodingHost } from '../src/coding/host.ts'
+import { codingHost, setCodingHost } from '../src/coding/host.ts'
 import { codingTargets, allowedCoding } from '../src/coding/targets.ts'
 import { release, reservationOf } from '../src/coding/run.ts'
 import { DelegationLedger } from '../src/delegation/ledger.ts'
@@ -217,5 +217,40 @@ describe('a kanban card', () => {
     open.closed('sess_a', 'run_1')
     emit({ type: 'agent.session.idle' })
     expect(await watched).toBe('idle')
+  })
+})
+
+describe('how many runs a model may start without a person writing', () => {
+  const exec = { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal }
+
+  it('refuses the eleventh run in a chat and tells the model to ask the user; a message of a person starts the count over', async () => {
+    setCodingHost(hostWith({}))
+    const fake = fakeCtx()
+    const [target] = codingTargets(input({ agentCtx: fake.ctx }))
+    for (let i = 0; i < 10; i += 1) {
+      await target!.start({ task: `run ${String(i)}`, exec })
+      release('sbx_1')
+    }
+    await expect(target!.start({ task: 'one more', exec })).rejects.toThrow(/ask whether to go on/u)
+    expect(fake.started).toHaveLength(10)
+    // Another chat is not affected, and neither is the same chat after a person wrote.
+    const other = { agent: { session: { id: 'sess_b' } }, signal: exec.signal }
+    await target!.start({ task: 'elsewhere', exec: other })
+    release('sbx_1')
+    codingHost()!.budget.reset('sess_a')
+    await target!.start({ task: 'again', exec })
+  })
+
+  it('counts a follow-up the model sends to a run, but not a refused start', async () => {
+    setCodingHost(hostWith({ findRun: async () => ({ id: 'run_1', object: 'external_run', session_id: 'sess_a', name: 'Claude Code', provider: 'claude-code', prompt: 'p', status: 'completed', created_at: 1 }) }))
+    const fake = fakeCtx()
+    const [target] = codingTargets(input({ agentCtx: fake.ctx }))
+    for (let i = 0; i < 9; i += 1) {
+      await target!.start({ task: `run ${String(i)}`, exec })
+      release('sbx_1')
+    }
+    await target!.start({ task: 'tenth', exec, continueId: 'run_1' })
+    release('sbx_1')
+    await expect(target!.start({ task: 'eleventh', exec })).rejects.toThrow(/ask whether to go on/u)
   })
 })

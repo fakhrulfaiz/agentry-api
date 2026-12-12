@@ -25,6 +25,7 @@ import type {
 } from './types.ts'
 import { getBot, listBots } from './bot-records.ts'
 import { resolveBotContacts } from './bot-contacts.ts'
+import { hasOpenWork } from './delegation/busy.ts'
 import { endedFeed, isUserMessage, RoomFollowUps, type FollowedChat, type TurnFeed } from './room-followups.ts'
 
 /** Structural view of a stream frame; the wire projector supplies more fields. */
@@ -99,6 +100,11 @@ export interface RoomTurnDeps {
   botDirectory?: ((owner: OwnerId, botId: string, environmentId: string) => Promise<string | undefined>) | undefined
   /** Stops a coding run of a chat (does not wait for it to close); used when a bot is deleted. */
   stopCodingRun?: ((owner: OwnerId, sessionId: string, runId: string) => Promise<void>) | undefined
+  /**
+   * Offers a queued line to the direct coding path (`@codex ...`): `done` when it took the line, `undefined` when it is
+   * not for a tool. A line it took costs no bot turn.
+   */
+  direct?: ((owner: OwnerId, room: import('./types.ts').Room, message: RoomMessage) => Promise<{ done: Promise<void> } | undefined>) | undefined
   /** Used to create the crowned Agentry when contacts are resolved. */
   defaultModel?: string | undefined
 }
@@ -255,6 +261,8 @@ export class RoomTurns implements RoomTurnsLike {
       settling: deps.settling,
       whenQuiet: deps.whenQuiet,
       capture: (chat, feed) => this.#capture(chat, feed),
+      approval: (chat, approval) => this.#approvalLine(chat)(approval),
+      needsYou: (chat, needs) => { void this.#presence(chat, needs ? 'needs_you' : 'working') },
       finished: (chat) => { void this.#followFinished(chat) },
       warn: message => deps.logger?.warn(message),
     })
@@ -312,9 +320,14 @@ export class RoomTurns implements RoomTurnsLike {
     const existing = page.data.find(row => isRoomChatSession(row)
       && (row.body?.metadata.bot_environment_id ?? '') === metadata.bot_environment_id)
     if (existing !== undefined) {
-      if (existing.body?.metadata.bot_agent_revision !== metadata.bot_agent_revision
+      if ((existing.body?.metadata.bot_agent_revision !== metadata.bot_agent_revision
         || existing.body?.metadata.bot_social_revision !== metadata.bot_social_revision
-        || existing.body?.metadata.bot_roster_revision !== metadata.bot_roster_revision) {
+        || existing.body?.metadata.bot_roster_revision !== metadata.bot_roster_revision)
+        // While the chat has a turn or work it handed over, its agent stays: a new one would never hear the result
+        // (DSH answers only the same parent object). The old revision stays in the metadata, so the next message after
+        // the work ends refreshes it.
+        && !await hasOpenWork({ open: this.#deps.openDelegations ?? { isOpen: () => false }, settling: this.#deps.settling, store: this.#deps.store }, owner, existing.id)
+        && !this.#followUps.isFollowing(existing.id)) {
         await this.#deps.refreshSession?.(owner, existing.id)
         await this.#deps.store.sessions.mergeMetadata(existing.id, owner, {
           bot_agent_revision: metadata.bot_agent_revision,
@@ -385,6 +398,7 @@ export class RoomTurns implements RoomTurnsLike {
       const chat: FollowedChat = { owner, roomId, botId, sessionId, replyTo: triggerMessageId }
       settled = this.#waitForTurn(listener => this.#deps.subscribe(sessionId, listener), this.#approvalLine(chat), {
         mode: 'room',
+        sessionId,
         // Decided in the same step as the turn ends, so a result that wakes the bot next is not missed.
         onSettle: () => { if (this.#deps.openDelegations?.isOpen(sessionId) === true) this.#followUps.follow(chat) },
         // A turn the room did not send, ended while this one waited: someone has to store it.
@@ -487,7 +501,7 @@ export class RoomTurns implements RoomTurnsLike {
   #waitForTurn(
     attach: (listener: (event: RoomTurnEvent) => void) => () => void,
     onApproval: (approval: { id: string; prompt: string }) => Promise<void>,
-    options: { mode: 'room' | 'follow'; onSettle?: () => void; onForeign?: (feed: TurnFeed) => void },
+    options: { mode: 'room' | 'follow'; sessionId: string; onSettle?: () => void; onForeign?: (feed: TurnFeed) => void },
   ): TurnWait {
     const fresh = (): Settled => ({ text: '', approvals: [], apps: [], deliveries: [] })
     let result = fresh()
@@ -556,6 +570,8 @@ export class RoomTurns implements RoomTurnsLike {
         for (const action of approvals) {
           if (seen.has(action.id!)) continue
           seen.add(action.id!)
+          // One line per approval of the session, whichever frame shows it first.
+          if (!this.#followUps.claimApproval(options.sessionId, action.id!)) { result.approvals.push({ id: action.id!, prompt: action.prompt ?? '' }); continue }
           result.approvals.push({ id: action.id!, prompt: action.prompt ?? '' })
           void onApproval({ id: action.id!, prompt: action.prompt ?? '' }).catch(() => undefined)
         }
@@ -610,7 +626,7 @@ export class RoomTurns implements RoomTurnsLike {
         // The room shows a reply right after the user line it answers, so the late result goes after the latest line
         // the bot has been given, not after the one that started the work (that would put it above what came since).
         const replyTo = await this.#latestSentLine(owner, roomId) ?? chat.replyTo
-        wait = this.#waitForTurn(feed.attach, this.#approvalLine({ ...chat, replyTo }), { mode: 'follow' })
+        wait = this.#waitForTurn(feed.attach, this.#approvalLine({ ...chat, replyTo }), { mode: 'follow', sessionId })
         const result = await wait.promise
         if (this.#generation(roomId) !== generation) return
         await this.#storeTurn(owner, roomId, botId, sessionId, result, replyTo)
@@ -632,6 +648,8 @@ export class RoomTurns implements RoomTurnsLike {
         wait?.dispose()
         if (this.#generation(roomId) === generation) {
           if (wait?.needsYou === true && !failed) await updateBotProfile(this.#deps.store, owner, botId, { presence: 'needs_you' }).catch(() => undefined)
+          // Nobody follows the chat: `#followFinished` will not reset the presence this capture set to working.
+          else if (!this.#followUps.isFollowing(sessionId)) await this.#followFinished(chat)
           await setRoomBusy(this.#deps.store, owner, roomId, false).catch(() => undefined)
           // Do not await: the next turn is chained on this one's lock.
           void this.replay(owner, roomId).catch((error: unknown) => {
@@ -646,6 +664,15 @@ export class RoomTurns implements RoomTurnsLike {
   async #latestSentLine(owner: OwnerId, roomId: string): Promise<string | undefined> {
     const messages = await listRoomMessages(this.#deps.store, owner, roomId)
     return messages.findLast(message => message.role === 'user' && message.queued !== true)?.id
+  }
+
+  /** Set a followed bot's presence; a deleted bot has none to set. */
+  async #presence(chat: FollowedChat, presence: 'needs_you' | 'working'): Promise<void> {
+    try {
+      if (await getBot(this.#deps.store, chat.owner, chat.botId) !== undefined) await updateBotProfile(this.#deps.store, chat.owner, chat.botId, { presence })
+    } catch (error: unknown) {
+      this.#deps.logger?.warn(`room ${chat.roomId} presence not set: ${String(error)}`)
+    }
   }
 
   /** Following ended: the bot has nothing more to report. */
@@ -754,6 +781,12 @@ export class RoomTurns implements RoomTurnsLike {
         continue
       }
       try {
+        // A line for a coding tool goes to the tool as it would have if the bot had been free (no bot turn, no model cost).
+        const direct = await this.#deps.direct?.(owner, room, message)
+        if (direct !== undefined) {
+          void direct.done.catch(() => undefined)
+          continue
+        }
         for (const botId of botIds) await this.run(owner, roomId, botId, message.id)
       } catch (error: unknown) {
         // The transcript line is durable; keep its follow-up entry until a turn starts.

@@ -153,6 +153,43 @@ describe('bot chats follow delegated work', () => {
     expect((await w.lines('files')).map(message => JSON.parse(message.text))).toEqual([{ files: [{ path: 'report.md', description: 'The report' }] }])
   })
 
+  it('an approval asked between turns (by a bot or agent it asked) is stored once and the bot needs the owner until it is answered', async () => {
+    const w = await world()
+    await startWork(w)
+    // The asked bot needs an approval: its frame reaches the chat's stream while the bot itself has no turn.
+    const action = { type: 'approval', id: 'appr_9', prompt: 'Approve the deploy?' }
+    w.fire({ type: 'agent.session.requires_action', session: { required_actions: [action] } })
+    w.fire({ type: 'agent.session.requires_action', session: { required_actions: [action] } })
+    await vi.waitFor(async () => { expect((await w.lines('approval')).length).toBe(1) })
+    expect((await w.lines('approval'))[0]).toMatchObject({ text: 'Approve the deploy?', action: { id: 'appr_9' }, author: { kind: 'bot', bot_id: w.bot.id }, session_id: 'sess_1' })
+    await vi.waitFor(async () => { expect(await w.presence()).toBe('needs_you') })
+    // Answered: the status frame carries no action, and the bot is working again.
+    w.fire({ type: 'agent.session.in_progress', session: { required_actions: [] } })
+    await vi.waitFor(async () => { expect(await w.presence()).toBe('working') })
+    // The same approval is not stored a second time by the turn that follows.
+    w.session.wake('run_1')
+    w.session.begin('turn_2')
+    w.fire({ type: 'agent.session.requires_action', session: { required_actions: [action] } })
+    w.fire({ type: 'agent.session.in_progress', session: { required_actions: [] } })
+    w.session.say('turn_2', 'Deployed'); w.session.end('turn_2')
+    await vi.waitFor(async () => { expect(await w.answers()).toEqual(['On it', 'Deployed']) })
+    expect((await w.lines('approval')).length).toBe(1)
+  })
+
+  it('a turn the room did not send, stored while no one is following, leaves the bot available', async () => {
+    const w = await world()
+    const first = await w.say('hello')
+    w.onPrompt(async (text) => {
+      // A turn nobody here sent (the answer of a helper follow-up) ends first; the user's own turn comes after it.
+      w.session.begin('turn_f'); w.session.say('turn_f', 'The helper says 42'); w.session.end('turn_f')
+      w.session.userTurn('turn_1', text, 'Hi')
+    })
+    await w.turns.run(w.owner, w.room.id, w.bot.id, first.id)
+    await vi.waitFor(async () => { expect(await w.answers()).toEqual(['Hi', 'The helper says 42']) })
+    await vi.waitFor(async () => { expect(await w.presence()).toBe('available') })
+    expect((await getRoom(w.store, w.owner, w.room.id))?.busy).toBe(false)
+  })
+
   it('two results in one turn make one line', async () => {
     const w = await world()
     await startWork(w, 'On it', ['run_1', 'run_2'])
@@ -273,6 +310,43 @@ describe('bot chats follow delegated work', () => {
     plain.onPrompt(async (text) => { plain.session.userTurn('turn_1', text, 'Hi') })
     await plain.turns.run(plain.owner, plain.room.id, plain.bot.id, m.id)
     expect((plain.made[0]!['environment'] as Record<string, unknown>)['directory']).toBeUndefined()
+  })
+
+  it('does not replace the live agent while work it handed over is open; the next message after the work ends does', async () => {
+    const refreshSession = vi.fn(async () => undefined)
+    const w = await world({ refreshSession })
+    await startWork(w)
+    // Anything that moves the roster: another bot is made while the run goes on.
+    const source = await createSavedAgent(w.store, w.owner, { model: 'deepseek-chat', name: 'Finch source', description: 'helper' })
+    await evolveAgentToBot(w.store, w.owner, { source_agent_id: source.id, name: 'Finch', handle: 'finch' })
+    const second = await w.say("what's on my calendar?")
+    w.onPrompt(async (text) => { w.session.userTurn('turn_2', text, 'Two meetings') })
+    await w.turns.run(w.owner, w.room.id, w.bot.id, second.id)
+    expect(refreshSession).not.toHaveBeenCalled()
+    // The result still reaches the room, from the same agent.
+    w.session.wake('run_1')
+    w.session.begin('turn_3'); w.session.say('turn_3', 'The page is ready'); w.session.end('turn_3')
+    await vi.waitFor(async () => { expect(await w.answers()).toEqual(['On it', 'Two meetings', 'The page is ready']) })
+    await vi.waitFor(async () => { expect(await w.presence()).toBe('available') })
+    const third = await w.say('and tomorrow?')
+    w.onPrompt(async (text) => { w.session.userTurn('turn_4', text, 'Free') })
+    await w.turns.run(w.owner, w.room.id, w.bot.id, third.id)
+    expect(refreshSession).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not replace the live agent while a coding run of the chat is still running, even when nothing is open', async () => {
+    const refreshSession = vi.fn(async () => undefined)
+    const w = await world({ refreshSession })
+    const first = await w.say('hello')
+    w.onPrompt(async (text) => { w.session.userTurn('turn_1', text, 'Hi') })
+    await w.turns.run(w.owner, w.room.id, w.bot.id, first.id)
+    await w.store.externalRuns.put(w.owner, { object: 'external_run', session_id: 'sess_1', name: 'Codex', provider: 'codex', prompt: 'p', created_at: 1, id: 'run_direct', status: 'running' })
+    const source = await createSavedAgent(w.store, w.owner, { model: 'deepseek-chat', name: 'Finch source', description: 'helper' })
+    await evolveAgentToBot(w.store, w.owner, { source_agent_id: source.id, name: 'Finch', handle: 'finch' })
+    const second = await w.say('again')
+    w.onPrompt(async (text) => { w.session.userTurn('turn_2', text, 'Yes') })
+    await w.turns.run(w.owner, w.room.id, w.bot.id, second.id)
+    expect(refreshSession).not.toHaveBeenCalled()
   })
 
   it('after a restart no bot stays working', async () => {

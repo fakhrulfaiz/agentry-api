@@ -26,10 +26,14 @@ const NEW_NAMES: readonly string[] = ['delegate', 'delegations']
 /**
  * Which kinds of target an agent's old `host_tools` mask and its tool groups leave in.
  * @param mask - the agent's `host_tools`.
- * @param options - whether it is a built-in agent (whose `allow` narrows every kind) and the groups that are off.
+ * @param options - whether it is a built-in agent (whose `allow` narrows every kind), whether plain helpers and forks are
+ *   left out (a built-in agent, the crowned bot), and the groups that are off.
  */
-export function allowedKinds(mask: OAIHostToolsConfig | null | undefined, options: { builtIn: boolean; hiddenGroups: ReadonlySet<string> }): ReadonlySet<TargetKind> {
+export function allowedKinds(mask: OAIHostToolsConfig | null | undefined, options: { builtIn: boolean; hiddenGroups: ReadonlySet<string>; withoutHelpers?: boolean }): ReadonlySet<TargetKind> {
   const kinds = new Set<TargetKind>(ALL_KINDS)
+  // A built-in agent (no shell, no file writes) and the crowned Agentry bot only ask other agents, bots and coding tools:
+  // a plain helper or fork does not inherit their mask, so it would have what they must not have.
+  if (options.builtIn || options.withoutHelpers === true) { kinds.delete('helper'); kinds.delete('fork') }
   const deny = mask?.deny ?? []
   if (deny.includes('delegate')) return new Set()
   for (const name of deny) {

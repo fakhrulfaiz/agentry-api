@@ -24,7 +24,11 @@ function track(agentCtx: Context, ledger: DelegationLedger, kind: Target['kind']
     kind,
     async continueWith(request) {
       await subagentsOf(agentCtx).sendMessage(parent, started.childId, [{ type: 'text', text: request.task }], { signal: request.exec.signal })
+      // The follow-up is open work until the child has delivered its answer: DSH's own join of the parent's children ends
+      // after that delivery (a close at the child's session disposal would come just before the parent is woken).
       ledger.reopen(started.childId)
+      const done = (): void => { ledger.settled(started.childId) }
+      void subagentsOf(agentCtx).waitForChildren(parent).then(done, done)
       return { id: started.childId }
     },
     async stop() {

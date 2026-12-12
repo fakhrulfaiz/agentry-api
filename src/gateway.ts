@@ -40,6 +40,8 @@ import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
 import type { CodingToolId } from './coding/adapter.ts'
 import { codingSecret, setCodingHost, codingHost } from './coding/host.ts'
+import { RunBudget } from './coding/budget.ts'
+import { codingRevision } from './coding/revision.ts'
 import { isDesktopEnvironment } from './environment/browser-image.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
@@ -265,6 +267,7 @@ export class AgentsGateway {
   private readonly environmentFileRoutes: EnvironmentFileRoutes
   private readonly artifactRoutes: ArtifactRoutes
   private readonly subagentRoutes: SubagentRoutes
+  private roomDirect: RoomDirect | undefined
   private readonly codingToolsApi: CodingToolsApi
   /** Stops running Claude sign-ins. */
   readonly disposeClaudeSignIn: () => Promise<void>
@@ -306,7 +309,7 @@ export class AgentsGateway {
       ensureLive: async (sessionId) => {
         const row = await g.store.sessions.get(sessionId, 'any')
         if (row === undefined) throw new Error(`session ${sessionId} not found`)
-        await g.sessionCreate.ensureLive(row)
+        await g.ensureLive(row)
       },
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
@@ -318,6 +321,7 @@ export class AgentsGateway {
         const row = await g.store.sessions.get(sessionId, owner)
         if (row !== undefined) await g.sessionRoutes.changeSettings(row, owner, { agent: { model } })
       },
+      direct: (owner, room, message) => g.roomDirect?.handle(owner, room, message) ?? Promise.resolve(undefined),
       refreshSession: async (_owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
         g.sessionRegistry.delete(sessionId)
@@ -540,7 +544,7 @@ export class AgentsGateway {
     const directDeps: DirectDeps = {
       ctx: this.ctx,
       store: () => this.store,
-      ensureLive: row => this.sessionCreate.ensureLive(row),
+      ensureLive: row => this.ensureLive(row),
       liveAgent: sessionId => this.ctx.agents.get(SessionId(sessionId)),
       sandboxIdOf: async (owner, sessionId) => {
         const sandbox = await this.sandboxOfSession(owner, sessionId)
@@ -555,7 +559,7 @@ export class AgentsGateway {
       createChat: async (owner, card) => (await this.createCodingCardChat(owner, card)).id,
       discardChat: (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId),
     })
-    this.roomRoutes.useDirect(new RoomDirect({
+    this.roomDirect = new RoomDirect({
       store: () => this.store,
       signedIn: owner => signedInTools(owner),
       sessionOf: async (owner, roomId, botId) => {
@@ -565,7 +569,8 @@ export class AgentsGateway {
       start: input => startDirect(directDeps, input),
       reread: async (owner, sessionId, runId) => (await this.store.externalRuns.list(owner, sessionId)).find(run => run.id === runId),
       warn: message => this.ctx.logger.warn(message),
-    }))
+    })
+    this.roomRoutes.useDirect(this.roomDirect)
     this.codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
       secrets: this.ownerSecrets,
@@ -613,6 +618,13 @@ export class AgentsGateway {
         callerAgents,
         open: this.openDelegations,
         chats: new Map(),
+        revision: async (owner) => {
+          const settings = await codingSettings.read(owner as OwnerId)
+          const signed = await signedInTools(owner)
+          return codingRevision({ signedIn: signed, preferred: effectivePreferred(settings.preferred, signed), models: settings.models })
+        },
+        mounted: new Map(),
+        budget: new RunBudget(),
       })
     }
     this.disposeClaudeSignIn = async () => { await Promise.all([...signIns.values()].map(flow => flow.dispose?.())) }
@@ -1339,7 +1351,11 @@ export class AgentsGateway {
 
   async resumeSession(row: SessionIndexRow): Promise<void> { return this.sessionCreate.resumeSession(row) }
 
-  private async ensureLive(row: SessionIndexRow): Promise<void> { return this.sessionCreate.ensureLive(row) }
+  /** Brings a session's agent to life for a message; a live one that mounted an older view of the coding tools is first replaced when nothing is running in it. */
+  private async ensureLive(row: SessionIndexRow): Promise<void> {
+    await this.sessionRoutes.refreshIfStale(row)
+    return this.sessionCreate.ensureLive(row)
+  }
 
   async agentFor(sessionId: string): Promise<Agent | undefined> { return this.sessionCreate.agentFor(sessionId) }
 
@@ -1350,6 +1366,10 @@ export class AgentsGateway {
   async agentForSchedule(sessionId: string): Promise<Agent | undefined> {
     try {
       await this.usage.checkSession(sessionId, { problem: true })
+      const row = await this.store.sessions.get(sessionId, 'any')
+      if (row !== undefined) await this.sessionRoutes.refreshIfStale(row)
+      // A scheduled delivery counts as a message of a person for the coding-run limit.
+      codingHost()?.budget.reset(sessionId)
       return await this.agentFor(sessionId)
     } catch (error: unknown) {
       if (!(error instanceof UsageLimitError) && !(error instanceof StoreUnavailableError)) this.problems.scheduleRefused(sessionId, error)

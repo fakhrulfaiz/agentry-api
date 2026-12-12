@@ -6,6 +6,7 @@
 import type { CodingToolId } from './adapter.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
+import type { RunBudget } from './budget.ts'
 import type { GitIdentity } from './git-identity.ts'
 import type { ExternalRun } from './runs.ts'
 import type { SkillFolder } from './skills.ts'
@@ -56,6 +57,12 @@ export interface CodingHost {
   open: OpenDelegations
   /** Live chats that can delegate coding, by session id (a helper looks up the chat it belongs to). */
   chats: Map<string, ChatCoding>
+  /** Runs a model started per chat since a person last wrote. */
+  budget: RunBudget
+  /** Changes when the owner's sign-ins, "Use for coding" or a tool's default model change (`codingRevision`). */
+  revision(owner: string): Promise<string>
+  /** What each live chat mounted: its owner and the `revision` it read, so a changed one can be refreshed at the next message. */
+  mounted: Map<string, { owner: string; revision: string }>
 }
 
 const HOST = Symbol.for('agentry.coding.host')

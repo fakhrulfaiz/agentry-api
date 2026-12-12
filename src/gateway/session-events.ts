@@ -6,6 +6,7 @@
 
 import { settleCodingCalls } from '../coding/runs.ts'
 import { NOTE_FLAG } from '../coding/note-block.ts'
+import { codingHost } from '../coding/host.ts'
 import { takeNote } from '../coding/notes.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
@@ -465,6 +466,8 @@ export class SessionEvents {
   }
 
   async #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+    // A person (or a Kanban start) wrote: the coding runs a model may start in this chat count from here.
+    codingHost()?.budget.reset(sessionId)
     // What a coding run the user started directly came to rides with this message, once.
     const note = await takeNote(this.host.store, sessionId).catch((error: unknown) => {
       this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)

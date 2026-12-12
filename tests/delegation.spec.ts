@@ -60,7 +60,11 @@ describe('what an old tool list allowed', () => {
     expect([...allowedKinds({ allow: ['read', 'delegate_to_agent'] }, builtIn)]).toEqual(['agent'])
     expect(allowedKinds({ deny: ['subagent_claude_code'] }, user).has('coding')).toBe(false)
     expect(allowedKinds({ deny: ['delegate'] }, user).size).toBe(0)
-    expect(allowedKinds({ allow: ['read', 'delegate'] }, builtIn).size).toBe(5)
+    // A built-in agent is documented as having no shell and no file writes: no plain helper or fork either (they would inherit neither mask).
+    expect([...allowedKinds({ allow: ['read', 'delegate'] }, builtIn)].sort()).toEqual(['agent', 'bot', 'coding'])
+    expect([...allowedKinds(null, builtIn)].sort()).toEqual(['agent', 'bot', 'coding'])
+    // The crowned Agentry bot is the same.
+    expect([...allowedKinds(null, { builtIn: false, withoutHelpers: true, hiddenGroups: new Set() })].sort()).toEqual(['agent', 'bot', 'coding'])
     expect(allowedKinds(null, user).size).toBe(5)
   })
 

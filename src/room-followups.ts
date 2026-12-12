@@ -37,6 +37,10 @@ export interface FollowUpDeps {
    * awaits, so that a line arriving afterwards queues behind it.
    */
   capture(chat: FollowedChat, feed: TurnFeed): Promise<void>
+  /** Write the room line of an approval that arrived between turns. */
+  approval(chat: FollowedChat, approval: { id: string; prompt: string }): Promise<void>
+  /** The bot needs the owner (an approval is open) or is working again (it was answered). */
+  needsYou(chat: FollowedChat, needs: boolean): void
   /** Nothing is open any more and the session is idle: following ended. */
   finished(chat: FollowedChat): void
   warn?: ((message: string) => void) | undefined
@@ -79,6 +83,8 @@ interface Follow {
   disarm?: (() => void) | undefined
   /** A look-again after the agent goes quiet is already waiting. */
   rechecking?: boolean | undefined
+  /** An approval that arrived between turns is still open, so the bot shows as needing the owner. */
+  needsYou?: boolean | undefined
 }
 
 /** Turn ids kept per session so none is stored twice. */
@@ -88,6 +94,7 @@ export class RoomFollowUps {
   readonly #deps: FollowUpDeps
   readonly #follows = new Map<string, Follow>()
   readonly #claimed = new Map<string, Set<string>>()
+  readonly #approvals = new Map<string, Set<string>>()
 
   constructor(deps: FollowUpDeps) {
     this.#deps = deps
@@ -118,6 +125,20 @@ export class RoomFollowUps {
     if (ids === undefined) this.#claimed.set(sessionId, ids = new Set())
     if (ids.has(turnId)) return false
     ids.add(turnId)
+    if (ids.size > CLAIMED_LIMIT) ids.delete(ids.values().next().value as string)
+    return true
+  }
+
+  /**
+   * Claim an approval card for storing: one line per approval id of a session, whoever sees it first (a turn being
+   * read, or a status frame between turns).
+   * @returns `false` when it was claimed before.
+   */
+  claimApproval(sessionId: string, id: string): boolean {
+    let ids = this.#approvals.get(sessionId)
+    if (ids === undefined) this.#approvals.set(sessionId, ids = new Set())
+    if (ids.has(id)) return false
+    ids.add(id)
     if (ids.size > CLAIMED_LIMIT) ids.delete(ids.values().next().value as string)
     return true
   }
@@ -187,6 +208,8 @@ export class RoomFollowUps {
       return
     }
     const watched = follow.watched
+    // A status frame between turns (an asked bot or agent needs an approval): nobody is reading a turn, so it is stored here.
+    if (watched === undefined) this.#between(follow, event)
     if (watched !== undefined) {
       watched.events.push(event)
       if (isUserMessage(event)) watched.user = true
@@ -203,6 +226,21 @@ export class RoomFollowUps {
     if (event.type === 'agent.session.idle') {
       follow.idle = true
       this.#maybeFinish(follow)
+    }
+  }
+
+  #between(follow: Follow, event: RoomTurnEvent): void {
+    if (event.session === undefined) return
+    const { chat } = follow
+    const approvals = (event.session.required_actions ?? []).filter(action => action.type === 'approval' && action.id !== undefined)
+    for (const action of approvals) {
+      if (!this.claimApproval(chat.sessionId, action.id!)) continue
+      void this.#deps.approval({ ...chat }, { id: action.id!, prompt: action.prompt ?? '' }).catch((error: unknown) => { this.#deps.warn?.(`room ${chat.roomId} approval line failed: ${String(error)}`) })
+    }
+    const needs = approvals.length > 0
+    if (needs !== (follow.needsYou === true)) {
+      follow.needsYou = needs
+      this.#deps.needsYou({ ...chat }, needs)
     }
   }
 

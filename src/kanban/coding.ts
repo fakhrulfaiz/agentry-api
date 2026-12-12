@@ -113,8 +113,7 @@ function patchRun(card: KanbanCard, runId: string, patch: Partial<KanbanRun>): K
  * another state or deleted meanwhile keeps what the owner did.
  * - an answer: Review, with the answer as the summary and the changed files; never Done;
  * - a plan limit or a missing sign-in: Blocked with the reason; Stopped: Blocked, "Stopped";
- * - interrupted (the API restarted): Ready again, no failure counted;
- * - any other failure: Ready again, Blocked after three in a row.
+ * - any other failure, also an interrupted run (the API restarted): Ready again, Blocked after three in a row.
  * @returns the cards that changed (the card first).
  */
 export function settleCoding(cards: readonly KanbanCard[], card: KanbanCard, runId: string, result: CodingCardResult, now: number): KanbanCard[] {
@@ -130,7 +129,8 @@ export function settleCoding(cards: readonly KanbanCard[], card: KanbanCard, run
   const reason = result.reason ?? 'The coding tool failed.'
   if (result.status === 'cancelled') return finish(moveCard(cards, card, 'blocked', { reason: 'Stopped', now }))
   if (result.status === 'failed' && (result.failure === 'limit' || result.failure === 'signed_out')) return finish(moveCard(cards, card, 'blocked', { reason, now }))
-  if (result.status === 'interrupted') return finish(readyOrWait(cards, card, now))
+  // Cut off by a restart: it counts like a failure, so a run that takes the API down every time ends up blocked.
+  if (result.status === 'interrupted') return finish([failedRun(cards, card, runId, 'The API restarted while it ran.', now)])
   return finish([failedRun(cards, card, runId, reason, now)])
 }
 

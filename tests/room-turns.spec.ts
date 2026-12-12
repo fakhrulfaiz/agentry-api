@@ -353,6 +353,21 @@ describe('room turns', () => {
     expect((await h.store.roomQueue.list(h.owner, { limit: 20 })).data).toEqual([])
   })
 
+  it('a queued line that starts with a coding tool goes to the tool, not to the bot\'s model', async () => {
+    const direct = vi.fn(async (_owner: unknown, _room: unknown, message: { text: string }) => message.text.startsWith('@codex') ? { done: Promise.resolve() } : undefined)
+    const h = await harness({ direct })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const tool = await line(h.store, h.owner, room.id, '@codex fix the login test')
+    const plain = await line(h.store, h.owner, room.id, 'and what is next?')
+    await queueRoomLine(h.store, h.owner, room.id, tool.id)
+    await queueRoomLine(h.store, h.owner, room.id, plain.id)
+    await h.turns.replay(h.owner, room.id)
+    expect(direct).toHaveBeenCalledTimes(2)
+    expect(h.sent).toEqual(['and what is next?'])
+    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
+  })
+
   it('keeps a queued line when its dispatch fails', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada')

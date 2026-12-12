@@ -485,6 +485,22 @@ describe('direct runs', () => {
   })
 })
 
+describe('a message of a person starts the model\'s coding-run count over', () => {
+  it('resets the budget of the chat when a message is sent to it', async () => {
+    const store = new MemoryStore()
+    await store.ensureOwner(owner)
+    await store.sessions.insert(sessionRow('sess_a'))
+    setCodingHost(hostWith({}))
+    const budget = codingHost()!.budget
+    for (let i = 0; i < 10; i += 1) budget.started('sess_a')
+    expect(budget.canStart('sess_a')).toBe(false)
+    const agent = { followup: vi.fn(), steer: vi.fn() }
+    const events = new SessionEvents({ store, ctx: { agents: { get: () => agent }, logger: { warn: vi.fn() } }, sessionRegistry: { get: () => undefined }, usage: { checkSession: async () => undefined } } as never)
+    await events.triggerTurn('sess_a', 'carry on')
+    expect(budget.canStart('sess_a')).toBe(true)
+  })
+})
+
 describe('what the model is told about a direct run', () => {
   it('gives the result with the next message, once, and hides the note from the item list', async () => {
     const store = new MemoryStore()

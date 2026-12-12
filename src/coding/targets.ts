@@ -11,6 +11,7 @@ import { subagentsOf, type DelegateExec } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { AgentDelegation } from '../types.ts'
 import { ADAPTERS, type CodingToolId } from './adapter.ts'
+import { MODEL_RUN_LIMIT } from './budget.ts'
 import { codingHost } from './host.ts'
 import { release, reserve, SandboxBusyError } from './run.ts'
 
@@ -61,6 +62,9 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
         if (continueRun === undefined) throw new DelegationRefusal(`No ${adapter.name} run with id "${request.continueId}" in this chat.`)
         if (continueRun.provider !== tool) throw new DelegationRefusal(`That run was ${continueRun.name}; continue it with ${continueRun.provider}.`)
       }
+      if (!host.budget.canStart(root)) {
+        throw new DelegationRefusal(`${String(MODEL_RUN_LIMIT)} coding runs were started in this chat since the user last wrote. Do not start another: tell the user what is done and ask whether to go on.`)
+      }
       // A model the call names wins; else the owner's default for the tool; else the tool's own.
       const model = request.model ?? await host.defaultModel(input.owner, tool)
       try {
@@ -78,6 +82,7 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
           signal: request.exec.signal,
           delivery: input.wait ? 'caller' : 'parent',
         })
+        host.budget.started(root)
         const id = activation.childId
         if (activation.result !== undefined) host.open.opened(root, id)
         void activation.result?.then(() => { host.open.closed(root, id) }, () => { host.open.closed(root, id) })

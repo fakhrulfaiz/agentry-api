@@ -17,6 +17,8 @@ import { SESSION_APPROVAL_KEY, type ApprovalLevels } from './approval-levels.ts'
 import { errorMessage, json, listQuery, metadataFilter, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { browserPorts } from '../mount-browser.ts'
 import { subagentsOf } from '../mount-delegate-tools.ts'
+import { codingHost } from '../coding/host.ts'
+import { hasOpenWork } from '../delegation/busy.ts'
 import { applySessionUpdate, configOf, sessionFromRow } from '../session-resource.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { encodeSessionCursor, type SessionIndexRow } from '../store/store.ts'
@@ -32,7 +34,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -258,6 +260,27 @@ export class SessionRoutes {
     this.host.statusWrites.delete(sessionId)
     this.host.vault.clearTemp(sessionId)
     await this.stopLiveAgent(sessionId)
+  }
+
+  /**
+   * A live chat that mounted an older view of the owner's coding tools (a sign-in, sign-out, "Use for coding" or a default
+   * model changed since) gets a new agent at its next message, but only when it has no turn and no open work: DSH answers
+   * a result only to the agent that handed the work over, so a new agent would lose it. Otherwise it stays as it is and is
+   * looked at again at the next message after the work ends.
+   * @param row - the session about to receive a message.
+   */
+  async refreshIfStale(row: SessionIndexRow): Promise<void> {
+    const coding = codingHost()
+    const mounted = coding?.mounted.get(row.id)
+    if (coding === undefined || mounted === undefined || this.host.sessionRegistry.get(row.id) === undefined) return
+    if (mounted.revision === await coding.revision(mounted.owner)) return
+    const status = this.host.sessionRegistry.get(row.id)?.projector.status
+    const agentStatus = (this.host.handles.get(row.id)?.agent as { status?: string } | undefined)?.status
+    if (status === 'in_progress' || status === 'requires_action' || (agentStatus !== undefined && agentStatus !== 'idle')) return
+    const settling = (): boolean => false
+    if (await hasOpenWork({ open: this.host.openDelegations, settling, store: this.host.store }, row.ownerId as OwnerId, row.id)) return
+    await this.stopLiveAgent(row.id)
+    this.host.sessionRegistry.delete(row.id)
   }
 
   /**

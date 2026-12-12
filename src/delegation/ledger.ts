@@ -47,26 +47,23 @@ export class DelegationLedger {
     )
   }
 
-  /** The work was given another task (a follow-up to a child that had finished). */
+  /**
+   * The work was given another task (a follow-up to a child that had finished): it runs, and the turn waits for it, until
+   * `settled`.
+   */
   reopen(id: string): void {
-    const row = this.#entries.get(id)
-    if (row !== undefined) row.state = 'running'
-  }
-
-  /** A follow-up to an entry whose earlier work ended: it runs again until `result` settles. */
-  follow(id: string, result: Promise<unknown>): void {
     const row = this.#entries.get(id)
     if (row === undefined) return
     row.state = 'running'
     this.#hooks.opened?.(id)
-    void result.then(
-      (value) => {
-        this.#hooks.closed?.(id)
-        const reason = (value as { stopReason?: unknown } | undefined)?.stopReason
-        row.state = reason === 'aborted' ? 'stopped' : reason === undefined || reason === 'completed' ? 'done' : 'failed'
-      },
-      () => { this.#hooks.closed?.(id); row.state = 'failed' },
-    )
+  }
+
+  /** The follow-up's work ended (its result was delivered to the parent). */
+  settled(id: string): void {
+    const row = this.#entries.get(id)
+    if (row === undefined) return
+    this.#hooks.closed?.(id)
+    if (row.state === 'running') row.state = 'done'
   }
 
   get(id: string): LedgerEntry | undefined {

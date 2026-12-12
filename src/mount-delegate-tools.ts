@@ -54,6 +54,8 @@ export interface SubagentsService {
   }): Promise<{ childId: string; result?: Promise<unknown> }>
   sendMessage(sender: unknown, targetId: string, content: Array<{ type: 'text'; text: string }>, options: { signal: AbortSignal }): Promise<unknown>
   interrupt(targetId: string, authority: { kind: 'ancestor'; agent: unknown }): void
+  /** Resolves once the parent's child work has been joined, after each child's answer was delivered to the parent. */
+  waitForChildren(parent: unknown): Promise<boolean>
   /** Stop every managed descendant of these live parents (the only way, besides `interrupt`, to end an accepted external run). */
   drainDescendants(parents: readonly unknown[]): Promise<void>
 }
