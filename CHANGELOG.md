@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-12: Kanban board: owner-scoped cards under `/v1/agents/kanban` (move rules, dependencies, comments, runs), a dispatcher that starts a chat for each ready, assigned card (one card per agent, three failures block it, reclaim after a restart), and `kanban_complete` / `kanban_block` / `kanban_comment` tools in those chats (`docs/changes/2026-12-12-kanban.md`).
 - 2026-12-12: Fix: sites published to an Agentry link answered 404; the `/p` route was registered with a trailing slash, which the web server never matched.
 - 2026-12-12: `publish_site` can publish to Vercel (the owner's Vault token `VERCEL_TOKEN`); Netlify is still preferred when both tokens exist.
 
