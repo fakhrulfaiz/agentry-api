@@ -276,6 +276,72 @@ paths:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/BitwardenItem" } }
         "400": { description: "`bitwarden_not_connected` or a connection error code." }
+  /v1/agents/kanban/cards:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the owner's kanban cards
+      description: "Extension. Query: `status`, `assignee`, `include_archived=true`. `{ object: list, data: KanbanCard[] }`, oldest first."
+      tags: [Agents]
+      responses:
+        "200": { description: The cards. }
+    post:
+      summary: Create a kanban card
+      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), parents? (card ids), status? (triage, todo or ready) }`. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`."
+      tags: [Agents]
+      responses:
+        "201": { description: The new card. }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/kanban/cards/{card_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Read a kanban card
+      tags: [Agents]
+      responses:
+        "200": { description: The card. }
+        "404": { description: Missing or another owner's. }
+    post:
+      summary: Edit a kanban card
+      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `parents`, plus the required `revision`. 409 `stale_revision` when the card changed."
+      tags: [Agents]
+      responses:
+        "200": { description: The card. }
+        "409": { description: "`stale_revision`." }
+    delete:
+      summary: Delete a kanban card
+      description: "Extension. Only `triage` or `archived` cards (409 `card_active` otherwise); children lose it as a parent."
+      tags: [Agents]
+      responses:
+        "200": { description: Deleted. }
+  /v1/agents/kanban/cards/{card_id}/move:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Move a kanban card to a status
+      description: "Extension. `{ status, revision, summary?, reason?, at? }`. `done` promotes children whose parents are all done or archived; `blocked` needs `reason`, `scheduled` needs `at`; `ready` is refused while a parent is open (409 `parent_not_done`); `running` is the dispatcher's (400 `running_by_dispatcher`). Answers `{ card, changed }`."
+      tags: [Agents]
+      responses:
+        "200": { description: "`{ card, changed }`." }
+        "409": { description: "`stale_revision` or `parent_not_done`." }
+  /v1/agents/kanban/cards/{card_id}/comments:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Comment on a kanban card
+      description: "Extension. `{ text }`."
+      tags: [Agents]
+      responses:
+        "200": { description: The card. }
+  /v1/agents/kanban/dispatch:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Run the kanban dispatcher once
+      description: "Extension. Starts a chat for each ready, assigned card whose agent is idle. `{ started: card ids }`."
+      tags: [Agents]
+      responses:
+        "200": { description: The ids started. }
   /v1/agents/mcp_servers:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

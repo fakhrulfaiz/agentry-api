@@ -13,6 +13,7 @@ import type { ExternalRun } from '../claude-code/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
+import type { KanbanCard } from '../kanban/card.ts'
 import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry, SessionConfig, SessionStatus } from '../types.ts'
 import type { ChannelBindingStore, ChannelCodeStore, ChannelConfigStore } from '../channels/types.ts'
 import type { NotificationCollection } from '../notify/types.ts'
@@ -550,6 +551,7 @@ export interface Store {
   agentryPresets: OwnedCollection<AgentryPreset>
   /** The owner's MCP server registry (`mcp-servers.ts`). */
   mcpServers: OwnedCollection<McpServerRecord>
+  kanbanCards: OwnedCollection<KanbanCard>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
   roomMessages: RoomMessageCollection
@@ -804,6 +806,7 @@ export function guardStore(store: Store): Store {
     botDepartments: guardCollection(store.botDepartments),
     agentryPresets: guardCollection(store.agentryPresets),
     mcpServers: guardCollection(store.mcpServers),
+    kanbanCards: guardCollection(store.kanbanCards),
     rooms: guardCollection(store.rooms),
     roomMessages: {
       ...guardCollection(store.roomMessages),

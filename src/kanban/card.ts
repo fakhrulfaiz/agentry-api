@@ -49,7 +49,7 @@ export class KanbanError extends Error {
   constructor(
     public readonly code: string,
     message: string,
-    public readonly http: number = 409,
+    public readonly http: 400 | 404 | 409 = 409,
   ) {
     super(message)
     this.name = 'KanbanError'

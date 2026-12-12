@@ -3,6 +3,7 @@
  * pagination. `tests/store.spec.ts` runs the same cases against both.
  */
 
+import type { KanbanCard } from '../../src/kanban/card.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
 import type { ExternalRun } from '../../src/claude-code/runs.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
@@ -92,6 +93,7 @@ export class MemoryStore implements Store {
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
   readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()
+  readonly kanbanCards: OwnedCollection<KanbanCard> = this.#collection<KanbanCard>()
   readonly rooms: OwnedCollection<Room> = this.#collection<Room>()
   readonly #roomMessageRecords: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()
   readonly roomMessages: RoomMessageCollection = {

@@ -114,6 +114,7 @@ import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
+import { KanbanRoutes } from './gateway/kanban.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -230,6 +231,7 @@ export class AgentsGateway {
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly mcpServerRoutes: McpServerRoutes
+  private readonly kanbanRoutes: KanbanRoutes
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
   private readonly sessionEvents: SessionEvents
@@ -306,6 +308,7 @@ export class AgentsGateway {
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.mcpServerRoutes = new McpServerRoutes(host)
+    this.kanbanRoutes = new KanbanRoutes(host)
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)
@@ -745,6 +748,7 @@ export class AgentsGateway {
       ...this.skillInstallApi.routes(),
       ...skillsApi.routes(),
       ...this.commandsApi.routes(),
+      ...this.kanbanRoutes.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
