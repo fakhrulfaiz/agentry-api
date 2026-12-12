@@ -35,11 +35,34 @@ let services: Context
 let fiber: { dispose(): unknown } | undefined
 let sandboxId: string
 
+/** Leftovers of a cut-off run this old are removed; a run in progress elsewhere is younger. */
+const LEFTOVER_AGE_MS = 60 * 60 * 1000
+
+/**
+ * Remove sandboxes of owner `remote-spec` that an earlier, cut-off run left behind and that are older than an hour.
+ * The test service keeps its records in memory, so a cut-off run's sandboxes are only known to the Docker driver
+ * (`listManaged`, by its owner label); the driver's own `destroy` removes the container and its volume. Any other
+ * owner, and any younger sandbox, is never touched. A failure here never fails the suite.
+ */
+async function sweepLeftovers(service: DockerTestService): Promise<void> {
+  try {
+    for (const found of await service.backend.listManaged()) {
+      if (found.owner !== OWNER || found.id === '' || found.handle['containerId'] === undefined) continue
+      const created = Date.parse(execFileSync('docker', ['inspect', '--format', '{{.Created}}', found.handle['containerId']], { stdio: 'pipe', timeout: 15_000 }).toString().trim())
+      if (Number.isNaN(created) || Date.now() - created < LEFTOVER_AGE_MS) continue
+      await service.backend.destroy(found.id, found.handle, { keepWorkspace: false }).catch(() => undefined)
+    }
+  } catch {
+    // Cleaning up is a courtesy: Docker may not answer.
+  }
+}
+
 const ready = (c: Context, names: string[]) => new Promise<Context>((resolve) => { c.inject(names, (inner) => { resolve(inner) }) })
 
 describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () => {
   beforeAll(async () => {
     svc = await startDockerTestService()
+    await sweepLeftovers(svc)
     workspace = await mkdtemp(join(tmpdir(), 'agentry-remote-'))
     const sbx = await svc.service.create(OWNER, { name: 'remote-spec', template: { workspacePath: workspace } } as never)
     sandboxId = sbx.id
