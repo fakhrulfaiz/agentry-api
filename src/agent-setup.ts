@@ -59,6 +59,7 @@ import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
 import { mountSkillTools } from './skills/tools.ts'
 import type { InstallDeps } from './skills/install.ts'
 import type { GithubDeps } from './skills/github.ts'
+import { HAND_OVER_HIDDEN_TOOLS } from './coding/hand-over.ts'
 import { mountSandboxTools } from './mount-sandbox-tools.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import type { SandboxRegistry } from './sandbox/registry.ts'
@@ -284,7 +285,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // model request's cached prefix is as long as it can be; nothing here depends on the turn.
     const plan = await planTools(host.store, owner, toolsConfig, agent)
     // The tools `delegate` replaced are never offered, whatever the groups say; the lenient list drops the ones a setup lacks.
-    const groupHidden = [...hiddenToolNames(plan.modes), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS]
+    // An agent that hands over its coding does not get the tools that write code (reading and searching stay, to check the work).
+    const groupHidden = [...hiddenToolNames(plan.modes), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS, ...(agent.hand_over_coding === true ? HAND_OVER_HIDDEN_TOOLS : [])]
     const scopeNames = new Set<string>()
     const denied = new Set([...(agent.host_tools?.deny ?? []), ...groupHidden])
     const allowed = agent.built_in === true && agent.host_tools?.allow != null ? new Set(agent.host_tools.allow) : undefined

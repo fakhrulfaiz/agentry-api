@@ -40,6 +40,7 @@ import { agentTargets, forkTarget, helperTarget } from '../delegation/sources.ts
 import { DelegationRefusal, type TargetKind, type TargetSource } from '../delegation/targets.ts'
 import { mountDelegation } from '../delegation/tool.ts'
 import { codingHost } from '../coding/host.ts'
+import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingTargets } from '../coding/targets.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
@@ -316,10 +317,18 @@ export class SessionSetup {
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }
-    const targets = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
+    const handOver = resolved.hand_over_coding === true
+    const all = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
+    // "Hand over all coding": no plain helper or fork to write the code in the coding tool's place.
+    const targets = handOver ? withoutCoders(all) : all
     const dshKinds = new Set<TargetKind>(['helper', 'fork', 'agent'])
     // The tool the owner wants coding work to go to (their choice while signed in, else the first signed in).
     const preferredCoding = coding === undefined || sandboxOf === undefined ? undefined : await coding.preferred(owner)
+    if (handOver) {
+      const codingLabels = targets.filter(target => target.kind === 'coding').map(target => target.label)
+      const section = (agentCtx as { get?: (name: string) => unknown }).get?.('systemPrompt') as { section(spec: { name: string; order: number; text: string }): void } | undefined
+      section?.section({ name: 'agents-api:hand-over-coding', order: 12, text: handOverText({ sandbox: sandboxOf !== undefined, tools: codingLabels, preferred: preferredCoding }) })
+    }
     mountDelegation(scopeCtx, {
       targets,
       ...(preferredCoding === undefined ? {} : { preferredCoding }),

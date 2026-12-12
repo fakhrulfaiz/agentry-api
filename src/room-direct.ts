@@ -1,0 +1,79 @@
+/**
+ * A bot chat message that starts with a coding tool (`@codex fix the login test`) goes straight to that tool: no bot
+ * turn runs. The answer is stored as the bot's line for that message. Bot side only; the coding code it uses
+ * (`startDirect`, `leadingCodingMention`) knows nothing about bots. The bot hears the result with its next message
+ * through the same note any direct run leaves.
+ */
+import type { OwnerId } from './auth/authenticator.ts'
+import type { CodingToolId } from './coding/adapter.ts'
+import { DirectError, untilDirectEnds, type DirectInput } from './coding/direct.ts'
+import { leadingCodingMention } from './coding/hand-over.ts'
+import type { ExternalRun } from './coding/runs.ts'
+import { listBots } from './bot-records.ts'
+import { appendRoomMessage } from './room-routing.ts'
+import type { Store } from './store/store.ts'
+import type { Room, RoomMessage } from './types.ts'
+
+export interface RoomDirectDeps {
+  store(): Store
+  /** The coding tools the owner has signed in to. */
+  signedIn(owner: OwnerId): Promise<CodingToolId[]>
+  /** The room's current chat for the bot (made when there is none). */
+  sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string>
+  start(input: DirectInput): Promise<ExternalRun>
+  /** @returns the run as stored now. */
+  reread(owner: OwnerId, sessionId: string, runId: string): Promise<ExternalRun | undefined>
+  warn(message: string): void
+}
+
+/** @returns the bot line for a finished run: the answer and the files it changed, or why it failed. */
+export function runLine(run: ExternalRun): string {
+  if (run.status !== 'completed') return `${run.name} did not finish: ${run.error ?? run.status}`
+  const lastMessage = [...(run.steps ?? [])].reverse().find(step => step.kind === 'message')?.text
+  const answer = run.answer ?? lastMessage ?? `${run.name} finished.`
+  const files = (run.changes ?? []).map(change => `- ${change.path} +${String(change.added)} -${String(change.removed)}`)
+  return files.length === 0 ? answer : `${answer}\n\nChanged files:\n${files.join('\n')}`
+}
+
+export class RoomDirect {
+  readonly #deps: RoomDirectDeps
+
+  constructor(deps: RoomDirectDeps) {
+    this.#deps = deps
+  }
+
+  /**
+   * @returns `undefined` when the message is not for a coding tool; otherwise `done`, which ends when the answer is
+   * stored (it never rejects: a failure becomes the bot's line). Wrapped so awaiting `handle` does not wait for the run.
+   */
+  async handle(owner: OwnerId, room: Room, message: RoomMessage): Promise<{ done: Promise<void> } | undefined> {
+    const botId = room.member_bot_ids[0]
+    if (botId === undefined) return undefined
+    const tools = await this.#deps.signedIn(owner)
+    if (tools.length === 0) return undefined
+    const handles = (await listBots(this.#deps.store(), owner)).map(bot => bot.handle)
+    const mention = leadingCodingMention(message.text, tools, handles)
+    if (mention === undefined) return undefined
+    return { done: this.#run(owner, room.id, botId, message.id, mention) }
+  }
+
+  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string }): Promise<void> {
+    let sessionId: string | undefined
+    let text: string
+    try {
+      sessionId = await this.#deps.sessionOf(owner, roomId, botId)
+      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: mention.task, newSession: false })
+      await untilDirectEnds(started.id)
+      const run = await this.#deps.reread(owner, sessionId, started.id)
+      text = run === undefined ? `${started.name} finished.` : runLine(run)
+    } catch (error) {
+      text = error instanceof DirectError ? error.message : 'The coding tool could not be started.'
+      if (!(error instanceof DirectError)) this.#deps.warn(`room ${roomId} coding mention failed: ${String(error)}`)
+    }
+    try {
+      await appendRoomMessage(this.#deps.store(), owner, roomId, { author: { kind: 'bot', bot_id: botId }, text, session_id: sessionId ?? null, reply_to: replyTo })
+    } catch (error) {
+      this.#deps.warn(`room ${roomId} coding answer not stored: ${String(error)}`)
+    }
+  }
+}

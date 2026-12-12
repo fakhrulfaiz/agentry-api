@@ -252,6 +252,8 @@ export interface OAIAgent {
   approval_mode?: ApprovalMode
   /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
   always_allow?: string[]
+  /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
+  hand_over_coding?: boolean
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -450,6 +452,8 @@ export interface CreateAgentParams {
   approval_mode?: ApprovalMode
   /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
   always_allow?: string[]
+  /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
+  hand_over_coding?: boolean
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -487,6 +491,8 @@ export interface UpdateAgentParams {
   approval_mode?: ApprovalMode
   /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
   always_allow?: string[]
+  /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
+  hand_over_coding?: boolean
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */

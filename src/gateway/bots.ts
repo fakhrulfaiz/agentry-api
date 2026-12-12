@@ -12,13 +12,14 @@ import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../
 import { removeBotFromRooms } from '../room-routing.ts'
 import { cleanAlwaysAllow, validateApprovalFields } from '../approvals/levels.ts'
 import { AgentInputError, updateSavedAgent } from '../agent-service.ts'
+import { validateHandOverField } from '../coding/hand-over.ts'
 import { validateToolFields } from '../tool-presets.ts'
 import { validateMcpServerIds } from '../mcp-servers.ts'
 import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** @returns the public bot shape, without the internal owner id. */
-function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers'>): Omit<BotProfile, 'owner_id'> {
+function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding'>): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   delete out.computer_kind
@@ -34,6 +35,7 @@ function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups
   out.preset = agent?.preset ?? null
   out.tool_groups = agent?.tool_groups ?? {}
   out.mcp_servers = agent?.mcp_servers ?? []
+  out.hand_over_coding = agent?.hand_over_coding ?? false
   return out as Omit<BotProfile, 'owner_id'>
 }
 
@@ -154,8 +156,8 @@ export class BotRoutes {
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
-    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown; preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown }
-    const accessError = validateApprovalFields(body) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? await validateMcpServerIds(this.host.store, owner, body.mcp_servers)
+    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown }
+    const accessError = validateApprovalFields(body) ?? validateHandOverField(body.hand_over_coding) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? await validateMcpServerIds(this.host.store, owner, body.mcp_servers)
     if (accessError !== undefined) {
       badRequest(res, accessError)
       return
@@ -193,12 +195,12 @@ export class BotRoutes {
   /** Apply a create body's tool settings to the bot's agent row, then answer with the bot. */
   private async created(owner: OwnerId, bot: BotProfile, body: object): Promise<Omit<BotProfile, 'owner_id'>> {
     const done = await this.withAccess(owner, bot, body)
-    const { preset, tool_groups: groups, mcp_servers: servers } = body as { preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown }
+    const { preset, tool_groups: groups, mcp_servers: servers, hand_over_coding: handOver } = body as { preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown; hand_over_coding?: unknown }
     let agent
     try {
-      agent = preset === undefined && groups === undefined && servers === undefined
+      agent = preset === undefined && groups === undefined && servers === undefined && handOver === undefined
         ? await this.host.store.agents.get(owner, bot.id)
-        : await updateSavedAgent(this.host.store, owner, bot.id, { ...(preset === undefined ? {} : { preset: preset as string | null }), ...(groups === undefined ? {} : { tool_groups: groups as never }), ...(servers === undefined ? {} : { mcp_servers: servers as string[] | null }) })
+        : await updateSavedAgent(this.host.store, owner, bot.id, { ...(preset === undefined ? {} : { preset: preset as string | null }), ...(groups === undefined ? {} : { tool_groups: groups as never }), ...(servers === undefined ? {} : { mcp_servers: servers as string[] | null }), ...(handOver === undefined ? {} : { hand_over_coding: handOver as boolean }) })
     } catch (error) {
       if (error instanceof AgentInputError) throw new BotInputError(error.message)
       throw error
@@ -219,14 +221,14 @@ export class BotRoutes {
     try {
       const raw = await readBody(req)
       const patch = parseBotUpdateBody(raw)
-      const toolError = await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw) ?? await validateMcpServerIds(this.host.store, owner, raw['mcp_servers'])
+      const toolError = validateHandOverField(raw['hand_over_coding']) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw) ?? await validateMcpServerIds(this.host.store, owner, raw['mcp_servers'])
       if (toolError !== undefined) throw new BotInputError(toolError)
       const bot = await updateBotProfile(this.host.store, owner, id, patch)
       if (bot === undefined) {
         notFound(res, `Bot "${id}" not found`)
         return
       }
-      json(res, 200, await this.created(owner, bot, { preset: raw['preset'], tool_groups: raw['tool_groups'], mcp_servers: raw['mcp_servers'] }))
+      json(res, 200, await this.created(owner, bot, { preset: raw['preset'], tool_groups: raw['tool_groups'], mcp_servers: raw['mcp_servers'], hand_over_coding: raw['hand_over_coding'] }))
     } catch (error) {
       rejectInput(res, error)
     }

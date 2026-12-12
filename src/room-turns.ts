@@ -98,6 +98,8 @@ export interface RoomTurnsLike {
   cancel(owner: OwnerId, roomId: string): Promise<void>
   /** @returns whether this process owns an in-flight turn; a persisted `busy` alone may be stale. */
   isRunning(roomId: string): boolean
+  /** @returns the id of the bot's current chat in the room (made when there is none). */
+  sessionOf?(owner: OwnerId, roomId: string, botId: string): Promise<string>
 }
 
 interface Settled {
@@ -227,6 +229,10 @@ export class RoomTurns implements RoomTurnsLike {
 
   constructor(deps: RoomTurnDeps) {
     this.#deps = deps
+  }
+
+  async sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string> {
+    return (await this.#sessionFor(owner, roomId, botId)).id
   }
 
   /** @returns a hash of the caller's department and its reachable contacts; it moves when the roster changes. */

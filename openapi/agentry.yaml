@@ -8842,6 +8842,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
@@ -8969,6 +8972,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         preset:
           description: "Agentry extension: the Agentry preset the bot follows (stored on its agent row); `null` follows the server default."
           oneOf:
@@ -9018,6 +9024,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         preset:
           description: "Agentry preset id for the bot; null returns to the server default."
           oneOf:
@@ -9071,6 +9080,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         name:
           type: string
         handle:
@@ -9403,6 +9415,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:

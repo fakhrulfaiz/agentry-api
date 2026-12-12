@@ -45,6 +45,8 @@ import { watchCardTurn } from './kanban/watch.ts'
 import { ClaudeCodeApi } from './claude-code/routes.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
+import { startDirect, type DirectDeps } from './coding/direct.ts'
+import { RoomDirect } from './room-direct.ts'
 import { CodingToolsApi } from './coding/routes.ts'
 import { CodingSettings, effectivePreferred } from './coding/settings.ts'
 import { signInRegistry } from './coding/sign-in.ts'
@@ -522,22 +524,34 @@ export class AgentsGateway {
       for (const tool of coding?.tools ?? []) if (await this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)) !== undefined) signed.push(tool)
       return signed
     }
+    const directDeps: DirectDeps = {
+      ctx: this.ctx,
+      store: () => this.store,
+      ensureLive: row => this.sessionCreate.ensureLive(row),
+      liveAgent: sessionId => this.ctx.agents.get(SessionId(sessionId)),
+      sandboxIdOf: async (owner, sessionId) => {
+        const sandbox = await this.sandboxOfSession(owner, sessionId)
+        const id = sandbox?.record.provider_metadata['sandbox_id']
+        return typeof id === 'string' ? id : undefined
+      },
+    }
+    this.roomRoutes.useDirect(new RoomDirect({
+      store: () => this.store,
+      signedIn: owner => signedInTools(owner),
+      sessionOf: async (owner, roomId, botId) => {
+        if (this.roomTurns.sessionOf === undefined) throw new Error('rooms cannot name a chat')
+        return this.roomTurns.sessionOf(owner, roomId, botId)
+      },
+      start: input => startDirect(directDeps, input),
+      reread: async (owner, sessionId, runId) => (await this.store.externalRuns.list(owner, sessionId)).find(run => run.id === runId),
+      warn: message => this.ctx.logger.warn(message),
+    }))
     this.codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
       secrets: this.ownerSecrets,
       settings: codingSettings,
       signIns,
-      direct: {
-        ctx: this.ctx,
-        store: () => this.store,
-        ensureLive: row => this.sessionCreate.ensureLive(row),
-        liveAgent: sessionId => this.ctx.agents.get(SessionId(sessionId)),
-        sandboxIdOf: async (owner, sessionId) => {
-          const sandbox = await this.sandboxOfSession(owner, sessionId)
-          const id = sandbox?.record.provider_metadata['sandbox_id']
-          return typeof id === 'string' ? id : undefined
-        },
-      },
+      direct: directDeps,
       requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
       subagentOf: async (row, id) => (await this.subagentRoutes.subagentsOf(row, id))[0],
     })

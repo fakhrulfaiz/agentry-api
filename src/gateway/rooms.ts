@@ -23,6 +23,7 @@ import {
   stopRoom,
   titleRoom,
 } from '../room-routing.ts'
+import type { RoomDirect } from '../room-direct.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { Store } from '../store/store.ts'
 import type { OAISessionItem, Room, RoomMessage } from '../types.ts'
@@ -50,6 +51,13 @@ export class RoomRoutes {
     private readonly turns: RoomTurnsLike,
     private readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>,
   ) {}
+
+  /** Coding mentions (`@codex ...`) go straight to the tool; set once the coding routes exist. */
+  #direct: RoomDirect | undefined
+
+  useDirect(direct: RoomDirect): void {
+    this.#direct = direct
+  }
 
   async rename(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const body = await readBody(req)
@@ -182,6 +190,13 @@ export class RoomRoutes {
         return
       }
       if (room.busy) await setRoomBusy(this.host.store, owner, id, false)
+      // A message that starts with a coding tool goes to it, with no bot turn.
+      const direct = await this.#direct?.handle(owner, room, message)
+      if (direct !== undefined) {
+        json(res, 200, { responders: [], queued: false, ambiguous: false, message })
+        void direct.done
+        return
+      }
       const route = respondersFor(room)
       json(res, 200, { responders: route.botIds, queued: false, ambiguous: route.ambiguous, message })
       if (!route.ambiguous && route.botIds.length > 0) this.#startTurns(owner, id, route.botIds, message.id)

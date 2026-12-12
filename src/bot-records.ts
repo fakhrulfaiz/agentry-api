@@ -155,6 +155,7 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     ...(source.skills !== undefined ? { skills: source.skills } : {}),
     ...(source.browser !== undefined ? { browser: source.browser } : {}),
     ...(source.learning !== undefined ? { learning: source.learning } : {}),
+    ...(source.hand_over_coding !== undefined ? { hand_over_coding: source.hand_over_coding } : {}),
     ...(source.host_tools !== undefined ? { host_tools: source.host_tools } : {}),
     ...(source.multi_agent !== undefined ? { multi_agent: source.multi_agent } : {}),
     ...(source.delegation !== undefined ? { delegation: source.delegation } : {}),
