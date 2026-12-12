@@ -51,6 +51,7 @@ import { RoomDirect } from './room-direct.ts'
 import { CodingToolsApi } from './coding/routes.ts'
 import { CodingSettings, effectivePreferred } from './coding/settings.ts'
 import { signInRegistry } from './coding/sign-in.ts'
+import { CodexSignIn } from './coding/codex-signin.ts'
 import { ClaudeSignIn } from './claude-code/signin.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
@@ -517,7 +518,7 @@ export class AgentsGateway {
     const coding = options.coding
     const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
     this.claudeCodeApi = new ClaudeCodeApi({ enabled: coding?.tools.includes('claude-code') === true, secrets: this.ownerSecrets, signIn: claudeSignIn })
-    const signIns = signInRegistry(claudeSignIn)
+    const signIns = signInRegistry(claudeSignIn, new CodexSignIn({ cli: coding?.codexLoginCli ?? 'codex', log: message => this.ctx.logger.warn(message) }))
     for (const [tool, flow] of options.codingSignIns ?? []) signIns.set(tool, flow)
     const codingSettings = new CodingSettings(this.ownerSecrets)
     const signedInTools = async (owner: string): Promise<CodingToolId[]> => {

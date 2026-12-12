@@ -1,6 +1,6 @@
 /**
  * Deployment settings of the coding tools, and the recorder that turns runs into synthetic subagents.
- * `AGENTRY_CODING_TOOLS` lists the tools to offer (default `claude-code` when `AGENTRY_CLAUDE_CODE=1`, else none).
+ * `AGENTRY_CODING_TOOLS` lists the tools to offer (default `claude-code,codex` when `AGENTRY_CLAUDE_CODE=1`, else none).
  */
 import { accessSync, constants } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -20,6 +20,8 @@ export interface CodingConfig {
   timeoutMs: number
   /** The CLI the Claude sign-in helper runs on the API host. */
   loginCli: string
+  /** The CLI the Codex sign-in helper runs on the API host (`AGENTRY_CODEX_LOGIN_CLI`, else `codex` on the PATH). */
+  codexLoginCli?: string
 }
 
 /**
@@ -31,7 +33,7 @@ export function codingConfig(env: NodeJS.ProcessEnv = process.env, warn: (messag
   const listed = env['AGENTRY_CODING_TOOLS']
   const ids = listed !== undefined && listed.trim() !== ''
     ? [...new Set(listed.split(',').map(id => id.trim().toLowerCase()).filter(id => id !== ''))]
-    : env['AGENTRY_CLAUDE_CODE'] === '1' ? ['claude-code'] : []
+    : env['AGENTRY_CLAUDE_CODE'] === '1' ? ['claude-code', 'codex'] : []
   const tools: CodingToolId[] = []
   for (const id of ids) {
     if (!(CODING_TOOL_IDS as readonly string[]).includes(id)) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which is not a coding tool; skipped`)
@@ -44,6 +46,7 @@ export function codingConfig(env: NodeJS.ProcessEnv = process.env, warn: (messag
     tools,
     timeoutMs: Math.round((Number.isFinite(minutes) && minutes > 0 ? minutes : 60) * 60_000),
     loginCli: env['AGENTRY_CLAUDE_CODE_LOGIN_CLI'] ?? findClaude(env) ?? 'claude',
+    codexLoginCli: env['AGENTRY_CODEX_LOGIN_CLI'] ?? 'codex',
   }
 }
 

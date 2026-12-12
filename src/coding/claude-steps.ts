@@ -14,7 +14,7 @@ const TRUNCATED = '… (truncated)'
 const TRUNCATED_BYTES = Buffer.from(TRUNCATED, 'utf8')
 
 /** Byte-bounded so multibyte output cannot be twice the advertised 8 KiB. */
-const bound = (text: string): string => {
+export const bound = (text: string): string => {
   const bytes = Buffer.from(text, 'utf8')
   if (bytes.length <= MAX_CLAUDE_TEXT) return text
   const head = bytes.subarray(0, MAX_CLAUDE_TEXT - TRUNCATED_BYTES.length).toString('utf8').replace(/\uFFFD$/u, '')

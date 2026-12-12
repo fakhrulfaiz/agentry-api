@@ -55,11 +55,18 @@ describe('which coding tools are listed', () => {
     expect(labels()).toEqual(['claude-code'])
     expect(labels({ signedIn: [] })).toEqual([])
     // Only a tool that has an adapter can be listed.
-    expect(labels({ signedIn: ['codex'] })).toEqual([])
+    expect(labels({ signedIn: ['opencode'] })).toEqual([])
     expect(labels({ delegation: { mode: 'choose', agent_ids: ['claude-code'] } })).toEqual(['claude-code'])
     expect(labels({ delegation: { mode: 'choose', agent_ids: ['agent_x'] } })).toEqual([])
     expect(labels({ delegation: { mode: 'off', agent_ids: [] } })).toEqual([])
     expect(labels({ sandboxId: undefined })).toEqual([])
+  })
+
+  it('lists Codex next to Claude Code once it is signed in, and an agent can be limited to either', () => {
+    setCodingHost(hostWith({ tools: ['claude-code', 'codex'] }))
+    expect(labels({ signedIn: ['claude-code', 'codex'] })).toEqual(['claude-code', 'codex'])
+    expect(labels({ signedIn: ['codex'] })).toEqual(['codex'])
+    expect(labels({ signedIn: ['claude-code', 'codex'], delegation: { mode: 'choose', agent_ids: ['codex'] } })).toEqual(['codex'])
   })
 
   it('applies the delegation mode to any set of tools', () => {

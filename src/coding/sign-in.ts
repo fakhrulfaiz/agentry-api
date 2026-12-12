@@ -5,6 +5,7 @@
  */
 import type { CodingToolId } from './adapter.ts'
 import type { ClaudeSignIn } from '../claude-code/signin.ts'
+import type { CodexSignIn } from './codex-signin.ts'
 
 /** What the browser is told to do for a started sign-in. */
 export interface SignInStart {
@@ -43,10 +44,22 @@ export function claudeFlow(signIn: ClaudeSignIn): SignInFlow {
   }
 }
 
+/** Codex: `codex login --device-auth`; the person enters a code on OpenAI's page and the credential is the `auth.json` it writes. */
+export function codexFlow(signIn: CodexSignIn): SignInFlow {
+  return {
+    kind: 'device',
+    start: owner => signIn.start(owner),
+    complete: (owner, id) => signIn.complete(owner, id),
+    cancel: (owner, id) => signIn.cancel(owner, id),
+    dispose: () => signIn.dispose(),
+  }
+}
+
 /**
- * The deployment's registry. Task 5 adds `codex` here.
+ * The deployment's registry.
  * @param claude - the Claude sign-in runner.
+ * @param codex - the Codex sign-in runner.
  */
-export function signInRegistry(claude: ClaudeSignIn): Map<CodingToolId, SignInFlow> {
-  return new Map<CodingToolId, SignInFlow>([['claude-code', claudeFlow(claude)]])
+export function signInRegistry(claude: ClaudeSignIn, codex: CodexSignIn): Map<CodingToolId, SignInFlow> {
+  return new Map<CodingToolId, SignInFlow>([['claude-code', claudeFlow(claude)], ['codex', codexFlow(codex)]])
 }

@@ -4,6 +4,7 @@
  * means adding one adapter here, not another model-facing tool.
  */
 import { claudeCodeAdapter } from './claude-code.ts'
+import { codexAdapter } from './codex.ts'
 import type { CodingStep } from './runs.ts'
 
 export type CodingToolId = 'claude-code' | 'codex' | 'opencode' | 'gemini'
@@ -85,6 +86,8 @@ export interface CodingAdapter {
   env(credential: string | undefined): Record<string, string>
   /** Variables of the sandbox removed for a run that has a stored credential, because the tool would use them instead (an API key is billed). */
   unset?: readonly string[]
+  /** Shell run in the login shell before the command (and before `authCheck`): where the tool keeps its own state (`CODEX_HOME`). No secrets, no user text. */
+  setup?: string
   /** Files to place before a run and read back after it; undefined when the sign-in is an env value. */
   files?: { path: string; newer(a: string, b: string): string }
   /**
@@ -98,12 +101,23 @@ export interface CodingAdapter {
     /** A file the tool needs in `dir` before it loads the folder (path relative to `dir`). */
     manifest?: { path: string; text: string }
     argv(dir: string): string[]
+    /**
+     * `dir` is the tool's own skills folder, shared with the user's: nothing in it is wiped. Only the folders placed
+     * earlier (listed in a marker file there) are removed, a folder the user put there is never touched or replaced.
+     */
+    shared?: boolean
   }
+  /**
+   * After the run (whatever its end), a shell step that prints what the tool left about the plan, and the parser of its
+   * output. `session` is the tool's own session id of the run. Nothing is read when the run has no session.
+   */
+  afterRun?(session: string): { script: string; args: readonly string[]; parse(out: string): PlanWindow[] }
   /** Feed the task, read the output and say how the run ended. */
   drive(io: RunIo, input: RunInput): Promise<RunOutcome>
 }
 
 const claudeCode = claudeCodeAdapter()
+const codex = codexAdapter()
 
 /** The adapters this build can run. */
-export const ADAPTERS: ReadonlyMap<CodingToolId, CodingAdapter> = new Map<CodingToolId, CodingAdapter>([[claudeCode.id, claudeCode]])
+export const ADAPTERS: ReadonlyMap<CodingToolId, CodingAdapter> = new Map<CodingToolId, CodingAdapter>([[claudeCode.id, claudeCode], [codex.id, codex]])

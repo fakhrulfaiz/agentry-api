@@ -79,6 +79,10 @@ export async function readSkillFiles(dir: string): Promise<SkillFile[]> {
 }
 
 const RESET = 'base="$1"; case "$base" in "~/"*) base="$HOME/${base#"~/"}";; esac; rm -rf "$base" && mkdir -p "$base" && printf "\\nAGENTRY_DIR=%s\\n" "$base"'
+// A tool's own skills folder: remove only the folders placed before (named in the marker), keep everything else.
+const SHARED_RESET = 'base="$1"; case "$base" in "~/"*) base="$HOME/${base#"~/"}";; esac; mkdir -p "$base" || exit 1; m="$base/.agentry-placed"; if [ -f "$m" ]; then while IFS= read -r n; do case "$n" in ""|.*|*/*|*[!A-Za-z0-9._-]*) ;; *) rm -rf "$base/$n";; esac; done < "$m"; fi; : > "$m" && printf "\\nAGENTRY_DIR=%s\\n" "$base"'
+// Exit 5: something that is not ours already has this name. Otherwise the name is noted before anything is written.
+const CLAIM = 'base="$1"; [ ! -e "$base/$2" ] || exit 5; printf "%s\\n" "$2" >> "$base/.agentry-placed"'
 const WRITE = 'mkdir -p "$(dirname "$1")" && cat > "$1"'
 // Exit 3: the sandbox does not hold the folder. Exit 4: it holds a link.
 const REUSE = 'src="$1"; dest="$2"; [ -f "$src/SKILL.md" ] || exit 3; [ ! -L "$src" ] || exit 4; [ -z "$(find "$src" -type l -print -quit 2>/dev/null)" ] || exit 4; mkdir -p "$dest" && cp -R "$src/." "$dest/"'
@@ -93,7 +97,7 @@ const REUSE = 'src="$1"; dest="$2"; [ -f "$src/SKILL.md" ] || exit 3; [ ! -L "$s
  * @returns the absolute folder to pass to the tool, or `undefined` when there is nothing to load.
  */
 export async function placeSkills(shell: SkillShell, skills: NonNullable<CodingAdapter['skills']>, folders: readonly SkillFolder[], cwd: string, warn: (message: string) => void): Promise<string | undefined> {
-  const reset = await shell.run(RESET, [skills.dir], cwd)
+  const reset = await shell.run(skills.shared === true ? SHARED_RESET : RESET, [skills.dir], cwd)
   const base = /^AGENTRY_DIR=(.+)$/mu.exec(reset.out)?.[1]
   if (reset.code !== 0 || base === undefined || !isAbsolute(base)) {
     warn('coding: could not prepare the skills folder; the run goes on without skills')
@@ -108,8 +112,13 @@ export async function placeSkills(shell: SkillShell, skills: NonNullable<CodingA
     if (seen.has(folder.name)) { skip(folder.name, 'another skill has the same name'); continue }
     seen.add(folder.name)
     if (!isAbsolute(folder.dir)) { skip(folder.name, 'its folder is not an absolute path'); continue }
-    const dest = `${base}/${skills.subdir}/${folder.name}`
+    const dest = skills.subdir === '' ? `${base}/${folder.name}` : `${base}/${skills.subdir}/${folder.name}`
     try {
+      if (skills.shared === true) {
+        const claim = await shell.run(CLAIM, [base, folder.name], cwd)
+        if (claim.code === 5) { skip(folder.name, 'a folder with this name is already there and is not ours'); continue }
+        if (claim.code !== 0) throw new Error('it could not be placed')
+      }
       const copied = await shell.run(REUSE, [folder.dir, dest], cwd)
       if (copied.code === 4) { skip(folder.name, 'its folder in the sandbox holds a link'); await shell.run('rm -rf "$1"', [dest], cwd); continue }
       if (copied.code === 3) {

@@ -11,10 +11,10 @@ import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
-import { codingHost } from './host.ts'
+import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
-import { planNote, settleWindows, windowKey } from './usage.ts'
+import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 
 /** The answer handed to the parent is cut here; the card keeps the whole of it. */
 export const MAX_RESULT_ANSWER = 4000
@@ -152,7 +152,7 @@ function skillShell(subprocess: SubprocessService): SkillShell {
  * @returns a sentence for the answer when the CLI had to be installed, else `undefined`.
  * @throws CodingError with the reason.
  */
-export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; authCheck?: string | undefined; cwd: string; hasToken: boolean }): Promise<string | undefined> {
+export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; authCheck?: string | undefined; setup?: string | undefined; cwd: string; hasToken: boolean }): Promise<string | undefined> {
   let note: string | undefined
   const quoted = `'${opts.command.replace(/'/gu, `'\\''`)}'`
   if ((await sh(subprocess, `command -v ${quoted} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
@@ -160,7 +160,7 @@ export async function preflight(subprocess: SubprocessService, opts: { name: str
     if (install.code !== 0) throw new CodingError(`${opts.name} is not installed in this sandbox and installing it failed: ${install.out.trim().split('\n').slice(-2).join(' ').slice(0, 300) || 'no output'}`)
     note = `${opts.name} was not in this sandbox, so version ${opts.version} was installed first.`
   }
-  if (!opts.hasToken && opts.authCheck !== undefined && (await sh(subprocess, `${quoted} ${opts.authCheck} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
+  if (!opts.hasToken && opts.authCheck !== undefined && (await sh(subprocess, `${opts.setup ?? ''}${quoted} ${opts.authCheck} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
     throw new CodingError(`${opts.name} is not signed in. Sign in to ${opts.name === 'Claude Code' ? 'Claude' : opts.name} under Settings, then try again.`)
   }
   return note
@@ -282,7 +282,7 @@ function changedFiles(before: Snapshot, after: Snapshot): ChangedFile[] {
 
 /** Put a credential file in place for one run: the value travels in the placing process's environment, never in argv. */
 async function placeFile(subprocess: SubprocessService, path: string, value: string, cwd: string): Promise<boolean> {
-  const script = 'p="$AGENTRY_FILE"; case "$p" in "~/"*) p="$HOME/${p#"~/"}";; esac; mkdir -p "$(dirname "$p")" && umask 077 && printf \'%s\' "$AGENTRY_VALUE" > "$p"'
+  const script = 'p="$AGENTRY_FILE"; case "$p" in "~/"*) p="$HOME/${p#"~/"}";; esac; d="$(dirname "$p")"; mkdir -p "$d" && chmod 700 "$d" && umask 077 && printf \'%s\' "$AGENTRY_VALUE" > "$p"'
   return (await sh(subprocess, script, cwd, 30_000, { env: { AGENTRY_FILE: path, AGENTRY_VALUE: value } })).code === 0
 }
 
@@ -291,6 +291,27 @@ async function takeFile(subprocess: SubprocessService, path: string, cwd: string
   const script = 'p="$AGENTRY_FILE"; case "$p" in "~/"*) p="$HOME/${p#"~/"}";; esac; [ -f "$p" ] && cat "$p"; rm -f "$p"'
   const read = await sh(subprocess, script, cwd, 30_000, { env: { AGENTRY_FILE: path }, maxOut: 256 * 1024 })
   return read.code === 0 && read.out !== '' ? read.out : undefined
+}
+
+/** Per owner and tool, the last save in the queue: compare-and-save steps run one after another. Shared like the reservations. */
+const SAVES = Symbol.for('agentry.coding.saves')
+
+/**
+ * Store a sign-in the tool refreshed during a run, only when it is newer than the one stored at this moment (another
+ * sandbox may have saved a newer one meanwhile), and only while a sign-in is stored (one removed meanwhile stays removed).
+ */
+export async function keepNewer(host: Pick<CodingHost, 'credential' | 'saveCredential'>, owner: string, tool: CodingToolId, newer: (a: string, b: string) => string, after: string): Promise<void> {
+  const holder = globalThis as Record<symbol, unknown>
+  const queues = (holder[SAVES] ??= new Map<string, Promise<void>>()) as Map<string, Promise<void>>
+  const key = `${owner}\u0000${tool}`
+  const step = (queues.get(key) ?? Promise.resolve()).then(async () => {
+    const stored = await host.credential(owner, tool)
+    if (stored !== undefined && stored !== after && newer(stored, after) === after) await host.saveCredential(owner, tool, after)
+  })
+  const tail = step.catch(() => undefined)
+  queues.set(key, tail)
+  void tail.then(() => { if (queues.get(key) === tail) queues.delete(key) })
+  await step
 }
 
 const textOf = (blocks: ReadonlyArray<{ type: string; text?: string }>): string => blocks.map(block => block.type === 'text' ? block.text ?? '' : '').join('')
@@ -328,7 +349,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   if (adapter === undefined) throw new CodingError(`${options.tool} cannot run on this server.`)
   const { subprocess, owner } = deps
   const credential = await host.credential(owner, options.tool)
-  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, authCheck: adapter.authCheck, cwd: request.cwd, hasToken: credential !== undefined })
+  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined })
   const task = textOf(request.prompt)
   const parentId = String(request.parent?.session?.id ?? '')
   const rootId = host.rootSession(parentId)
@@ -418,12 +439,26 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         deps.logger.warn(`coding: run ${id} failed: ${error instanceof Error ? error.name : 'error'}`)
         outcome = { ok: false, answer: '', failure: 'other' }
       }
-      // A credential the tool refreshed while it ran: keep the newer one.
+      // A credential the tool refreshed while it ran: keep it when it is newer than what is stored now.
       if (adapter.files !== undefined && credentialFile !== undefined && credential !== undefined) {
         const after = await takeFile(subprocess, credentialFile, request.cwd).catch(() => undefined)
         credentialFile = undefined
-        if (after !== undefined && after !== credential && adapter.files.newer(credential, after) === after) {
-          await host.saveCredential(owner, options.tool, after).catch((error: unknown) => { deps.logger.warn(`coding: could not keep the refreshed sign-in: ${error instanceof Error ? error.name : 'error'}`) })
+        if (after !== undefined && after !== credential) {
+          await keepNewer(host, owner, options.tool, adapter.files.newer, after).catch((error: unknown) => { deps.logger.warn(`coding: could not keep the refreshed sign-in: ${error instanceof Error ? error.name : 'error'}`) })
+        }
+      }
+      // What the tool left about the plan (Codex writes it to its session file, not to its output).
+      if (adapter.afterRun !== undefined && run.transcript_id !== undefined) {
+        try {
+          const step = adapter.afterRun(run.transcript_id)
+          const read = await sh(subprocess, step.script, request.cwd, 30_000, { args: step.args, maxOut: 128 * 1024 })
+          for (const window of read.code === 0 ? step.parse(read.out) : []) windows.set(windowKey(window), window)
+        } catch {
+          // no plan is shown
+        }
+        const reached = [...windows.values()].find(window => window.status === 'reached' && window.resets_at !== null)
+        if (outcome.failure === 'limit' && reached?.resets_at != null && !/resets/u.test(outcome.detail ?? '')) {
+          outcome = { ...outcome, detail: `${(outcome.detail ?? '').replace(/\.$/u, '')}, ${resetWords(reached.resets_at)}.` }
         }
       }
       const changed = changedFiles(before, await snapshot(subprocess, request.cwd, before.heads))
@@ -497,7 +532,7 @@ async function runOnce(
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   const child = deps.subprocess.spawn({
     // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
-    argv: ['bash', '-lc', `${credential === undefined || adapter.unset === undefined ? '' : `unset ${adapter.unset.join(' ')}; `}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
+    argv: ['bash', '-lc', `${credential === undefined || adapter.unset === undefined ? '' : `unset ${adapter.unset.join(' ')}; `}${adapter.setup ?? ''}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
     cwd: input.cwd,
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
     graceMs: 3000,

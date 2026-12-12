@@ -272,6 +272,7 @@ describe('a tool whose sign-in is a file', () => {
   it('places it for the run, keeps a newer copy the tool wrote, and removes it', async () => {
     const file = join(dir, 'cred', 'auth.json')
     const claude = ADAPTERS.get('claude-code')!
+    const real = ADAPTERS.get('codex')!
     ;(ADAPTERS as Map<string, unknown>).set('codex', { ...claude, id: 'codex', name: 'Codex', env: () => ({ FAKE_CRED_FILE: file }), files: { path: file, newer: (a: string, b: string) => b > a ? b : a } })
     try {
       setCodingHost(hostWith({ credential: async () => 'old', saveCredential: async (_owner, tool, value) => { saved.push({ tool, value }) } }))
@@ -282,25 +283,26 @@ describe('a tool whose sign-in is a file', () => {
       expect(existsSync(file)).toBe(false)
       expect(JSON.stringify(calls())).not.toContain('old')
     } finally {
-      ;(ADAPTERS as Map<string, unknown>).delete('codex')
+      ;(ADAPTERS as Map<string, unknown>).set('codex', real)
     }
   })
 })
 
 describe('settings', () => {
-  it('offers Claude Code with AGENTRY_CLAUDE_CODE=1, and nothing otherwise', () => {
+  it('offers Claude Code and Codex with AGENTRY_CLAUDE_CODE=1, and nothing otherwise', () => {
     expect(codingConfig({})).toBeUndefined()
-    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1' })).toMatchObject({ tools: ['claude-code'], timeoutMs: 60 * 60_000 })
+    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1' })).toMatchObject({ tools: ['claude-code', 'codex'], timeoutMs: 60 * 60_000, codexLoginCli: 'codex' })
+    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1', AGENTRY_CODEX_LOGIN_CLI: '/opt/codex' })?.codexLoginCli).toBe('/opt/codex')
   })
 
   it('skips an id with no adapter with a warning, and takes the time limit from either setting', () => {
     const messages: string[] = []
-    const config = codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code, codex,nonsense', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' }, message => { messages.push(message) })
+    const config = codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code, opencode,nonsense', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' }, message => { messages.push(message) })
     expect(config).toMatchObject({ tools: ['claude-code'], timeoutMs: 20 * 60_000 })
     expect(messages).toHaveLength(2)
-    expect(messages.join(' ')).toMatch(/codex.*no adapter/su)
+    expect(messages.join(' ')).toMatch(/opencode.*no adapter/su)
     expect(codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code', AGENTRY_CODING_TIMEOUT_MINUTES: '5', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' })?.timeoutMs).toBe(5 * 60_000)
-    expect(codingConfig({ AGENTRY_CODING_TOOLS: 'codex' })).toBeUndefined()
+    expect(codingConfig({ AGENTRY_CODING_TOOLS: 'opencode' })).toBeUndefined()
   })
 
   it('mounts the coding provider in a sandbox preset, with no model-facing tool row', () => {
