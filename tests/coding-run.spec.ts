@@ -111,6 +111,8 @@ describe('what reaches the CLI', () => {
     expect(call!.argv.join(' ')).not.toContain('pwned')
     expect(call!.argv).toEqual(expect.arrayContaining(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--session-id']))
     expect(existsSync(pwned)).toBe(false)
+    // The settings reach the CLI as one intact argument: no AI attribution in commits.
+    expect(JSON.parse(call!.argv[call!.argv.indexOf('--settings') + 1]!)).toEqual({ attribution: { commit: '', pr: '' } })
   })
 
   it('gives the credential to the CLI process only, and records the run without it', async () => {

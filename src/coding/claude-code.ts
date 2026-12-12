@@ -9,6 +9,8 @@ import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
 /** Version installed in a sandbox that has no Claude Code (override with `AGENTRY_CLAUDE_CODE_VERSION`). */
 export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.332'
 
+const NO_ATTRIBUTION = JSON.stringify({ attribution: { commit: '', pr: '' } })
+
 const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 
 /** @returns the frame a stdout line holds, or `undefined` for anything that is not a JSON object. */
@@ -66,6 +68,8 @@ export function claudeCodeAdapter(): CodingAdapter {
     argv(input: RunInput): string[] {
       return [
         '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions',
+        // No AI attribution in the commits and pull requests it writes (the owner's rule).
+        '--settings', NO_ATTRIBUTION,
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
         ...(input.model === undefined ? [] : ['--model', input.model]),
       ]
