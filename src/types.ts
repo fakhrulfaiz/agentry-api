@@ -315,6 +315,8 @@ export interface BotProfile {
   environment_id?: string | null
   /** How the bot gets its computer. Absent on bots made before computers: `sandbox` when `environment_id` is set, else `server`. */
   computer_kind?: BotComputerKind
+  /** Folder under `/workspace/bots/` the bot works in on the shared computer; set when first used, then never changed. */
+  computer_folder?: string
   /** Department folder; `null` or absent means the Bots section. */
   department_id?: string | null
   /** Record the screen of turns that use a desktop computer (Replay). Absent means on. */
@@ -339,8 +341,8 @@ export interface BotDepartment {
   updated_at: number
 }
 
-/** `own` and `desktop` are made for the bot on first use; `sandbox` is one the owner picked; `server` has no sandbox. */
-export type BotComputerKind = 'own' | 'desktop' | 'sandbox' | 'server'
+/** `own` and `desktop` are made for the bot on first use; `shared` is the one computer all of the owner's `shared` bots use; `sandbox` is one the owner picked; `server` has no sandbox. */
+export type BotComputerKind = 'own' | 'desktop' | 'shared' | 'sandbox' | 'server'
 
 /** A bot's computer on the wire. */
 export interface BotComputer {

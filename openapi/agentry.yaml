@@ -9204,7 +9204,7 @@ components:
             - type: "null"
     BotComputerKind:
       type: string
-      enum: [own, desktop, sandbox, server]
+      enum: [own, desktop, shared, sandbox, server]
     BotComputer:
       type: object
       description: How a bot gets its computer. `own` and `desktop` are made for the bot on its first turn and kept (`environment_id` is null until then).

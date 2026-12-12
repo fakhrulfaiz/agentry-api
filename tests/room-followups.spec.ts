@@ -16,7 +16,7 @@ import { MemoryStore } from './support/memory-store.ts'
 
 type Frame = Record<string, unknown> & { type: string }
 
-async function world() {
+async function world(over: Partial<ConstructorParameters<typeof RoomTurns>[0]> = {}) {
   const store = new MemoryStore()
   const owner = ownerId('alice')
   await store.ensureOwner(owner)
@@ -30,6 +30,7 @@ async function world() {
   let onPrompt: (text: string) => Promise<void> = async () => undefined
   const cancelTurn = vi.fn()
   const stopCodingRun = vi.fn(async () => undefined)
+  const made: Array<Record<string, unknown>> = []
 
   const session = {
     begin: (id: string) => { working = true; fire({ type: 'agent.session.in_progress' }); fire({ type: 'agent.session.turn.created', turn: { id } }) },
@@ -45,6 +46,7 @@ async function world() {
   const turns = new RoomTurns({
     store,
     createSession: async (_owner, params) => {
+      made.push({ ...params })
       await store.sessions.insert({
         id: 'sess_1', ownerId: owner, agentId: typeof params.agent_id === 'string' ? params.agent_id : null, environmentId: null, projectId: null, dshSessionId: 'sess_1',
         status: 'idle', lastError: null, model: 'deepseek-chat', reasoningEffort: null,
@@ -64,6 +66,7 @@ async function world() {
     timeoutMs: 2_000,
     maxTurnMs: 10_000,
     logger: { warn: vi.fn() },
+    ...over,
   })
 
   const source = await createSavedAgent(store, owner, { model: 'deepseek-chat', name: 'Wren source', description: 'helper' })
@@ -78,7 +81,7 @@ async function world() {
   const answers = async () => (await lines('assistant')).map(message => message.text)
   const presence = async () => (await getBot(store, owner, bot.id))?.presence
   return {
-    store, owner, turns, open, session, room, bot, sent, cancelTurn, stopCodingRun, say, lines, answers, presence, fire,
+    store, owner, turns, open, session, room, bot, sent, cancelTurn, stopCodingRun, made, say, lines, answers, presence, fire,
     onPrompt: (fn: (text: string) => Promise<void>) => { onPrompt = fn },
   }
 }
@@ -257,6 +260,19 @@ describe('bot chats follow delegated work', () => {
     w.session.begin('turn_2'); w.session.say('turn_2', 'The page is ready'); w.session.end('turn_2')
     await new Promise(resolve => setTimeout(resolve, 30))
     expect(await w.answers()).toEqual(['On it'])
+  })
+
+  it('starts a bot\'s chat in its folder on a shared computer, and in the workspace root elsewhere', async () => {
+    const w = await world({ botEnvironment: async () => 'env_shared', botDirectory: async (_owner, _bot, env) => env === 'env_shared' ? 'bots/wren' : undefined })
+    const first = await w.say('hi')
+    w.onPrompt(async (text) => { w.session.userTurn('turn_1', text, 'Hi') })
+    await w.turns.run(w.owner, w.room.id, w.bot.id, first.id)
+    expect(w.made[0]).toMatchObject({ environment: { type: 'sandbox', environment_id: 'env_shared', directory: 'bots/wren' } })
+    const plain = await world({ botEnvironment: async () => 'env_own' })
+    const m = await plain.say('hi')
+    plain.onPrompt(async (text) => { plain.session.userTurn('turn_1', text, 'Hi') })
+    await plain.turns.run(plain.owner, plain.room.id, plain.bot.id, m.id)
+    expect((plain.made[0]!['environment'] as Record<string, unknown>)['directory']).toBeUndefined()
   })
 
   it('after a restart no bot stays working', async () => {

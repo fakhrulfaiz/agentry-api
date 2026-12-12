@@ -95,6 +95,8 @@ export interface RoomTurnDeps {
    * `own` and `desktop`). `undefined` runs on the server. Without it the bot's `environment_id` is used.
    */
   botEnvironment?: ((owner: OwnerId, botId: string, roomId: string) => Promise<string | undefined>) | undefined
+  /** The folder (relative to the workspace) a bot works in on that environment, when it shares it with other bots. */
+  botDirectory?: ((owner: OwnerId, botId: string, environmentId: string) => Promise<string | undefined>) | undefined
   /** Stops a coding run of a chat (does not wait for it to close); used when a bot is deleted. */
   stopCodingRun?: ((owner: OwnerId, sessionId: string, runId: string) => Promise<void>) | undefined
   /** Used to create the crowned Agentry when contacts are resolved. */
@@ -327,10 +329,11 @@ export class RoomTurns implements RoomTurnsLike {
       return { id: existing.id } as OAIAgentSession
     }
     const environmentId = metadata.bot_environment_id
+    const directory = environmentId === '' ? undefined : await this.#deps.botDirectory?.(owner, botId, environmentId)
     return this.#deps.createSession(owner, {
       agent_id: botId,
       metadata,
-      ...(environmentId === '' ? {} : { environment: { type: 'sandbox' as const, environment_id: environmentId } }),
+      ...(environmentId === '' ? {} : { environment: { type: 'sandbox' as const, environment_id: environmentId, ...(directory === undefined ? {} : { directory }) } }),
     })
   }
 

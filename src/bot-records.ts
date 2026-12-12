@@ -24,7 +24,7 @@ const SOCIAL_PROMPT_MAX = 2_000
 const NAME_MAX_BYTES = 120
 const GREETING_MAX_BYTES = 500
 const BOT_LIMIT = 100
-export const BOT_COMPUTER_KINDS: readonly BotComputerKind[] = ['own', 'desktop', 'sandbox', 'server']
+export const BOT_COMPUTER_KINDS: readonly BotComputerKind[] = ['own', 'desktop', 'shared', 'sandbox', 'server']
 const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'working', 'needs_you', 'paused'])
 export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
 export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
@@ -108,7 +108,7 @@ function profile(input: {
     ...(input.color !== undefined ? { color: input.color } : {}),
     presence: 'available',
     contact_scope: null,
-    computer_kind: 'own',
+    computer_kind: 'shared',
     created_at: at,
     updated_at: at,
   }

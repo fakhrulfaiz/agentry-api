@@ -311,6 +311,7 @@ export class AgentsGateway {
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       botEnvironment: (owner, botId, roomId) => g.botComputers.environmentFor(owner, botId, roomId),
+      botDirectory: (owner, botId, environmentId) => g.botComputers.directoryFor(owner, botId, environmentId),
       workspaceOf: async (sessionId) => g.sessionRegistry.get(sessionId)?.workspace ?? await g.history.workspace(sessionId),
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
       retargetSession: async (owner, sessionId, model) => {
@@ -1247,9 +1248,10 @@ export class AgentsGateway {
     const service = this.schedule()
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
     const environmentId = await this.botComputers.environmentFor(owner, input.delivery.bot_id, input.delivery.room_id)
+    const directory = environmentId ? await this.botComputers.directoryFor(owner, input.delivery.bot_id, environmentId) : undefined
     const session = await this.createIdleSession(owner, {
       agent_id: input.delivery.bot_id,
-      ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId } } : {}),
+      ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId, ...(directory === undefined ? {} : { directory }) } } : {}),
       metadata: { room_id: input.delivery.room_id, bot_id: input.delivery.bot_id, kind: 'room_schedule', schedule: 'true' },
     })
     const entry = await service.create({

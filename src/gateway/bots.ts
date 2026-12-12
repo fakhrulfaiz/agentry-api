@@ -23,6 +23,7 @@ function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   delete out.computer_kind
+  delete out.computer_folder
   const computer = botComputerOf(bot)
   out.computer = computer
   out.environment_id = computer.environment_id
