@@ -139,3 +139,21 @@ describe('parseCardInput', () => {
     })
   })
 })
+
+describe('moveCard runs and failures', () => {
+  const running = () => card('a', { status: 'running', failures: 2, runs: [{ id: 'r', session_id: 's', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })
+
+  it.each(['todo', 'triage', 'archived'] as const)('moving a running card to %s closes its run', to => {
+    const a = running()
+    expect(moveCard([a], a, to, { now: 9 })[0]!.runs[0]).toMatchObject({ outcome: 'reclaimed', ended_at: 9 })
+  })
+
+  it('a finished attempt and unblocking reset the failure count', () => {
+    const a = running()
+    expect(moveCard([a], a, 'review', { now: 9 })[0]!.failures).toBe(0)
+    expect(moveCard([a], a, 'done', { now: 9 })[0]!.failures).toBe(0)
+    const blocked = card('b', { status: 'blocked', failures: 3 })
+    expect(moveCard([blocked], blocked, 'ready', { now: 9 })[0]!.failures).toBe(0)
+    expect(moveCard([a], a, 'ready', { now: 9 })[0]!.failures).toBe(2)
+  })
+})

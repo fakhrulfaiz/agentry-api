@@ -34,9 +34,10 @@ async function setup(cards: KanbanCard[], opts: { agent?: boolean } = {}) {
   })
   const live = new Set<string>()
   const watched = new Map<string, Promise<'idle' | 'failed'>>()
-  const dispatcher = new KanbanDispatcher({ store, startCardSession: start, isLive: id => live.has(id), watchSession: id => watched.get(id) ?? new Promise(() => undefined), now: () => 100 })
+  const discarded: string[] = []
+  const dispatcher = new KanbanDispatcher({ store, startCardSession: start, discardCardSession: async (_owner, id) => { discarded.push(id) }, isLive: id => live.has(id), watchSession: id => watched.get(id) ?? new Promise(() => undefined), now: () => 100 })
   const get = async (id: string) => (await store.kanbanCards.get(ALICE, id))!
-  return { store, start, sessions, dispatcher, get, live, watched, beganWith }
+  return { store, start, sessions, dispatcher, get, live, watched, beganWith, discarded }
 }
 
 describe('KanbanDispatcher', () => {
@@ -140,6 +141,38 @@ describe('KanbanDispatcher restart and ordering', () => {
     const { dispatcher, get } = await setup([card('p', { status: 'todo' }), running])
     await dispatcher.reclaim()
     expect(await get('a')).toMatchObject({ status: 'todo', runs: [{ outcome: 'reclaimed' }] })
+  })
+})
+
+describe('KanbanDispatcher scheduled, failed and orphaned', () => {
+  it('a scheduled card whose time has come starts; a later one waits', async () => {
+    const { dispatcher, get } = await setup([card('a', { status: 'scheduled', scheduled_at: 100 }), card('b', { status: 'scheduled', scheduled_at: 101 })])
+    await dispatcher.tickAll()
+    expect(await get('a')).toMatchObject({ status: 'running', scheduled_at: null })
+    expect((await get('b')).status).toBe('scheduled')
+  })
+
+  it('a due scheduled card with an open parent goes to todo', async () => {
+    const { dispatcher, get } = await setup([card('p', { status: 'todo' }), card('a', { status: 'scheduled', scheduled_at: 50, parents: ['p'] })])
+    await dispatcher.tick(ALICE)
+    expect(await get('a')).toMatchObject({ status: 'todo', scheduled_at: null })
+  })
+
+  it('a failed chat whose parent was reopened waits in todo', async () => {
+    const { dispatcher, sessions, get, store } = await setup([card('p', { status: 'done' }), card('a', { parents: ['p'] })])
+    await dispatcher.tick(ALICE)
+    await store.kanbanCards.update(ALICE, 'p', { ...(await get('p')), status: 'todo' })
+    sessions[0]!.resolve('failed')
+    await dispatcher.whenIdle()
+    expect(await get('a')).toMatchObject({ status: 'todo', failures: 1 })
+  })
+
+  it('a chat whose prompt cannot be sent is discarded and unlinked', async () => {
+    const { dispatcher, start, get, discarded } = await setup([card('a')])
+    start.mockResolvedValue({ sessionId: 'sess_a', settled: new Promise(() => undefined), begin: async () => { throw new Error('limit') } })
+    await dispatcher.tick(ALICE)
+    expect(discarded).toEqual(['sess_a'])
+    expect(await get('a')).toMatchObject({ status: 'ready', failures: 1, runs: [{ session_id: '', outcome: 'failed' }] })
   })
 })
 

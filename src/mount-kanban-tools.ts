@@ -34,6 +34,7 @@ export async function runKanbanTool(deps: KanbanToolDeps, name: string, args: Ar
     const card = await deps.store.kanbanCards.get(deps.owner, deps.cardId)
     if (card === undefined) return refuse('this card no longer exists')
     if (name === 'kanban_comment') {
+      if (card.runs.at(-1)?.session_id !== deps.sessionId) return refuse('this card has moved on to another chat')
       const now = Math.floor(Date.now() / 1000)
       await deps.store.kanbanCards.update(deps.owner, card.id, {
         ...card,

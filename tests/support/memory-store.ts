@@ -115,7 +115,7 @@ export class MemoryStore implements Store {
   }
   async kanbanOwners(): Promise<OwnerId[]> {
     this.#check()
-    return [...new Set([...this.#kanbanSeen.values()].filter(c => c.status === 'ready' || c.status === 'running').map(c => c.owner))]
+    return [...new Set([...this.#kanbanSeen.values()].filter(c => c.status === 'scheduled' || c.status === 'ready' || c.status === 'running').map(c => c.owner))]
   }
   readonly rooms: OwnedCollection<Room> = this.#collection<Room>()
   readonly #roomMessageRecords: OwnedCollection<RoomMessage> = this.#collection<RoomMessage>()

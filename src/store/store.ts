@@ -543,7 +543,7 @@ export interface Store {
    * @param owner - authenticated owner id.
    */
   ensureOwner(owner: OwnerId): Promise<void>
-  /** Owners with a ready or running kanban card (for the dispatcher's tick). */
+  /** Owners with a scheduled, ready or running kanban card (for the dispatcher's tick). */
   kanbanOwners(): Promise<OwnerId[]>
   agents: OwnedCollection<OAIAgent>
   /** Social layer of bots; the bot's setup itself lives in `agents`. */

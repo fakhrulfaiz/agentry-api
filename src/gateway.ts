@@ -318,6 +318,7 @@ export class AgentsGateway {
       startCardSession: (owner, card, prompt) => g.startCardSession(owner, card, prompt),
       isLive: sessionId => g.handles.has(sessionId),
       watchSession: sessionId => g.watchCardSession(sessionId),
+      discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),
       logger: g.ctx.logger,
     })
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner))
@@ -1161,7 +1162,7 @@ export class AgentsGateway {
 
   async sweepSkills(): Promise<void> { return this.sessionSetup.sweepSkills() }
 
-  /** One kanban dispatcher pass for every owner with ready cards; the plugin runs it about once a minute. */
+  /** One kanban dispatcher pass for every owner with scheduled, ready or running cards; the plugin runs it about once a minute. */
   async kanbanTick(): Promise<void> { await this.kanbanDispatcher.tickAll() }
 
   /** After a restart: kanban cards whose chat is gone go back to ready. */
@@ -1175,7 +1176,12 @@ export class AgentsGateway {
     const session = await this.createIdleSession(owner, { agent_id: card.assignee!, metadata: { kanban_card: card.id, kind: 'kanban_card', title: card.title } })
     const row = await this.store.sessions.get(session.id, 'any')
     if (row === undefined) throw new Error(`session ${session.id} not found`)
-    await this.sessionCreate.ensureLive(row)
+    try {
+      await this.sessionCreate.ensureLive(row)
+    } catch (error: unknown) {
+      await this.sessionRoutes.discardSession(owner, session.id)
+      throw error
+    }
     const settled = this.watchCardSession(session.id)
     return { sessionId: session.id, settled, begin: () => this.triggerTurn(session.id, prompt) }
   }

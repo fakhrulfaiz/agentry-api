@@ -54,4 +54,10 @@ describe('kanban tools', () => {
     expect(await runKanbanTool(deps, 'kanban_complete', { summary: 'x' })).toMatchObject({ ok: false })
     expect((await store.kanbanCards.get(ALICE, 'a'))?.status).toBe('ready')
   })
+
+  it('kanban_comment from an earlier chat of the card is refused', async () => {
+    const { store, deps } = await setup([card('a')])
+    expect(await runKanbanTool({ ...deps, sessionId: 'sess_old' }, 'kanban_comment', { text: 'late' })).toMatchObject({ ok: false })
+    expect((await store.kanbanCards.get(ALICE, 'a'))?.comments).toEqual([])
+  })
 })

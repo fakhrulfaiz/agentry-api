@@ -25,6 +25,8 @@ export interface DispatcherDeps {
   isLive: (sessionId: string) => boolean
   /** How a chat that is already running ends (a chat resumed after a restart has no watcher until this attaches one). */
   watchSession?: (sessionId: string) => Promise<'idle' | 'failed'>
+  /** Removes a chat that never got its prompt, so a failed start leaves no empty chat behind. */
+  discardCardSession?: (owner: OwnerId, sessionId: string) => Promise<void>
   lock?: OwnerLock
   now?: () => number
   logger?: { warn: (message: string) => void }
@@ -71,7 +73,7 @@ export class KanbanDispatcher {
     while (this.#inflight.size > 0) await Promise.all([...this.#inflight])
   }
 
-  /** One pass for every owner with ready or running cards. */
+  /** One pass for every owner with scheduled, ready or running cards. */
   async tickAll(): Promise<void> {
     for (const owner of await this.#deps.store.kanbanOwners()) {
       try {
@@ -87,22 +89,55 @@ export class KanbanDispatcher {
     const claimed = await this.#lock.run(owner, () => this.#claim(owner))
     const started: string[] = []
     for (const { card, parents, runId } of claimed) {
+      let session: CardSession | undefined
       try {
-        const session = await this.#deps.startCardSession(owner, card, buildCardPrompt(card, parents))
-        await this.#lock.run(owner, () => this.#attach(owner, card.id, runId, session.sessionId))
+        session = await this.#deps.startCardSession(owner, card, buildCardPrompt(card, parents))
+        const { sessionId } = session
+        await this.#lock.run(owner, () => this.#attach(owner, card.id, runId, sessionId))
         this.#watch(owner, card.id, runId, session.settled)
         await session.begin()
         started.push(card.id)
       } catch (error: unknown) {
         await this.#lock.run(owner, () => this.#fail(owner, card.id, runId, error instanceof Error ? error.message : String(error)))
+        if (session !== undefined) await this.#discard(owner, card.id, runId, session.sessionId)
       }
     }
     return started
   }
 
+  /** `card` moved to ready, or to todo when a parent is open again (it then waits for the parent). */
+  #readyOrWait(cards: readonly KanbanCard[], card: KanbanCard): KanbanCard {
+    const arg = { now: this.#now() }
+    try {
+      return moveCard(cards, card, 'ready', arg)[0]!
+    } catch (error: unknown) {
+      if (!(error instanceof KanbanError) || error.code !== 'parent_not_done') throw error
+      return moveCard(cards, card, 'todo', arg)[0]!
+    }
+  }
+
+  async #discard(owner: OwnerId, cardId: string, runId: string, sessionId: string): Promise<void> {
+    try {
+      await this.#deps.discardCardSession?.(owner, sessionId)
+    } catch (error: unknown) {
+      this.#deps.logger?.warn(`kanban discard of ${sessionId} failed: ${String(error)}`)
+      return
+    }
+    await this.#lock.run(owner, async () => {
+      const card = await this.#deps.store.kanbanCards.get(owner, cardId)
+      if (card === undefined) return
+      await this.#save(owner, [{ ...card, runs: card.runs.map(r => (r.id === runId ? { ...r, session_id: '' } : r)), revision: card.revision + 1, updated_at: this.#now() }])
+    })
+  }
+
   /** Marks the next card of each idle agent running (a run with no chat yet). */
   async #claim(owner: OwnerId): Promise<{ card: KanbanCard; parents: KanbanCard[]; runId: string }[]> {
-    const cards = await this.#all(owner)
+    let cards = await this.#all(owner)
+    for (const due of cards.filter(c => c.status === 'scheduled' && c.scheduled_at !== null && c.scheduled_at <= this.#now())) {
+      const next = this.#readyOrWait(cards, due)
+      await this.#save(owner, [next])
+      cards = cards.map(c => (c.id === next.id ? next : c))
+    }
     const busy = new Set(cards.filter(c => c.status === 'running' && c.assignee !== null).map(c => c.assignee!))
     const ready = cards
       .filter(c => c.status === 'ready' && c.assignee !== null)
@@ -169,9 +204,11 @@ export class KanbanDispatcher {
     const now = this.#now()
     const failures = card.failures + 1
     const blocked = failures >= FAILURE_LIMIT
+    // A parent reopened while the chat ran: the card waits for it instead of starting again.
+    const waits = (await this.#all(owner)).some(p => card.parents.includes(p.id) && p.status !== 'done' && p.status !== 'archived')
     await this.#save(owner, [{
       ...card,
-      status: blocked ? 'blocked' : 'ready',
+      status: blocked ? 'blocked' : waits ? 'todo' : 'ready',
       failures,
       blocked_reason: blocked ? `failed ${String(failures)} times: ${reason}` : null,
       runs: card.runs.map(r => (r.id === runId ? { ...r, outcome: 'failed' as const, ended_at: now, summary: reason } : r)),
@@ -194,14 +231,7 @@ export class KanbanDispatcher {
             if (run !== undefined && this.#deps.watchSession !== undefined) this.#watch(owner, card.id, run.id, this.#deps.watchSession(sessionId))
             continue
           }
-          try {
-            await this.#save(owner, moveCard(cards, card, 'ready', { now: this.#now() }).slice(0, 1))
-          } catch (error: unknown) {
-            if (!(error instanceof KanbanError) || error.code !== 'parent_not_done') throw error
-            // A parent was reopened while the card ran: it waits for the parent again.
-            const now = this.#now()
-            await this.#save(owner, [{ ...card, status: 'todo', runs: card.runs.map(r => (r.outcome === 'running' ? { ...r, outcome: 'reclaimed' as const, ended_at: now } : r)), revision: card.revision + 1, updated_at: now }])
-          }
+          await this.#save(owner, [this.#readyOrWait(cards, card)])
         }
       })
     }

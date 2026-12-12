@@ -50,11 +50,14 @@ export function moveCard(cards: readonly KanbanCard[], card: KanbanCard, to: Kan
     if (to === 'done') Object.assign(latest, { outcome: 'completed', ended_at: now, summary: arg.summary ?? null })
     else if (to === 'blocked') Object.assign(latest, { outcome: 'blocked', ended_at: now, summary: arg.reason ?? null })
     else if (to === 'review') Object.assign(latest, { outcome: 'review', ended_at: now })
-    else if (to === 'ready') Object.assign(latest, { outcome: 'reclaimed', ended_at: now })
+    else Object.assign(latest, { outcome: 'reclaimed', ended_at: now })
   }
+  // Failures are counted in a row: a finished attempt, or the owner unblocking the card, starts again.
+  const fresh = to === 'done' || to === 'review' || (card.status === 'blocked' && (to === 'ready' || to === 'todo'))
   const moved = bump(card, now, {
     status: to,
     runs,
+    failures: fresh ? 0 : card.failures,
     blocked_reason: to === 'blocked' ? (arg.reason ?? null) : null,
     scheduled_at: to === 'scheduled' ? (arg.at ?? null) : null,
   })

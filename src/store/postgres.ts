@@ -399,7 +399,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
       await pool.query('insert into owners (id) values ($1) on conflict (id) do nothing', [owner])
     },
     async kanbanOwners() {
-      const result = await pool.query<{ owner_id: string }>("select distinct owner_id from kanban_cards where body->>'status' in ('ready', 'running')")
+      const result = await pool.query<{ owner_id: string }>("select distinct owner_id from kanban_cards where body->>'status' in ('scheduled', 'ready', 'running')")
       return result.rows.map(row => row.owner_id as OwnerId)
     },
     agents: ownedCollection(pool, plainTable<OAIAgent>('agents')),
