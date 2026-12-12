@@ -81,6 +81,23 @@ describe('Agentry working-directory service', () => {
     await expect(ctx.workingDirectory.ensure(agent)).resolves.toBe(SANDBOX_WORKSPACE)
   })
 
+  it('sets a new helper\'s folder where its parent chat runs, before the helper has joined the preset', async () => {
+    const { ctx, hostDir, open, stats } = await composed()
+    const parent = open('sbx-parent', SANDBOX_WORKSPACE, true)
+    const live = new Map<string, Agent>([['sbx-parent', parent]])
+    await ctx.plugin({ name: 'fake-agents', apply(inner: Context) { inner.provide('agents', { get: (id: string) => live.get(id) }) } })
+    const child = (id: string, parentSession: string): Agent => {
+      const session = ctx.sessions.create(SessionId(id), { meta: { cwd: SANDBOX_WORKSPACE, parentSession: SessionId(parentSession) } })
+      return { session, ctx, inject: () => {} } as unknown as Agent
+    }
+    await expect(ctx.workingDirectory.set(child('helper', 'sbx-parent'), SANDBOX_WORKSPACE)).resolves.toBe(SANDBOX_WORKSPACE)
+    expect(stats).toContain(SANDBOX_WORKSPACE)
+    // A helper of a chat on the host, or of one that is gone, is still checked on the host.
+    live.set('host-parent', open('host-parent', hostDir, false))
+    await expect(ctx.workingDirectory.set(child('host-helper', 'host-parent'), hostDir)).resolves.toBe(hostDir)
+    await expect(ctx.workingDirectory.set(child('orphan', 'gone'), SANDBOX_WORKSPACE)).rejects.toThrow('directory does not exist')
+  })
+
   it('still checks a host session on the host, as DSH does', async () => {
     const { ctx, hostDir, open, stats } = await composed()
     const agent = open('host-session', hostDir, false)

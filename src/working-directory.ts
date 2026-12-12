@@ -25,6 +25,24 @@ export class AgentryWorkingDirectory extends WorkingDirectoryService {
     return super.ensure(agent, signal)
   }
 
+  /**
+   * DSH sets a new helper's folder before the helper joins its parent's preset, so at that moment only the parent
+   * says where the folder is: in a sandbox chat it is checked there, not on the API host.
+   */
+  override set(agent: Agent, path: string, signal?: AbortSignal): Promise<string> {
+    const own = this.presetService(agent) ?? this.parentService(agent)
+    if (own !== undefined) return own.set(agent, path, signal)
+    return super.set(agent, path, signal)
+  }
+
+  private parentService(agent: Agent): WorkingDirectoryService | undefined {
+    const parentId = agent.session.header.parentSession
+    if (parentId === undefined) return undefined
+    const agents = (this.ctx as { get?: (name: string) => unknown }).get?.call(this.ctx, 'agents') as { get(id: string): Agent | undefined } | undefined
+    const parent = agents?.get(parentId)
+    return parent === undefined ? undefined : this.presetService(parent)
+  }
+
   /** The working-directory service the Agent's preset supplies inside its isolated group, if any but this one. */
   private presetService(agent: Agent): WorkingDirectoryService | undefined {
     const presets = (this.ctx as { get?: (name: string) => unknown }).get?.call(this.ctx, 'agentPresets') as PresetServices | undefined
