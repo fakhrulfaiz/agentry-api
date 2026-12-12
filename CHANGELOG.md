@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-12: `scripts/cleanup.sh` lists chat folders the database no longer mentions, and moves them aside with `--apply`.
 - 2026-12-12: `scripts/backup.sh` backs up the databases, chats, skills, published sites and keys to `~/agentry-backups` (`docs/backup.md`).
 - 2026-12-12: Opening a stored chat is faster: the store's session folders are searched side by side instead of one at a time (`src/history/session-lookup.ts`; DSH itself is unchanged). About 0.18-0.3 s became 0.1-0.13 s with 206 chats.
 - 2026-12-12: JSON answers of 1 KB or more are gzipped for clients that send `Accept-Encoding: gzip`.
