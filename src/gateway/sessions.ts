@@ -383,7 +383,7 @@ export class SessionRoutes {
     void this.host.problems.describe(sessionId).then((info) => {
       // A chat that started in a paired channel already shows its requests there.
       if (info === undefined || info.metadata['channel'] !== undefined) return
-      for (const action of requests) this.host.notifier.background(info.owner, this.host.notifier.interactionItem({ name: info.name, sessionId, botId: info.botId }, action))
+      for (const action of requests) this.host.notifier.background(info.owner, this.host.notifier.interactionItem({ name: info.name, sessionId, botId: info.metadata['kanban_card'] === undefined ? info.botId : null }, action))
     }).catch(() => undefined)
   }
 

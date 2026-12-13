@@ -121,6 +121,7 @@ export function parseCardInput(raw: Record<string, unknown>, partial: boolean): 
 }
 
 /** @returns the card as it goes over the wire: a record written before coding cards has no `coding` or `waiting_for`. */
-export function cardWire(card: KanbanCard): KanbanCard {
-  return { ...card, coding: card.coding ?? null, waiting_for: card.waiting_for ?? null }
+export function cardWire(card: KanbanCard, isWaiting: (sessionId: string) => boolean = () => false): KanbanCard & { needs_you: boolean } {
+  const session = card.status === 'running' ? card.runs.at(-1)?.session_id : undefined
+  return { ...card, coding: card.coding ?? null, waiting_for: card.waiting_for ?? null, needs_you: session !== undefined && session !== '' && isWaiting(session) }
 }

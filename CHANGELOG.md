@@ -3,6 +3,10 @@
 All notable changes to `@agentry/api` are recorded here.
 Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
+## Unreleased
+
+- 2026-12-13: Every Kanban card answer carries `needs_you` (a running card whose chat waits for an approval or an answer). The two-hour limit on a card's chat stops while it waits for the owner and starts again after. A request from a card's chat links to that chat in notifications, not to the bot.
+
 ## 0.6.0 - 2026-12-13
 
 - 2026-12-13: Fixed: plain helpers and forks start in sandbox chats. DSH sets a helper's folder before it joins the chat's preset, so `/workspace` was looked for on the API host ("directory does not exist"); it is now checked in the parent chat's sandbox.

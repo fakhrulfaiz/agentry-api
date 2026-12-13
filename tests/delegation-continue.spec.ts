@@ -61,4 +61,21 @@ describe('a follow-up to a helper', () => {
     for (const listener of listeners) listener({ type: 'agent.session.idle' })
     await vi.waitFor(() => { expect(outcome).toHaveBeenCalledWith('idle') })
   })
+
+  it('the two-hour limit on a card stops while the chat waits for the owner', async () => {
+    vi.useFakeTimers()
+    try {
+      let emit: (event: { type: string; session?: { required_actions?: { type?: string }[] } }) => void = () => undefined
+      const outcome = vi.fn()
+      void watchCardTurn({ subscribe: (_id, listener) => { emit = listener; return () => undefined }, open: { isOpen: () => false } }, 'chat_q', 1000).then(outcome)
+      emit({ type: 'agent.session.requires_action', session: { required_actions: [{ type: 'approval' }] } })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(outcome).not.toHaveBeenCalled()
+      emit({ type: 'agent.session.in_progress', session: { required_actions: [] } })
+      await vi.advanceTimersByTimeAsync(1001)
+      expect(outcome).toHaveBeenCalledWith('failed')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

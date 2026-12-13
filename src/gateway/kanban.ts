@@ -39,7 +39,11 @@ export class KanbanRoutes {
     private readonly host: Pick<GatewayHost, 'store'>,
     private readonly dispatch: DispatchOnce = () => Promise.resolve([]),
     private readonly coding: CodingCards = { tools: () => [] },
+    /** Whether a chat is waiting for the owner (an approval or a question). */
+    private readonly isWaiting: (sessionId: string) => boolean = () => false,
   ) {}
+
+  private readonly wire = (card: KanbanCard) => cardWire(card, this.isWaiting)
 
   /** @returns the routes, to be placed before `/agents/:agent_id`. */
   routes(): Route[] {
@@ -121,12 +125,12 @@ export class KanbanRoutes {
     const assignee = url.searchParams.get('assignee')
     const archived = url.searchParams.get('include_archived') === 'true'
     const data = (await this.all(owner)).filter(c => (status ? c.status === status : archived || c.status !== 'archived') && (!assignee || c.assignee === assignee))
-    json(res, 200, { object: 'list', data: data.map(cardWire) })
+    json(res, 200, { object: 'list', data: data.map(this.wire) })
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const card = await this.cardFor(res, owner, params)
-    if (card !== undefined) json(res, 200, cardWire(card))
+    if (card !== undefined) json(res, 200, this.wire(card))
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
@@ -169,7 +173,7 @@ export class KanbanRoutes {
       if (status !== 'todo') moveCard([...cards, made], made, status, { now })
       return this.host.store.kanbanCards.create(owner, status === 'todo' ? made : { ...moveCard([...cards, made], made, status, { now })[0]!, revision: 1 })
     })
-    json(res, 201, cardWire(card))
+    json(res, 201, this.wire(card))
   }
 
   async update(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -201,7 +205,7 @@ export class KanbanRoutes {
     })
     if (updated !== undefined) {
       await this.stopUnwanted(owner, updated.card, updated.next)
-      json(res, 200, cardWire(updated.next))
+      json(res, 200, this.wire(updated.next))
     }
   }
 
@@ -222,7 +226,7 @@ export class KanbanRoutes {
         ...(typeof raw.at === 'number' ? { at: raw.at } : {}),
       })
       await this.save(owner, changed)
-      return { card: cardWire(changed[0]!), changed: changed.map(cardWire), before: card, after: changed[0]! }
+      return { card: this.wire(changed[0]!), changed: changed.map(this.wire), before: card, after: changed[0]! }
     })
     if (result !== undefined) {
       await this.stopUnwanted(owner, result.before, result.after)
@@ -251,7 +255,7 @@ export class KanbanRoutes {
       }
       const changed = moveCard(await this.all(owner), commented, 'ready', { now })
       await this.save(owner, changed)
-      return { card: cardWire(changed[0]!), changed: changed.map(cardWire) }
+      return { card: this.wire(changed[0]!), changed: changed.map(this.wire) }
     })
     if (result !== undefined) json(res, 200, result)
   }
@@ -276,7 +280,7 @@ export class KanbanRoutes {
       await this.save(owner, [next])
       return next
     })
-    if (updated !== undefined) json(res, 200, cardWire(updated))
+    if (updated !== undefined) json(res, 200, this.wire(updated))
   }
 
   async remove(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
