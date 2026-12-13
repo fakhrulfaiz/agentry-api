@@ -105,6 +105,15 @@ describe('KanbanDispatcher', () => {
     expect((await get('b')).status).toBe('running')
   })
 
+  it('reclaim returns a card to ready when its chat came back with nothing going on', async () => {
+    const run = (session_id: string) => [{ id: `r_${session_id}`, session_id, started_at: 1, ended_at: null, outcome: 'running' as const, summary: null }]
+    const { store, get } = await setup([card('a', { status: 'running', runs: run('sess_a') }), card('b', { status: 'running', runs: run('sess_b') })])
+    const dispatcher = new KanbanDispatcher({ store, startCardSession: vi.fn(), isLive: () => true, isQuiet: id => id === 'sess_a', watchSession: () => new Promise(() => undefined), now: () => 100 })
+    await dispatcher.reclaim()
+    expect(await get('a')).toMatchObject({ status: 'ready', failures: 0, runs: [{ outcome: 'reclaimed' }] })
+    expect((await get('b')).status).toBe('running')
+  })
+
   it('an unassigned ready card is skipped, and one agent runs one card at a time', async () => {
     const { dispatcher, start, get } = await setup([card('a', { assignee: null }), card('b'), card('c')])
     expect(await dispatcher.tick(ALICE)).toEqual(['b'])

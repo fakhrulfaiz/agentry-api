@@ -24,6 +24,8 @@ export interface DispatcherDeps {
   startCardSession: (owner: OwnerId, card: KanbanCard, prompt: string) => Promise<CardSession>
   /** Whether a chat is running in this process (used to reclaim cards after a restart). */
   isLive: (sessionId: string) => boolean
+  /** Whether a live chat has nothing going on: no turn, no question, no handed-over work. Its card's run is over. */
+  isQuiet?: (sessionId: string) => boolean
   /** How a chat that is already running ends (a chat resumed after a restart has no watcher until this attaches one). */
   watchSession?: (sessionId: string) => Promise<'idle' | 'failed'>
   /** Removes a chat that never got its prompt, so a failed start leaves no empty chat behind. */
@@ -370,7 +372,8 @@ export class KanbanDispatcher {
             if (run !== undefined) await this.#reclaimCoding(owner, cards, card, run.id, sessionId, run.external_run_id)
             continue
           }
-          if (sessionId !== '' && this.#deps.isLive(sessionId)) {
+          // A chat that came back from a restart with its turn lost never ends, so its card starts over.
+          if (sessionId !== '' && this.#deps.isLive(sessionId) && this.#deps.isQuiet?.(sessionId) !== true) {
             // A chat resumed after a restart has no watcher: attach one so the card still settles.
             if (run !== undefined && this.#deps.watchSession !== undefined) this.#watch(owner, card.id, run.id, this.#deps.watchSession(sessionId))
             continue

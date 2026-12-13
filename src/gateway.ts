@@ -352,6 +352,10 @@ export class AgentsGateway {
       lock: kanbanLock,
       startCardSession: (owner, card, prompt) => g.startCardSession(owner, card, prompt),
       isLive: sessionId => g.handles.has(sessionId),
+      isQuiet: (sessionId) => {
+        const status = g.sessionRegistry.get(sessionId)?.projector.status
+        return status !== 'in_progress' && status !== 'requires_action' && !g.openDelegations.isOpen(sessionId)
+      },
       watchSession: sessionId => g.watchCardSession(sessionId),
       get coding() { return g.kanbanCoding },
       discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),

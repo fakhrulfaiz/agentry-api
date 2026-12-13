@@ -45,6 +45,11 @@ export class KanbanRoutes {
 
   private readonly wire = (card: KanbanCard) => cardWire(card, this.isWaiting)
 
+  /** A card just made Ready starts now; the timer's pass is only the backstop. */
+  private startReady(owner: OwnerId, changed: readonly { status: KanbanStatus }[]): void {
+    if (changed.some(card => card.status === 'ready')) void this.dispatch(owner).catch(() => undefined)
+  }
+
   /** @returns the routes, to be placed before `/agents/:agent_id`. */
   routes(): Route[] {
     return [
@@ -174,6 +179,7 @@ export class KanbanRoutes {
       return this.host.store.kanbanCards.create(owner, status === 'todo' ? made : { ...moveCard([...cards, made], made, status, { now })[0]!, revision: 1 })
     })
     json(res, 201, this.wire(card))
+    this.startReady(owner, [card])
   }
 
   async update(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -206,6 +212,7 @@ export class KanbanRoutes {
     if (updated !== undefined) {
       await this.stopUnwanted(owner, updated.card, updated.next)
       json(res, 200, this.wire(updated.next))
+      this.startReady(owner, [updated.next])
     }
   }
 
@@ -231,6 +238,7 @@ export class KanbanRoutes {
     if (result !== undefined) {
       await this.stopUnwanted(owner, result.before, result.after)
       json(res, 200, { card: result.card, changed: result.changed })
+      this.startReady(owner, result.changed)
     }
   }
 
@@ -257,7 +265,10 @@ export class KanbanRoutes {
       await this.save(owner, changed)
       return { card: this.wire(changed[0]!), changed: changed.map(this.wire) }
     })
-    if (result !== undefined) json(res, 200, result)
+    if (result !== undefined) {
+      json(res, 200, result)
+      this.startReady(owner, result.changed)
+    }
   }
 
   async comment(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

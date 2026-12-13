@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
+import { KanbanDispatcher } from '../src/kanban/dispatcher.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
@@ -20,6 +21,7 @@ const auth: Authenticator = {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => { resolve() }) })))
 })
 
@@ -44,6 +46,21 @@ async function start() {
 }
 
 describe('kanban routes', () => {
+  it('starts a card as soon as it is made Ready, not at the next minute', async () => {
+    const tick = vi.spyOn(KanbanDispatcher.prototype, 'tick').mockResolvedValue([])
+    try {
+      const { call, agent } = await start()
+      const todo = (await call('POST', '/agents/kanban/cards', { title: 'A', assignee: agent })).body
+      expect(tick).not.toHaveBeenCalled()
+      await call('POST', `/agents/kanban/cards/${todo.id}/move`, { status: 'ready', revision: 1 })
+      expect(tick).toHaveBeenCalledTimes(1)
+      await call('POST', '/agents/kanban/cards', { title: 'B', assignee: agent, status: 'ready' })
+      expect(tick).toHaveBeenCalledTimes(2)
+    } finally {
+      tick.mockRestore()
+    }
+  })
+
   it('a running card says needs_you while its chat waits for the owner', async () => {
     const { call, agent, store, registry } = await start()
     const made = (await call('POST', '/agents/kanban/cards', { title: 'Ask me', assignee: agent })).body
@@ -104,6 +121,8 @@ describe('kanban routes', () => {
   })
 
   it('giving a ready card an open parent sends it back to todo', async () => {
+    // Stays Ready for the edit: a real pass would start it at once.
+    vi.spyOn(KanbanDispatcher.prototype, 'tick').mockResolvedValue([])
     const { call, agent } = await start()
     const parent = (await call('POST', '/agents/kanban/cards', { title: 'P', assignee: agent })).body
     const ready = (await call('POST', '/agents/kanban/cards', { title: 'R', assignee: agent, status: 'ready' })).body
