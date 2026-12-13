@@ -85,7 +85,7 @@ describe('registry MCP servers at chat start', () => {
     const vault = new Vault(new OwnerSecrets({ key: 'k'.repeat(48), store: () => store, warn: () => undefined }), async () => true)
     await vault.put(owner, 'GITHUB_TOKEN', { value: 'fake-token-value', agents: [] })
     const gh = await createServer(store, owner, { server_label: 'gh', transport: http({ Authorization: 'Bearer {{vault.GITHUB_TOKEN}}' }) }, [])
-    const agent = { id: 'agent_1', object: 'agent', created_at: 0, updated_at: 0, model: 'm', metadata: {}, tools: [], mcp_servers: [gh.id] } as OAIAgent
+    const agent = { id: 'agent_1', object: 'agent', created_at: 0, updated_at: 0, model: 'm', metadata: {}, tools: [], mcp_servers: [gh.id] } as unknown as OAIAgent
     await build(agent, store, vault)
     expect(mounted.calls[0]).toEqual([])
     await store.mcpServers.update(owner, gh.id, { ...gh, required: true })
