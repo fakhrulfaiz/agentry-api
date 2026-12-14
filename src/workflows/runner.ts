@@ -295,7 +295,8 @@ export class WorkflowRunner {
   private async startStep(subject: RunSubject, run: { id: string | null; input: string | null }, node: WorkflowNode, attempt: number, inputs: Array<{ name: string; text: string }>): Promise<WorkflowStepRecord> {
     const { owner, workflow } = subject
     const given = inputs.filter(item => item.text !== '')
-    const input = given.length > 1 ? given.map(item => `--- input from ${item.name} ---\n${item.text}`).join('\n\n') : given[0]?.text ?? ''
+    // A chat is told where each input came from, even a single one.
+    const input = given.length > 1 || (node.kind === 'agent' && given.length > 0) ? given.map(item => `--- input from ${item.name} ---\n${item.text}`).join('\n\n') : given[0]?.text ?? ''
     let patch: Partial<WorkflowStepRecord>
     if (node.kind === 'trigger') patch = { status: 'done', output: run.input ?? '' }
     else if (node.kind === 'prompt') patch = { status: 'done', output: String(node.fields.text ?? '') }

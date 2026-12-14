@@ -1,0 +1,80 @@
+import { describe, expect, it, vi } from 'vitest'
+import { ownerId } from '../src/auth/authenticator.ts'
+import { runAgentStep, runLlmStep, type AgentStepDeps } from '../src/workflows/executors.ts'
+import type { StepContext } from '../src/workflows/runner.ts'
+import type { WorkflowNode } from '../src/workflows/types.ts'
+
+const node = (kind: 'agent' | 'llm', fields: WorkflowNode['fields']): WorkflowNode => ({ id: 'n', kind, at: { x: 0, y: 0 }, fields })
+
+function step(value: WorkflowNode, input = '', controller = new AbortController()): StepContext {
+  return { owner: ownerId('alice'), workflow: { id: 'wf_1', title: 'Flow' }, runId: 'wr_1', stepId: 'ws_1', node: value, input, signal: controller.signal, setSession: vi.fn(async () => undefined), setWaiting: vi.fn(async () => undefined) }
+}
+
+/** A chat whose events the test emits once the prompt is sent. */
+function chat(script: (emit: (type: string, pending?: number) => void) => void, overrides: Partial<AgentStepDeps> = {}) {
+  let listener: (event: { type: string; session?: { required_actions: { type: string }[] } }) => void = () => undefined
+  const emit = (type: string, pending?: number) => {
+    listener({ type, ...(pending === undefined ? {} : { session: { required_actions: Array.from({ length: pending }, () => ({ type: 'approval' })) } }) })
+  }
+  const deps: AgentStepDeps = {
+    createSession: vi.fn(async () => 'sess_1'),
+    send: vi.fn(async () => { queueMicrotask(() => { script(emit) }) }),
+    cancel: vi.fn(),
+    subscribe: (_id, next) => { listener = next; return () => undefined },
+    isBusy: () => false,
+    finalText: () => 'the answer',
+    ...overrides,
+  }
+  return deps
+}
+
+describe('runAgentStep', () => {
+  it('starts a chat tagged with the run, sends the prompt with the input, and returns the last answer', async () => {
+    const deps = chat((emit) => { emit('agent.session.turn.completed'); })
+    const context = step(node('agent', { agentId: 'agent_1', prompt: 'Summarize' }), '--- input from p ---\nnews')
+    expect(await runAgentStep(deps, context)).toEqual({ output: 'the answer' })
+    expect(deps.createSession).toHaveBeenCalledWith(context.owner, { agent_id: 'agent_1', metadata: { source: 'workflow', workflow_id: 'wf_1', run_id: 'wr_1', step_id: 'ws_1' } })
+    expect(context.setSession).toHaveBeenCalledWith('sess_1')
+    expect(deps.send).toHaveBeenCalledWith('sess_1', 'Summarize\n\n--- input from p ---\nnews')
+  })
+
+  it('reports waiting while an approval is open and only finishes afterwards', async () => {
+    const deps = chat((emit) => { emit('agent.session.requires_action', 1); emit('agent.session.turn.completed', 1); emit('agent.session.in_progress', 0); emit('agent.session.idle', 0) })
+    const context = step(node('agent', { agentId: 'agent_1', prompt: 'go' }))
+    await runAgentStep(deps, context)
+    expect(vi.mocked(context.setWaiting).mock.calls.map(call => call[0])).toContain(true)
+    expect(vi.mocked(context.setWaiting).mock.lastCall).toEqual([false])
+  })
+
+  it('fails when the turn fails, is stopped in the chat, or runs too long', async () => {
+    const run = (deps: AgentStepDeps, timeoutMs?: number) => runAgentStep({ ...deps, ...(timeoutMs ? { timeoutMs } : {}) }, step(node('agent', { agentId: 'agent_1', prompt: 'go' })))
+    await expect(run(chat((emit) => { emit('agent.session.turn.failed') }))).rejects.toThrow('the chat failed')
+    await expect(run(chat((emit) => { emit('agent.session.turn.cancelled') }))).rejects.toThrow('stopped in its chat')
+    const slow = chat(() => undefined)
+    await expect(run(slow, 10)).rejects.toThrow('took too long')
+    expect(slow.cancel).toHaveBeenCalledWith('sess_1')
+  })
+
+  it('cancels the turn when the run is cancelled', async () => {
+    const controller = new AbortController()
+    const deps = chat(() => { controller.abort() })
+    await expect(runAgentStep(deps, step(node('agent', { agentId: 'agent_1', prompt: 'go' }), '', controller))).rejects.toThrow('cancelled')
+    expect(deps.cancel).toHaveBeenCalledWith('sess_1')
+  })
+})
+
+describe('runLlmStep', () => {
+  const chunks = (...items: unknown[]) => vi.fn(async function* () { yield* items })
+  const defaults = () => ({ provider: 'deepseek', model: 'deepseek-flash' })
+
+  it('joins the text of one model call, using the default model unless the node names one', async () => {
+    const stream = chunks({ type: 'reasoning-delta', text: 'hm' }, { type: 'text-delta', text: 'Hel' }, { type: 'text-delta', text: 'lo' }, { type: 'finish', reason: { kind: 'stop' } })
+    expect(await runLlmStep({ stream, defaults }, step(node('llm', { prompt: 'Greet', system: 'Be brief' }), 'Ann'))).toEqual({ output: 'Hello' })
+    expect(stream).toHaveBeenCalledWith(expect.objectContaining({ provider: 'deepseek', model: 'deepseek-flash', system: 'Be brief', messages: [{ role: 'user', content: [{ type: 'text', text: 'Greet\n\nAnn' }] }] }))
+  })
+
+  it('fails with the model error', async () => {
+    const stream = chunks({ type: 'finish', reason: { kind: 'error', failure: { message: 'no credit' } } })
+    await expect(runLlmStep({ stream, defaults }, step(node('llm', { prompt: 'x' })))).rejects.toThrow('no credit')
+  })
+})
