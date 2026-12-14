@@ -1392,6 +1392,7 @@ export class AgentsGateway {
     const record = await this.store.environments.get(owner, sandboxId)
     // `local` environments run on this server: code only ever runs in an isolated sandbox.
     if (record === undefined || record.provider !== 'sandbox') throw new Error('that sandbox does not exist')
+    if (!record.provider_metadata['sandbox_id']) throw new Error(`that sandbox failed to set up${record.error ? `: ${record.error}` : ''}`)
     const provider = this.sandboxes.require(record.provider) as AgentrySandboxProvider
     const directory = `.agentry/steps/${opts.stepId}`
     // Starts a stopped sandbox before files are written into it.

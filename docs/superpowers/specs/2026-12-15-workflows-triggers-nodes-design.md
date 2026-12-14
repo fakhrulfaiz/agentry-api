@@ -22,7 +22,7 @@ Non-goals now: loops / for-each, wait step, app events (Composio triggers), app 
 | value | fields | run input |
 |---|---|---|
 | `webhook` | — | the request body |
-| `message` | `match` (required: the message starts with it, any case), `channel` (provider, `''` = any) | the message text |
+| `message` | `match` (required: the message starts with these whole words, any case), `channel` (provider, `''` = any) | the message text |
 | `workflow` | `workflowId` (not itself), `on`: `done` \| `failed` \| `any` | the finished run's last step output (its error when it failed) |
 
 - Webhook: `POST {prefix}/agents/workflows/hooks/{workflow_id}/{token}`, no bearer token. The

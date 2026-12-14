@@ -150,7 +150,7 @@ export class WorkflowRoutes {
       const { workflow } = entry
       if (entry.owner !== owner || workflow.paused) continue
       const node = workflow.graph.nodes.find(item => item.kind === 'trigger' && item.fields.triggerType === 'message'
-        && [channel, ''].includes(String(item.fields.channel ?? '')) && said.startsWith(String(item.fields.match ?? '').trim().toLowerCase()))
+        && [channel, ''].includes(String(item.fields.channel ?? '')) && opensWith(said, String(item.fields.match ?? '').trim().toLowerCase()))
       if (node === undefined) continue
       await this.runner.start(owner, workflow, { source: 'message', triggerNodeId: node.id, input: text, ...(messageId === undefined ? {} : { requestId: `msg:${node.id}:${messageId}` }) })
       started.push(workflow.title)
@@ -435,6 +435,9 @@ export class WorkflowRoutes {
     await this.host.store.workflowVersions.prune(owner, workflow.id, KEPT_VERSIONS)
   }
 }
+
+/** Whether `said` begins with those whole words: "run" does not match "running". */
+const opensWith = (said: string, words: string): boolean => said.startsWith(words) && !/^[\p{L}\p{N}_]/u.test(said.slice(words.length))
 
 const newToken = (): string => randomBytes(24).toString('base64url')
 
