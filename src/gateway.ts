@@ -130,6 +130,7 @@ import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { KanbanRoutes } from './gateway/kanban.ts'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
+import { WorkflowRoutes } from './gateway/workflows.ts'
 import type { KanbanCard } from './kanban/card.ts'
 import { ADAPTERS } from './coding/adapter.ts'
 import { cardChatMetadata } from './kanban/card-chat.ts'
@@ -255,6 +256,7 @@ export class AgentsGateway {
   private readonly appToolRoutes: AppToolRoutes
   private readonly mcpServerRoutes: McpServerRoutes
   private readonly kanbanRoutes: KanbanRoutes
+  private readonly workflowRoutes: WorkflowRoutes
   private readonly kanbanDispatcher: KanbanDispatcher
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
@@ -361,6 +363,7 @@ export class AgentsGateway {
       discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),
       logger: g.ctx.logger,
     })
+    this.workflowRoutes = new WorkflowRoutes(host)
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } }, sessionId => this.sessionRegistry.get(sessionId)?.projector.status === 'requires_action')
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
@@ -886,6 +889,7 @@ export class AgentsGateway {
       ...skillsApi.routes(),
       ...this.commandsApi.routes(),
       ...this.kanbanRoutes.routes(),
+      ...this.workflowRoutes.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },

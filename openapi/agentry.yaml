@@ -15,6 +15,7 @@ servers:
 security:
   - bearerAuth: []
 tags:
+  - name: Workflows
   - name: Agents
   - name: Environments
   - name: Sessions
@@ -276,6 +277,106 @@ paths:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/BitwardenItem" } }
         "400": { description: "`bitwarden_not_connected` or a connection error code." }
+  /v1/agents/workflows/features:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: What workflows can do on this server
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowFeatures" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the owner's workflows
+      description: "Extension. `limit`, `after`, `order`."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowList" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    post:
+      summary: Create a workflow
+      description: "Extension. A graph problem answers 400 `bad_request` naming the first one."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowCreate" } } } }
+      responses:
+        "201": { description: The new workflow, content: { application/json: { schema: { $ref: "#/components/schemas/Workflow" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read a workflow
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    put:
+      summary: Save a workflow
+      description: "Extension. `baseRevision` must be the revision being edited."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowSave" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Workflow" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`revision_conflict`, with the current detail", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRevisionConflict" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    delete:
+      summary: Delete a workflow with its versions and runs
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDeleted" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Pause or resume a workflow
+      description: "Extension. The revision does not change."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowPause" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: List saved versions, newest first
+      description: "Extension. The newest 50 are kept."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowVersionList" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/versions/{version_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: version_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Restore a saved version as a new revision
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
   /v1/agents/kanban/cards:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7702,6 +7803,180 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    WorkflowNodeKind:
+      enum: [trigger, prompt, agent, llm, condition, approval, output, text, note, shape]
+    WorkflowPoint:
+      type: object
+      required: [x, y]
+      properties:
+        x: { type: number }
+        y: { type: number }
+    WorkflowSchedule:
+      oneOf:
+        - type: object
+          required: [kind, minutes]
+          properties:
+            kind: { const: every }
+            minutes: { type: integer, minimum: 1 }
+        - type: object
+          required: [kind, at]
+          properties:
+            kind: { const: at }
+            at: { type: number, description: Epoch seconds. }
+        - type: object
+          required: [kind, hour, minute]
+          properties:
+            kind: { const: daily }
+            hour: { type: integer, minimum: 0, maximum: 23 }
+            minute: { type: integer, minimum: 0, maximum: 59 }
+            tz: { type: string, description: IANA zone; UTC when absent. }
+    WorkflowNode:
+      type: object
+      required: [id, kind, at, fields]
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/WorkflowNodeKind" }
+        at: { $ref: "#/components/schemas/WorkflowPoint" }
+        size: { type: object }
+        locked: { type: boolean }
+        fields:
+          type: object
+          additionalProperties: { type: [string, number, boolean] }
+        schedule: { $ref: "#/components/schemas/WorkflowSchedule" }
+    WorkflowEdge:
+      type: object
+      required: [id, from, to, type]
+      properties:
+        id: { type: string }
+        from: { type: string }
+        to: { type: string }
+        type: { const: text }
+        branch: { enum: ["yes", "no"] }
+    WorkflowGraph:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/WorkflowNode" } }
+        edges: { type: array, maxItems: 400, items: { $ref: "#/components/schemas/WorkflowEdge" } }
+        strokes: { type: array, items: { type: object } }
+    Workflow:
+      type: object
+      required: [id, title, graph, revision, format, created_at, updated_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        graph: { $ref: "#/components/schemas/WorkflowGraph" }
+        revision: { type: integer }
+        paused: { const: true }
+        format: { type: integer }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    WorkflowCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        graph: { $ref: "#/components/schemas/WorkflowGraph" }
+        paused: { type: boolean }
+    WorkflowSave:
+      type: object
+      required: [baseRevision]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        graph: { $ref: "#/components/schemas/WorkflowGraph" }
+        paused: { type: boolean }
+        baseRevision: { type: integer }
+    WorkflowPause:
+      type: object
+      required: [paused]
+      properties:
+        paused: { type: boolean }
+    WorkflowTriggerState:
+      type: object
+      required: [node_id, type, next_due_at]
+      properties:
+        node_id: { type: string }
+        type: { enum: [manual, schedule] }
+        next_due_at: { type: [integer, "null"] }
+    WorkflowDetail:
+      type: object
+      required: [workflow, triggers]
+      properties:
+        workflow: { $ref: "#/components/schemas/Workflow" }
+        triggers: { type: array, items: { $ref: "#/components/schemas/WorkflowTriggerState" } }
+    WorkflowRevisionConflict:
+      type: object
+      required: [error, current]
+      properties:
+        error:
+          type: object
+          required: [type, message, code]
+          properties:
+            type: { type: string }
+            message: { type: string }
+            code: { const: revision_conflict }
+        current: { $ref: "#/components/schemas/WorkflowDetail" }
+    WorkflowRunStatus:
+      enum: [running, approval, stopping, done, failed, stopped]
+    WorkflowSummary:
+      type: object
+      required: [id, title, steps, updated_at, last_run]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        steps: { type: integer, description: Runnable nodes. }
+        updated_at: { type: integer }
+        last_run:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [status, at]
+              properties:
+                status: { $ref: "#/components/schemas/WorkflowRunStatus" }
+                at: { type: integer }
+        paused: { const: true }
+    WorkflowList:
+      type: object
+      required: [object, data, first_id, last_id, has_more]
+      properties:
+        object: { const: list }
+        data: { type: array, items: { $ref: "#/components/schemas/WorkflowSummary" } }
+        first_id: { type: [string, "null"] }
+        last_id: { type: [string, "null"] }
+        has_more: { type: boolean }
+    WorkflowVersionList:
+      type: object
+      required: [object, data, first_id, last_id, has_more]
+      properties:
+        object: { const: list }
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, at, kind, revision]
+            properties:
+              id: { type: string }
+              at: { type: integer }
+              kind: { enum: [auto, manual, restore, run] }
+              revision: { type: integer }
+        first_id: { type: [string, "null"] }
+        last_id: { type: [string, "null"] }
+        has_more: { type: boolean }
+    WorkflowFeatures:
+      type: object
+      required: [kinds, triggers, outputs, format]
+      properties:
+        kinds: { type: array, items: { $ref: "#/components/schemas/WorkflowNodeKind" } }
+        triggers: { type: array, items: { enum: [manual, schedule] } }
+        outputs: { type: array, items: { enum: [notify] } }
+        format: { type: integer }
+    WorkflowDeleted:
+      type: object
+      required: [id, object, deleted]
+      properties:
+        id: { type: string }
+        object: { const: workflow.deleted }
+        deleted: { const: true }
     UsagePriceList:
       type: object
       properties:

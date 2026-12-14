@@ -59,5 +59,6 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-08-keycloak-auth.md](changes/2026-11-08-keycloak-auth.md) | `apiKey` replaced by an `auth` block: Keycloak JWT verification in production, a fixed dev key in development |
 | [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |
+| [2026-12-14-workflows.md](changes/2026-12-14-workflows.md) | Workflows: saved graphs with revisions and versions |
 | [2026-12-12-unified-delegation.md](changes/2026-12-12-unified-delegation.md) | One `delegate` tool, Claude Code and Codex as coding tools, bots that don't block, coding cards, shared bot computer |
 | [2026-12-12-coding-usage-skills.md](changes/2026-12-12-coding-usage-skills.md) | Usage and plan windows of coding runs, the extra subagent fields, and the agent's skills for coding tools |
