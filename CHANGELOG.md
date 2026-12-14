@@ -5,7 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
-- 2026-12-14: Workflows (in progress, [notes](docs/changes/2026-12-14-workflows.md)): migration `0029-workflows.sql` and `/v1/agents/workflows` to create, save (with revisions), pause, delete and restore versions of a graph. Runs are not available yet.
+- 2026-12-14: Workflows (in progress, [notes](docs/changes/2026-12-14-workflows.md)): migration `0029-workflows.sql` and `/v1/agents/workflows` to create, save (with revisions), pause, delete and restore versions of a graph; runs with agent, model, condition, approval and notify steps, cancel and retry. New notification kind `workflow`.
 - 2026-12-14: Fix: the channel setup schema named the bot username `botUsername`; adapters read `userName`.
 - 2026-12-14: `GET /v1/agents/channels/catalog` reports `state` (`off`, `starting`, `running`, `failed`) per adapter, and `error` when the channels did not start.
 - 2026-12-14: Fix: the Docker image now includes `chat` and the official `@chat-adapter/*` packages (with `state-pg`), so channels can start. They are optional peers and were never installed. Vendor adapters are still not included.

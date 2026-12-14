@@ -377,6 +377,115 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: List runs, newest first
+      description: "Extension. `limit`, `before` (a run id)."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunList" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    post:
+      summary: Start a run
+      description: "Extension. The same `requestId` starts one run. `fromNodeId` starts there, ignoring what is wired into it."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunStart" } } } }
+      responses:
+        "202": { description: "The run", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRun" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`workflow_paused`", content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read a run and its steps
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Stop a run
+      description: "Extension. A finished run is answered unchanged."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRun" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}/steps/{step_id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+      - { name: step_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Run a failed or stopped step again
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`step_not_retryable`", content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}/steps/{step_id}/decision:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+      - { name: step_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Approve or decline a waiting step
+      description: "Extension. Declining fails the run."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDecision" } } } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`step_not_waiting`", content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/steps/{step_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: step_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read one step
+      description: "Extension. For a step run on its own."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStep" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/steps/{node_id}/run:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: node_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Run one node on its own
+      description: "Extension. Only prompt nodes wired into it give it text. Not for approval nodes."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStepRun" } } } }
+      responses:
+        "202": { description: "The step", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStep" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
   /v1/agents/kanban/cards:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -772,6 +881,7 @@ paths:
                     problems: { type: boolean }
                     schedule_done: { type: boolean }
                     usage: { type: boolean }
+                    workflow: { type: boolean }
                 quiet_hours:
                   oneOf:
                     - $ref: "#/components/schemas/QuietHours"
@@ -7803,6 +7913,70 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    WorkflowRun:
+      type: object
+      required: [id, workflow_id, number, trigger_node_id, source, status, error, started_at, ended_at]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        workflow_id: { type: string }
+        number: { type: integer }
+        trigger_node_id: { type: [string, "null"] }
+        source: { enum: [manual, schedule, webhook] }
+        status: { $ref: "#/components/schemas/WorkflowRunStatus" }
+        error: { type: [string, "null"] }
+        started_at: { type: integer }
+        ended_at: { type: [integer, "null"] }
+    WorkflowStep:
+      type: object
+      required: [id, workflow_id, run_id, node_id, attempt, agent_id, session_id, status, output, branch, error, started_at, ended_at]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        workflow_id: { type: string }
+        run_id: { type: [string, "null"] }
+        node_id: { type: string }
+        attempt: { type: integer }
+        agent_id: { type: [string, "null"] }
+        session_id: { type: [string, "null"], description: The chat of an agent step. }
+        status: { enum: [running, approval, done, failed, stopped, skipped] }
+        output: { type: [string, "null"] }
+        branch: { enum: ["yes", "no", null] }
+        error: { type: [string, "null"] }
+        started_at: { type: [integer, "null"] }
+        ended_at: { type: [integer, "null"] }
+    WorkflowRunDetail:
+      type: object
+      required: [run, steps]
+      properties:
+        run: { $ref: "#/components/schemas/WorkflowRun" }
+        steps: { type: array, items: { $ref: "#/components/schemas/WorkflowStep" } }
+    WorkflowRunList:
+      type: object
+      required: [object, data, first_id, last_id, has_more]
+      properties:
+        object: { const: list }
+        data: { type: array, items: { $ref: "#/components/schemas/WorkflowRun" } }
+        first_id: { type: [string, "null"] }
+        last_id: { type: [string, "null"] }
+        has_more: { type: boolean }
+    WorkflowRunStart:
+      type: object
+      required: [requestId]
+      properties:
+        requestId: { type: string, minLength: 1, maxLength: 200 }
+        fromNodeId: { type: string }
+        input: { type: string }
+    WorkflowDecision:
+      type: object
+      required: [approved]
+      properties:
+        approved: { type: boolean }
+    WorkflowStepRun:
+      type: object
+      required: [requestId]
+      properties:
+        requestId: { type: string, minLength: 1, maxLength: 200 }
     WorkflowNodeKind:
       enum: [trigger, prompt, agent, llm, condition, approval, output, text, note, shape]
     WorkflowPoint:
@@ -8059,12 +8233,13 @@ components:
       properties:
         kinds:
           type: object
-          required: [needs_you, problems, schedule_done, usage]
+          required: [needs_you, problems, schedule_done, usage, workflow]
           properties:
             needs_you: { type: boolean }
             problems: { type: boolean }
             schedule_done: { type: boolean }
             usage: { type: boolean }
+            workflow: { type: boolean }
         quiet_hours:
           oneOf:
             - $ref: "#/components/schemas/QuietHours"

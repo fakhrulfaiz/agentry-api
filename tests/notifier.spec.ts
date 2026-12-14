@@ -151,10 +151,10 @@ describe('Notifier', () => {
   it('round-trips settings, skips off kinds and disabled destinations, and tests', async () => {
     const f = await fixture()
     const first = await f.call('GET', '/agents/notifications')
-    expect(first.body).toMatchObject({ kinds: { needs_you: true, problems: true, schedule_done: true, usage: true }, quiet_hours: null })
+    expect(first.body).toMatchObject({ kinds: { needs_you: true, problems: true, schedule_done: true, usage: true, workflow: true }, quiet_hours: null })
     expect(first.body.destinations).toEqual([{ binding_id: f.mine.id, provider: 'telegram', label: 'Telegram · 1001', enabled: true }])
     const put = await f.call('PUT', '/agents/notifications', { kinds: { problems: false } })
-    expect(put.body.kinds).toEqual({ needs_you: true, problems: false, schedule_done: true, usage: true })
+    expect(put.body.kinds).toEqual({ needs_you: true, problems: false, schedule_done: true, usage: true, workflow: true })
     await f.api.notifier.notify(owner, { kind: 'problem', key: 'x', title: 'off', buttons: [] })
     expect(f.sent).toHaveLength(0)
     expect((await f.call('PUT', '/agents/notifications', { destinations: [{ binding_id: f.theirs.id, enabled: false }] })).status).toBe(400)

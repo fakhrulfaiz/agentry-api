@@ -255,6 +255,56 @@ describe('OpenAPI responses', () => {
     await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 404)
   })
 
+  it('validates workflow runs, approvals and solo steps', async () => {
+    const { call } = await start()
+    const graph = {
+      nodes: [
+        { id: 't', kind: 'trigger', at: { x: 0, y: 0 }, fields: { triggerType: 'manual' } },
+        { id: 'c', kind: 'condition', at: { x: 0, y: 0 }, fields: { operator: 'contains', value: 'ship' } },
+        { id: 'ok', kind: 'approval', at: { x: 0, y: 0 }, fields: {} },
+        { id: 'o', kind: 'output', at: { x: 0, y: 0 }, fields: { target: 'notify' } },
+      ],
+      edges: [{ id: 'e1', from: 't', to: 'c', type: 'text' }, { id: 'e2', from: 'c', to: 'ok', type: 'text', branch: 'yes' }, { id: 'e3', from: 'ok', to: 'o', type: 'text' }],
+    }
+    const made = await call('POST', '/v1/agents/workflows', {}, { title: 'Release', graph }, 201)
+    const id = { workflow_id: made.id as string }
+    const runs = '/v1/agents/workflows/{workflow_id}/runs'
+    await call('POST', runs, id, {}, 400)
+    await call('POST', runs, id, { requestId: 'r0', fromNodeId: 'nope' }, 404)
+    const run = await call('POST', runs, id, { requestId: 'r1', input: 'ship it' }, 202)
+    expect(run).toMatchObject({ number: 1, status: 'approval', trigger_node_id: 't', source: 'manual' })
+    expect(run.graph).toBeUndefined()
+    expect((await call('POST', runs, id, { requestId: 'r1' }, 202)).id).toBe(run.id)
+    const list = await call('GET', runs, id, undefined, 200)
+    expect(list.data.map((item: any) => item.id)).toEqual([run.id])
+
+    const at = { ...id, run_id: run.id as string }
+    const detail = await call('GET', `${runs}/{run_id}`, at, undefined, 200)
+    const waiting = detail.steps.find((step: any) => step.node_id === 'ok')
+    expect(waiting).toMatchObject({ status: 'approval', attempt: 1 })
+    const step = { ...at, step_id: waiting.id as string }
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/retry`, step, { requestId: 'x' }, 409)
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/decision`, step, {}, 400)
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/decision`, step, { approved: true }, 200)
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/decision`, step, { approved: false }, 409)
+    await vi.waitFor(async () => { expect((await call('GET', `${runs}/{run_id}`, at, undefined, 200)).run.status).toBe('done') })
+
+    const again = await call('POST', runs, id, { requestId: 'r2', input: 'ship' }, 202)
+    expect(again.number).toBe(2)
+    const stopped = await call('POST', `${runs}/{run_id}/cancel`, { ...id, run_id: again.id as string }, undefined, 200)
+    expect(stopped.status).toBe('stopped')
+
+    await call('POST', '/v1/agents/workflows/{workflow_id}/steps/{node_id}/run', { ...id, node_id: 'ok' }, { requestId: 's1' }, 400)
+    const solo = await call('POST', '/v1/agents/workflows/{workflow_id}/steps/{node_id}/run', { ...id, node_id: 'c' }, { requestId: 's2' }, 202)
+    expect(solo).toMatchObject({ run_id: null, status: 'done', branch: 'no' })
+    await call('GET', '/v1/agents/workflows/{workflow_id}/steps/{step_id}', { ...id, step_id: solo.id as string }, undefined, 200)
+
+    await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)
+    expect((await call('POST', runs, id, { requestId: 'r3' }, 409)).error.code).toBe('workflow_paused')
+    await call('GET', `${runs}/{run_id}`, { ...id, run_id: 'wr_missing' }, undefined, 404)
+    await call('DELETE', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
+  })
+
   it('validates scheduled task requests and responses', async () => {
     const fake = new FakeSchedule()
     const { call } = await start(openAuthenticator, new MemoryStore(), fake)

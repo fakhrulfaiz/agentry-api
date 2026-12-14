@@ -131,6 +131,8 @@ import { KanbanRoutes } from './gateway/kanban.ts'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import { WorkflowRoutes } from './gateway/workflows.ts'
+import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
+import { WorkflowRunner } from './workflows/runner.ts'
 import type { KanbanCard } from './kanban/card.ts'
 import { ADAPTERS } from './coding/adapter.ts'
 import { cardChatMetadata } from './kanban/card-chat.ts'
@@ -257,6 +259,7 @@ export class AgentsGateway {
   private readonly mcpServerRoutes: McpServerRoutes
   private readonly kanbanRoutes: KanbanRoutes
   private readonly workflowRoutes: WorkflowRoutes
+  readonly workflowRunner: WorkflowRunner
   private readonly kanbanDispatcher: KanbanDispatcher
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
@@ -363,7 +366,24 @@ export class AgentsGateway {
       discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),
       logger: g.ctx.logger,
     })
-    this.workflowRoutes = new WorkflowRoutes(host)
+    this.workflowRunner = new WorkflowRunner({
+      store: () => g.store,
+      executeAgentStep: step => runAgentStep(g.workflowAgentDeps(), step),
+      executeLlmStep: async (step) => {
+        // A model call outside a chat still starts only under the owner's spending limits.
+        await g.usage.assertCanStart({ owner: step.owner, agentId: null, botId: null })
+        return runLlmStep({
+          stream: options => g.ctx.llm.stream(options as never),
+          defaults: () => {
+            const { provider, model } = g.ctx.agentDefaultModel.currentSelection()
+            return { provider: String(provider), model: String(model) }
+          },
+        }, step)
+      },
+      notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),
+      get logger() { return g.ctx.logger },
+    })
+    this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner)
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } }, sessionId => this.sessionRegistry.get(sessionId)?.projector.status === 'requires_action')
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
@@ -1342,6 +1362,31 @@ export class AgentsGateway {
     }
     const settled = this.watchCardSession(session.id)
     return { sessionId: session.id, settled, begin: () => this.triggerTurn(session.id, prompt) }
+  }
+
+  /** What a workflow's `agent` step needs from the gateway: a new chat, followed like a card's. */
+  private workflowAgentDeps(): AgentStepDeps {
+    return {
+      createSession: async (owner, params) => (await this.createIdleSession(owner, params)).id,
+      send: async (sessionId, text) => {
+        const row = await this.store.sessions.get(sessionId, 'any')
+        if (row === undefined) throw new Error(`session ${sessionId} not found`)
+        await this.sessionCreate.ensureLive(row)
+        await this.triggerTurn(sessionId, text)
+      },
+      cancel: (sessionId) => {
+        this.approvals.cancelAll(sessionId)
+        this.ctx.agents.get(SessionId(sessionId))?.cancel({ kind: 'user' }, { keepInbox: true })
+      },
+      subscribe: (sessionId, listener) => this.sessionRegistry.subscribe(sessionId, listener as never),
+      isBusy: sessionId => this.openDelegations.isOpen(sessionId),
+      finalText: (sessionId) => {
+        const items = this.sessionRegistry.get(sessionId)?.projector.items ?? []
+        const last = items.findLast(item => item.type === 'message' && item.role === 'assistant' && item.subagent_id === undefined)
+        const content = (last as { content?: Array<{ text?: string }> } | undefined)?.content ?? []
+        return content.map(part => part.text ?? '').join('')
+      },
+    }
   }
 
   /** How a card's chat ends: `idle` at the end of a turn with no open approval, `failed` when it fails or runs past two hours. */

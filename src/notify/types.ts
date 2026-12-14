@@ -2,7 +2,7 @@
 
 import type { OwnerId } from '../auth/authenticator.ts'
 
-export type NotifyKind = 'needs_you' | 'problem' | 'schedule_done' | 'usage'
+export type NotifyKind = 'needs_you' | 'problem' | 'schedule_done' | 'usage' | 'workflow'
 
 /** What a button does. `answer` picks a choice of a question; `value` of a button is the id it acts on. */
 export type NotifyVerb = 'approve' | 'always' | 'deny' | 'retry' | 'dismiss' | 'run_now' | 'answer'
@@ -41,7 +41,7 @@ export interface NotifyMessage {
 export const NOTIFY_ACTION_ID = 'agentry_notify'
 
 export interface NotificationSettings {
-  kinds: { needs_you: boolean; problems: boolean; schedule_done: boolean; usage: boolean }
+  kinds: { needs_you: boolean; problems: boolean; schedule_done: boolean; usage: boolean; workflow: boolean }
   quiet_hours: { start: string; end: string; tz: string } | null
   destinations: Array<{ binding_id: string; provider: string; label: string; enabled: boolean }>
 }

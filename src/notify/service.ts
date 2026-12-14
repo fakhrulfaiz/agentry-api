@@ -42,8 +42,8 @@ const MAX_PER_WINDOW = 3
 const KEEP_MS = 24 * 3_600_000
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/u
 
-const DEFAULT_KINDS: NotificationSettings['kinds'] = { needs_you: true, problems: true, schedule_done: true, usage: true }
-const KIND_FIELD: Record<NotifyKind, keyof NotificationSettings['kinds']> = { needs_you: 'needs_you', problem: 'problems', schedule_done: 'schedule_done', usage: 'usage' }
+const DEFAULT_KINDS: NotificationSettings['kinds'] = { needs_you: true, problems: true, schedule_done: true, usage: true, workflow: true }
+const KIND_FIELD: Record<NotifyKind, keyof NotificationSettings['kinds']> = { needs_you: 'needs_you', problem: 'problems', schedule_done: 'schedule_done', usage: 'usage', workflow: 'workflow' }
 
 /** Cut `text` to one short plain piece of at most `max` characters. */
 export function brief(text: string, max = 300): string {

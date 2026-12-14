@@ -10,4 +10,16 @@ Design: `docs/superpowers/specs/2026-12-14-workflows-design.md`.
 - A graph is checked on create, save and restore; the first problem is answered as 400 `bad_request`. No loops, text wires only, at most 200 nodes and 400 edges.
 - The newest 50 versions are kept, automatic ones dropped first.
 
-Runs are not available yet.
+## Runs
+
+- `POST /v1/agents/workflows/{id}/runs` starts a run over a snapshot of the graph; the same `requestId` starts one run. Runs can be listed, read with their steps, cancelled; a failed or stopped step can be retried; a waiting approval is answered with `…/decision`. Declining fails the run.
+- Independent steps run at the same time. A condition skips the branch it did not take; a node also reachable from the taken branch still runs.
+- An `agent` step is a new chat with the saved agent (linked from the step as `session_id`). While that chat waits for an approval the run says `approval`; answer it in the chat.
+- An `llm` step is one model call with no chat; the step row is its only record.
+- `output` sends a notification of the new kind `workflow` (on by default; `kinds.workflow` in notification settings).
+- A node can also run on its own (`POST …/steps/{nodeId}/run`, read with `GET …/steps/{stepId}`); not an approval node.
+
+## Limitations
+
+- An `llm` step checks the spending limits before it starts, but its cost is not added to the usage ledger.
+- A waiting `approval` step sends no notification of its own.

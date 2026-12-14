@@ -10,7 +10,8 @@ import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { OwnerLock } from '../kanban/lock.ts'
 import { ANNOTATION_KINDS, NODE_KINDS, validateGraph } from '../workflows/graph.ts'
-import type { Workflow, WorkflowGraph, WorkflowVersionKind } from '../workflows/types.ts'
+import type { WorkflowRunner } from '../workflows/runner.ts'
+import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowGraph, type WorkflowRun, type WorkflowRunRecord, type WorkflowStep, type WorkflowStepRecord, type WorkflowVersionKind } from '../workflows/types.ts'
 import type { GatewayHost } from './host.ts'
 import type { Route } from './types.ts'
 
@@ -24,7 +25,10 @@ const newId = (prefix: string): string => `${prefix}_${randomUUID().replaceAll('
 export class WorkflowRoutes {
   private readonly lock = new OwnerLock()
 
-  constructor(private readonly host: Pick<GatewayHost, 'store'>) {}
+  constructor(
+    private readonly host: Pick<GatewayHost, 'store'>,
+    private readonly runner: WorkflowRunner,
+  ) {}
 
   /** @returns the routes, to be placed before `/agents/:agent_id`. */
   routes(): Route[] {
@@ -39,6 +43,14 @@ export class WorkflowRoutes {
       { method: 'POST', pattern: `${one}/pause`, handler: (req, res, _url, params, p) => this.pause(req, res, params, p.owner) },
       { method: 'GET', pattern: `${one}/versions`, handler: (_req, res, _url, params, p) => this.versions(res, params, p.owner) },
       { method: 'POST', pattern: `${one}/versions/:version_id/restore`, handler: (_req, res, _url, params, p) => this.restore(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/runs`, handler: (req, res, _url, params, p) => this.startRun(req, res, params, p.owner) },
+      { method: 'GET', pattern: `${one}/runs`, handler: (_req, res, url, params, p) => this.listRuns(res, url, params, p.owner) },
+      { method: 'GET', pattern: `${one}/runs/:run_id`, handler: (_req, res, _url, params, p) => this.getRun(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/runs/:run_id/cancel`, handler: (_req, res, _url, params, p) => this.cancelRun(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/runs/:run_id/steps/:step_id/retry`, handler: (_req, res, _url, params, p) => this.retryStep(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/runs/:run_id/steps/:step_id/decision`, handler: (req, res, _url, params, p) => this.decideStep(req, res, params, p.owner) },
+      { method: 'GET', pattern: `${one}/steps/:step_id`, handler: (_req, res, _url, params, p) => this.getStep(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/steps/:node_id/run`, handler: (req, res, _url, params, p) => this.runStep(req, res, params, p.owner) },
     ]
   }
 
@@ -115,6 +127,8 @@ export class WorkflowRoutes {
     await this.lock.run(owner, async () => {
       const workflow = await this.workflowFor(res, owner, params)
       if (workflow === undefined) return
+      const runs = await this.host.store.workflowRuns.list(owner, workflow.id, { limit: 1000 })
+      for (const run of runs) if (ACTIVE_RUN_STATUSES.includes(run.status)) await this.runner.cancel(owner, run.id)
       await this.host.store.deleteWorkflowData(owner, workflow.id)
       json(res, 200, { id: workflow.id, object: 'workflow.deleted', deleted: true })
     })
@@ -164,6 +178,140 @@ export class WorkflowRoutes {
     })
   }
 
+  async startRun(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const raw = await readBody(req)
+    const requestId = requestIdOf(res, raw)
+    if (requestId === undefined) return
+    for (const name of ['fromNodeId', 'input'] as const) {
+      if (raw[name] !== undefined && typeof raw[name] !== 'string') {
+        badRequest(res, `Field "${name}" must be a string`)
+        return
+      }
+    }
+    const workflow = await this.workflowFor(res, owner, params)
+    if (workflow === undefined) return
+    if (workflow.paused) {
+      writeRequestError(res, new AgentsApiRequestError(`Workflow "${workflow.id}" is paused`, 409, 'workflow_paused'))
+      return
+    }
+    const fromNodeId = raw.fromNodeId as string | undefined
+    if (fromNodeId !== undefined && !workflow.graph.nodes.some(node => node.id === fromNodeId && !ANNOTATION_KINDS.has(node.kind))) {
+      notFound(res, `Node "${fromNodeId}" not found`)
+      return
+    }
+    const { run } = await this.runner.start(owner, workflow, {
+      requestId,
+      ...(fromNodeId === undefined ? {} : { fromNodeId }),
+      ...(raw.input === undefined ? {} : { input: raw.input as string }),
+    })
+    json(res, 202, runWire((await this.host.store.workflowRuns.get(owner, run.id)) ?? run))
+  }
+
+  async listRuns(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const workflow = await this.workflowFor(res, owner, params)
+    if (workflow === undefined) return
+    const { limit } = listQuery(url)
+    const before = url.searchParams.get('before')
+    const rows = await this.host.store.workflowRuns.list(owner, workflow.id, { limit: limit + 1, ...(before ? { before } : {}) })
+    const data = rows.slice(0, limit).map(runWire)
+    json(res, 200, { object: 'list', data, first_id: data[0]?.id ?? null, last_id: data.at(-1)?.id ?? null, has_more: rows.length > limit })
+  }
+
+  async getRun(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const run = await this.runFor(res, owner, params)
+    if (run !== undefined) await this.answerRun(res, owner, run.id)
+  }
+
+  async cancelRun(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const run = await this.runFor(res, owner, params)
+    if (run === undefined) return
+    json(res, 200, runWire((await this.runner.cancel(owner, run.id)) ?? run))
+  }
+
+  async retryStep(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const found = await this.runStepFor(res, owner, params)
+    if (found === undefined) return
+    if (!await this.runner.retry(owner, found.run.id, found.step.id)) {
+      writeRequestError(res, new AgentsApiRequestError('Only the last attempt of a failed or stopped step can be retried', 409, 'step_not_retryable'))
+      return
+    }
+    await this.answerRun(res, owner, found.run.id)
+  }
+
+  async decideStep(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const raw = await readBody(req)
+    if (typeof raw.approved !== 'boolean') {
+      badRequest(res, 'Field "approved" must be true or false')
+      return
+    }
+    const found = await this.runStepFor(res, owner, params)
+    if (found === undefined) return
+    if (!await this.runner.decide(owner, found.step.id, raw.approved)) {
+      writeRequestError(res, new AgentsApiRequestError('This step is not waiting for a decision', 409, 'step_not_waiting'))
+      return
+    }
+    await this.answerRun(res, owner, found.run.id)
+  }
+
+  async getStep(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const workflow = await this.workflowFor(res, owner, params)
+    if (workflow === undefined) return
+    const id = routeParam(params, 'step_id')
+    const step = await this.host.store.workflowSteps.get(owner, id)
+    if (step?.workflow_id !== workflow.id) {
+      notFound(res, `Step "${id}" not found`)
+      return
+    }
+    json(res, 200, stepWire(step))
+  }
+
+  async runStep(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    if (requestIdOf(res, await readBody(req)) === undefined) return
+    const workflow = await this.workflowFor(res, owner, params)
+    if (workflow === undefined) return
+    const nodeId = routeParam(params, 'node_id')
+    // An approval alone would wait with no run to decide it in.
+    if (workflow.graph.nodes.some(node => node.id === nodeId && node.kind === 'approval')) {
+      badRequest(res, 'An approval step only runs inside a workflow run')
+      return
+    }
+    const step = await this.runner.runSolo(owner, workflow, nodeId)
+    if (step === undefined) {
+      notFound(res, `Node "${nodeId}" not found`)
+      return
+    }
+    json(res, 202, stepWire((await this.host.store.workflowSteps.get(owner, step.id)) ?? step))
+  }
+
+  private async runFor(res: ServerResponse, owner: OwnerId, params: Record<string, string>): Promise<WorkflowRunRecord | undefined> {
+    const workflow = await this.workflowFor(res, owner, params)
+    if (workflow === undefined) return undefined
+    const id = routeParam(params, 'run_id')
+    const run = await this.host.store.workflowRuns.get(owner, id)
+    if (run?.workflow_id !== workflow.id) {
+      notFound(res, `Run "${id}" not found`)
+      return undefined
+    }
+    return run
+  }
+
+  private async runStepFor(res: ServerResponse, owner: OwnerId, params: Record<string, string>): Promise<{ run: WorkflowRunRecord; step: WorkflowStepRecord } | undefined> {
+    const run = await this.runFor(res, owner, params)
+    if (run === undefined) return undefined
+    const id = routeParam(params, 'step_id')
+    const step = await this.host.store.workflowSteps.get(owner, id)
+    if (step?.run_id !== run.id) {
+      notFound(res, `Step "${id}" not found`)
+      return undefined
+    }
+    return { run, step }
+  }
+
+  private async answerRun(res: ServerResponse, owner: OwnerId, runId: string): Promise<void> {
+    const run = (await this.host.store.workflowRuns.get(owner, runId))!
+    json(res, 200, { run: runWire(run), steps: (await this.host.store.workflowSteps.forRun(owner, runId)).map(stepWire) })
+  }
+
   private detail(workflow: Workflow) {
     const triggers = workflow.graph.nodes.filter(node => node.kind === 'trigger').map(node => ({
       node_id: node.id,
@@ -201,6 +349,20 @@ export class WorkflowRoutes {
     await this.host.store.workflowVersions.insert(owner, { id: newId('wv'), workflow_id: workflow.id, revision: workflow.revision, kind, graph: workflow.graph, created_at: now() })
     await this.host.store.workflowVersions.prune(owner, workflow.id, KEPT_VERSIONS)
   }
+}
+
+function runWire({ graph: _graph, revision: _revision, from_node_id: _from, input: _input, idempotency_key: _key, ...run }: WorkflowRunRecord): WorkflowRun {
+  return run
+}
+
+function stepWire({ input: _input, ...step }: WorkflowStepRecord): WorkflowStep {
+  return step
+}
+
+function requestIdOf(res: ServerResponse, raw: Record<string, unknown>): string | undefined {
+  if (typeof raw.requestId === 'string' && raw.requestId !== '' && raw.requestId.length <= 200) return raw.requestId
+  badRequest(res, 'Field "requestId" must be a non-empty string')
+  return undefined
 }
 
 function titleOf(value: unknown): string | undefined {
