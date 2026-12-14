@@ -3450,7 +3450,7 @@ paths:
         - name: toolkits
           in: query
           required: true
-          description: Comma-separated toolkit slugs, for example `gmail,github` (at most 2000).
+          description: Comma-separated toolkit slugs, for example `gmail,github` (at most 5000).
           schema:
             type: string
       responses:
@@ -3478,7 +3478,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
     post:
       summary: The caller's connected Composio accounts (long toolkit lists)
-      description: Agentry extension. Same as the GET, with the toolkit slugs in the body (at most 2000), for the whole app catalog.
+      description: Agentry extension. Same as the GET, with the toolkit slugs in the body (at most 5000), for the whole app catalog.
       tags:
         - Agents
       requestBody:

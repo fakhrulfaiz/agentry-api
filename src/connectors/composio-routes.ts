@@ -21,7 +21,7 @@ import { listInventory } from './composio-status.ts'
 /** Toolkit slugs as Composio writes them. */
 const SLUG = /^[a-z0-9][a-z0-9_-]{0,63}$/u
 /** Most toolkits one connections call asks about. */
-const MAX_TOOLKITS = 2000
+const MAX_TOOLKITS = 5000
 /** Longest accepted key. */
 const MAX_KEY_LENGTH = 512
 
