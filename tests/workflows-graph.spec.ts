@@ -1,0 +1,46 @@
+import { describe, expect, it } from 'vitest'
+import { validateGraph } from '../src/workflows/graph.ts'
+import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind } from '../src/workflows/types.ts'
+
+const node = (id: string, kind: WorkflowNodeKind, fields: WorkflowNode['fields'] = {}): WorkflowNode => ({ id, kind, at: { x: 0, y: 0 }, fields })
+const edge = (from: string, to: string, branch?: 'yes' | 'no'): WorkflowEdge => ({ id: `${from}-${to}-${branch ?? ''}`, from, to, type: 'text', ...(branch ? { branch } : {}) })
+const known = (id: string) => id === 'agent_1'
+const check = (nodes: unknown[], edges: unknown[] = []) => validateGraph({ nodes, edges }, known)
+
+const trigger = node('t', 'trigger', { triggerType: 'manual' })
+const prompt = node('p', 'prompt', { text: 'hi' })
+const test = node('c', 'condition', { operator: 'not_empty' })
+const out = node('o', 'output', { target: 'notify' })
+
+describe('validateGraph', () => {
+  it('accepts a full graph', () => {
+    const agent = node('a', 'agent', { agentId: 'agent_1' })
+    const nodes = [trigger, prompt, test, agent, out, node('n', 'note', { text: 'why' })]
+    expect(check(nodes, [edge('t', 'c'), edge('p', 'c'), edge('c', 'a', 'yes'), edge('c', 'o', 'no'), edge('a', 'o')])).toEqual({ ok: true })
+  })
+
+  it.each<[string, unknown[], unknown[], RegExp]>([
+    ['a graph that is not nodes and edges', [null], [], /node 0/],
+    ['an unknown kind', [{ ...trigger, kind: 'image' }], [], /unknown node kind "image"/],
+    ['a repeated node id', [trigger, trigger], [], /duplicate node id "t"/],
+    ['an edge to nowhere', [trigger], [edge('t', 'missing')], /missing node "missing"/],
+    ['a wired annotation', [trigger, node('n', 'note')], [edge('t', 'n')], /"n" is an annotation/],
+    ['a wire into a trigger', [trigger, prompt], [edge('p', 't')], /"t" takes no input/],
+    ['a wire out of an output', [out, test], [edge('o', 'c')], /"o" has no output/],
+    ['a wire that is not text', [trigger, test], [{ ...edge('t', 'c'), type: 'image' }], /type "image"/],
+    ['a condition edge without a branch', [test, out], [edge('c', 'o')], /needs a yes or no branch/],
+    ['a branch on another node', [trigger, out], [edge('t', 'o', 'yes')], /only a condition has branches/],
+    ['the same wire twice', [trigger, out], [edge('t', 'o'), { ...edge('t', 'o'), id: 'again' }], /duplicate edge/],
+    ['a cycle', [node('x', 'llm', { prompt: 'a' }), node('y', 'llm', { prompt: 'b' })], [edge('x', 'y'), edge('y', 'x')], /workflow cycle at "[xy]"/],
+    ['an agent the owner cannot see', [node('a', 'agent', { agentId: 'agent_2' })], [], /node "a": unknown agent/],
+    ['a bad condition operator', [node('c', 'condition', { operator: 'regex' })], [], /node "c": operator/],
+    ['a bad schedule', [{ ...trigger, schedule: { kind: 'every', minutes: 0 } }], [], /node "t": schedule/],
+    ['another output target', [node('o', 'output', { target: 'channel' })], [], /node "o": target/],
+    ['a node far off the canvas', [{ ...prompt, at: { x: 2_000_000, y: 0 } }], [], /node "p": position/],
+    ['a field that is too long', [node('p', 'prompt', { text: 'x'.repeat(100_001) })], [], /node "p": field "text" is too long/],
+    ['too many nodes', Array.from({ length: 201 }, (_, i) => node(`n${i}`, 'note')), [], /at most 200 nodes/],
+    ['too many edges', [trigger], Array.from({ length: 401 }, () => edge('t', 't')), /at most 400 edges/],
+  ])('rejects %s', (_name, nodes, edges, message) => {
+    expect(check(nodes, edges)).toEqual({ ok: false, message: expect.stringMatching(message) })
+  })
+})

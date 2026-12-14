@@ -1,0 +1,128 @@
+/** Save-time validation of a workflow graph (spec §6.3, §8.1). The first problem wins. */
+
+import type { WorkflowGraph, WorkflowNode, WorkflowNodeKind } from './types.ts'
+
+export const MAX_NODES = 200
+export const MAX_EDGES = 400
+export const MAX_COORD = 1_000_000
+const MAX_TEXT = 100_000
+
+/** Which sides of a node take a wire. */
+const PORTS: Record<WorkflowNodeKind, { in: boolean; out: boolean }> = {
+  trigger: { in: false, out: true },
+  prompt: { in: false, out: true },
+  agent: { in: true, out: true },
+  llm: { in: true, out: true },
+  condition: { in: true, out: true },
+  approval: { in: true, out: true },
+  output: { in: true, out: false },
+  text: { in: false, out: false },
+  note: { in: false, out: false },
+  shape: { in: false, out: false },
+}
+
+export const NODE_KINDS = Object.keys(PORTS) as WorkflowNodeKind[]
+export const ANNOTATION_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['text', 'note', 'shape'])
+export const CONDITION_OPERATORS = ['equals', 'contains', 'empty', 'not_empty', 'length_gt'] as const
+
+export type GraphCheck = { ok: true } | { ok: false; message: string }
+
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value)
+const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
+
+function scheduleOk(value: unknown): boolean {
+  if (!isObject(value)) return false
+  if (value.kind === 'every') return Number.isInteger(value.minutes) && (value.minutes as number) >= 1
+  if (value.kind === 'at') return isNumber(value.at) && value.at > 0
+  if (value.kind !== 'daily') return false
+  const inRange = (n: unknown, max: number) => Number.isInteger(n) && (n as number) >= 0 && (n as number) <= max
+  if (!inRange(value.hour, 23) || !inRange(value.minute, 59)) return false
+  if (value.tz === undefined) return true
+  if (typeof value.tz !== 'string') return false
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value.tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** @returns what is wrong with one node's own fields, or `undefined`. */
+function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean): string | undefined {
+  if (!isObject(node.at) || !isNumber(node.at.x) || !isNumber(node.at.y) || Math.abs(node.at.x) > MAX_COORD || Math.abs(node.at.y) > MAX_COORD) return 'position is out of range'
+  if (!isObject(node.fields)) return 'fields must be an object'
+  for (const [name, value] of Object.entries(node.fields)) {
+    if (!['string', 'number', 'boolean'].includes(typeof value)) return `field "${name}" must be text, a number or a boolean`
+    if (typeof value === 'string' && value.length > MAX_TEXT) return `field "${name}" is too long`
+  }
+  const { fields } = node
+  if (node.schedule !== undefined && (node.kind !== 'trigger' || !scheduleOk(node.schedule))) return 'schedule is not valid'
+  if (node.kind === 'trigger' && !['manual', 'schedule'].includes(String(fields.triggerType))) return 'triggerType must be manual or schedule'
+  if (node.kind === 'trigger' && fields.triggerType === 'schedule' && node.schedule === undefined) return 'schedule is missing'
+  if (node.kind === 'agent' && (typeof fields.agentId !== 'string' || !agentIdKnown(fields.agentId))) return 'unknown agent'
+  if (node.kind === 'condition' && !(CONDITION_OPERATORS as readonly string[]).includes(String(fields.operator))) return `operator must be one of ${CONDITION_OPERATORS.join(', ')}`
+  if (node.kind === 'output' && fields.target !== 'notify') return 'target must be notify'
+  return undefined
+}
+
+/**
+ * @param graph - untrusted value from a request.
+ * @param agentIdKnown - whether the owner can see an agent id.
+ * @returns the first problem, or `ok`.
+ */
+export function validateGraph(graph: unknown, agentIdKnown: (id: string) => boolean): GraphCheck {
+  const fail = (message: string): GraphCheck => ({ ok: false, message })
+  if (!isObject(graph) || !Array.isArray(graph.nodes) || !Array.isArray(graph.edges)) return fail('graph needs nodes and edges')
+  if (graph.strokes !== undefined && !Array.isArray(graph.strokes)) return fail('strokes must be a list')
+  if (graph.nodes.length > MAX_NODES) return fail(`at most ${MAX_NODES} nodes`)
+  if (graph.edges.length > MAX_EDGES) return fail(`at most ${MAX_EDGES} edges`)
+  for (const [index, node] of graph.nodes.entries()) {
+    if (!isObject(node) || typeof node.id !== 'string' || node.id === '') return fail(`node ${index} needs an id`)
+    if (!Object.hasOwn(PORTS, String(node.kind))) return fail(`unknown node kind "${String(node.kind)}"`)
+  }
+  const nodes = new Map<string, WorkflowNode>()
+  for (const node of (graph as unknown as WorkflowGraph).nodes) {
+    if (nodes.has(node.id)) return fail(`duplicate node id "${node.id}"`)
+    nodes.set(node.id, node)
+  }
+  const edges = graph.edges as unknown[]
+  const seen = new Set<string>()
+  const next = new Map<string, string[]>()
+  for (const [index, edge] of edges.entries()) {
+    if (!isObject(edge) || typeof edge.id !== 'string' || typeof edge.from !== 'string' || typeof edge.to !== 'string') return fail(`edge ${index} needs an id, from and to`)
+    const from = nodes.get(edge.from)
+    const to = nodes.get(edge.to)
+    if (from === undefined || to === undefined) return fail(`edge "${edge.id}" points at missing node "${from === undefined ? edge.from : edge.to}"`)
+    for (const end of [from, to]) if (ANNOTATION_KINDS.has(end.kind)) return fail(`"${end.id}" is an annotation and takes no wires`)
+    if (!PORTS[from.kind].out) return fail(`"${from.id}" has no output`)
+    if (!PORTS[to.kind].in) return fail(`"${to.id}" takes no input`)
+    if (edge.type !== 'text') return fail(`edge "${edge.id}" has type "${String(edge.type)}"; only text is supported`)
+    if (from.kind === 'condition' && edge.branch !== 'yes' && edge.branch !== 'no') return fail(`edge "${edge.id}" out of a condition needs a yes or no branch`)
+    if (from.kind !== 'condition' && edge.branch !== undefined) return fail(`edge "${edge.id}": only a condition has branches`)
+    const key = JSON.stringify([edge.from, edge.to, edge.branch ?? null])
+    if (seen.has(key)) return fail(`duplicate edge from "${edge.from}" to "${edge.to}"`)
+    seen.add(key)
+    next.set(edge.from, [...(next.get(edge.from) ?? []), edge.to])
+  }
+  const state = new Map<string, 'open' | 'done'>()
+  const cycleAt = (id: string): string | undefined => {
+    if (state.get(id) === 'done') return undefined
+    if (state.get(id) === 'open') return id
+    state.set(id, 'open')
+    for (const child of next.get(id) ?? []) {
+      const found = cycleAt(child)
+      if (found !== undefined) return found
+    }
+    state.set(id, 'done')
+    return undefined
+  }
+  for (const id of nodes.keys()) {
+    const found = cycleAt(id)
+    if (found !== undefined) return fail(`workflow cycle at "${found}"`)
+  }
+  for (const node of nodes.values()) {
+    const problem = nodeProblem(node, agentIdKnown)
+    if (problem !== undefined) return fail(`node "${node.id}": ${problem}`)
+  }
+  return { ok: true }
+}
