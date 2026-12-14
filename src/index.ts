@@ -261,6 +261,17 @@ export interface Config extends RuntimeConfigInput {
    * Set `dir` to a directory outside `workspaces`; startup fails when it cannot be created or written.
    */
   uploads?: Partial<UploadsConfig>
+  /** Limits of workflow runs. */
+  workflow?: {
+    /** Steps of one run that execute at the same time, 1 to 16 (default 4). */
+    maxConcurrentSteps?: number
+    /** How long an agent or model step may run, not counting a wait for the owner (default 30 minutes). */
+    stepTimeoutMs?: number
+    /** How often schedules are checked, at least 1000 (default 30000). */
+    scheduleTickMs?: number
+    /** Most step attempts one run may make (default 500). */
+    maxStepsPerRun?: number
+  }
   /** API path prefix (default `/v1`). */
   prefix?: string
   /** Agentry's Postgres database. Required. */
@@ -275,7 +286,8 @@ export interface Config extends RuntimeConfigInput {
 }
 
 /** `Config` after validation: `auth`, `prefix`, `database`, and `workspaces` are always present; `codebox` and `dataDir` never are. */
-export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser' | 'channels'> & {
+export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser' | 'channels' | 'workflow'> & {
+  workflow: { maxConcurrentSteps: number; stepTimeoutMs: number; scheduleTickMs: number; maxStepsPerRun: number }
   auth: ResolvedAuthConfig
   browser: { default: 'auto' | 'on' | 'off' | boolean; liveFps: number }
   channels: ResolvedChannelsConfig
@@ -373,6 +385,12 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     sweepIntervalMinutes: 15,
     allowedMediaTypes: [...DEFAULT_ALLOWED_MEDIA_TYPES],
   } as UploadsConfig),
+  workflow: z.object({
+    maxConcurrentSteps: z.number().default(4),
+    stepTimeoutMs: z.number().default(1_800_000),
+    scheduleTickMs: z.number().default(30_000),
+    maxStepsPerRun: z.number().default(500),
+  }).default({ maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }),
   prefix: z.string().default('/v1'),
   database: z.object({
     url: z.string().required(),
@@ -402,6 +420,11 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   const commandsTtl = (config.commands as { cacheTtlSeconds: number }).cacheTtlSeconds
   if (!Number.isFinite(commandsTtl) || commandsTtl < 0) throw new Error('agents-api: "commands.cacheTtlSeconds" must be a finite number >= 0')
   validateUploads(config.uploads as UploadsConfig)
+  const workflow = config.workflow as ResolvedConfig['workflow']
+  for (const [name, min, max] of [['maxConcurrentSteps', 1, 16], ['stepTimeoutMs', 1, 2_147_483_647], ['scheduleTickMs', 1000, 2_147_483_647], ['maxStepsPerRun', 1, 100_000]] as const) {
+    const value = workflow[name]
+    if (!Number.isInteger(value) || value < min || value > max) throw new Error(`agents-api: "workflow.${name}" must be an integer from ${String(min)} to ${String(max)}`)
+  }
   validateSecretsKey((config.secrets as { key?: string } | undefined | null)?.key ?? undefined)
   if (config.codebox !== undefined && config.codebox !== null) throw new CodeboxRemovedError('the "codebox" config block')
   if (config.dataDir !== undefined && config.dataDir !== null) {
@@ -577,6 +600,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   let channelHealth: ChannelHealth = { state: 'off' }
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     channels: config.channels,
+    workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
     ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
     ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
@@ -724,7 +748,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     // The first pass also fails the steps a restart cut off.
     const run = () => { void gateway.workflowTick().catch((error: unknown) => { ctx.logger.warn(`agents-api: workflow tick failed: ${errorMessage(error)}`) }) }
     const first = setTimeout(run, 15_000)
-    const timer = setInterval(run, 30_000)
+    const timer = setInterval(run, config.workflow.scheduleTickMs)
     first.unref()
     timer.unref()
     return () => {

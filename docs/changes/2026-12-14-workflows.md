@@ -24,6 +24,10 @@ Design: `docs/superpowers/specs/2026-12-14-workflows-design.md`.
 - A trigger can be scheduled `every` N minutes, `at` a time, or `daily` in a time zone. A missed time fires once. A paused workflow does not fire; resuming starts the interval again. A trigger whose last scheduled run is still going does not start another.
 - After an API restart, a step that was running is `failed` (`interrupted by API restart`) and can be retried; nothing is sent again by itself. A waiting approval step stays.
 
+## Configuration
+
+`workflow.maxConcurrentSteps` (4, 1 to 16), `workflow.stepTimeoutMs` (30 minutes; a wait for the owner does not count), `workflow.scheduleTickMs` (30000), `workflow.maxStepsPerRun` (500).
+
 ## Limitations
 
 - An `llm` step checks the spending limits before it starts, but its cost is not added to the usage ledger.

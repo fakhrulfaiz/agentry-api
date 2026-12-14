@@ -69,6 +69,8 @@ export interface GatewayOptions {
   /** Rebuilds configured Chat SDK adapters after an admin updates channel credentials. */
   restartChannelRuntime?: () => Promise<void>
   channelHealth?: () => ChannelHealth
+  /** Limits of workflow runs; the defaults apply when absent. */
+  workflow?: { maxConcurrentSteps: number; stepTimeoutMs: number; maxStepsPerRun: number }
   /** Sandbox providers for `/agents/environments`, by name, with a default. */
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */

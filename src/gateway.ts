@@ -368,7 +368,8 @@ export class AgentsGateway {
     })
     this.workflowRunner = new WorkflowRunner({
       store: () => g.store,
-      executeAgentStep: step => runAgentStep(g.workflowAgentDeps(), step),
+      ...(options.workflow === undefined ? {} : { maxConcurrentSteps: options.workflow.maxConcurrentSteps, maxStepsPerRun: options.workflow.maxStepsPerRun }),
+      executeAgentStep: step => runAgentStep({ ...g.workflowAgentDeps(), ...(options.workflow === undefined ? {} : { timeoutMs: options.workflow.stepTimeoutMs }) }, step),
       executeLlmStep: async (step) => {
         // A model call outside a chat still starts only under the owner's spending limits.
         await g.usage.assertCanStart({ owner: step.owner, agentId: null, botId: null })
@@ -378,6 +379,7 @@ export class AgentsGateway {
             const { provider, model } = g.ctx.agentDefaultModel.currentSelection()
             return { provider: String(provider), model: String(model) }
           },
+          ...(options.workflow === undefined ? {} : { timeoutMs: options.workflow.stepTimeoutMs }),
         }, step)
       },
       notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),

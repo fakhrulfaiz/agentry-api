@@ -357,7 +357,7 @@ describe('self-learning API adapter', () => {
       skills: { cacheTtlSeconds: 60, dir: '/tmp/agentry-skills', builtinDir: '/tmp/builtins', workspaceSkills: false },
       commands: { cacheTtlSeconds: 60, allow: ['goal', 'plan', 'compact', 'export'] },
       composio: { serverLabel: 'composio', approvalVerbs: ['SEND'], approvalSlugs: [], mcpUrl: 'https://connect.composio.dev/mcp' },
-      browser: { default: false, liveFps: 4 },
+      workflow: { maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }, browser: { default: false, liveFps: 4 },
       channels: { enabled: false, adapters: {} },
       uploads: { maxFileBytes: 1, maxFilesPerMessage: 1, maxMessageBytes: 1, maxStagedBytesPerOwner: 1, stagedTtlMinutes: 1, sweepIntervalMinutes: 1, allowedMediaTypes: ['text/plain'] },
     }
