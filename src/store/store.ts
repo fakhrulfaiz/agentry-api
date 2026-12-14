@@ -7,6 +7,7 @@
  * the DSH Session log is their source of truth.
  */
 
+import type { Workflow, WorkflowRunRecord, WorkflowStepRecord, WorkflowStepStatus, WorkflowVersionRecord } from '../workflows/types.ts'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AppToolRecord } from '../app-tools.ts'
 import type { ExternalRun } from '../coding/runs.ts'
@@ -539,6 +540,37 @@ export interface ProblemCollection {
   prune(before: number): Promise<number>
 }
 
+/** Saved graph snapshots of one workflow, newest first. */
+export interface WorkflowVersionCollection {
+  insert(owner: OwnerId, version: WorkflowVersionRecord): Promise<void>
+  get(owner: OwnerId, workflowId: string, id: string): Promise<WorkflowVersionRecord | undefined>
+  list(owner: OwnerId, workflowId: string): Promise<WorkflowVersionRecord[]>
+  /** Keep `keep` versions, dropping automatic ones first, oldest first. */
+  prune(owner: OwnerId, workflowId: string, keep: number): Promise<void>
+}
+
+export interface WorkflowRunCollection {
+  /** Insert a run. A repeated `idempotency_key` of the same workflow returns the first run with `created: false`. */
+  insert(owner: OwnerId, run: WorkflowRunRecord): Promise<{ run: WorkflowRunRecord; created: boolean }>
+  get(owner: OwnerId, id: string): Promise<WorkflowRunRecord | undefined>
+  update(owner: OwnerId, run: WorkflowRunRecord): Promise<WorkflowRunRecord | undefined>
+  /** Newest first; `before` is a run id and pages past it. */
+  list(owner: OwnerId, workflowId: string, query: { limit: number; before?: string }): Promise<WorkflowRunRecord[]>
+  /** Unfinished runs of every owner, oldest first (for recovery). */
+  active(): Promise<Array<{ owner: OwnerId; run: WorkflowRunRecord }>>
+  /** The newest scheduled run of one trigger node. */
+  lastScheduled(owner: OwnerId, workflowId: string, triggerNodeId: string): Promise<WorkflowRunRecord | undefined>
+}
+
+export interface WorkflowStepCollection {
+  insert(owner: OwnerId, step: WorkflowStepRecord): Promise<void>
+  get(owner: OwnerId, id: string): Promise<WorkflowStepRecord | undefined>
+  /** A run's steps, oldest first. */
+  forRun(owner: OwnerId, runId: string): Promise<WorkflowStepRecord[]>
+  /** Merge `patch` only while the step is in one of `from`; atomic, so one of two racing calls wins. */
+  transition(owner: OwnerId, id: string, from: readonly WorkflowStepStatus[], patch: Partial<WorkflowStepRecord>): Promise<WorkflowStepRecord | undefined>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -558,6 +590,14 @@ export interface Store {
   /** The owner's MCP server registry (`mcp-servers.ts`). */
   mcpServers: OwnedCollection<McpServerRecord>
   kanbanCards: OwnedCollection<KanbanCard>
+  workflows: OwnedCollection<Workflow>
+  workflowVersions: WorkflowVersionCollection
+  workflowRuns: WorkflowRunCollection
+  workflowSteps: WorkflowStepCollection
+  /** Workflows of every owner (for the schedule tick). */
+  allWorkflows(): Promise<Array<{ owner: OwnerId; workflow: Workflow }>>
+  /** Delete a workflow with its versions, runs and steps. */
+  deleteWorkflowData(owner: OwnerId, workflowId: string): Promise<void>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
   roomMessages: RoomMessageCollection
@@ -787,6 +827,13 @@ function guardSkills(skills: SkillCollection): SkillCollection {
 }
 
 /** Guard the skill-version collection the same way as skills. */
+/** Guards every method of a collection whose members are all async functions. */
+function guardAll<T extends object>(collection: T): T {
+  return Object.fromEntries(
+    Object.entries(collection).map(([key, method]) => [key, guard((method as (...args: never[]) => Promise<unknown>).bind(collection))]),
+  ) as T
+}
+
 function guardSkillVersions(versions: SkillVersionCollection): SkillVersionCollection {
   return {
     insert: guard(versions.insert.bind(versions)),
@@ -815,6 +862,12 @@ export function guardStore(store: Store): Store {
     agentryPresets: guardCollection(store.agentryPresets),
     mcpServers: guardCollection(store.mcpServers),
     kanbanCards: guardCollection(store.kanbanCards),
+    workflows: guardCollection(store.workflows),
+    workflowVersions: guardAll(store.workflowVersions),
+    workflowRuns: guardAll(store.workflowRuns),
+    workflowSteps: guardAll(store.workflowSteps),
+    allWorkflows: guard(store.allWorkflows.bind(store)),
+    deleteWorkflowData: guard(store.deleteWorkflowData.bind(store)),
     rooms: guardCollection(store.rooms),
     roomMessages: {
       ...guardCollection(store.roomMessages),

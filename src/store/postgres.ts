@@ -16,6 +16,8 @@ import { learningLedgerCollection } from './postgres-learning-ledger.ts'
 import { problemCollection, usageCollection } from './postgres-usage.ts'
 import { notificationCollection, publishedCollection, replayCollection } from './postgres-features.ts'
 import { skillCollection } from './postgres-skills.ts'
+import { workflowRunCollection, workflowStepCollection, workflowVersionCollection } from './postgres-workflows.ts'
+import type { Workflow } from '../workflows/types.ts'
 import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
@@ -43,7 +45,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -52,7 +54,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -412,6 +414,21 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     agentryPresets: ownedCollection(pool, plainTable<AgentryPreset>('agentry_presets')),
     mcpServers: ownedCollection(pool, plainTable<McpServerRecord>('mcp_servers')),
     kanbanCards: ownedCollection(pool, plainTable<KanbanCard>('kanban_cards')),
+    workflows: ownedCollection(pool, plainTable<Workflow>('workflows')),
+    workflowVersions: workflowVersionCollection(pool),
+    workflowRuns: workflowRunCollection(pool),
+    workflowSteps: workflowStepCollection(pool),
+    async allWorkflows() {
+      const result = await pool.query<{ owner_id: string; body: Workflow }>('select owner_id, body from workflows order by created_at, id')
+      return result.rows.map(row => ({ owner: row.owner_id as OwnerId, workflow: row.body }))
+    },
+    async deleteWorkflowData(owner, workflowId) {
+      // Children first: a crash part way leaves the workflow listed, so the delete can be repeated.
+      for (const table of ['workflow_steps', 'workflow_runs', 'workflow_versions', 'workflow_deliveries']) {
+        await pool.query(`delete from ${table} where owner_id = $1 and workflow_id = $2`, [owner, workflowId])
+      }
+      await pool.query('delete from workflows where owner_id = $1 and id = $2', [owner, workflowId])
+    },
     rooms: ownedCollection(pool, plainTable<Room>('rooms')),
     roomMessages: {
       ...ownedCollection(pool, plainTable<RoomMessage>('room_messages')),

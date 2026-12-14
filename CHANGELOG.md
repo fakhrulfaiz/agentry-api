@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-14: Workflows (in progress): migration `0029-workflows.sql` and the store for workflow definitions, versions, runs and steps. No route uses it yet.
 - 2026-12-14: Fix: the channel setup schema named the bot username `botUsername`; adapters read `userName`.
 - 2026-12-14: `GET /v1/agents/channels/catalog` reports `state` (`off`, `starting`, `running`, `failed`) per adapter, and `error` when the channels did not start.
 - 2026-12-14: Fix: the Docker image now includes `chat` and the official `@chat-adapter/*` packages (with `state-pg`), so channels can start. They are optional peers and were never installed. Vendor adapters are still not included.

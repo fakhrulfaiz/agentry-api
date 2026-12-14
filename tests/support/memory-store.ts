@@ -4,6 +4,7 @@
  */
 
 import type { KanbanCard } from '../../src/kanban/card.ts'
+import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowRunRecord, type WorkflowStepRecord, type WorkflowVersionRecord } from '../../src/workflows/types.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
 import type { ExternalRun } from '../../src/coding/runs.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
@@ -33,6 +34,9 @@ import {
   encodeSessionCursor,
   type LibrarySource,
   type OwnedCollection,
+  type WorkflowRunCollection,
+  type WorkflowStepCollection,
+  type WorkflowVersionCollection,
   type RoomMessageCollection,
   type ProjectCollection,
   type SessionIndexPatch,
@@ -133,6 +137,116 @@ export class MemoryStore implements Store {
       return this.#kanbanRecords.delete(owner, id)
     },
   }
+  readonly #workflowRecords: OwnedCollection<Workflow> = this.#collection<Workflow>()
+  /** Owner per workflow, for `allWorkflows`. */
+  readonly #workflowOwners = new Map<string, OwnerId>()
+  readonly workflows: OwnedCollection<Workflow> = {
+    ...this.#workflowRecords,
+    create: async (owner, value) => {
+      const made = await this.#workflowRecords.create(owner, value)
+      this.#workflowOwners.set(value.id, owner)
+      return made
+    },
+    delete: async (owner, id) => {
+      const deleted = await this.#workflowRecords.delete(owner, id)
+      if (deleted) this.#workflowOwners.delete(id)
+      return deleted
+    },
+  }
+  #workflowVersionRows: Array<{ owner: OwnerId; row: WorkflowVersionRecord }> = []
+  #workflowRunRows: Array<{ owner: OwnerId; row: WorkflowRunRecord }> = []
+  #workflowStepRows: Array<{ owner: OwnerId; row: WorkflowStepRecord }> = []
+
+  readonly workflowVersions: WorkflowVersionCollection = {
+    insert: async (owner, version) => {
+      this.#check(); this.#requireOwner(owner)
+      this.#workflowVersionRows.push({ owner, row: structuredClone(version) })
+    },
+    get: async (owner, workflowId, id) => (await this.workflowVersions.list(owner, workflowId)).find(version => version.id === id),
+    list: async (owner, workflowId) => {
+      this.#check()
+      return this.#workflowVersionRows.filter(entry => entry.owner === owner && entry.row.workflow_id === workflowId).map(entry => structuredClone(entry.row)).reverse()
+    },
+    prune: async (owner, workflowId, keep) => {
+      const newest = await this.workflowVersions.list(owner, workflowId)
+      const ranked = [...newest.filter(version => version.kind !== 'auto'), ...newest.filter(version => version.kind === 'auto')]
+      const dropped = new Set(ranked.slice(keep).map(version => version.id))
+      this.#workflowVersionRows = this.#workflowVersionRows.filter(entry => !dropped.has(entry.row.id))
+    },
+  }
+
+  readonly workflowRuns: WorkflowRunCollection = {
+    insert: async (owner, run) => {
+      this.#check(); this.#requireOwner(owner)
+      const existing = run.idempotency_key === null ? undefined : this.#workflowRunRows.find(entry => entry.owner === owner && entry.row.workflow_id === run.workflow_id && entry.row.idempotency_key === run.idempotency_key)
+      if (existing !== undefined) return { run: structuredClone(existing.row), created: false }
+      this.#workflowRunRows.push({ owner, row: structuredClone(run) })
+      return { run: structuredClone(run), created: true }
+    },
+    get: async (owner, id) => {
+      this.#check()
+      const entry = this.#workflowRunRows.find(item => item.owner === owner && item.row.id === id)
+      return entry === undefined ? undefined : structuredClone(entry.row)
+    },
+    update: async (owner, run) => {
+      this.#check()
+      const entry = this.#workflowRunRows.find(item => item.owner === owner && item.row.id === run.id)
+      if (entry === undefined) return undefined
+      entry.row = structuredClone(run)
+      return structuredClone(run)
+    },
+    list: async (owner, workflowId, query) => {
+      this.#check()
+      let rows = this.#workflowRunRows.filter(entry => entry.owner === owner && entry.row.workflow_id === workflowId).map(entry => structuredClone(entry.row)).reverse()
+      const cursor = rows.findIndex(run => run.id === query.before)
+      if (cursor !== -1) rows = rows.slice(cursor + 1)
+      return rows.slice(0, query.limit)
+    },
+    active: async () => {
+      this.#check()
+      return this.#workflowRunRows.filter(entry => ACTIVE_RUN_STATUSES.includes(entry.row.status)).map(entry => ({ owner: entry.owner, run: structuredClone(entry.row) }))
+    },
+    lastScheduled: async (owner, workflowId, triggerNodeId) =>
+      (await this.workflowRuns.list(owner, workflowId, { limit: Number.MAX_SAFE_INTEGER })).find(run => run.source === 'schedule' && run.trigger_node_id === triggerNodeId),
+  }
+
+  readonly workflowSteps: WorkflowStepCollection = {
+    insert: async (owner, step) => {
+      this.#check(); this.#requireOwner(owner)
+      this.#workflowStepRows.push({ owner, row: structuredClone(step) })
+    },
+    get: async (owner, id) => {
+      this.#check()
+      const entry = this.#workflowStepRows.find(item => item.owner === owner && item.row.id === id)
+      return entry === undefined ? undefined : structuredClone(entry.row)
+    },
+    forRun: async (owner, runId) => {
+      this.#check()
+      return this.#workflowStepRows.filter(entry => entry.owner === owner && entry.row.run_id === runId).map(entry => structuredClone(entry.row))
+    },
+    transition: async (owner, id, from, patch) => {
+      this.#check()
+      const entry = this.#workflowStepRows.find(item => item.owner === owner && item.row.id === id)
+      if (entry === undefined || !from.includes(entry.row.status)) return undefined
+      entry.row = { ...entry.row, ...structuredClone(patch) }
+      return structuredClone(entry.row)
+    },
+  }
+
+  async allWorkflows(): Promise<Array<{ owner: OwnerId; workflow: Workflow }>> {
+    const found = await Promise.all([...this.#workflowOwners].map(async ([id, owner]) => ({ owner, workflow: (await this.#workflowRecords.get(owner, id))! })))
+    return found
+  }
+
+  async deleteWorkflowData(owner: OwnerId, workflowId: string): Promise<void> {
+    this.#check()
+    const keep = (entry: { owner: OwnerId; row: { workflow_id: string } }) => entry.owner !== owner || entry.row.workflow_id !== workflowId
+    this.#workflowStepRows = this.#workflowStepRows.filter(keep)
+    this.#workflowRunRows = this.#workflowRunRows.filter(keep)
+    this.#workflowVersionRows = this.#workflowVersionRows.filter(keep)
+    await this.workflows.delete(owner, workflowId)
+  }
+
   async kanbanOwners(): Promise<OwnerId[]> {
     this.#check()
     return [...new Set([...this.#kanbanSeen.values()].filter(c => c.status === 'scheduled' || c.status === 'ready' || c.status === 'running').map(c => c.owner))]
