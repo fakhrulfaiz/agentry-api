@@ -10,6 +10,7 @@ import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { OwnerLock } from '../kanban/lock.ts'
 import { ANNOTATION_KINDS, NODE_KINDS, TRIGGER_TYPES, validateGraph } from '../workflows/graph.ts'
+import type { AppActions } from '../workflows/app-actions.ts'
 import type { WorkflowRunner } from '../workflows/runner.ts'
 import { armSchedules } from '../workflows/schedule.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowGraph, type WorkflowRun, type WorkflowRunRecord, type WorkflowStep, type WorkflowStepRecord, type WorkflowVersionKind } from '../workflows/types.ts'
@@ -34,6 +35,7 @@ export class WorkflowRoutes {
     private readonly runner: WorkflowRunner,
     /** `AGENTRY_PUBLIC_URL`, and the path the API is served under. */
     private readonly address: { publicUrl?: string | undefined; prefix: string } = { prefix: '/v1' },
+    private readonly actions?: AppActions,
   ) {}
 
   /** @returns the routes, to be placed before `/agents/:agent_id`. */
@@ -41,6 +43,7 @@ export class WorkflowRoutes {
     const one = '/agents/workflows/:workflow_id'
     return [
       { method: 'GET', pattern: '/agents/workflows/features', handler: async (_req, res) => { this.features(res) } },
+      { method: 'GET', pattern: '/agents/workflows/actions', handler: (_req, res, url, _params, p) => this.searchActions(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/workflows', handler: (_req, res, url, _params, p) => this.list(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/workflows', handler: (req, res, _url, _params, p) => this.create(req, res, p.owner) },
       { method: 'GET', pattern: one, handler: (req, res, _url, params, p) => this.get(req, res, params, p.owner) },
@@ -63,6 +66,20 @@ export class WorkflowRoutes {
 
   features(res: ServerResponse): void {
     json(res, 200, { kinds: NODE_KINDS, triggers: TRIGGER_TYPES, outputs: ['notify'], format: 1 })
+  }
+
+  async searchActions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
+    const app = (url.searchParams.get('app') ?? '').trim().toLowerCase()
+    const query = (url.searchParams.get('q') ?? '').trim().slice(0, 200)
+    if (!/^[a-z0-9_-]{1,64}$/.test(app) || query === '') {
+      badRequest(res, 'Give "app" (its slug) and "q" (what to do)')
+      return
+    }
+    try {
+      json(res, 200, { object: 'list', data: await this.actions!.search(owner, app, query) })
+    } catch (error: unknown) {
+      writeRequestError(res, new AgentsApiRequestError(error instanceof Error ? error.message : String(error), 409, 'app_unavailable'))
+    }
   }
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -347,7 +364,12 @@ export class WorkflowRoutes {
   }
 
   async runStep(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
-    if (requestIdOf(res, await readBody(req)) === undefined) return
+    const raw = await readBody(req)
+    if (requestIdOf(res, raw) === undefined) return
+    if (raw.input !== undefined && (typeof raw.input !== 'string' || raw.input.length > MAX_HOOK_BODY)) {
+      badRequest(res, `Field "input" must be a string of at most ${String(MAX_HOOK_BODY)} characters`)
+      return
+    }
     const workflow = await this.workflowFor(res, owner, params)
     if (workflow === undefined) return
     const nodeId = routeParam(params, 'node_id')
@@ -356,7 +378,7 @@ export class WorkflowRoutes {
       badRequest(res, 'An approval step only runs inside a workflow run')
       return
     }
-    const step = await this.runner.runSolo(owner, workflow, nodeId)
+    const step = await this.runner.runSolo(owner, workflow, nodeId, raw.input as string | undefined)
     if (step === undefined) {
       notFound(res, `Node "${nodeId}" not found`)
       return
@@ -454,8 +476,9 @@ function runWire({ graph: _graph, revision: _revision, from_node_id: _from, inpu
   return run
 }
 
-function stepWire({ input: _input, ...step }: WorkflowStepRecord): WorkflowStep {
-  return step
+/** A wait marks itself in `agent_id`; no agent runs it. */
+function stepWire(step: WorkflowStepRecord): WorkflowStep {
+  return step.agent_id === 'wait' ? { ...step, agent_id: null } : step
 }
 
 function requestIdOf(res: ServerResponse, raw: Record<string, unknown>): string | undefined {

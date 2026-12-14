@@ -319,7 +319,7 @@ describe('OpenAPI responses', () => {
 
     await call('POST', '/v1/agents/workflows/{workflow_id}/steps/{node_id}/run', { ...id, node_id: 'ok' }, { requestId: 's1' }, 400)
     const solo = await call('POST', '/v1/agents/workflows/{workflow_id}/steps/{node_id}/run', { ...id, node_id: 'c' }, { requestId: 's2' }, 202)
-    expect(solo).toMatchObject({ run_id: null, status: 'done', branch: 'no' })
+    expect(solo).toMatchObject({ run_id: null, status: 'done', branch: 'yes' }) // tested on what the last run gave it
     await call('GET', '/v1/agents/workflows/{workflow_id}/steps/{step_id}', { ...id, step_id: solo.id as string }, undefined, 200)
 
     await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)

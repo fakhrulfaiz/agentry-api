@@ -1,5 +1,6 @@
 /** Save-time validation of a workflow graph (spec §6.3, §8.1). The first problem wins. */
 
+import { assignments } from './data.ts'
 import type { WorkflowGraph, WorkflowNode, WorkflowNodeKind } from './types.ts'
 
 export const MAX_NODES = 200
@@ -15,13 +16,26 @@ const PORTS: Record<WorkflowNodeKind, { in: boolean; out: boolean }> = {
   llm: { in: true, out: true },
   code: { in: true, out: true },
   http: { in: true, out: true },
+  set: { in: true, out: true },
+  app: { in: true, out: true },
   condition: { in: true, out: true },
+  switch: { in: true, out: true },
+  wait: { in: true, out: true },
   approval: { in: true, out: true },
   output: { in: true, out: false },
   text: { in: false, out: false },
   note: { in: false, out: false },
   shape: { in: false, out: false },
 }
+
+/** Steps that do work: they can be retried, limited in time, run for each item, and fail into an error wire. */
+export const WORKING_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['agent', 'llm', 'code', 'http', 'app', 'set', 'output'])
+export const MAX_RETRIES = 5
+const MAX_WAIT_SECONDS = 604_800
+const MAX_CASES = 20
+
+/** The cases of a `switch`, one per line. */
+export const switchCases = (node: WorkflowNode): string[] => String(node.fields.cases ?? '').split('\n').map(line => line.trim()).filter(Boolean)
 
 export const NODE_KINDS = Object.keys(PORTS) as WorkflowNodeKind[]
 export const ANNOTATION_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['text', 'note', 'shape'])
@@ -74,6 +88,24 @@ function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean):
   if (node.kind === 'agent' && (typeof fields.agentId !== 'string' || !agentIdKnown(fields.agentId))) return 'unknown agent'
   if (node.kind === 'condition' && !(CONDITION_OPERATORS as readonly string[]).includes(String(fields.operator))) return `operator must be one of ${CONDITION_OPERATORS.join(', ')}`
   if (node.kind === 'output' && fields.target !== 'notify') return 'target must be notify'
+  const whole = (value: unknown, min: number, max: number) => value === undefined || (Number.isInteger(value) && (value as number) >= min && (value as number) <= max)
+  if (node.kind === 'wait' && (fields.seconds === undefined || !whole(fields.seconds, 1, MAX_WAIT_SECONDS))) return `seconds must be 1 to ${MAX_WAIT_SECONDS}`
+  if (node.kind === 'app' && !/^[A-Z0-9_]{1,128}$/.test(String(fields.tool ?? ''))) return 'choose an app action'
+  if (node.kind === 'set') {
+    const lines = assignments(String(fields.values ?? ''))
+    if (lines.length === 0 || lines.some(line => line.name === '')) return 'every line needs "name: value"'
+  }
+  if (node.kind === 'switch') {
+    const cases = switchCases(node)
+    if (cases.length === 0 || cases.length > MAX_CASES) return `give 1 to ${MAX_CASES} cases, one per line`
+    if (new Set(cases).size !== cases.length || cases.includes('else') || cases.includes('error')) return 'cases must differ, and not be "else" or "error"'
+  }
+  if (WORKING_KINDS.has(node.kind)) {
+    if (!whole(fields.retries, 0, MAX_RETRIES)) return `retries must be 0 to ${MAX_RETRIES}`
+    if (!whole(fields.retrySeconds, 0, 600)) return 'retrySeconds must be 0 to 600'
+    if (!whole(fields.timeoutSeconds, 1, 3600)) return 'timeoutSeconds must be 1 to 3600'
+    if (fields.onError !== undefined && fields.onError !== 'stop' && fields.onError !== 'continue') return 'onError must be stop or continue'
+  }
   return undefined
 }
 
@@ -109,8 +141,13 @@ export function validateGraph(graph: unknown, agentIdKnown: (id: string) => bool
     if (!PORTS[from.kind].out) return fail(`"${from.id}" has no output`)
     if (!PORTS[to.kind].in) return fail(`"${to.id}" takes no input`)
     if (edge.type !== 'text') return fail(`edge "${edge.id}" has type "${String(edge.type)}"; only text is supported`)
-    if (from.kind === 'condition' && edge.branch !== 'yes' && edge.branch !== 'no') return fail(`edge "${edge.id}" out of a condition needs a yes or no branch`)
-    if (from.kind !== 'condition' && edge.branch !== undefined) return fail(`edge "${edge.id}": only a condition has branches`)
+    const ways: Array<string | undefined> = from.kind === 'condition' ? ['yes', 'no'] : from.kind === 'switch' && isObject(from.fields) ? [...switchCases(from), 'else'] : [undefined]
+    const error = edge.branch === 'error' && WORKING_KINDS.has(from.kind)
+    if (!error && !ways.includes(edge.branch as string | undefined)) {
+      if (from.kind === 'condition') return fail(`edge "${edge.id}" out of a condition needs a yes or no branch`)
+      if (from.kind === 'switch') return fail(`edge "${edge.id}" out of a switch needs one of its cases or else`)
+      return fail(`edge "${edge.id}": only a condition or a switch has branches`)
+    }
     const key = JSON.stringify([edge.from, edge.to, edge.branch ?? null])
     if (seen.has(key)) return fail(`duplicate edge from "${edge.from}" to "${edge.to}"`)
     seen.add(key)

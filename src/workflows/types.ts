@@ -1,6 +1,6 @@
 /** Wire and stored shapes of workflows (spec 2026-12-14-workflows-design §5-6). Timestamps are epoch seconds. */
 
-export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'code' | 'http' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
+export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'code' | 'http' | 'set' | 'app' | 'condition' | 'switch' | 'wait' | 'approval' | 'output' | 'text' | 'note' | 'shape'
 export type WorkflowTriggerType = 'manual' | 'schedule' | 'webhook' | 'message' | 'workflow'
 export type WorkflowOutputTarget = 'notify'
 
@@ -25,7 +25,8 @@ export interface WorkflowEdge {
   from: string
   to: string
   type: 'text'
-  branch?: 'yes' | 'no'
+  /** `yes`/`no` of a condition, a case of a switch or `else`, or `error` for a step that failed. */
+  branch?: string
 }
 
 export interface WorkflowStroke {
@@ -110,13 +111,12 @@ export interface WorkflowStep {
   session_id: string | null
   status: WorkflowStepStatus
   output: string | null
-  branch: 'yes' | 'no' | null
+  branch: string | null
   error: string | null
   started_at: number | null
   ended_at: number | null
-}
-
-/** A step as stored, with the upstream text it was given. */
-export interface WorkflowStepRecord extends WorkflowStep {
+  /** The text the steps wired into it gave it. */
   input: string | null
 }
+
+export type WorkflowStepRecord = WorkflowStep

@@ -94,7 +94,7 @@ export async function runHttpStep(deps: HttpStepDeps, step: StepContext): Promis
   const sent = method === 'GET' || body === '' ? undefined : fill(body, refs)
   if (sent !== undefined && !Object.keys(headers).some(name => name.toLowerCase() === 'content-type') && /^\s*[[{]/.test(sent)) headers['content-type'] = 'application/json'
 
-  const signal = AbortSignal.any([step.signal, AbortSignal.timeout(TIMEOUT_MS)])
+  const signal = AbortSignal.any([step.signal, AbortSignal.timeout(Number(fields.timeoutSeconds ?? 0) * 1000 || TIMEOUT_MS)])
   let answer: { status: number; body: string }
   try {
     answer = await send(new URL(fill(template, refs)), method, headers, sent, deps.isAllowed ?? isPublicAddress, signal)

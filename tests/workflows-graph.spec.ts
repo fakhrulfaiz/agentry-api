@@ -47,7 +47,7 @@ describe('validateGraph', () => {
     ['a wire out of an output', [out, test], [edge('o', 'c')], /"o" has no output/],
     ['a wire that is not text', [trigger, test], [{ ...edge('t', 'c'), type: 'image' }], /type "image"/],
     ['a condition edge without a branch', [test, out], [edge('c', 'o')], /needs a yes or no branch/],
-    ['a branch on another node', [trigger, out], [edge('t', 'o', 'yes')], /only a condition has branches/],
+    ['a branch on another node', [trigger, out], [edge('t', 'o', 'yes')], /only a condition or a switch has branches/],
     ['the same wire twice', [trigger, out], [edge('t', 'o'), { ...edge('t', 'o'), id: 'again' }], /duplicate edge/],
     ['a cycle', [node('x', 'llm', { prompt: 'a' }), node('y', 'llm', { prompt: 'b' })], [edge('x', 'y'), edge('y', 'x')], /workflow cycle at "[xy]"/],
     ['an agent the owner cannot see', [node('a', 'agent', { agentId: 'agent_2' })], [], /node "a": unknown agent/],

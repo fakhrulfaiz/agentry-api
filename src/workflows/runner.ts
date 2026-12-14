@@ -9,8 +9,9 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import { OwnerLock } from '../kanban/lock.ts'
 import type { Store } from '../store/store.ts'
 import { evalCondition } from './conditions.ts'
-import { ANNOTATION_KINDS } from './graph.ts'
-import { fill, type Refs } from './refs.ts'
+import { runSetStep } from './data.ts'
+import { ANNOTATION_KINDS, switchCases, WORKING_KINDS } from './graph.ts'
+import { fill, fillValue, parsed, type Refs } from './refs.ts'
 import { latestDue, nextDue } from './schedule.ts'
 import type { Workflow, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRunRecord, WorkflowRunSource, WorkflowRunStatus, WorkflowStepRecord } from './types.ts'
 
@@ -21,12 +22,15 @@ export const DEFAULT_MAX_CONCURRENT_STEPS = 4
 export const DEFAULT_MAX_STEPS_PER_RUN = 500
 /** How many workflows may start one another in a row. */
 export const MAX_CHAIN = 5
+/** The most items one step runs for. */
+export const MAX_ITEMS = 100
 
 /** The fields the runner fills references into; `http` fills its own, and `code` is never filled. */
 const FILLED: Partial<Record<WorkflowNode['kind'], readonly string[]>> = {
-  prompt: ['text'], agent: ['prompt', 'instructions'], llm: ['prompt', 'system'], output: ['title', 'message'], condition: ['value'],
+  prompt: ['text'], agent: ['prompt', 'instructions'], llm: ['prompt', 'system'], output: ['title', 'message'], condition: ['value'], switch: ['value'],
 }
 const USES_INPUT = /\{\{\s*input(\.[^{}]*)?\}\}/
+const USES_ITEM = /\{\{\s*item(\.[^{}]*)?\}\}/
 
 export interface StepContext {
   owner: OwnerId
@@ -51,6 +55,7 @@ export interface WorkflowRunnerDeps {
   executeLlmStep(step: StepContext): Promise<{ output: string }>
   executeCodeStep?(step: StepContext): Promise<{ output: string }>
   executeHttpStep?(step: StepContext): Promise<{ output: string }>
+  executeAppStep?(step: StepContext): Promise<{ output: string }>
   notify(owner: OwnerId, item: { key: string; title: string; detail: string }): Promise<void>
   maxConcurrentSteps?: number
   maxStepsPerRun?: number
@@ -77,6 +82,32 @@ interface RunSubject {
 const newId = (prefix: string): string => `${prefix}_${randomUUID().replaceAll('-', '')}`
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 const nameOf = (node: WorkflowNode): string => String(node.fields.stepName ?? node.id)
+const textOf = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value) ?? '')
+/** What a finished step gives the ones after it: its result, or why it failed. */
+const resultOf = (step: WorkflowStepRecord): string => (step.status === 'failed' ? step.error : step.output) ?? ''
+
+/** Whether the workflow goes on when this node fails. */
+function handled(graph: WorkflowGraph, nodeId: string): boolean {
+  return graph.nodes.find(node => node.id === nodeId)?.fields.onError === 'continue' || graph.edges.some(edge => edge.from === nodeId && edge.branch === 'error')
+}
+
+/** The node with the references in its texts filled in. */
+function filledNode(node: WorkflowNode, refs: Refs): WorkflowNode {
+  const fields = { ...node.fields }
+  for (const name of FILLED[node.kind] ?? []) {
+    const value = fields[name]
+    if (typeof value === 'string') fields[name] = fill(value, refs)
+  }
+  return { ...node, fields }
+}
+
+/** Rejects when `signal` aborts. */
+const sleep = (ms: number, signal: AbortSignal): Promise<void> => new Promise((resolve, reject) => {
+  if (signal.aborted) return reject(new Error(CANCELLED))
+  const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve() }, ms)
+  const stop = () => { clearTimeout(timer); reject(new Error(CANCELLED)) }
+  signal.addEventListener('abort', stop, { once: true })
+})
 
 /** The nodes a run walks: all of them, what follows `fromNodeId`, or, with several triggers, what one leads to (and what feeds that). */
 function nodesOfRun(run: WorkflowRunRecord): WorkflowNode[] {
@@ -212,17 +243,25 @@ export class WorkflowRunner {
     })
   }
 
-  /** Runs one node on its own; only `prompt` nodes wired into it give it text. */
-  async runSolo(owner: OwnerId, workflow: Workflow, nodeId: string): Promise<WorkflowStepRecord | undefined> {
+  /**
+   * Runs one node on its own, with what the latest run gave the steps before it (or a `prompt`'s
+   * text), or with `sample` as its input.
+   */
+  async runSolo(owner: OwnerId, workflow: Workflow, nodeId: string, sample?: string): Promise<WorkflowStepRecord | undefined> {
     const node = workflow.graph.nodes.find(item => item.id === nodeId && !ANNOTATION_KINDS.has(item.kind))
     if (node === undefined) return undefined
-    const input = workflow.graph.edges
-      .filter(edge => edge.to === nodeId)
-      .map(edge => workflow.graph.nodes.find(item => item.id === edge.from)!)
-      .filter(item => item.kind === 'prompt')
-      .map(item => String(item.fields.text ?? ''))
-      .join('\n\n')
-    return this.startStep({ owner, workflow }, { id: null, input: null }, node, 1, [{ name: '', text: input }])
+    const store = this.deps.store()
+    const [last] = await store.workflowRuns.list(owner, workflow.id, { limit: 1 })
+    const results = new Map<string, string>()
+    for (const item of workflow.graph.nodes) if (item.kind === 'prompt') results.set(item.id, String(item.fields.text ?? ''))
+    for (const step of last === undefined ? [] : latestByNode(await store.workflowSteps.forRun(owner, last.id)).values()) {
+      if (step.status === 'done' || step.status === 'failed') results.set(step.node_id, resultOf(step))
+    }
+    const byName = new Map(workflow.graph.nodes.filter(item => results.has(item.id)).map(item => [nameOf(item), results.get(item.id)!]))
+    const inputs = sample !== undefined
+      ? [{ name: '', text: sample }]
+      : workflow.graph.edges.filter(edge => edge.to === nodeId).map(edge => ({ name: nameOf(workflow.graph.nodes.find(item => item.id === edge.from)!), text: results.get(edge.from) ?? '' }))
+    return this.startStep({ owner, workflow, graph: workflow.graph }, { id: null, input: null }, node, 1, inputs, byName)
   }
 
   workflow(owner: OwnerId, id: string): Promise<Workflow | undefined> {
@@ -260,6 +299,12 @@ export class WorkflowRunner {
     for (const { owner, step } of await store.workflowSteps.running()) {
       if (this.controllers.has(step.id)) continue
       const run = step.run_id === null ? undefined : await store.workflowRuns.get(owner, step.run_id)
+      // A wait holds nothing that a restart loses: it carries on for the time that is left.
+      const waited = run?.graph.nodes.find(node => node.id === step.node_id && node.kind === 'wait')
+      if (waited !== undefined) {
+        this.execute({ owner, workflow: { id: step.workflow_id, title: '' } }, step, waited, step.input ?? '', { input: step.input ?? '', byName: new Map() })
+        continue
+      }
       const error = run?.status === 'approval' && step.session_id !== null ? 'interrupted: session approval lost on restart' : 'interrupted by API restart'
       await store.workflowSteps.transition(owner, step.id, ['running'], { status: 'failed', error, ended_at: this.now() })
     }
@@ -318,11 +363,11 @@ export class WorkflowRunner {
         const latest = latestByNode(steps)
         if (latest.has(node.id)) continue
         const incoming = run.from_node_id === node.id ? [] : run.graph.edges.filter(edge => edge.to === node.id && inRun.has(edge.from))
-        const states = incoming.map(edge => edgeState(edge, latest))
+        const states = incoming.map(edge => edgeState(run.graph, edge, latest))
         if (states.includes('open')) continue
         const skipped = incoming.length > 0 && !states.includes('taken')
-        const occupies = !skipped && ['agent', 'llm', 'code', 'http', 'output'].includes(node.kind)
-        if (occupies && [...latest.values()].filter(step => step.status === 'running').length >= max) continue
+        const occupies = !skipped && WORKING_KINDS.has(node.kind)
+        if (occupies && [...latest.values()].filter(step => step.status === 'running' && step.agent_id !== 'wait').length >= max) continue
         if (steps.length >= cap) {
           limit = `step limit reached (${String(cap)})`
           break
@@ -336,7 +381,7 @@ export class WorkflowRunner {
     }
 
     const last = [...latestByNode(steps).values()]
-    const failed = last.find(step => step.status === 'failed')
+    const failed = last.find(step => step.status === 'failed' && !handled(run.graph, step.node_id))
     let status: WorkflowRunStatus
     if (last.some(step => step.status === 'approval' || this.waiting.has(step.id))) status = 'approval'
     else if (last.some(step => step.status === 'running')) status = 'running'
@@ -368,8 +413,8 @@ export class WorkflowRunner {
   /** The text of the taken wires into `node`, with the name of the step each came from. */
   private inputsFor(run: WorkflowRunRecord, node: WorkflowNode, latest: Map<string, WorkflowStepRecord>): Array<{ name: string; text: string }> {
     return run.graph.edges
-      .filter(edge => edge.to === node.id && edgeState(edge, latest) === 'taken')
-      .map(edge => ({ from: edge.from, name: nameOf(run.graph.nodes.find(item => item.id === edge.from)!), text: latest.get(edge.from)!.output ?? '' }))
+      .filter(edge => edge.to === node.id && edgeState(run.graph, edge, latest) === 'taken')
+      .map(edge => ({ from: edge.from, name: nameOf(run.graph.nodes.find(item => item.id === edge.from)!), text: resultOf(latest.get(edge.from)!) }))
       .sort((a, b) => Number(b.from === node.fields.source) - Number(a.from === node.fields.source))
   }
 
@@ -395,52 +440,52 @@ export class WorkflowRunner {
     }
   }
 
-  private async startStep(subject: RunSubject, run: { id: string | null; input: string | null }, node: WorkflowNode, attempt: number, inputs: Array<{ name: string; text: string }>): Promise<WorkflowStepRecord> {
+  private async startStep(subject: RunSubject, run: { id: string | null; input: string | null }, node: WorkflowNode, attempt: number, inputs: Array<{ name: string; text: string }>, known?: Map<string, string>): Promise<WorkflowStepRecord> {
     const { owner, workflow } = subject
     const given = inputs.filter(item => item.text !== '')
     // A chat is told where each input came from, even a single one.
     const input = given.length > 1 || (node.kind === 'agent' && given.length > 0) ? given.map(item => `--- input from ${item.name} ---\n${item.text}`).join('\n\n') : given[0]?.text ?? ''
-    const before = run.id === null ? [] : await this.deps.store().workflowSteps.forRun(owner, run.id)
-    const byName = new Map<string, string>()
-    for (const done of latestByNode(before).values()) {
-      const source = done.status === 'done' ? subject.graph?.nodes.find(item => item.id === done.node_id) : undefined
-      if (source !== undefined) byName.set(nameOf(source), done.output ?? '')
+    const byName = known ?? new Map<string, string>()
+    if (known === undefined && run.id !== null) {
+      for (const done of latestByNode(await this.deps.store().workflowSteps.forRun(owner, run.id)).values()) {
+        const source = done.status === 'done' || done.status === 'failed' ? subject.graph?.nodes.find(item => item.id === done.node_id) : undefined
+        if (source !== undefined) byName.set(nameOf(source), resultOf(done))
+      }
     }
     const refs: Refs = { input: given.length > 1 ? input : given[0]?.text ?? '', byName }
-    const filled: WorkflowNode = { ...node, fields: { ...node.fields } }
-    for (const name of FILLED[node.kind] ?? []) {
-      const value = filled.fields[name]
-      if (typeof value === 'string') filled.fields[name] = fill(value, refs)
-    }
-    // A text that says where the input goes does not get it appended too.
-    const placed = (node.kind === 'agent' || node.kind === 'llm') && (FILLED[node.kind] ?? []).some(name => USES_INPUT.test(String(node.fields[name] ?? '')))
+    const each = WORKING_KINDS.has(node.kind) ? String(node.fields.each ?? '').trim() : ''
+    const items = each === '' ? undefined : fillValue(each, refs)
     let patch: Partial<WorkflowStepRecord>
     if (node.kind === 'trigger') patch = { status: 'done', output: run.input ?? '' }
-    else if (node.kind === 'prompt') patch = { status: 'done', output: String(filled.fields.text ?? '') }
+    else if (node.kind === 'prompt') patch = { status: 'done', output: String(filledNode(node, refs).fields.text ?? '') }
     else if (node.kind === 'condition') {
+      const { fields } = filledNode(node, refs)
       const tested = inputs[0]?.text ?? ''
-      patch = { status: 'done', input: tested, output: tested, branch: evalCondition(String(node.fields.operator), String(filled.fields.value ?? ''), tested, String(node.fields.path ?? '')) }
+      patch = { status: 'done', input: tested, output: tested, branch: evalCondition(String(fields.operator), String(fields.value ?? ''), tested, String(fields.path ?? '')) }
+    } else if (node.kind === 'switch') {
+      const tested = (String(filledNode(node, refs).fields.value ?? '') || input).trim()
+      patch = { status: 'done', input, output: input, branch: switchCases(node).includes(tested) ? tested : 'else' }
     } else if (node.kind === 'approval') {
       patch = { status: 'approval', input: run.id === null ? String(node.fields.message ?? '') : input }
-    } else patch = { status: 'running', input }
+    } else if (each !== '' && !(Array.isArray(items) && items.length <= MAX_ITEMS)) {
+      patch = { status: 'failed', input, error: Array.isArray(items) ? `for each takes at most ${String(MAX_ITEMS)} items` : `for each: ${each} is not a list` }
+    } else {
+      // `agent_id` is set below for agent steps; a wait is marked so it does not use up a place.
+      patch = { status: 'running', input, ...(node.kind === 'wait' ? { agent_id: 'wait' } : {}) }
+    }
     const step = this.stepRow(workflow.id, run.id, node, attempt, patch)
     await this.deps.store().workflowSteps.insert(owner, step)
-    if (step.status === 'running') this.execute(subject, step, filled, placed ? '' : input, refs)
+    if (step.status === 'running') this.execute(subject, step, node, input, refs, Array.isArray(items) ? items : undefined)
     return step
   }
 
-  private execute({ owner, workflow }: RunSubject, step: WorkflowStepRecord, node: WorkflowNode, input: string, refs: Refs): void {
+  private execute({ owner, workflow }: RunSubject, step: WorkflowStepRecord, node: WorkflowNode, input: string, refs: Refs, items?: unknown[]): void {
     const controller = new AbortController()
     this.controllers.set(step.id, controller)
-    const context: StepContext = {
+    const context: Omit<StepContext, 'node' | 'input' | 'refs' | 'stepId' | 'signal'> = {
       owner,
       workflow: { id: workflow.id, title: workflow.title },
       runId: step.run_id,
-      stepId: step.id,
-      node,
-      input,
-      refs,
-      signal: controller.signal,
       setSession: async (sessionId) => { await this.deps.store().workflowSteps.transition(owner, step.id, ['running'], { session_id: sessionId }) },
       setWaiting: async (waiting) => {
         if (waiting === this.waiting.has(step.id)) return
@@ -449,15 +494,33 @@ export class WorkflowRunner {
         if (step.run_id !== null) await this.advance(owner, step.run_id)
       },
     }
+    // A text that says where the input goes does not get it appended too.
+    const placed = (node.kind === 'agent' || node.kind === 'llm')
+      && (FILLED[node.kind] ?? []).some(name => USES_INPUT.test(String(node.fields[name] ?? '')) || (items !== undefined && USES_ITEM.test(String(node.fields[name] ?? ''))))
+    const once = (stepId: string, text: string, own: Refs) =>
+      this.attempts(node, { ...context, stepId, node: filledNode(node, own), input: placed ? '' : text, refs: own, signal: controller.signal })
+    const perform = async (): Promise<string> => {
+      if (node.kind === 'wait') {
+        const left = (step.started_at ?? this.now()) + Number(node.fields.seconds) - this.now()
+        await sleep(Math.max(0, left) * 1000, controller.signal)
+        return input
+      }
+      if (items === undefined) return once(step.id, input, refs)
+      const results: unknown[] = []
+      for (const [index, item] of items.entries()) {
+        const own: Refs = { input: refs.input, byName: new Map([...refs.byName, ['item', textOf(item)], ['index', String(index)]]) }
+        try {
+          results.push(parsed(await once(`${step.id}-${String(index)}`, textOf(item), own)))
+        } catch (error: unknown) {
+          throw new Error(`item ${String(index + 1)} of ${String(items.length)}: ${messageOf(error)}`)
+        }
+      }
+      return JSON.stringify(results)
+    }
     const work = async () => {
       let patch: Partial<WorkflowStepRecord>
       try {
-        const { output } = node.kind === 'agent' ? await this.deps.executeAgentStep(context)
-          : node.kind === 'llm' ? await this.deps.executeLlmStep(context)
-            : node.kind === 'code' ? await this.executor('executeCodeStep')(context)
-              : node.kind === 'http' ? await this.executor('executeHttpStep')(context)
-                : await this.sendNotice(context)
-        patch = { status: 'done', output }
+        patch = { status: 'done', output: await perform() }
       } catch (error: unknown) {
         patch = { status: 'failed', error: messageOf(error) }
       }
@@ -473,7 +536,40 @@ export class WorkflowRunner {
     this.inflight.add(tracked)
   }
 
-  private executor(name: 'executeCodeStep' | 'executeHttpStep'): (step: StepContext) => Promise<{ output: string }> {
+  /** One piece of work, tried as often and for as long as the node says. */
+  private async attempts(node: WorkflowNode, context: StepContext): Promise<string> {
+    const cancelled = context.signal
+    const seconds = Number(node.fields.timeoutSeconds ?? 0)
+    for (let tried = 0; ; tried++) {
+      const signal = seconds > 0 ? AbortSignal.any([cancelled, AbortSignal.timeout(seconds * 1000)]) : cancelled
+      try {
+        const running = this.perform({ ...context, signal })
+        if (seconds <= 0) return await running
+        // Raced, so a step that does not listen to the signal is still given up on.
+        const late = new Promise<never>((_, reject) => { signal.addEventListener('abort', () => reject(new Error(CANCELLED)), { once: true }) })
+        running.catch(() => undefined)
+        return await Promise.race([running, late])
+      } catch (error: unknown) {
+        const problem = signal.aborted && !cancelled.aborted ? new Error(`the step took longer than ${String(seconds)} s`) : error
+        if (cancelled.aborted || tried >= Number(node.fields.retries ?? 0)) throw problem
+        await sleep(Number(node.fields.retrySeconds ?? 0) * 1000, cancelled)
+      }
+    }
+  }
+
+  private async perform(context: StepContext): Promise<string> {
+    const { kind } = context.node
+    const { output } = kind === 'agent' ? await this.deps.executeAgentStep(context)
+      : kind === 'llm' ? await this.deps.executeLlmStep(context)
+        : kind === 'code' ? await this.executor('executeCodeStep')(context)
+          : kind === 'http' ? await this.executor('executeHttpStep')(context)
+            : kind === 'app' ? await this.executor('executeAppStep')(context)
+              : kind === 'set' ? await runSetStep(context)
+                : await this.sendNotice(context)
+    return output
+  }
+
+  private executor(name: 'executeCodeStep' | 'executeHttpStep' | 'executeAppStep'): (step: StepContext) => Promise<{ output: string }> {
     const run = this.deps[name]
     if (run === undefined) throw new Error('this server cannot run that step')
     return run
@@ -487,10 +583,15 @@ export class WorkflowRunner {
   }
 }
 
-/** `open` while the source has not finished well; `dead` when it was skipped or took the other branch. */
-function edgeState(edge: WorkflowEdge, latest: Map<string, WorkflowStepRecord>): 'open' | 'taken' | 'dead' {
+/** `open` while the source has not finished; `dead` when it was skipped or went another way. */
+function edgeState(graph: WorkflowGraph, edge: WorkflowEdge, latest: Map<string, WorkflowStepRecord>): 'open' | 'taken' | 'dead' {
   const source = latest.get(edge.from)
   if (source?.status === 'skipped') return 'dead'
+  if (source?.status === 'failed') {
+    if (!handled(graph, edge.from)) return 'open'
+    const carriesOn = graph.nodes.find(node => node.id === edge.from)?.fields.onError === 'continue'
+    return edge.branch === 'error' || (edge.branch === undefined && carriesOn) ? 'taken' : 'dead'
+  }
   if (source?.status !== 'done') return 'open'
   return edge.branch === undefined || edge.branch === source.branch ? 'taken' : 'dead'
 }

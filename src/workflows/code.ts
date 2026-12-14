@@ -30,7 +30,7 @@ export async function runCodeStep(deps: CodeStepDeps, step: StepContext): Promis
     [language.file]: String(fields.code ?? ''),
     'input.txt': step.input,
     'steps.json': JSON.stringify(Object.fromEntries(step.refs.byName)),
-  }, language.command, { stepId: step.stepId, timeoutMs: CODE_TIMEOUT_MS, signal: step.signal })
+  }, language.command, { stepId: step.stepId, timeoutMs: Number(fields.timeoutSeconds ?? 0) * 1000 || CODE_TIMEOUT_MS, signal: step.signal })
   if (result.code !== 0) throw new Error(`the code failed (exit ${String(result.code)}): ${result.stderr.trim().slice(-ERROR_TAIL)}`)
   return { output: result.stdout.trimEnd().slice(0, OUTPUT_CAP) }
 }

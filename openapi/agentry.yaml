@@ -287,6 +287,30 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowFeatures" } } } }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/actions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Find actions of a connected app
+      description: "Extension. For the workflow app step, with the owner's Composio key."
+      tags: [Workflows]
+      parameters:
+        - { name: app, in: query, required: true, schema: { type: string } }
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The actions and their inputs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { type: object } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: "No Composio key, or Composio could not be reached" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
   /v1/agents/workflows:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -508,7 +532,7 @@ paths:
       - { name: node_id, in: path, required: true, schema: { type: string } }
     post:
       summary: Run one node on its own
-      description: "Extension. Only prompt nodes wired into it give it text. Not for approval nodes."
+      description: "Extension. Takes what the latest run gave the steps before it (or a prompt node's text), or the sample `input`. Not for approval nodes."
       tags: [Workflows]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStepRun" } } } }
       responses:
@@ -7959,7 +7983,7 @@ components:
         ended_at: { type: [integer, "null"] }
     WorkflowStep:
       type: object
-      required: [id, workflow_id, run_id, node_id, attempt, agent_id, session_id, status, output, branch, error, started_at, ended_at]
+      required: [id, workflow_id, run_id, node_id, attempt, agent_id, session_id, status, output, branch, error, started_at, ended_at, input]
       additionalProperties: false
       properties:
         id: { type: string }
@@ -7971,7 +7995,8 @@ components:
         session_id: { type: [string, "null"], description: The chat of an agent step. }
         status: { enum: [running, approval, done, failed, stopped, skipped] }
         output: { type: [string, "null"] }
-        branch: { enum: ["yes", "no", null] }
+        branch: { type: [string, "null"], description: "yes/no of a condition, the case of a switch or else." }
+        input: { type: [string, "null"], description: The text the steps wired into it gave it. }
         error: { type: [string, "null"] }
         started_at: { type: [integer, "null"] }
         ended_at: { type: [integer, "null"] }
@@ -8007,8 +8032,9 @@ components:
       required: [requestId]
       properties:
         requestId: { type: string, minLength: 1, maxLength: 200 }
+        input: { type: string, maxLength: 100000, description: Sample input; without it the latest run's results are used. }
     WorkflowNodeKind:
-      enum: [trigger, prompt, agent, llm, code, http, condition, approval, output, text, note, shape]
+      enum: [trigger, prompt, agent, llm, code, http, set, app, condition, switch, wait, approval, output, text, note, shape]
     WorkflowPoint:
       type: object
       required: [x, y]
@@ -8055,7 +8081,7 @@ components:
         from: { type: string }
         to: { type: string }
         type: { const: text }
-        branch: { enum: ["yes", "no"] }
+        branch: { type: string, description: "yes/no of a condition, a switch case or else, or error (followed when the step failed)." }
     WorkflowGraph:
       type: object
       required: [nodes, edges]

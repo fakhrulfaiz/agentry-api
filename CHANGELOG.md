@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-15: Workflows: steps can be **retried**, given a **time limit**, run **for each** item of a list, and **carry on or follow an error wire** when they fail. New steps: **set** (build an object), **switch**, **wait** (survives a restart) and **app** (one action of a connected app; it runs without asking). Running one step uses the latest run's results or a sample input, and a step now carries its `input`. `GET /v1/agents/workflows/actions` finds app actions.
 - 2026-12-15: Workflows: three more triggers (a **webhook** address, a **channel message** that starts with your words, **another workflow** finishing or failing), two more steps (**code**: Python or JavaScript in one of your sandboxes; **http**: one request to a public address, Vault values as `{{secret:NAME}}`), `{{input}}` / `{{Step name.field}}` references, and more conditions. New: `POST /agents/workflows/hooks/{workflow_id}/{token}` (no bearer token) and `.../triggers/{node_id}/reset-hook`.
 - 2026-12-14: Workflows (in progress, [notes](docs/changes/2026-12-14-workflows.md)): migration `0029-workflows.sql` and `/v1/agents/workflows` to create, save (with revisions), pause, delete and restore versions of a graph; runs with agent, model, condition, approval and notify steps, cancel and retry. Schedule triggers; a restart fails the interrupted step so it can be retried. New notification kind `workflow`.
 - 2026-12-14: Fix: the channel setup schema named the bot username `botUsername`; adapters read `userName`.

@@ -34,7 +34,7 @@ import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
 import type { ComposioRelay } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfig } from './tool-presets.ts'
-import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
+import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
@@ -133,6 +133,8 @@ import { kanbanLock } from './kanban/lock.ts'
 import { WorkflowRoutes } from './gateway/workflows.ts'
 import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
 import { runCodeStep, type CodeStepDeps } from './workflows/code.ts'
+import { runAppStep } from './workflows/app.ts'
+import { composioActions, type AppActions } from './workflows/app-actions.ts'
 import { runHttpStep } from './workflows/http.ts'
 import { WorkflowRunner } from './workflows/runner.ts'
 import type { KanbanCard } from './kanban/card.ts'
@@ -261,6 +263,9 @@ export class AgentsGateway {
   private readonly mcpServerRoutes: McpServerRoutes
   private readonly kanbanRoutes: KanbanRoutes
   private readonly workflowRoutes: WorkflowRoutes
+  private get appActions(): AppActions {
+    return composioActions({ key: owner => this.ownerSecrets.get(owner, COMPOSIO_SECRET), url: this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL })
+  }
   readonly workflowRunner: WorkflowRunner
   private readonly kanbanDispatcher: KanbanDispatcher
   private readonly sessionCreate: SessionCreate
@@ -392,11 +397,15 @@ export class AgentsGateway {
         }, step)
       },
       executeCodeStep: step => runCodeStep({ run: (...args) => g.runWorkflowCode(...args) }, step),
+      executeAppStep: step => runAppStep({ call: (...args) => g.appActions.call(...args) }, step),
       executeHttpStep: step => runHttpStep({ secret: async (owner, name) => (await g.vault.all(owner)).find(secret => secret.name === name)?.value }, step),
       notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),
       get logger() { return g.ctx.logger },
     })
-    this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner, { publicUrl: options.publicUrl, prefix: this.prefix })
+    this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner, { publicUrl: options.publicUrl, prefix: this.prefix }, {
+      search: (...args) => g.appActions.search(...args),
+      call: (...args) => g.appActions.call(...args),
+    })
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } }, sessionId => this.sessionRegistry.get(sessionId)?.projector.status === 'requires_action')
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
