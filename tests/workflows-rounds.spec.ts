@@ -159,3 +159,19 @@ describe('a step that is half filled in', () => {
     expect((await start()).at('s').error).toMatch(/name: value/)
   })
 })
+
+describe('a wait and a restart', () => {
+  it('carries on after the API starts again, and passes its input on', async () => {
+    let at = 1000
+    const { store, runner, workflow } = await setup([node('p', 'prompt', { text: 'x' }), node('w', 'wait', { seconds: 30 }), node('l', 'llm')], [edge('p', 'w'), edge('w', 'l')], { now: () => at })
+    const { run } = await runner.start(A, workflow, {})
+    // The process that was waiting is gone; a new one finds the step still running, past its time.
+    at += 60
+    const after = new WorkflowRunner({ store: () => store, executeAgentStep: async () => ({ output: '' }), executeLlmStep: async step => ({ output: `got ${step.input}` }), notify: async () => undefined, now: () => at })
+    await after.recover()
+    await after.whenIdle()
+    expect((await store.workflowRuns.get(A, run.id))!.status).toBe('done')
+    expect((await store.workflowSteps.forRun(A, run.id)).find(s => s.node_id === 'l')!.output).toBe('got x')
+    await runner.cancel(A, run.id)
+  })
+})
