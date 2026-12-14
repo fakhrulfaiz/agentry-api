@@ -146,3 +146,16 @@ describe('runAppStep', () => {
     await expect(runAppStep({ call: async () => ({ error: 'not connected' }) }, context('{}'))).rejects.toThrow('not connected')
   })
 })
+
+describe('a step that is half filled in', () => {
+  it('is saved, so the editor can keep autosaving', () => {
+    for (const half of [node('a', 'app', { tool: '' }), node('s', 'set', { values: 'na' }), node('w', 'switch', { cases: '' }), node('x', 'switch', { cases: 'a\na\nelse' })]) {
+      expect(validateGraph({ nodes: [half], edges: [] }, () => true)).toEqual({ ok: true })
+    }
+  })
+
+  it('says what is missing when it runs', async () => {
+    const { start } = await setup([node('s', 'set', { values: 'just text' })], [])
+    expect((await start()).at('s').error).toMatch(/name: value/)
+  })
+})

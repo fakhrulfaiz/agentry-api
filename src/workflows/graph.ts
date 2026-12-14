@@ -1,6 +1,5 @@
 /** Save-time validation of a workflow graph (spec §6.3, §8.1). The first problem wins. */
 
-import { assignments } from './data.ts'
 import type { WorkflowGraph, WorkflowNode, WorkflowNodeKind } from './types.ts'
 
 export const MAX_NODES = 200
@@ -35,7 +34,8 @@ const MAX_WAIT_SECONDS = 604_800
 const MAX_CASES = 20
 
 /** The cases of a `switch`, one per line. */
-export const switchCases = (node: WorkflowNode): string[] => String(node.fields.cases ?? '').split('\n').map(line => line.trim()).filter(Boolean)
+export const switchCases = (node: WorkflowNode): string[] =>
+  [...new Set(String(node.fields.cases ?? '').split('\n').map(line => line.trim()))].filter(line => line !== '' && line !== 'else' && line !== 'error')
 
 export const NODE_KINDS = Object.keys(PORTS) as WorkflowNodeKind[]
 export const ANNOTATION_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['text', 'note', 'shape'])
@@ -90,16 +90,9 @@ function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean):
   if (node.kind === 'output' && fields.target !== 'notify') return 'target must be notify'
   const whole = (value: unknown, min: number, max: number) => value === undefined || (Number.isInteger(value) && (value as number) >= min && (value as number) <= max)
   if (node.kind === 'wait' && (fields.seconds === undefined || !whole(fields.seconds, 1, MAX_WAIT_SECONDS))) return `seconds must be 1 to ${MAX_WAIT_SECONDS}`
-  if (node.kind === 'app' && !/^[A-Z0-9_]{1,128}$/.test(String(fields.tool ?? ''))) return 'choose an app action'
-  if (node.kind === 'set') {
-    const lines = assignments(String(fields.values ?? ''))
-    if (lines.length === 0 || lines.some(line => line.name === '')) return 'every line needs "name: value"'
-  }
-  if (node.kind === 'switch') {
-    const cases = switchCases(node)
-    if (cases.length === 0 || cases.length > MAX_CASES) return `give 1 to ${MAX_CASES} cases, one per line`
-    if (new Set(cases).size !== cases.length || cases.includes('else') || cases.includes('error')) return 'cases must differ, and not be "else" or "error"'
-  }
+  // Half-typed steps save (the editor saves as you type); running them says what is missing.
+  if (node.kind === 'app' && !/^[A-Z0-9_]{0,128}$/.test(String(fields.tool ?? ''))) return 'tool is not an action slug'
+  if (node.kind === 'switch' && switchCases(node).length > MAX_CASES) return `at most ${MAX_CASES} cases`
   if (WORKING_KINDS.has(node.kind)) {
     if (!whole(fields.retries, 0, MAX_RETRIES)) return `retries must be 0 to ${MAX_RETRIES}`
     if (!whole(fields.retrySeconds, 0, 600)) return 'retrySeconds must be 0 to 600'
