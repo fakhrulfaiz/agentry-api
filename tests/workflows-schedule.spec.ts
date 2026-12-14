@@ -87,7 +87,8 @@ describe('recovery after a restart', () => {
     const { run } = await runner.start(A, workflow, {})
 
     const sent = vi.fn(async () => ({ output: 'again' }))
-    const restarted = new WorkflowRunner({ store: () => store, executeAgentStep: sent, executeLlmStep: sent, notify: async () => undefined })
+    // The clock stays at 0, so the schedule is not due and only the recovery acts.
+    const restarted = new WorkflowRunner({ store: () => store, executeAgentStep: sent, executeLlmStep: sent, notify: async () => undefined, now: () => 0 })
     await restarted.tick()
     await restarted.whenIdle()
     const steps = Object.fromEntries((await store.workflowSteps.forRun(A, run.id)).map(step => [step.node_id, [step.status, step.error]]))
