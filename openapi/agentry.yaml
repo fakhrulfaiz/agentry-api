@@ -8033,6 +8033,7 @@ components:
       properties:
         requestId: { type: string, minLength: 1, maxLength: 200 }
         input: { type: string, maxLength: 100000, description: Sample input; without it the latest run's results are used. }
+        results: { type: object, additionalProperties: { type: string }, description: "Results by node id of steps tested since the last run; they win over the run's." }
     WorkflowNodeKind:
       enum: [trigger, prompt, agent, llm, code, http, set, app, condition, switch, wait, approval, output, text, note, shape]
     WorkflowPoint:

@@ -175,3 +175,16 @@ describe('a wait and a restart', () => {
     await runner.cancel(A, run.id)
   })
 })
+
+describe('a step run on its own after other steps were tested', () => {
+  it('uses the results it is given over the last run’s', async () => {
+    const { start, runner, store, workflow } = await setup(
+      [node('p', 'prompt', { text: 'x', stepName: 'In' }), node('a', 'llm', { stepName: 'A' }), node('b', 'llm', { prompt: '{{A.n}}' })],
+      [edge('p', 'a'), edge('a', 'b')], { executeLlmStep: async step => ({ output: `${String(step.node.fields.prompt ?? '')}|${step.input}` }) },
+    )
+    await start()
+    const step = await runner.runSolo(A, workflow, 'b', undefined, { a: '{"n":7}' })
+    await runner.whenIdle()
+    expect((await store.workflowSteps.get(A, step!.id))!.output).toBe('7|{"n":7}')
+  })
+})

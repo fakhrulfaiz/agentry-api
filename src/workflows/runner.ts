@@ -245,9 +245,10 @@ export class WorkflowRunner {
 
   /**
    * Runs one node on its own, with what the latest run gave the steps before it (or a `prompt`'s
-   * text), or with `sample` as its input.
+   * text), or with `sample` as its input. `tested` (by node id) are results of steps the caller has
+   * run since, and win over the run's.
    */
-  async runSolo(owner: OwnerId, workflow: Workflow, nodeId: string, sample?: string): Promise<WorkflowStepRecord | undefined> {
+  async runSolo(owner: OwnerId, workflow: Workflow, nodeId: string, sample?: string, tested: Record<string, string> = {}): Promise<WorkflowStepRecord | undefined> {
     const node = workflow.graph.nodes.find(item => item.id === nodeId && !ANNOTATION_KINDS.has(item.kind))
     if (node === undefined) return undefined
     const store = this.deps.store()
@@ -257,6 +258,7 @@ export class WorkflowRunner {
     for (const step of last === undefined ? [] : latestByNode(await store.workflowSteps.forRun(owner, last.id)).values()) {
       if (step.status === 'done' || step.status === 'failed') results.set(step.node_id, resultOf(step))
     }
+    for (const [id, output] of Object.entries(tested)) results.set(id, output)
     const byName = new Map(workflow.graph.nodes.filter(item => results.has(item.id)).map(item => [nameOf(item), results.get(item.id)!]))
     const inputs = sample !== undefined
       ? [{ name: '', text: sample }]

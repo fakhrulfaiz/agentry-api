@@ -22,6 +22,8 @@ const MAX_TITLE = 200
 /** The largest webhook body, and how many of its runs may be unfinished at once. */
 const MAX_HOOK_BODY = 100_000
 const MAX_HOOK_RUNS = 10
+/** The most earlier results one step test may bring. */
+const MAX_RESULTS = 1_000_000
 const EMPTY: WorkflowGraph = { nodes: [], edges: [] }
 
 const now = (): number => Math.floor(Date.now() / 1000)
@@ -370,6 +372,12 @@ export class WorkflowRoutes {
       badRequest(res, `Field "input" must be a string of at most ${String(MAX_HOOK_BODY)} characters`)
       return
     }
+    const results = raw.results ?? {}
+    if (typeof results !== 'object' || results === null || Array.isArray(results)
+      || !Object.values(results).every(value => typeof value === 'string') || JSON.stringify(results).length > MAX_RESULTS) {
+      badRequest(res, `Field "results" must map node ids to text, at most ${String(MAX_RESULTS)} characters`)
+      return
+    }
     const workflow = await this.workflowFor(res, owner, params)
     if (workflow === undefined) return
     const nodeId = routeParam(params, 'node_id')
@@ -378,7 +386,7 @@ export class WorkflowRoutes {
       badRequest(res, 'An approval step only runs inside a workflow run')
       return
     }
-    const step = await this.runner.runSolo(owner, workflow, nodeId, raw.input as string | undefined)
+    const step = await this.runner.runSolo(owner, workflow, nodeId, raw.input as string | undefined, results as Record<string, string>)
     if (step === undefined) {
       notFound(res, `Node "${nodeId}" not found`)
       return
