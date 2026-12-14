@@ -287,6 +287,26 @@ paths:
       responses:
         "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowFeatures" } } } }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/mcp:
+    get:
+      tags: [Workflows]
+      summary: Not offered (there is no stream)
+      description: "Extension."
+      responses:
+        "405": { description: Send POST }
+    post:
+      tags: [Workflows]
+      operationId: workflowMcp
+      summary: Workflows as MCP tools (Streamable HTTP)
+      description: "Extension. One JSON-RPC message of the Model Context Protocol; see docs/workflows-mcp.md."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200': { description: The JSON-RPC answer, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '202': { description: A notification was received }
   /v1/agents/workflows/actions:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

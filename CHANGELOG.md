@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-15: Workflows over MCP: `POST /v1/agents/workflows/mcp` lets Claude Code, Codex or any MCP client build, run and fix workflows with your API key (`docs/workflows-mcp.md`). Approval steps are still decided by you.
 - 2026-12-15: Running one workflow step accepts `results` of steps tested before it, so steps can be tried one after another.
 - 2026-12-15: Connected apps show again: Composio's catalog passed 2,000 apps and the whole-catalog check was refused. It now allows 5,000 and asks Composio in batches of 500.
 - 2026-12-15: Workflows: steps can be **retried**, given a **time limit**, run **for each** item of a list, and **carry on or follow an error wire** when they fail. New steps: **set** (build an object), **switch**, **wait** (survives a restart) and **app** (one action of a connected app; it runs without asking). Running one step uses the latest run's results or a sample input, and a step now carries its `input`. `GET /v1/agents/workflows/actions` finds app actions.

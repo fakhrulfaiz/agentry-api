@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { ApprovalBridge } from './approvals/approval-bridge.ts'
-import { errorMessage, json, matchRoute, normalizePath, notFound, routeParam } from './http.ts'
+import { errorMessage, json, matchRoute, normalizePath, notFound, readBody, routeParam } from './http.ts'
 import type { RoomScheduleInput } from './mount-bot-tools.ts'
 import { AGENTRY_PRESET_ID } from './preset.ts'
 import { providerRows, type AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
@@ -128,6 +128,8 @@ import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { KanbanRoutes } from './gateway/kanban.ts'
+import { handleMcp } from './workflows/mcp.ts'
+import { Readable } from 'node:stream'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import { WorkflowRoutes } from './gateway/workflows.ts'
@@ -931,6 +933,9 @@ export class AgentsGateway {
       ...skillsApi.routes(),
       ...this.commandsApi.routes(),
       ...this.kanbanRoutes.routes(),
+      // Before the workflow routes, or “mcp” would read as a workflow id.
+      { method: 'POST', pattern: '/agents/workflows/mcp', handler: (req, res, _url, _params, p) => this.workflowMcp(req, res, p) },
+      { method: 'GET', pattern: '/agents/workflows/mcp', handler: async (_req, res) => { json(res, 405, { error: { type: 'invalid_request_error', message: 'This MCP endpoint has no stream; send POST', code: 'method_not_allowed' } }) } },
       ...this.workflowRoutes.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
@@ -1158,6 +1163,26 @@ export class AgentsGateway {
       }
     }
     notFound(res, `Cannot ${method} ${pathname}`)
+  }
+
+  /** The workflows MCP endpoint: each tool runs a route here as the caller. */
+  private async workflowMcp(req: IncomingMessage, res: ServerResponse, principal: Principal): Promise<void> {
+    // The webhook address a tool reports is built from how the client reached us.
+    const headers = { host: req.headers.host, 'x-forwarded-proto': req.headers['x-forwarded-proto'] }
+    const answer = await handleMcp(await readBody(req), (method, path, body) => new Promise((resolve, reject) => {
+      const inner = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url: `${this.prefix}${path}`, headers }) as unknown as IncomingMessage
+      let status = 200
+      const out = {
+        req: { headers: {} },
+        headersSent: false,
+        setHeader() {},
+        writeHead(code: number) { status = code; return out },
+        end(text?: string) { resolve({ status, body: text === undefined ? undefined : JSON.parse(String(text)) as unknown }) },
+      }
+      this.dispatch(inner, out as unknown as ServerResponse, principal).catch(reject)
+    }))
+    if (answer === undefined) res.writeHead(202).end()
+    else json(res, 200, answer)
   }
 
   private rejectAuth(res: ServerResponse, failure: Extract<AuthResult, { ok: false }>): void {
