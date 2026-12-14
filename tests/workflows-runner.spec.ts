@@ -130,6 +130,11 @@ describe('WorkflowRunner', () => {
     expect((await capped.state(await capped.start())).run).toMatchObject({ status: 'failed', error: 'step limit reached (2)' })
   })
 
+  it('runs the whole graph when its only trigger is not wired to it', async () => {
+    const { start, state } = await setup([node('t', 'trigger', { triggerType: 'manual' }), node('p', 'prompt', { text: 'x' }), node('a', 'llm')], [edge('p', 'a')])
+    expect((await state(await start())).byNode).toEqual({ t: 'done', p: 'done', a: 'done' })
+  })
+
   it('a run started by one trigger leaves the other trigger alone', async () => {
     const { start, state } = await setup(
       [node('t1', 'trigger'), node('t2', 'trigger'), node('p', 'prompt', { text: 'x' }), node('a', 'llm'), node('b', 'llm')],

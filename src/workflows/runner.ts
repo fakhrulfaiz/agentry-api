@@ -63,7 +63,7 @@ const newId = (prefix: string): string => `${prefix}_${randomUUID().replaceAll('
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 const nameOf = (node: WorkflowNode): string => String(node.fields.stepName ?? node.id)
 
-/** The nodes a run walks: all of them, what follows `fromNodeId`, or what one trigger leads to (with whatever else feeds it). */
+/** The nodes a run walks: all of them, what follows `fromNodeId`, or, with several triggers, what one leads to (and what feeds that). */
 function nodesOfRun(run: WorkflowRunRecord): WorkflowNode[] {
   const { nodes, edges } = run.graph
   const steps = nodes.filter(node => !ANNOTATION_KINDS.has(node.kind))
@@ -82,7 +82,8 @@ function nodesOfRun(run: WorkflowRunRecord): WorkflowNode[] {
     const after = reach([run.from_node_id], down)
     return steps.filter(node => after.has(node.id))
   }
-  if (run.trigger_node_id === null) return steps
+  // A trigger only picks a part of the graph when there is another one to tell it apart from.
+  if (run.trigger_node_id === null || steps.filter(node => node.kind === 'trigger').length < 2) return steps
   const after = reach([run.trigger_node_id], down)
   const triggers = new Set(steps.filter(node => node.kind === 'trigger' && node.id !== run.trigger_node_id).map(node => node.id))
   const all = reach([...after], id => edges.filter(edge => edge.to === id && !triggers.has(edge.from)).map(edge => edge.from))
