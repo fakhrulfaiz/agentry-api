@@ -5,6 +5,9 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-14: Fix: the channel setup schema named the bot username `botUsername`; adapters read `userName`.
+- 2026-12-14: `GET /v1/agents/channels/catalog` reports `state` (`off`, `starting`, `running`, `failed`) per adapter, and `error` when the channels did not start.
+- 2026-12-14: Fix: the Docker image now includes `chat` and the official `@chat-adapter/*` packages (with `state-pg`), so channels can start. They are optional peers and were never installed. Vendor adapters are still not included.
 - 2026-12-13: A card made Ready (created, moved, edited or sent back) starts at once; the once-a-minute dispatcher pass remains as the backstop.
 - 2026-12-13: Fix: after an API restart, a card whose chat came back with nothing going on (its question or turn was lost) goes back to Ready instead of staying "running" for two hours and counting as a failure.
 - 2026-12-13: Every Kanban card answer carries `needs_you` (a running card whose chat waits for an approval or an answer). The two-hour limit on a card's chat stops while it waits for the owner and starts again after. A request from a card's chat links to that chat in notifications, not to the bot.

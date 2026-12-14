@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import type { ResolvedChannelsConfig } from '../channels/config.ts'
+import type { ChannelHealth, ResolvedChannelsConfig } from '../channels/config.ts'
 import { CHANNEL_ADAPTERS, channelAdapter } from '../channels/catalog.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { getAdapter } from 'chat/adapters'
@@ -15,11 +15,14 @@ export class ChannelRoutes {
     private readonly config: ResolvedChannelsConfig,
     private readonly vault: ChannelConfigVault,
     private readonly onConfigChanged: () => Promise<void> = async () => undefined,
+    private readonly health: () => ChannelHealth = () => ({ state: 'off' }),
   ) {}
 
   async catalog(): Promise<unknown[]> {
     const saved = new Set((await this.vault.list()).map(item => item.provider))
+    const health = this.health()
     return CHANNEL_ADAPTERS.map(adapter => {
+      const enabled = saved.has(adapter.id) || (this.config.enabled && this.config.adapters[adapter.id]?.enabled === true)
       const sdk = getAdapter(adapter.id)
       const env = sdk?.env
       const rawGroups = [...(env?.required ?? []), ...(env?.optional ?? []), ...(env?.credentialModes ?? []).flatMap(group => group.vars)]
@@ -34,7 +37,9 @@ export class ChannelRoutes {
         can_receive_messages: adapter.canReceiveMessages, can_reply: adapter.canReply,
         setup_url: adapter.setupUrl,
         configured: saved.has(adapter.id) || this.config.adapters[adapter.id] !== undefined,
-        enabled: saved.has(adapter.id) || (this.config.enabled && this.config.adapters[adapter.id]?.enabled === true),
+        enabled,
+        state: enabled ? health.state : 'off',
+        ...(enabled && health.error !== undefined ? { error: health.error } : {}),
         ...(env ? { setup: {
           required: (env.required ?? []).map(field),
           credential_modes: (env.credentialModes ?? []).map(group => ({ label: group.label, fields: group.vars.map(field) })),
@@ -168,6 +173,8 @@ function adapterOption(provider: string, suffix: string): string {
     telegram: { WEBHOOK_SECRET_TOKEN: 'secretToken' },
     matrix: { BASE_URL: 'homeserverUrl' },
   }
+  // Every Chat SDK adapter calls the bot's name `userName`.
+  if (suffix === 'BOT_USERNAME') return 'userName'
   return special[provider]?.[suffix] ?? suffix.toLowerCase().replace(/_([a-z0-9])/gu, (_match, letter: string) => letter.toUpperCase())
 }
 

@@ -1,5 +1,6 @@
 /** Public and shared types of the gateway. */
 
+import type { ChannelHealth } from '../channels/config.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import type { SkillSummary, SkillViewOptions } from '@deepseek-ai/dsh-skill'
@@ -67,6 +68,7 @@ export interface GatewayOptions {
   channels?: ResolvedChannelsConfig
   /** Rebuilds configured Chat SDK adapters after an admin updates channel credentials. */
   restartChannelRuntime?: () => Promise<void>
+  channelHealth?: () => ChannelHealth
   /** Sandbox providers for `/agents/environments`, by name, with a default. */
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */

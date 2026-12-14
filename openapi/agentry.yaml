@@ -886,6 +886,8 @@ paths:
                         setup_url: { type: string, format: uri }
                         configured: { type: boolean }
                         enabled: { type: boolean }
+                        state: { type: string, enum: [off, starting, running, failed], description: "The channel runtime, for an enabled adapter; off otherwise. One runtime serves every adapter." }
+                        error: { type: string, description: "Why the runtime failed. Never carries credentials." }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
   /v1/agents/channels/config:

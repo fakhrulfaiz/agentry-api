@@ -35,6 +35,20 @@ export function resolveChannels(input: unknown): ResolvedChannelsConfig {
   return { enabled, adapters }
 }
 
+/** How the channel runtime is doing, for the dashboard. One runtime serves every adapter, so one state. */
+export interface ChannelHealth {
+  state: 'off' | 'starting' | 'running' | 'failed'
+  error?: string
+}
+
+/** A start failure in words safe to show: adapter errors can carry tokens or URLs, so only a missing package is named. */
+export function channelStartError(error: unknown): string {
+  if (error instanceof ChannelDependencyError) return `A channel package is not installed on the API: ${error.packageName}.`
+  const missing = /Cannot find (?:package|module) '([^'/]*(?:\/[^'/]+)?)'/u.exec(error instanceof Error ? error.message : '')?.[1]
+  if (missing !== undefined) return `A channel package is not installed on the API: ${missing}.`
+  return 'Channels could not start. Check the credentials and the API log.'
+}
+
 export class ChannelDependencyError extends Error {
   constructor(readonly packageName: string, cause?: unknown) {
     super(`Chat channel adapter dependency "${packageName}" is missing. Install it with pnpm add ${packageName}.`, { cause })

@@ -33,6 +33,9 @@ RUN cd dsh-agents-api && pnpm install --frozen-lockfile && DSH_ROOT=/opt/dsh pnp
 
 # The plugin as its published form (package.json "files"), for the runtime stage.
 RUN cd dsh-agents-api && npm pack --pack-destination /opt >/dev/null && mv /opt/agentry-api-*.tgz /opt/agentry-api.tgz
+# The Chat SDK channel packages at the versions package.json pins. They are optional peers (a host
+# without channels needs none), so npm skips them; the image must carry them for Settings > Channels.
+RUN cd dsh-agents-api && node -p "Object.entries(require('./package.json').peerDependencies).filter(([n]) => n === 'chat' || n.startsWith('@chat-adapter/')).map(([n, v]) => n + '@' + v).join(' ')" > /opt/channel-packages
 
 FROM node:24.19.0-bookworm-slim
 ARG DSH_TAG
@@ -44,9 +47,10 @@ RUN apt-get update \
 RUN npm install -g "@deepseek-ai/dsh@${DSH_TAG#dsh-v}" --no-fund --no-audit && npm cache clean --force
 # The plugin with its own runtime dependencies; its @deepseek-ai peers are the host's (above).
 COPY --from=build /opt/agentry-api.tgz /tmp/agentry-api.tgz
+COPY --from=build /opt/channel-packages /tmp/channel-packages
 RUN mkdir -p /opt/agentry-plugin && cd /opt/agentry-plugin \
- && npm install --omit=dev --legacy-peer-deps --no-fund --no-audit /tmp/agentry-api.tgz \
- && rm /tmp/agentry-api.tgz && npm cache clean --force
+ && npm install --omit=dev --legacy-peer-deps --no-fund --no-audit /tmp/agentry-api.tgz $(cat /tmp/channel-packages) \
+ && rm /tmp/agentry-api.tgz /tmp/channel-packages && npm cache clean --force
 COPY --from=build --chown=node:node /opt/office-runtime /opt/office-runtime
 COPY --chown=node:node docker/profile /opt/agentry/profile
 COPY --chown=node:node docker/entrypoint.sh /opt/agentry/entrypoint.sh

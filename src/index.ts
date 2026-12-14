@@ -80,7 +80,7 @@ import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
 import { openPostgresStore } from './store/postgres.ts'
 import { StoreStartError, type Store } from './store/store.ts'
-import { resolveChannels, type ResolvedChannelsConfig } from './channels/config.ts'
+import { channelStartError, resolveChannels, type ChannelHealth, type ResolvedChannelsConfig } from './channels/config.ts'
 import { startChannelRuntime } from './channels/runtime.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 
@@ -574,6 +574,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     })
     : undefined
   let restartChannelRuntime: (() => Promise<void>) | undefined
+  let channelHealth: ChannelHealth = { state: 'off' }
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     channels: config.channels,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
@@ -581,6 +582,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
     ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),
     restartChannelRuntime: async () => { await restartChannelRuntime?.() },
+    channelHealth: () => channelHealth,
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
     delegatePresets,
@@ -658,9 +660,15 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         if (options) adapters[saved.provider] = { enabled: true, options }
       }
       const channels: ResolvedChannelsConfig = { enabled: config.channels.enabled || Object.values(adapters).some(adapter => adapter.enabled), adapters }
-      stopChannels = channels.enabled
-        ? await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
-        : async () => undefined
+      channelHealth = { state: channels.enabled ? 'starting' : 'off' }
+      if (!channels.enabled) return
+      try {
+        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        channelHealth = { state: 'running' }
+      } catch (error: unknown) {
+        channelHealth = { state: 'failed', error: channelStartError(error) }
+        throw error
+      }
     }
     // Channels are optional and start in the background. A failure to start them (e.g. a network
     // error calling Telegram during `chat.initialize()`) used to throw out of onAttach: the store was
