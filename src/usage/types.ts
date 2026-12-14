@@ -2,8 +2,8 @@
 
 import type { OwnerId } from '../auth/authenticator.ts'
 
-/** Where a recorded turn came from. `learning` and `subagent` are reserved: nothing writes them yet. */
-export type UsageSource = 'chat' | 'bot' | 'schedule' | 'learning' | 'subagent'
+/** Where a recorded turn came from. `learning` and `subagent` are reserved: nothing writes them yet. `workflow` is a model step with no chat. */
+export type UsageSource = 'chat' | 'bot' | 'schedule' | 'learning' | 'subagent' | 'workflow'
 
 /** One finished turn. Unique per (owner, session, turn). */
 export interface UsageEventRow {

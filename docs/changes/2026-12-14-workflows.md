@@ -35,5 +35,5 @@ restarted while the approval waited; the run stayed waiting, was approved and fi
 
 ## Limitations
 
-- An `llm` step checks the spending limits before it starts, but its cost is not added to the usage ledger.
+- An `llm` step checks the owner's spending limits before it starts and its tokens are added to the usage ledger (source `workflow`); per-agent and per-bot limits do not apply to it.
 - A waiting `approval` step sends no notification of its own.

@@ -4,6 +4,7 @@
  * call that leaves no Session log, so the step row is its only record.
  */
 
+import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { StepContext } from './runner.ts'
 
@@ -88,6 +89,8 @@ export interface LlmStepDeps {
   }): AsyncIterable<unknown>
   /** The route used when the node names none. */
   defaults(): { provider: string; model: string }
+  /** Writes the call's tokens to the owner's spending ledger. */
+  record?(call: { provider: string; model: string; usage: TokenUsage }): Promise<unknown>
   timeoutMs?: number
 }
 
@@ -97,19 +100,26 @@ export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<
   if (text === '') throw new Error('nothing to send: write a prompt or wire a step into this one')
   const fallback = deps.defaults()
   const signal = AbortSignal.any([step.signal, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)])
+  const route = { provider: String(fields.provider ?? '') || fallback.provider, model: String(fields.model ?? '') || fallback.model }
   let output = ''
+  let usage: TokenUsage | undefined
   const chunks = deps.stream({
-    provider: String(fields.provider ?? '') || fallback.provider,
-    model: String(fields.model ?? '') || fallback.model,
+    ...route,
     ...(fields.system ? { system: String(fields.system) } : {}),
     messages: [{ role: 'user', content: [{ type: 'text', text }] }],
     signal,
   })
-  for await (const chunk of chunks) {
-    const { type, text: delta, reason } = chunk as { type?: string; text?: string; reason?: { kind?: string; failure?: { message?: string } } }
-    if (type === 'text-delta') output += delta ?? ''
-    if (type === 'finish' && (reason?.kind === 'error' || reason?.kind === 'aborted')) throw new Error(reason.failure?.message ?? `the model call ${reason.kind === 'error' ? 'failed' : 'was stopped'}`)
-    signal.throwIfAborted()
+  // Recorded however the call ends: the tokens are spent either way.
+  try {
+    for await (const chunk of chunks) {
+      const { type, text: delta, reason } = chunk as { type?: string; text?: string; reason?: { kind?: string; failure?: { message?: string } } }
+      if (type === 'text-delta') output += delta ?? ''
+      if (type === 'usage') usage = (chunk as { usage: TokenUsage }).usage
+      if (type === 'finish' && (reason?.kind === 'error' || reason?.kind === 'aborted')) throw new Error(reason.failure?.message ?? `the model call ${reason.kind === 'error' ? 'failed' : 'was stopped'}`)
+      signal.throwIfAborted()
+    }
+  } finally {
+    if (usage !== undefined) await deps.record?.({ ...route, usage })
   }
   return { output }
 }

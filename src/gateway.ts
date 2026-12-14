@@ -111,7 +111,7 @@ import { AgentsApiRequestError } from './errors.ts'
 import { ReplayRecorder } from './replay/recorder.ts'
 import { ReplayRoutes } from './gateway/replays.ts'
 import { ApprovalLevels } from './gateway/approval-levels.ts'
-import { textFromContent } from './input.ts'
+import { textFromContent, toOAIUsage } from './input.ts'
 import { PublishService } from './publish/service.ts'
 import { PublishedRoutes } from './gateway/published.ts'
 import { Notifier, brief } from './notify/service.ts'
@@ -375,6 +375,13 @@ export class AgentsGateway {
         await g.usage.assertCanStart({ owner: step.owner, agentId: null, botId: null })
         return runLlmStep({
           stream: options => g.ctx.llm.stream(options as never),
+          record: ({ provider, model, usage }) => {
+            const tokens = toOAIUsage(usage)!
+            return g.usage.recordTurn({
+              owner: step.owner, sessionId: `workflow:${step.workflow.id}`, turnId: step.stepId, agentId: null, botId: null, provider, model, source: 'workflow',
+              usage: { input: tokens.input_tokens, cached: tokens.input_tokens_details.cached_tokens, output: tokens.output_tokens, reasoning: tokens.output_tokens_details.reasoning_tokens },
+            }).catch((error: unknown) => { g.ctx.logger.warn(`workflow step ${step.stepId} usage: ${String(error)}`) })
+          },
           defaults: () => {
             const { provider, model } = g.ctx.agentDefaultModel.currentSelection()
             return { provider: String(provider), model: String(model) }

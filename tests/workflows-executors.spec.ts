@@ -73,6 +73,13 @@ describe('runLlmStep', () => {
     expect(stream).toHaveBeenCalledWith(expect.objectContaining({ provider: 'deepseek', model: 'deepseek-flash', system: 'Be brief', messages: [{ role: 'user', content: [{ type: 'text', text: 'Greet\n\nAnn' }] }] }))
   })
 
+  it('records the tokens of the call, also when it then fails', async () => {
+    const record = vi.fn(async () => undefined)
+    const stream = chunks({ type: 'usage', usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40 } }, { type: 'finish', reason: { kind: 'error', failure: { message: 'cut off' } } })
+    await expect(runLlmStep({ stream, defaults, record }, step(node('llm', { prompt: 'x', model: 'm2' })))).rejects.toThrow('cut off')
+    expect(record).toHaveBeenCalledWith({ provider: 'deepseek', model: 'm2', usage: { inputTokens: 100, outputTokens: 20, cacheReadTokens: 40 } })
+  })
+
   it('fails with the model error', async () => {
     const stream = chunks({ type: 'finish', reason: { kind: 'error', failure: { message: 'no credit' } } })
     await expect(runLlmStep({ stream, defaults }, step(node('llm', { prompt: 'x' })))).rejects.toThrow('no credit')

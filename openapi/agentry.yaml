@@ -760,7 +760,7 @@ paths:
   /v1/agents/usage:
     get:
       summary: Usage and cost, grouped
-      description: "Extension. One ledger row per finished turn (chat, bot and scheduled turns of the caller; subagent and self-learning model calls are not recorded). Cost is tokens times the price at the time (owner override, then the DSH model catalog, else none: `cost_usd` null and the turn counted in `unpriced_turns`). `from` and `to` are unix seconds, `YYYY-MM-DD` (in `tz`; `to` is inclusive) or an ISO time; default range is this calendar month in `tz` (default UTC) until now. `group=day` returns every day of the range, oldest first (`key` is `YYYY-MM-DD` in `tz`); other groups are ordered by cost. Rows are kept 400 days."
+      description: "Extension. One ledger row per finished turn (chat, bot and scheduled turns of the caller) and per model step of a workflow; subagent and self-learning model calls are not recorded). Cost is tokens times the price at the time (owner override, then the DSH model catalog, else none: `cost_usd` null and the turn counted in `unpriced_turns`). `from` and `to` are unix seconds, `YYYY-MM-DD` (in `tz`; `to` is inclusive) or an ISO time; default range is this calendar month in `tz` (default UTC) until now. `group=day` returns every day of the range, oldest first (`key` is `YYYY-MM-DD` in `tz`); other groups are ordered by cost. Rows are kept 400 days."
       parameters:
         - { name: from, in: query, schema: { type: string } }
         - { name: to, in: query, schema: { type: string } }
