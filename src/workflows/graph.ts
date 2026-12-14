@@ -13,6 +13,8 @@ const PORTS: Record<WorkflowNodeKind, { in: boolean; out: boolean }> = {
   prompt: { in: false, out: true },
   agent: { in: true, out: true },
   llm: { in: true, out: true },
+  code: { in: true, out: true },
+  http: { in: true, out: true },
   condition: { in: true, out: true },
   approval: { in: true, out: true },
   output: { in: true, out: false },
@@ -23,7 +25,12 @@ const PORTS: Record<WorkflowNodeKind, { in: boolean; out: boolean }> = {
 
 export const NODE_KINDS = Object.keys(PORTS) as WorkflowNodeKind[]
 export const ANNOTATION_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['text', 'note', 'shape'])
-export const CONDITION_OPERATORS = ['equals', 'contains', 'empty', 'not_empty', 'length_gt'] as const
+export const CONDITION_OPERATORS = ['equals', 'contains', 'not_contains', 'starts_with', 'matches', 'greater_than', 'less_than', 'empty', 'not_empty', 'length_gt'] as const
+export const TRIGGER_TYPES = ['manual', 'schedule', 'webhook', 'message', 'workflow'] as const
+export const CODE_LANGUAGES = ['python', 'javascript'] as const
+export const HTTP_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const
+
+const oneOf = (values: readonly string[], value: unknown) => values.includes(String(value))
 
 export type GraphCheck = { ok: true } | { ok: false; message: string }
 
@@ -57,7 +64,12 @@ function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean):
   }
   const { fields } = node
   if (node.schedule !== undefined && (node.kind !== 'trigger' || !scheduleOk(node.schedule))) return 'schedule is not valid'
-  if (node.kind === 'trigger' && !['manual', 'schedule'].includes(String(fields.triggerType))) return 'triggerType must be manual or schedule'
+  if (node.kind === 'trigger' && !oneOf(TRIGGER_TYPES, fields.triggerType)) return `triggerType must be one of ${TRIGGER_TYPES.join(', ')}`
+  if (node.kind === 'trigger' && fields.triggerType === 'message' && String(fields.match ?? '').trim() === '') return 'say what a message must start with'
+  if (node.kind === 'trigger' && fields.triggerType === 'workflow' && String(fields.workflowId ?? '') === '') return 'choose the workflow to follow'
+  if (node.kind === 'trigger' && fields.triggerType === 'workflow' && !oneOf(['done', 'failed', 'any'], fields.on)) return 'on must be done, failed or any'
+  if (node.kind === 'code' && !oneOf(CODE_LANGUAGES, fields.language)) return 'language must be python or javascript'
+  if (node.kind === 'http' && !oneOf(HTTP_METHODS, fields.method)) return `method must be one of ${HTTP_METHODS.join(', ')}`
   if (node.kind === 'trigger' && fields.triggerType === 'schedule' && node.schedule === undefined) return 'schedule is missing'
   if (node.kind === 'agent' && (typeof fields.agentId !== 'string' || !agentIdKnown(fields.agentId))) return 'unknown agent'
   if (node.kind === 'condition' && !(CONDITION_OPERATORS as readonly string[]).includes(String(fields.operator))) return `operator must be one of ${CONDITION_OPERATORS.join(', ')}`

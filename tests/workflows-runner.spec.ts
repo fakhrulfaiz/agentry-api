@@ -144,3 +144,49 @@ describe('WorkflowRunner', () => {
     expect((await state(await start({ fromNodeId: 'a' }))).byNode).toEqual({ a: 'done' })
   })
 })
+
+describe('references, code and http steps', () => {
+  it('fills earlier steps into a prompt and does not append an input it already used', async () => {
+    const seen: Array<[string, string]> = []
+    const { start } = await setup(
+      [node('p', 'prompt', { text: 'world', stepName: 'Name' }), node('l', 'llm', { prompt: 'hello {{input}} and {{Name}}' })],
+      [edge('p', 'l')],
+      { executeLlmStep: async (step) => { seen.push([String(step.node.fields.prompt), step.input]); return { output: '' } } },
+    )
+    await start()
+    expect(seen).toEqual([['hello world and world', '']])
+  })
+
+  it('gives code and http steps their raw fields, the input and the finished steps', async () => {
+    const run = vi.fn(async (step: StepContext) => ({ output: `${String(step.node.fields.code ?? step.node.fields.url)}|${step.input}|${[...step.refs.byName.keys()].join()}` }))
+    const { start, state } = await setup(
+      [node('p', 'prompt', { text: 'in', stepName: 'Start' }), node('k', 'code', { code: '{{Start}}' }), node('g', 'http', { url: 'u{{Start}}' })],
+      [edge('p', 'k'), edge('k', 'g')], { executeCodeStep: run, executeHttpStep: run },
+    )
+    const { steps } = await state(await start())
+    expect(steps.find(s => s.node_id === 'k')!.output).toBe('{{Start}}|in|Start')
+    expect(steps.find(s => s.node_id === 'g')!.output).toBe('u{{Start}}|{{Start}}|in|Start|Start,k')
+  })
+
+  it('tests a JSON field in a condition', async () => {
+    const { start, state } = await setup(
+      [node('p', 'prompt', { text: '{"n":5}' }), node('c', 'condition', { operator: 'greater_than', value: '3', path: 'n' }), node('l', 'llm')],
+      [edge('p', 'c'), edge('c', 'l', 'yes')],
+    )
+    expect((await state(await start())).byNode.l).toBe('done')
+  })
+
+  it('starts the workflows that follow one, and stops a loop of two', async () => {
+    const { store, runner, start, notify } = await setup(
+      [node('p', 'prompt', { text: 'result' }), node('t', 'trigger', { triggerType: 'workflow', workflowId: 'wf_2', on: 'any' }), node('o', 'output', { target: 'notify' })],
+      [edge('p', 'o')],
+    )
+    await store.workflows.create(A, { id: 'wf_2', title: 'After', revision: 1, format: 1, created_at: 1, updated_at: 1, graph: { nodes: [node('t', 'trigger', { triggerType: 'workflow', workflowId: 'wf_1', on: 'done' }), node('o', 'output', { target: 'notify' })], edges: [edge('t', 'o')] } })
+    await start()
+    await runner.whenIdle()
+    const after = await store.workflowRuns.list(A, 'wf_2', { limit: 50 })
+    expect(after.length).toBeGreaterThan(0)
+    expect(after.length + (await store.workflowRuns.list(A, 'wf_1', { limit: 50 })).length).toBeLessThanOrEqual(6)
+    expect(notify).toHaveBeenCalledWith(A, expect.objectContaining({ title: 'After', detail: 'result' }))
+  })
+})

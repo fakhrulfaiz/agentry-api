@@ -7,7 +7,7 @@ import type { WorkflowNode } from '../src/workflows/types.ts'
 const node = (kind: 'agent' | 'llm', fields: WorkflowNode['fields']): WorkflowNode => ({ id: 'n', kind, at: { x: 0, y: 0 }, fields })
 
 function step(value: WorkflowNode, input = '', controller = new AbortController()): StepContext {
-  return { owner: ownerId('alice'), workflow: { id: 'wf_1', title: 'Flow' }, runId: 'wr_1', stepId: 'ws_1', node: value, input, signal: controller.signal, setSession: vi.fn(async () => undefined), setWaiting: vi.fn(async () => undefined) }
+  return { owner: ownerId('alice'), workflow: { id: 'wf_1', title: 'Flow' }, runId: 'wr_1', stepId: 'ws_1', node: value, input, refs: { input, byName: new Map() }, signal: controller.signal, setSession: vi.fn(async () => undefined), setWaiting: vi.fn(async () => undefined) }
 }
 
 /** A chat whose events the test emits once the prompt is sent. */

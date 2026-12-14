@@ -306,6 +306,36 @@ paths:
         "201": { description: The new workflow, content: { application/json: { schema: { $ref: "#/components/schemas/Workflow" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/hooks/{workflow_id}/{token}:
+    parameters:
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: token, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Start a workflow from its webhook address
+      description: "Extension. No bearer token and no `OpenAI-Beta`: the token in the path is the key. The body (up to 100000 bytes) is the run's input. An `Idempotency-Key` or `X-GitHub-Delivery` header starts one run."
+      tags: [Workflows]
+      security: []
+      requestBody: { required: false, content: { "*/*": { schema: { type: string } } } }
+      responses:
+        "202": { description: Started, content: { application/json: { schema: { type: object, required: [run_id], properties: { run_id: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`workflow_paused`" }
+        "413": { description: "`body_too_large`" }
+        "429": { description: "`too_many_runs`: 10 runs are unfinished" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/triggers/{node_id}/reset-hook:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: node_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Give a webhook trigger a new address
+      description: "Extension. The old address stops working."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
   /v1/agents/workflows/{workflow_id}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7922,7 +7952,7 @@ components:
         workflow_id: { type: string }
         number: { type: integer }
         trigger_node_id: { type: [string, "null"] }
-        source: { enum: [manual, schedule, webhook] }
+        source: { enum: [manual, schedule, webhook, message, workflow] }
         status: { $ref: "#/components/schemas/WorkflowRunStatus" }
         error: { type: [string, "null"] }
         started_at: { type: integer }
@@ -7978,7 +8008,7 @@ components:
       properties:
         requestId: { type: string, minLength: 1, maxLength: 200 }
     WorkflowNodeKind:
-      enum: [trigger, prompt, agent, llm, condition, approval, output, text, note, shape]
+      enum: [trigger, prompt, agent, llm, code, http, condition, approval, output, text, note, shape]
     WorkflowPoint:
       type: object
       required: [x, y]
@@ -8070,8 +8100,9 @@ components:
       required: [node_id, type, next_due_at]
       properties:
         node_id: { type: string }
-        type: { enum: [manual, schedule] }
+        type: { enum: [manual, schedule, webhook, message, workflow] }
         next_due_at: { type: [integer, "null"] }
+        hook_url: { type: string, description: "Webhook triggers only: the address that starts the workflow. Keep it secret." }
     WorkflowDetail:
       type: object
       required: [workflow, triggers]
@@ -8141,7 +8172,7 @@ components:
       required: [kinds, triggers, outputs, format]
       properties:
         kinds: { type: array, items: { $ref: "#/components/schemas/WorkflowNodeKind" } }
-        triggers: { type: array, items: { enum: [manual, schedule] } }
+        triggers: { type: array, items: { enum: [manual, schedule, webhook, message, workflow] } }
         outputs: { type: array, items: { enum: [notify] } }
         format: { type: integer }
     WorkflowDeleted:

@@ -13,6 +13,24 @@ const test = node('c', 'condition', { operator: 'not_empty' })
 const out = node('o', 'output', { target: 'notify' })
 
 describe('validateGraph', () => {
+  it('accepts the newer triggers and steps', () => {
+    const nodes = [
+      node('h', 'trigger', { triggerType: 'webhook' }), node('m', 'trigger', { triggerType: 'message', match: 'deploy' }),
+      node('w', 'trigger', { triggerType: 'workflow', workflowId: 'wf_2', on: 'failed' }),
+      node('k', 'code', { language: 'python', code: '' }), node('g', 'http', { method: 'GET', url: 'https://example.com' }),
+    ]
+    expect(check(nodes, [edge('h', 'k'), edge('k', 'g')])).toEqual({ ok: true })
+  })
+
+  it.each<[WorkflowNode, RegExp]>([
+    [node('m', 'trigger', { triggerType: 'message', match: '  ' }), /start with/],
+    [node('w', 'trigger', { triggerType: 'workflow', on: 'done' }), /choose the workflow/],
+    [node('k', 'code', { language: 'ruby' }), /python or javascript/],
+    [node('g', 'http', { method: 'TRACE' }), /method must be/],
+  ])('refuses a half-filled %#', (bad, message) => {
+    expect(check([bad])).toEqual({ ok: false, message: expect.stringMatching(message) })
+  })
+
   it('accepts a full graph', () => {
     const agent = node('a', 'agent', { agentId: 'agent_1' })
     const nodes = [trigger, prompt, test, agent, out, node('n', 'note', { text: 'why' })]

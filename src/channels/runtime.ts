@@ -57,6 +57,9 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
     await thread.post('Open Agentry Settings → Channels, create a pairing code, then send /pair CODE here.')
     return
   }
+  // A message a workflow waits for starts it and stays out of the chat.
+  const started = await deps.gateway.channelWorkflows(binding.ownerId, provider, message.text, (message as { id?: string }).id)
+  if (started.length > 0) { await thread.post(`Started ${started.join(', ')}.`); return }
   let sessionId = binding.sessionId
   if (!sessionId || !(await store.sessions.get(sessionId, binding.ownerId))) {
     const created = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })

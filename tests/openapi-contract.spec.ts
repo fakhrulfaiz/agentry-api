@@ -218,7 +218,7 @@ describe('OpenAPI responses', () => {
       edges: [{ id: 'e1', from: 't', to: 'a', type: 'text' }],
     }
     const features = await call('GET', '/v1/agents/workflows/features', {}, undefined, 200)
-    expect(features).toMatchObject({ triggers: ['manual', 'schedule'], outputs: ['notify'], format: 1 })
+    expect(features).toMatchObject({ triggers: ['manual', 'schedule', 'webhook', 'message', 'workflow'], outputs: ['notify'], format: 1 })
     const made = await call('POST', '/v1/agents/workflows', {}, { title: 'Digest', graph }, 201)
     expect(made).toMatchObject({ title: 'Digest', revision: 1, graph })
     await call('POST', '/v1/agents/workflows', {}, { title: '' }, 400)
@@ -254,6 +254,28 @@ describe('OpenAPI responses', () => {
     }
     await call('DELETE', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
     await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 404)
+  })
+
+  it('runs a workflow from its webhook address, which needs no token and can be replaced', async () => {
+    const { call, origin } = await start()
+    const graph = { nodes: [{ id: 'h', kind: 'trigger', at: { x: 0, y: 0 }, fields: { triggerType: 'webhook' } }], edges: [] }
+    const made = await call('POST', '/v1/agents/workflows', {}, { title: 'Hooked', graph }, 201)
+    expect(made.hooks).toBeUndefined()
+    const id = { workflow_id: made.id as string }
+    const first = (await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)).triggers[0].hook_url as string
+    expect(first).toContain(`${origin}/v1/agents/workflows/hooks/${made.id as string}/`)
+    const send = (url: string, headers: Record<string, string> = {}) => fetch(url, { method: 'POST', headers, body: 'ping' })
+    const ran = await send(first, { 'x-github-delivery': 'd1' })
+    expect(ran.status).toBe(202)
+    const { run_id } = await ran.json() as { run_id: string }
+    expect(await (await send(first, { 'x-github-delivery': 'd1' })).json()).toEqual({ run_id })
+    const fresh = await call('POST', '/v1/agents/workflows/{workflow_id}/triggers/{node_id}/reset-hook', { ...id, node_id: 'h' }, undefined, 200)
+    expect((await send(first)).status).toBe(404)
+    expect((await send(fresh.triggers[0].hook_url)).status).toBe(202)
+    await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)
+    expect((await send(fresh.triggers[0].hook_url)).status).toBe(409)
+    const runs = await call('GET', '/v1/agents/workflows/{workflow_id}/runs', id, undefined, 200)
+    expect(runs.data.map((run: { source: string }) => run.source)).toEqual(['webhook', 'webhook'])
   })
 
   it('validates workflow runs, approvals and solo steps', async () => {

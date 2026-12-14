@@ -10,14 +10,23 @@ import { OwnerLock } from '../kanban/lock.ts'
 import type { Store } from '../store/store.ts'
 import { evalCondition } from './conditions.ts'
 import { ANNOTATION_KINDS } from './graph.ts'
+import { fill, type Refs } from './refs.ts'
 import { latestDue, nextDue } from './schedule.ts'
-import type { Workflow, WorkflowEdge, WorkflowNode, WorkflowRunRecord, WorkflowRunSource, WorkflowRunStatus, WorkflowStepRecord } from './types.ts'
+import type { Workflow, WorkflowEdge, WorkflowGraph, WorkflowNode, WorkflowRunRecord, WorkflowRunSource, WorkflowRunStatus, WorkflowStepRecord } from './types.ts'
 
 const CANCELLED = 'run cancelled'
 const TERMINAL: ReadonlySet<WorkflowRunStatus> = new Set(['done', 'failed', 'stopped'])
 
 export const DEFAULT_MAX_CONCURRENT_STEPS = 4
 export const DEFAULT_MAX_STEPS_PER_RUN = 500
+/** How many workflows may start one another in a row. */
+export const MAX_CHAIN = 5
+
+/** The fields the runner fills references into; `http` fills its own, and `code` is never filled. */
+const FILLED: Partial<Record<WorkflowNode['kind'], readonly string[]>> = {
+  prompt: ['text'], agent: ['prompt', 'instructions'], llm: ['prompt', 'system'], output: ['title', 'message'], condition: ['value'],
+}
+const USES_INPUT = /\{\{\s*input(\.[^{}]*)?\}\}/
 
 export interface StepContext {
   owner: OwnerId
@@ -27,6 +36,8 @@ export interface StepContext {
   node: WorkflowNode
   /** The text of the steps wired into this one. */
   input: string
+  /** What `{{}}` may name here. */
+  refs: Refs
   /** Aborted when the run is cancelled. */
   signal: AbortSignal
   setSession(sessionId: string): Promise<void>
@@ -38,6 +49,8 @@ export interface WorkflowRunnerDeps {
   store: () => Store
   executeAgentStep(step: StepContext): Promise<{ output: string }>
   executeLlmStep(step: StepContext): Promise<{ output: string }>
+  executeCodeStep?(step: StepContext): Promise<{ output: string }>
+  executeHttpStep?(step: StepContext): Promise<{ output: string }>
   notify(owner: OwnerId, item: { key: string; title: string; detail: string }): Promise<void>
   maxConcurrentSteps?: number
   maxStepsPerRun?: number
@@ -57,6 +70,8 @@ export interface StartOptions {
 interface RunSubject {
   owner: OwnerId
   workflow: { id: string; title: string }
+  /** The graph step names come from: the run's own snapshot. */
+  graph?: WorkflowGraph
 }
 
 const newId = (prefix: string): string => `${prefix}_${randomUUID().replaceAll('-', '')}`
@@ -169,7 +184,7 @@ export class WorkflowRunner {
       const node = run.graph.nodes.find(item => item.id === step.node_id)!
       const next: WorkflowRunRecord = { ...run, status: 'running', error: null, ended_at: null }
       await store.workflowRuns.update(owner, next)
-      await this.startStep({ owner, workflow }, next, node, step.attempt + 1, this.inputsFor(next, node, latestByNode(steps)))
+      await this.startStep({ owner, workflow, graph: next.graph }, next, node, step.attempt + 1, this.inputsFor(next, node, latestByNode(steps)))
       await this.pump(owner, runId)
       return true
     })
@@ -306,7 +321,7 @@ export class WorkflowRunner {
         const states = incoming.map(edge => edgeState(edge, latest))
         if (states.includes('open')) continue
         const skipped = incoming.length > 0 && !states.includes('taken')
-        const occupies = !skipped && ['agent', 'llm', 'output'].includes(node.kind)
+        const occupies = !skipped && ['agent', 'llm', 'code', 'http', 'output'].includes(node.kind)
         if (occupies && [...latest.values()].filter(step => step.status === 'running').length >= max) continue
         if (steps.length >= cap) {
           limit = `step limit reached (${String(cap)})`
@@ -314,7 +329,7 @@ export class WorkflowRunner {
         }
         const attempt = steps.filter(step => step.node_id === node.id).length + 1
         if (skipped) await store.workflowSteps.insert(owner, this.stepRow(workflow.id, runId, node, attempt, { status: 'skipped' }))
-        else await this.startStep({ owner, workflow }, run, node, attempt, this.inputsFor(run, node, latest))
+        else await this.startStep({ owner, workflow, graph: run.graph }, run, node, attempt, this.inputsFor(run, node, latest))
         steps = await store.workflowSteps.forRun(owner, runId)
         progressed = true
       }
@@ -329,6 +344,25 @@ export class WorkflowRunner {
     else status = last.some(step => step.status === 'stopped') ? 'stopped' : 'done'
     const error = limit ?? (status === 'failed' ? failed?.error ?? null : null)
     await store.workflowRuns.update(owner, { ...run, status, error, ended_at: TERMINAL.has(status) ? this.now() : null })
+    if (status === 'done' || status === 'failed') {
+      const output = status === 'done' ? steps.findLast(step => step.status === 'done')?.output ?? '' : error ?? ''
+      await this.follow(owner, run, status, output).catch((error: unknown) => { this.deps.logger?.warn(`workflow ${workflow.id} followers: ${messageOf(error)}`) })
+    }
+  }
+
+  /** Starts the owner's workflows triggered by this one finishing. */
+  private async follow(owner: OwnerId, run: WorkflowRunRecord, status: 'done' | 'failed', input: string): Promise<void> {
+    const depth = Number(/^after:(\d+):/.exec(run.idempotency_key ?? '')?.[1] ?? 0)
+    if (depth >= MAX_CHAIN) return
+    for (const entry of await this.deps.store().allWorkflows()) {
+      const { workflow } = entry
+      if (entry.owner !== owner || workflow.id === run.workflow_id || workflow.paused) continue
+      for (const node of workflow.graph.nodes) {
+        if (node.kind !== 'trigger' || node.fields.triggerType !== 'workflow' || node.fields.workflowId !== run.workflow_id) continue
+        if (node.fields.on !== 'any' && node.fields.on !== status) continue
+        await this.start(owner, workflow, { source: 'workflow', triggerNodeId: node.id, input, requestId: `after:${String(depth + 1)}:${node.id}:${run.id}` })
+      }
+    }
   }
 
   /** The text of the taken wires into `node`, with the name of the step each came from. */
@@ -366,22 +400,36 @@ export class WorkflowRunner {
     const given = inputs.filter(item => item.text !== '')
     // A chat is told where each input came from, even a single one.
     const input = given.length > 1 || (node.kind === 'agent' && given.length > 0) ? given.map(item => `--- input from ${item.name} ---\n${item.text}`).join('\n\n') : given[0]?.text ?? ''
+    const before = run.id === null ? [] : await this.deps.store().workflowSteps.forRun(owner, run.id)
+    const byName = new Map<string, string>()
+    for (const done of latestByNode(before).values()) {
+      const source = done.status === 'done' ? subject.graph?.nodes.find(item => item.id === done.node_id) : undefined
+      if (source !== undefined) byName.set(nameOf(source), done.output ?? '')
+    }
+    const refs: Refs = { input: given.length > 1 ? input : given[0]?.text ?? '', byName }
+    const filled: WorkflowNode = { ...node, fields: { ...node.fields } }
+    for (const name of FILLED[node.kind] ?? []) {
+      const value = filled.fields[name]
+      if (typeof value === 'string') filled.fields[name] = fill(value, refs)
+    }
+    // A text that says where the input goes does not get it appended too.
+    const placed = (node.kind === 'agent' || node.kind === 'llm') && (FILLED[node.kind] ?? []).some(name => USES_INPUT.test(String(node.fields[name] ?? '')))
     let patch: Partial<WorkflowStepRecord>
     if (node.kind === 'trigger') patch = { status: 'done', output: run.input ?? '' }
-    else if (node.kind === 'prompt') patch = { status: 'done', output: String(node.fields.text ?? '') }
+    else if (node.kind === 'prompt') patch = { status: 'done', output: String(filled.fields.text ?? '') }
     else if (node.kind === 'condition') {
       const tested = inputs[0]?.text ?? ''
-      patch = { status: 'done', input: tested, output: tested, branch: evalCondition(String(node.fields.operator), String(node.fields.value ?? ''), tested) }
+      patch = { status: 'done', input: tested, output: tested, branch: evalCondition(String(node.fields.operator), String(filled.fields.value ?? ''), tested, String(node.fields.path ?? '')) }
     } else if (node.kind === 'approval') {
       patch = { status: 'approval', input: run.id === null ? String(node.fields.message ?? '') : input }
     } else patch = { status: 'running', input }
     const step = this.stepRow(workflow.id, run.id, node, attempt, patch)
     await this.deps.store().workflowSteps.insert(owner, step)
-    if (step.status === 'running') this.execute(subject, step, node)
+    if (step.status === 'running') this.execute(subject, step, filled, placed ? '' : input, refs)
     return step
   }
 
-  private execute({ owner, workflow }: RunSubject, step: WorkflowStepRecord, node: WorkflowNode): void {
+  private execute({ owner, workflow }: RunSubject, step: WorkflowStepRecord, node: WorkflowNode, input: string, refs: Refs): void {
     const controller = new AbortController()
     this.controllers.set(step.id, controller)
     const context: StepContext = {
@@ -390,7 +438,8 @@ export class WorkflowRunner {
       runId: step.run_id,
       stepId: step.id,
       node,
-      input: step.input ?? '',
+      input,
+      refs,
       signal: controller.signal,
       setSession: async (sessionId) => { await this.deps.store().workflowSteps.transition(owner, step.id, ['running'], { session_id: sessionId }) },
       setWaiting: async (waiting) => {
@@ -405,7 +454,9 @@ export class WorkflowRunner {
       try {
         const { output } = node.kind === 'agent' ? await this.deps.executeAgentStep(context)
           : node.kind === 'llm' ? await this.deps.executeLlmStep(context)
-            : await this.sendNotice(context)
+            : node.kind === 'code' ? await this.executor('executeCodeStep')(context)
+              : node.kind === 'http' ? await this.executor('executeHttpStep')(context)
+                : await this.sendNotice(context)
         patch = { status: 'done', output }
       } catch (error: unknown) {
         patch = { status: 'failed', error: messageOf(error) }
@@ -420,6 +471,12 @@ export class WorkflowRunner {
       .catch((error: unknown) => { this.deps.logger?.warn(`workflow step ${step.id}: ${messageOf(error)}`) })
       .finally(() => { this.inflight.delete(tracked) })
     this.inflight.add(tracked)
+  }
+
+  private executor(name: 'executeCodeStep' | 'executeHttpStep'): (step: StepContext) => Promise<{ output: string }> {
+    const run = this.deps[name]
+    if (run === undefined) throw new Error('this server cannot run that step')
+    return run
   }
 
   private async sendNotice({ owner, workflow, node, input, stepId }: StepContext): Promise<{ output: string }> {

@@ -2,14 +2,14 @@
  * Workflow definition routes (`/agents/workflows...`), owner-scoped. Writes run one at a time per
  * owner so a revision check and its write cannot interleave (one API process).
  */
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { OwnerLock } from '../kanban/lock.ts'
-import { ANNOTATION_KINDS, NODE_KINDS, validateGraph } from '../workflows/graph.ts'
+import { ANNOTATION_KINDS, NODE_KINDS, TRIGGER_TYPES, validateGraph } from '../workflows/graph.ts'
 import type { WorkflowRunner } from '../workflows/runner.ts'
 import { armSchedules } from '../workflows/schedule.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowGraph, type WorkflowRun, type WorkflowRunRecord, type WorkflowStep, type WorkflowStepRecord, type WorkflowVersionKind } from '../workflows/types.ts'
@@ -18,6 +18,9 @@ import type { Route } from './types.ts'
 
 const KEPT_VERSIONS = 50
 const MAX_TITLE = 200
+/** The largest webhook body, and how many of its runs may be unfinished at once. */
+const MAX_HOOK_BODY = 100_000
+const MAX_HOOK_RUNS = 10
 const EMPTY: WorkflowGraph = { nodes: [], edges: [] }
 
 const now = (): number => Math.floor(Date.now() / 1000)
@@ -29,6 +32,8 @@ export class WorkflowRoutes {
   constructor(
     private readonly host: Pick<GatewayHost, 'store'>,
     private readonly runner: WorkflowRunner,
+    /** `AGENTRY_PUBLIC_URL`, and the path the API is served under. */
+    private readonly address: { publicUrl?: string | undefined; prefix: string } = { prefix: '/v1' },
   ) {}
 
   /** @returns the routes, to be placed before `/agents/:agent_id`. */
@@ -38,12 +43,13 @@ export class WorkflowRoutes {
       { method: 'GET', pattern: '/agents/workflows/features', handler: async (_req, res) => { this.features(res) } },
       { method: 'GET', pattern: '/agents/workflows', handler: (_req, res, url, _params, p) => this.list(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/workflows', handler: (req, res, _url, _params, p) => this.create(req, res, p.owner) },
-      { method: 'GET', pattern: one, handler: (_req, res, _url, params, p) => this.get(res, params, p.owner) },
+      { method: 'GET', pattern: one, handler: (req, res, _url, params, p) => this.get(req, res, params, p.owner) },
       { method: 'PUT', pattern: one, handler: (req, res, _url, params, p) => this.save(req, res, params, p.owner) },
       { method: 'DELETE', pattern: one, handler: (_req, res, _url, params, p) => this.remove(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/triggers/:node_id/reset-hook`, handler: (req, res, _url, params, p) => this.resetHook(req, res, params, p.owner) },
       { method: 'POST', pattern: `${one}/pause`, handler: (req, res, _url, params, p) => this.pause(req, res, params, p.owner) },
       { method: 'GET', pattern: `${one}/versions`, handler: (_req, res, _url, params, p) => this.versions(res, params, p.owner) },
-      { method: 'POST', pattern: `${one}/versions/:version_id/restore`, handler: (_req, res, _url, params, p) => this.restore(res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/versions/:version_id/restore`, handler: (req, res, _url, params, p) => this.restore(req, res, params, p.owner) },
       { method: 'POST', pattern: `${one}/runs`, handler: (req, res, _url, params, p) => this.startRun(req, res, params, p.owner) },
       { method: 'GET', pattern: `${one}/runs`, handler: (_req, res, url, params, p) => this.listRuns(res, url, params, p.owner) },
       { method: 'GET', pattern: `${one}/runs/:run_id`, handler: (_req, res, _url, params, p) => this.getRun(res, params, p.owner) },
@@ -56,7 +62,7 @@ export class WorkflowRoutes {
   }
 
   features(res: ServerResponse): void {
-    json(res, 200, { kinds: NODE_KINDS, triggers: ['manual', 'schedule'], outputs: ['notify'], format: 1 })
+    json(res, 200, { kinds: NODE_KINDS, triggers: TRIGGER_TYPES, outputs: ['notify'], format: 1 })
   }
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -85,15 +91,86 @@ export class WorkflowRoutes {
     const graph = raw.graph === undefined ? EMPTY : await this.checkedGraph(res, owner, raw.graph)
     if (graph === undefined) return
     const at = now()
-    const workflow: Workflow = { id: newId('wf'), title, graph, revision: 1, format: 1, created_at: at, updated_at: at, armed: armSchedules(undefined, graph, at), ...(raw.paused === true ? { paused: true } : {}) }
+    const workflow: Workflow = { id: newId('wf'), title, graph, revision: 1, format: 1, created_at: at, updated_at: at, armed: armSchedules(undefined, graph, at), hooks: hooksFor(undefined, graph), ...(raw.paused === true ? { paused: true } : {}) }
     await this.host.store.workflows.create(owner, workflow)
     await this.addVersion(owner, workflow, 'auto')
     json(res, 201, wire(workflow))
   }
 
-  async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+  async get(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const workflow = await this.workflowFor(res, owner, params)
-    if (workflow !== undefined) json(res, 200, await this.detail(owner, workflow))
+    if (workflow !== undefined) json(res, 200, await this.detail(req, owner, workflow))
+  }
+
+  /** `POST .../hooks/:workflow_id/:token`, without a bearer token: the token is the key. */
+  async hook(req: IncomingMessage, res: ServerResponse, workflowId: string, token: string): Promise<void> {
+    const found = (await this.host.store.allWorkflows()).find(entry => entry.workflow.id === workflowId)
+    const given = Buffer.from(token)
+    const nodeId = Object.entries(found?.workflow.hooks ?? {}).find(([, value]) => value.length === given.length && timingSafeEqual(Buffer.from(value), given))?.[0]
+    if (found === undefined || nodeId === undefined) {
+      notFound(res, 'No such webhook')
+      return
+    }
+    const { owner, workflow } = found
+    if (workflow.paused) {
+      writeRequestError(res, new AgentsApiRequestError('This workflow is paused', 409, 'workflow_paused'))
+      return
+    }
+    const chunks: Buffer[] = []
+    let bytes = 0
+    for await (const part of req) {
+      const chunk = Buffer.from(part as Uint8Array)
+      bytes += chunk.length
+      if (bytes > MAX_HOOK_BODY) {
+        writeRequestError(res, new AgentsApiRequestError(`The body is larger than ${String(MAX_HOOK_BODY)} bytes`, 413, 'body_too_large'))
+        return
+      }
+      chunks.push(chunk)
+    }
+    const runs = await this.host.store.workflowRuns.list(owner, workflow.id, { limit: 50 })
+    if (runs.filter(run => ACTIVE_RUN_STATUSES.includes(run.status)).length >= MAX_HOOK_RUNS) {
+      writeRequestError(res, new AgentsApiRequestError('Too many runs of this workflow are unfinished', 429, 'too_many_runs'))
+      return
+    }
+    const key = req.headers['idempotency-key'] ?? req.headers['x-github-delivery']
+    const { run } = await this.runner.start(owner, workflow, {
+      source: 'webhook',
+      triggerNodeId: nodeId,
+      input: Buffer.concat(chunks).toString('utf8'),
+      ...(typeof key === 'string' && key !== '' ? { requestId: `hook:${nodeId}:${key.slice(0, 150)}` } : {}),
+    })
+    json(res, 202, { run_id: run.id })
+  }
+
+  /** Starts the owner's workflows whose message trigger matches. @returns their titles. */
+  async message(owner: OwnerId, channel: string, text: string, messageId: string | undefined): Promise<string[]> {
+    const started: string[] = []
+    const said = text.trim().toLowerCase()
+    for (const entry of await this.host.store.allWorkflows()) {
+      const { workflow } = entry
+      if (entry.owner !== owner || workflow.paused) continue
+      const node = workflow.graph.nodes.find(item => item.kind === 'trigger' && item.fields.triggerType === 'message'
+        && [channel, ''].includes(String(item.fields.channel ?? '')) && said.startsWith(String(item.fields.match ?? '').trim().toLowerCase()))
+      if (node === undefined) continue
+      await this.runner.start(owner, workflow, { source: 'message', triggerNodeId: node.id, input: text, ...(messageId === undefined ? {} : { requestId: `msg:${node.id}:${messageId}` }) })
+      started.push(workflow.title)
+    }
+    return started
+  }
+
+  async resetHook(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    await this.lock.run(owner, async () => {
+      const workflow = await this.workflowFor(res, owner, params)
+      if (workflow === undefined) return
+      const nodeId = routeParam(params, 'node_id')
+      if (workflow.hooks?.[nodeId] === undefined) {
+        notFound(res, `Node "${nodeId}" has no webhook address`)
+        return
+      }
+      const next: Workflow = { ...workflow, hooks: { ...workflow.hooks, [nodeId]: newToken() } }
+      await this.host.store.workflows.update(owner, next.id, next)
+      json(res, 200, await this.detail(req, owner, next))
+    })
   }
 
   async save(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -112,13 +189,13 @@ export class WorkflowRoutes {
       if (workflow === undefined) return
       if (workflow.revision !== raw.baseRevision) {
         const message = `Workflow "${workflow.id}" changed (revision ${String(workflow.revision)}); reload it`
-        json(res, 409, { error: { type: 'invalid_request_error', message, code: 'revision_conflict' }, current: await this.detail(owner, workflow) })
+        json(res, 409, { error: { type: 'invalid_request_error', message, code: 'revision_conflict' }, current: await this.detail(req, owner, workflow) })
         return
       }
       const graph = raw.graph === undefined ? workflow.graph : await this.checkedGraph(res, owner, raw.graph)
       if (graph === undefined) return
       const at = now()
-      const next = withPaused({ ...workflow, title: title ?? workflow.title, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at) }, typeof raw.paused === 'boolean' ? raw.paused : workflow.paused === true)
+      const next = withPaused({ ...workflow, title: title ?? workflow.title, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at), hooks: hooksFor(workflow.hooks, graph) }, typeof raw.paused === 'boolean' ? raw.paused : workflow.paused === true)
       await this.host.store.workflows.update(owner, next.id, next)
       if (JSON.stringify(graph) !== JSON.stringify(workflow.graph)) await this.addVersion(owner, next, 'auto')
       json(res, 200, wire(next))
@@ -150,7 +227,7 @@ export class WorkflowRoutes {
       const at = now()
       const next = withPaused({ ...workflow, updated_at: at, armed: armSchedules(workflow, workflow.graph, at) }, paused)
       await this.host.store.workflows.update(owner, next.id, next)
-      json(res, 200, await this.detail(owner, next))
+      json(res, 200, await this.detail(req, owner, next))
     })
   }
 
@@ -161,7 +238,7 @@ export class WorkflowRoutes {
     json(res, 200, { object: 'list', data, first_id: data[0]?.id ?? null, last_id: data.at(-1)?.id ?? null, has_more: false })
   }
 
-  async restore(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+  async restore(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     await this.lock.run(owner, async () => {
       const workflow = await this.workflowFor(res, owner, params)
       if (workflow === undefined) return
@@ -175,10 +252,10 @@ export class WorkflowRoutes {
       const graph = await this.checkedGraph(res, owner, version.graph)
       if (graph === undefined) return
       const at = now()
-      const next: Workflow = { ...workflow, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at) }
+      const next: Workflow = { ...workflow, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at), hooks: hooksFor(workflow.hooks, graph) }
       await this.host.store.workflows.update(owner, next.id, next)
       await this.addVersion(owner, next, 'restore')
-      json(res, 200, await this.detail(owner, next))
+      json(res, 200, await this.detail(req, owner, next))
     })
   }
 
@@ -316,11 +393,15 @@ export class WorkflowRoutes {
     json(res, 200, { run: runWire(run), steps: (await this.host.store.workflowSteps.forRun(owner, runId)).map(stepWire) })
   }
 
-  private async detail(owner: OwnerId, workflow: Workflow) {
+  private async detail(req: IncomingMessage, owner: OwnerId, workflow: Workflow) {
+    const forwarded = req.headers['x-forwarded-proto']
+    const base = this.address.publicUrl?.replace(/\/+$/, '') ?? `${typeof forwarded === 'string' ? forwarded.split(',')[0]! : 'http'}://${req.headers.host ?? 'localhost'}`
     const triggers = await Promise.all(workflow.graph.nodes.filter(node => node.kind === 'trigger').map(async node => ({
       node_id: node.id,
-      type: node.fields.triggerType === 'schedule' ? 'schedule' : 'manual',
+      type: String(node.fields.triggerType),
       next_due_at: node.fields.triggerType === 'schedule' ? await this.runner.nextDueAt(owner, workflow, node) : null,
+      ...(node.fields.triggerType === 'webhook' && workflow.hooks?.[node.id] !== undefined
+        ? { hook_url: `${base}${this.address.prefix}/agents/workflows/hooks/${workflow.id}/${workflow.hooks[node.id]!}` } : {}),
     })))
     return { workflow: wire(workflow), triggers }
   }
@@ -355,7 +436,14 @@ export class WorkflowRoutes {
   }
 }
 
-function wire({ armed: _armed, ...workflow }: Workflow): Omit<Workflow, 'armed'> {
+const newToken = (): string => randomBytes(24).toString('base64url')
+
+/** A secret for each webhook trigger: kept while its node is there. */
+function hooksFor(previous: Workflow['hooks'], graph: WorkflowGraph): NonNullable<Workflow['hooks']> {
+  return Object.fromEntries(graph.nodes.filter(node => node.kind === 'trigger' && node.fields.triggerType === 'webhook').map(node => [node.id, previous?.[node.id] ?? newToken()]))
+}
+
+function wire({ armed: _armed, hooks: _hooks, ...workflow }: Workflow): Omit<Workflow, 'armed' | 'hooks'> {
   return workflow
 }
 

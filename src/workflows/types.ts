@@ -1,7 +1,7 @@
 /** Wire and stored shapes of workflows (spec 2026-12-14-workflows-design §5-6). Timestamps are epoch seconds. */
 
-export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
-export type WorkflowTriggerType = 'manual' | 'schedule'
+export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'code' | 'http' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
+export type WorkflowTriggerType = 'manual' | 'schedule' | 'webhook' | 'message' | 'workflow'
 export type WorkflowOutputTarget = 'notify'
 
 export type WorkflowSchedule =
@@ -54,6 +54,8 @@ export interface Workflow {
   updated_at: number
   /** Stored only: when each scheduled trigger started counting. */
   armed?: Record<string, { at: number; spec: string }>
+  /** Stored only: the secret of each webhook trigger's address. */
+  hooks?: Record<string, string>
 }
 
 export type WorkflowVersionKind = 'auto' | 'manual' | 'restore' | 'run'
@@ -69,7 +71,7 @@ export interface WorkflowVersionRecord {
 
 export type WorkflowRunStatus = 'running' | 'approval' | 'stopping' | 'done' | 'failed' | 'stopped'
 export type WorkflowStepStatus = 'running' | 'approval' | 'done' | 'failed' | 'stopped' | 'skipped'
-export type WorkflowRunSource = 'manual' | 'schedule' | 'webhook'
+export type WorkflowRunSource = 'manual' | 'schedule' | 'webhook' | 'message' | 'workflow'
 
 /** Statuses of a run that still has something to do. */
 export const ACTIVE_RUN_STATUSES: readonly WorkflowRunStatus[] = ['running', 'approval', 'stopping']

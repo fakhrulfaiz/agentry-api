@@ -132,6 +132,8 @@ import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import { WorkflowRoutes } from './gateway/workflows.ts'
 import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
+import { runCodeStep, type CodeStepDeps } from './workflows/code.ts'
+import { runHttpStep } from './workflows/http.ts'
 import { WorkflowRunner } from './workflows/runner.ts'
 import type { KanbanCard } from './kanban/card.ts'
 import { ADAPTERS } from './coding/adapter.ts'
@@ -389,10 +391,12 @@ export class AgentsGateway {
           ...(options.workflow === undefined ? {} : { timeoutMs: options.workflow.stepTimeoutMs }),
         }, step)
       },
+      executeCodeStep: step => runCodeStep({ run: (...args) => g.runWorkflowCode(...args) }, step),
+      executeHttpStep: step => runHttpStep({ secret: async (owner, name) => (await g.vault.all(owner)).find(secret => secret.name === name)?.value }, step),
       notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),
       get logger() { return g.ctx.logger },
     })
-    this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner)
+    this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner, { publicUrl: options.publicUrl, prefix: this.prefix })
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } }, sessionId => this.sessionRegistry.get(sessionId)?.projector.status === 'requires_action')
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
@@ -1088,6 +1092,13 @@ export class AgentsGateway {
    * @param res - outgoing response.
    */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // The one route without a bearer token: a workflow's webhook address carries its own secret.
+    const hook = req.method === 'POST' ? /\/agents\/workflows\/hooks\/([\w-]+)\/([\w-]+)\/?$/.exec(new URL(req.url ?? '/', 'http://localhost').pathname) : null
+    if (hook !== null) {
+      if (this.#store === undefined) storeUnavailable(res, this.#storeError ?? 'agents store is opening')
+      else await this.workflowRoutes.hook(req, res, hook[1]!, hook[2]!)
+      return
+    }
     const auth = requireAnyRole(await this.authenticator.authenticate(req), ['agentry-user', 'agentry-admin'])
     if (!auth.ok) {
       this.rejectAuth(res, auth)
@@ -1374,6 +1385,25 @@ export class AgentsGateway {
     }
     const settled = this.watchCardSession(session.id)
     return { sessionId: session.id, settled, begin: () => this.triggerTurn(session.id, prompt) }
+  }
+
+  /** A workflow's `code` step: its files in a fresh directory of one of the owner's sandboxes, removed afterwards. */
+  private async runWorkflowCode(...[owner, sandboxId, files, command, opts]: Parameters<CodeStepDeps['run']>): ReturnType<CodeStepDeps['run']> {
+    const record = await this.store.environments.get(owner, sandboxId)
+    // `local` environments run on this server: code only ever runs in an isolated sandbox.
+    if (record === undefined || record.provider !== 'sandbox') throw new Error('that sandbox does not exist')
+    const provider = this.sandboxes.require(record.provider) as AgentrySandboxProvider
+    const directory = `.agentry/steps/${opts.stepId}`
+    // Starts a stopped sandbox before files are written into it.
+    await provider.exec(record, 'true', { signal: opts.signal })
+    for (const [name, content] of Object.entries(files)) await provider.writeFile(record, `${directory}/${name}`, Buffer.from(content))
+    const at = `'${`${provider.workspaceDir(record)}/${directory}`.replaceAll("'", "'\\''")}'`
+    return provider.exec(record, `cd ${at} && ${command}; code=$?; cd / && rm -rf ${at}; exit $code`, { timeoutMs: opts.timeoutMs, signal: opts.signal })
+  }
+
+  /** Starts the owner's workflows a channel message triggers. @returns their titles. */
+  channelWorkflows(owner: OwnerId, channel: string, text: string, messageId: string | undefined): Promise<string[]> {
+    return this.workflowRoutes.message(owner, channel, text, messageId)
   }
 
   /** What a workflow's `agent` step needs from the gateway: a new chat, followed like a card's. */
