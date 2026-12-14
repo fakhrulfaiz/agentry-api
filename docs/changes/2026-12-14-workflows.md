@@ -28,6 +28,11 @@ Design: `docs/superpowers/specs/2026-12-14-workflows-design.md`.
 
 `workflow.maxConcurrentSteps` (4, 1 to 16), `workflow.stepTimeoutMs` (30 minutes; a wait for the owner does not count), `workflow.scheduleTickMs` (30000), `workflow.maxStepsPerRun` (500).
 
+## Live check (2026-12-14, dev server, real model)
+
+A trigger, prompt, condition, agent, llm, approval and notify graph ran end to end. The API was
+restarted while the approval waited; the run stayed waiting, was approved and finished `done`.
+
 ## Limitations
 
 - An `llm` step checks the spending limits before it starts, but its cost is not added to the usage ledger.

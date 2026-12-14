@@ -30,7 +30,8 @@ export async function runAgentStep(deps: AgentStepDeps, step: StepContext): Prom
   if (prompt === '') throw new Error('nothing to send: write a prompt or wire a step into this one')
   const sessionId = await deps.createSession(step.owner, {
     agent_id: String(step.node.fields.agentId),
-    metadata: { source: 'workflow', workflow_id: step.workflow.id, ...(step.runId === null ? {} : { run_id: step.runId }), step_id: step.stepId },
+    // Titled, or the owner's chat list shows one more "New chat" per run.
+    metadata: { source: 'workflow', title: `${step.workflow.title}: ${String(step.node.fields.stepName ?? 'Agent step')}`.slice(0, 100), workflow_id: step.workflow.id, ...(step.runId === null ? {} : { run_id: step.runId }), step_id: step.stepId },
   })
   await step.setSession(sessionId)
   step.signal.throwIfAborted()

@@ -33,7 +33,7 @@ describe('runAgentStep', () => {
     const deps = chat((emit) => { emit('agent.session.turn.completed'); })
     const context = step(node('agent', { agentId: 'agent_1', prompt: 'Summarize' }), '--- input from p ---\nnews')
     expect(await runAgentStep(deps, context)).toEqual({ output: 'the answer' })
-    expect(deps.createSession).toHaveBeenCalledWith(context.owner, { agent_id: 'agent_1', metadata: { source: 'workflow', workflow_id: 'wf_1', run_id: 'wr_1', step_id: 'ws_1' } })
+    expect(deps.createSession).toHaveBeenCalledWith(context.owner, { agent_id: 'agent_1', metadata: { source: 'workflow', title: 'Flow: Agent step', workflow_id: 'wf_1', run_id: 'wr_1', step_id: 'ws_1' } })
     expect(context.setSession).toHaveBeenCalledWith('sess_1')
     expect(deps.send).toHaveBeenCalledWith('sess_1', 'Summarize\n\n--- input from p ---\nnews')
   })
