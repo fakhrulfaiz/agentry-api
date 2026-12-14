@@ -97,6 +97,10 @@ export function workflowStepCollection(pool: pg.Pool): WorkflowStepCollection {
         [step.id, step.workflow_id, owner, step.run_id, step.status, JSON.stringify(step)],
       )
     },
+    async running() {
+      const result = await pool.query<{ owner_id: string; body: WorkflowStepRecord }>("select owner_id, body from workflow_steps where status = 'running' order by created_at, id")
+      return result.rows.map(row => ({ owner: row.owner_id as OwnerId, step: row.body }))
+    },
     async get(owner, id) {
       return (await many('select body from workflow_steps where id = $1 and owner_id = $2', [id, owner]))[0]
     },

@@ -11,6 +11,7 @@ import { badRequest, json, listQuery, notFound, readBody, routeParam, writeReque
 import { OwnerLock } from '../kanban/lock.ts'
 import { ANNOTATION_KINDS, NODE_KINDS, validateGraph } from '../workflows/graph.ts'
 import type { WorkflowRunner } from '../workflows/runner.ts'
+import { armSchedules } from '../workflows/schedule.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowGraph, type WorkflowRun, type WorkflowRunRecord, type WorkflowStep, type WorkflowStepRecord, type WorkflowVersionKind } from '../workflows/types.ts'
 import type { GatewayHost } from './host.ts'
 import type { Route } from './types.ts'
@@ -84,15 +85,15 @@ export class WorkflowRoutes {
     const graph = raw.graph === undefined ? EMPTY : await this.checkedGraph(res, owner, raw.graph)
     if (graph === undefined) return
     const at = now()
-    const workflow: Workflow = { id: newId('wf'), title, graph, revision: 1, format: 1, created_at: at, updated_at: at, ...(raw.paused === true ? { paused: true } : {}) }
+    const workflow: Workflow = { id: newId('wf'), title, graph, revision: 1, format: 1, created_at: at, updated_at: at, armed: armSchedules(undefined, graph, at), ...(raw.paused === true ? { paused: true } : {}) }
     await this.host.store.workflows.create(owner, workflow)
     await this.addVersion(owner, workflow, 'auto')
-    json(res, 201, workflow)
+    json(res, 201, wire(workflow))
   }
 
   async get(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const workflow = await this.workflowFor(res, owner, params)
-    if (workflow !== undefined) json(res, 200, this.detail(workflow))
+    if (workflow !== undefined) json(res, 200, await this.detail(owner, workflow))
   }
 
   async save(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -111,15 +112,16 @@ export class WorkflowRoutes {
       if (workflow === undefined) return
       if (workflow.revision !== raw.baseRevision) {
         const message = `Workflow "${workflow.id}" changed (revision ${String(workflow.revision)}); reload it`
-        json(res, 409, { error: { type: 'invalid_request_error', message, code: 'revision_conflict' }, current: this.detail(workflow) })
+        json(res, 409, { error: { type: 'invalid_request_error', message, code: 'revision_conflict' }, current: await this.detail(owner, workflow) })
         return
       }
       const graph = raw.graph === undefined ? workflow.graph : await this.checkedGraph(res, owner, raw.graph)
       if (graph === undefined) return
-      const next = withPaused({ ...workflow, title: title ?? workflow.title, graph, revision: workflow.revision + 1, updated_at: now() }, typeof raw.paused === 'boolean' ? raw.paused : workflow.paused === true)
+      const at = now()
+      const next = withPaused({ ...workflow, title: title ?? workflow.title, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at) }, typeof raw.paused === 'boolean' ? raw.paused : workflow.paused === true)
       await this.host.store.workflows.update(owner, next.id, next)
       if (JSON.stringify(graph) !== JSON.stringify(workflow.graph)) await this.addVersion(owner, next, 'auto')
-      json(res, 200, next)
+      json(res, 200, wire(next))
     })
   }
 
@@ -145,9 +147,10 @@ export class WorkflowRoutes {
       const workflow = await this.workflowFor(res, owner, params)
       if (workflow === undefined) return
       // The graph is unchanged, so the revision is too: an open editor can still save.
-      const next = withPaused({ ...workflow, updated_at: now() }, paused)
+      const at = now()
+      const next = withPaused({ ...workflow, updated_at: at, armed: armSchedules(workflow, workflow.graph, at) }, paused)
       await this.host.store.workflows.update(owner, next.id, next)
-      json(res, 200, this.detail(next))
+      json(res, 200, await this.detail(owner, next))
     })
   }
 
@@ -171,10 +174,11 @@ export class WorkflowRoutes {
       // An agent named by an old version may be gone since.
       const graph = await this.checkedGraph(res, owner, version.graph)
       if (graph === undefined) return
-      const next: Workflow = { ...workflow, graph, revision: workflow.revision + 1, updated_at: now() }
+      const at = now()
+      const next: Workflow = { ...workflow, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at) }
       await this.host.store.workflows.update(owner, next.id, next)
       await this.addVersion(owner, next, 'restore')
-      json(res, 200, this.detail(next))
+      json(res, 200, await this.detail(owner, next))
     })
   }
 
@@ -312,13 +316,13 @@ export class WorkflowRoutes {
     json(res, 200, { run: runWire(run), steps: (await this.host.store.workflowSteps.forRun(owner, runId)).map(stepWire) })
   }
 
-  private detail(workflow: Workflow) {
-    const triggers = workflow.graph.nodes.filter(node => node.kind === 'trigger').map(node => ({
+  private async detail(owner: OwnerId, workflow: Workflow) {
+    const triggers = await Promise.all(workflow.graph.nodes.filter(node => node.kind === 'trigger').map(async node => ({
       node_id: node.id,
       type: node.fields.triggerType === 'schedule' ? 'schedule' : 'manual',
-      next_due_at: null,
-    }))
-    return { workflow, triggers }
+      next_due_at: node.fields.triggerType === 'schedule' ? await this.runner.nextDueAt(owner, workflow, node) : null,
+    })))
+    return { workflow: wire(workflow), triggers }
   }
 
   private async workflowFor(res: ServerResponse, owner: OwnerId, params: Record<string, string>): Promise<Workflow | undefined> {
@@ -349,6 +353,10 @@ export class WorkflowRoutes {
     await this.host.store.workflowVersions.insert(owner, { id: newId('wv'), workflow_id: workflow.id, revision: workflow.revision, kind, graph: workflow.graph, created_at: now() })
     await this.host.store.workflowVersions.prune(owner, workflow.id, KEPT_VERSIONS)
   }
+}
+
+function wire({ armed: _armed, ...workflow }: Workflow): Omit<Workflow, 'armed'> {
+  return workflow
 }
 
 function runWire({ graph: _graph, revision: _revision, from_node_id: _from, input: _input, idempotency_key: _key, ...run }: WorkflowRunRecord): WorkflowRun {

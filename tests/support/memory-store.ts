@@ -215,6 +215,10 @@ export class MemoryStore implements Store {
       this.#check(); this.#requireOwner(owner)
       this.#workflowStepRows.push({ owner, row: structuredClone(step) })
     },
+    running: async () => {
+      this.#check()
+      return this.#workflowStepRows.filter(entry => entry.row.status === 'running').map(entry => ({ owner: entry.owner, step: structuredClone(entry.row) }))
+    },
     get: async (owner, id) => {
       this.#check()
       const entry = this.#workflowStepRows.find(item => item.owner === owner && item.row.id === id)

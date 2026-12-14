@@ -10,6 +10,7 @@ import { OwnerLock } from '../kanban/lock.ts'
 import type { Store } from '../store/store.ts'
 import { evalCondition } from './conditions.ts'
 import { ANNOTATION_KINDS } from './graph.ts'
+import { latestDue, nextDue } from './schedule.ts'
 import type { Workflow, WorkflowEdge, WorkflowNode, WorkflowRunRecord, WorkflowRunSource, WorkflowRunStatus, WorkflowStepRecord } from './types.ts'
 
 const CANCELLED = 'run cancelled'
@@ -104,6 +105,7 @@ export class WorkflowRunner {
   private readonly inflight = new Set<Promise<void>>()
   private readonly controllers = new Map<string, AbortController>()
   private readonly waiting = new Set<string>()
+  private recovered = false
 
   constructor(private readonly deps: WorkflowRunnerDeps) {}
 
@@ -205,6 +207,72 @@ export class WorkflowRunner {
       .map(item => String(item.fields.text ?? ''))
       .join('\n\n')
     return this.startStep({ owner, workflow }, { id: null, input: null }, node, 1, [{ name: '', text: input }])
+  }
+
+  workflow(owner: OwnerId, id: string): Promise<Workflow | undefined> {
+    return this.deps.store().workflows.get(owner, id)
+  }
+
+  /** When a trigger node next fires, or `null` when it will not. */
+  async nextDueAt(owner: OwnerId, workflow: Workflow, node: WorkflowNode): Promise<number | null> {
+    if (workflow.paused || node.schedule === undefined) return null
+    const { after, last } = await this.countingFrom(owner, workflow, node)
+    return node.schedule.kind === 'at' && last === node.schedule.at ? null : nextDue(node.schedule, after)
+  }
+
+  /** The plugin's timer: recovers once after a start, then starts the runs that are due. */
+  async tick(): Promise<void> {
+    if (!this.recovered) {
+      await this.recover()
+      this.recovered = true
+    }
+    for (const { owner, workflow } of await this.deps.store().allWorkflows()) {
+      try {
+        await this.fireDue(owner, workflow)
+      } catch (error: unknown) {
+        this.deps.logger?.warn(`workflow ${workflow.id} schedule: ${messageOf(error)}`)
+      }
+    }
+  }
+
+  /**
+   * Fails what a restart cut off, so it can be retried, and carries on with the rest. A prompt is
+   * never sent again by itself.
+   */
+  async recover(): Promise<void> {
+    const store = this.deps.store()
+    for (const { owner, step } of await store.workflowSteps.running()) {
+      if (this.controllers.has(step.id)) continue
+      const run = step.run_id === null ? undefined : await store.workflowRuns.get(owner, step.run_id)
+      const error = run?.status === 'approval' && step.session_id !== null ? 'interrupted: session approval lost on restart' : 'interrupted by API restart'
+      await store.workflowSteps.transition(owner, step.id, ['running'], { status: 'failed', error, ended_at: this.now() })
+    }
+    for (const { owner, run } of await store.workflowRuns.active()) {
+      if (run.status === 'stopping') await this.cancel(owner, run.id)
+      else await this.advance(owner, run.id)
+    }
+  }
+
+  private async countingFrom(owner: OwnerId, workflow: Workflow, node: WorkflowNode): Promise<{ after: number; last: number | undefined }> {
+    const run = await this.deps.store().workflowRuns.lastScheduled(owner, workflow.id, node.id)
+    const key = run?.idempotency_key?.split(':').at(-1)
+    const last = key === undefined ? undefined : Number(key)
+    return { after: Math.max(last ?? 0, workflow.armed?.[node.id]?.at ?? workflow.updated_at), last }
+  }
+
+  private async fireDue(owner: OwnerId, workflow: Workflow): Promise<void> {
+    if (workflow.paused) return
+    for (const node of workflow.graph.nodes) {
+      if (node.kind !== 'trigger' || node.fields.triggerType !== 'schedule' || node.schedule === undefined) continue
+      const { after, last } = await this.countingFrom(owner, workflow, node)
+      if (node.schedule.kind === 'at' && last === node.schedule.at) continue
+      const due = latestDue(node.schedule, after, this.now())
+      if (due === undefined) continue
+      // One at a time per trigger: a run waiting for an approval must not collect more behind it.
+      const previous = await this.deps.store().workflowRuns.lastScheduled(owner, workflow.id, node.id)
+      if (previous !== undefined && !TERMINAL.has(previous.status)) continue
+      await this.start(owner, workflow, { source: 'schedule', triggerNodeId: node.id, requestId: `sched:${node.id}:${String(due)}` })
+    }
   }
 
   private now(): number {

@@ -1338,6 +1338,9 @@ export class AgentsGateway {
 
   async sweepSkills(): Promise<void> { return this.sessionSetup.sweepSkills() }
 
+  /** Recovers interrupted workflow runs once, then starts scheduled ones; the plugin runs it on a timer. */
+  async workflowTick(): Promise<void> { await this.workflowRunner.tick() }
+
   /** One kanban dispatcher pass for every owner with scheduled, ready or running cards; the plugin runs it about once a minute. */
   async kanbanTick(): Promise<void> { await this.kanbanDispatcher.tickAll() }
 

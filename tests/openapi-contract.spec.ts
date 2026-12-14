@@ -229,7 +229,8 @@ describe('OpenAPI responses', () => {
     const listed = await call('GET', '/v1/agents/workflows', {}, undefined, 200)
     expect(listed.data).toEqual([{ id: made.id, title: 'Digest', steps: 2, updated_at: made.updated_at, last_run: null }])
     const detail = await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
-    expect(detail.triggers).toEqual([{ node_id: 't', type: 'schedule', next_due_at: null }])
+    expect(detail.triggers).toEqual([{ node_id: 't', type: 'schedule', next_due_at: made.created_at + 300 }])
+    expect(made.armed).toBeUndefined()
 
     const renamed = await call('PUT', '/v1/agents/workflows/{workflow_id}', id, { title: 'Daily digest', baseRevision: 1 }, 200)
     expect(renamed).toMatchObject({ revision: 2, graph })

@@ -564,6 +564,8 @@ export interface WorkflowRunCollection {
 
 export interface WorkflowStepCollection {
   insert(owner: OwnerId, step: WorkflowStepRecord): Promise<void>
+  /** Steps still `running`, of every owner (for recovery). */
+  running(): Promise<Array<{ owner: OwnerId; step: WorkflowStepRecord }>>
   get(owner: OwnerId, id: string): Promise<WorkflowStepRecord | undefined>
   /** A run's steps, oldest first. */
   forRun(owner: OwnerId, runId: string): Promise<WorkflowStepRecord[]>

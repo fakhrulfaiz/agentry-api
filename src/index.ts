@@ -720,6 +720,19 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   }, 'agents-api: kanban dispatcher')
 
+  ctx.effect(() => {
+    // The first pass also fails the steps a restart cut off.
+    const run = () => { void gateway.workflowTick().catch((error: unknown) => { ctx.logger.warn(`agents-api: workflow tick failed: ${errorMessage(error)}`) }) }
+    const first = setTimeout(run, 15_000)
+    const timer = setInterval(run, 30_000)
+    first.unref()
+    timer.unref()
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, 'agents-api: workflow schedules')
+
   installScheduleResolver(ctx, sessionId => gateway.agentForSchedule(sessionId))
 
   ctx.effect(() => {

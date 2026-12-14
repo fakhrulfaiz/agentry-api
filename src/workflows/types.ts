@@ -52,6 +52,8 @@ export interface Workflow {
   format: number
   created_at: number
   updated_at: number
+  /** Stored only: when each scheduled trigger started counting. */
+  armed?: Record<string, { at: number; spec: string }>
 }
 
 export type WorkflowVersionKind = 'auto' | 'manual' | 'restore' | 'run'
