@@ -51,8 +51,20 @@ const DESCRIPTION = [
   'Never put secrets or personal details in it.',
 ].join('\n')
 
+/** `runShowApp` for one session: a replacement that names no kind keeps the app's earlier one (kept in memory). */
+export function showAppRunner(): (args: Args) => ShowAppResult {
+  const kinds = new Map<string, ShowAppKind>()
+  return (args) => {
+    const known = typeof args.app_id === 'string' ? kinds.get(args.app_id) : undefined
+    const result = runShowApp(known === undefined || args.kind ? args : { ...args, kind: known })
+    kinds.set(result.app_id, result.kind)
+    return result
+  }
+}
+
 /** Register `show_app` on an agent scope (every session, agents and bots alike). */
 export function mountShowApp(agentCtx: Context): void {
+  const run = showAppRunner()
   const definition = {
     name: SHOW_APP_TOOL,
     description: DESCRIPTION,
@@ -72,7 +84,7 @@ export function mountShowApp(agentCtx: Context): void {
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
     async execute(args: unknown) {
-      return runShowApp((args ?? {}) as Args)
+      return run((args ?? {}) as Args)
     },
   } as ToolDefinition
   agentCtx.tools.register(definition)
