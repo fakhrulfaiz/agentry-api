@@ -262,13 +262,48 @@ describe('sheets', () => {
     await expect(cells({ app_id: made.app_id, sheet: 'Nope', cells: { A1: 1 } })).rejects.toThrow(/No sheet "Nope" in this app \(sheets: Sheet1\)/u)
     await expect(cells({ app_id: made.app_id, cells: { ZZ9: 1 } })).rejects.toThrow(/"ZZ9" is not an A1 cell/u)
     await expect(cells({ app_id: made.app_id, cells: { A1: [1] } })).rejects.toThrow(/Cell A1: the value must be a text/u)
-    await expect(cells({ app_id: made.app_id, cells: {} })).rejects.toThrow(/cells is required/u)
+    await expect(cells({ app_id: made.app_id, cells: {} })).rejects.toThrow(/cells must be an object/u)
     await expect(cells({ app_id: 'app_a', cells: { A1: 1 } })).rejects.toThrow(/is not a sheet/u)
     await expect(cells({ app_id: 'nope', cells: { A1: 1 } })).rejects.toThrow(/No app/u)
     await expect(cells({ cells: { A1: 1 } })).rejects.toThrow(/app_id is required/u)
     await expect(cells({ app_id: made.app_id, cells: { A1: 'x'.repeat(SHOW_APP_HTML_MAX) } })).rejects.toThrow(/too long|too large/u)
     // The hand-made sheet's later edit_app result must stay a valid workbook.
     expect(JSON.parse((await cells({ app_id: made.app_id, cells: { A1: null, C1: null } })).html).sheets[0].cells).toEqual({ B1: 3.5, B2: '=B1*2' })
+  })
+
+  it('validates charts on a sheet and says what is wrong', () => {
+    const run = (charts: unknown) => runShowApp({ title: 'S', kind: 'sheet', html: JSON.stringify({ sheets: [{ name: 'A', cells: {}, charts }] }) })
+    const ok = { type: 'bar', title: 'Spending', range: 'A1:C6' }
+    expect(run([ok, { ...ok, type: 'pie' }])).toMatchObject({ kind: 'sheet' })
+    expect(() => run('x')).toThrow(/charts must be a list/u)
+    expect(() => run(Array.from({ length: 7 }, () => ok))).toThrow(/at most 6 charts/u)
+    expect(() => run([1])).toThrow(/charts\[0\] must be an object/u)
+    expect(() => run([{ ...ok, color: 'red' }])).toThrow(/unknown field "color"/u)
+    expect(() => run([{ ...ok, type: 'scatter' }])).toThrow(/type must be one of bar, line, area, pie/u)
+    expect(() => run([{ ...ok, title: '' }])).toThrow(/title must be 1-80/u)
+    expect(() => run([{ ...ok, title: 'x'.repeat(81) }])).toThrow(/title must be 1-80/u)
+    expect(() => run([{ ...ok, range: 'A1' }])).toThrow(/range must be a range such as A1:C6/u)
+    expect(() => run([{ ...ok, range: 'A1:AZ2001' }])).toThrow(/range must be a range/u)
+    expect(() => run([{ ...ok, range: 'C6:A1' }])).toThrow(/at least 2 rows and 2 columns/u)
+    expect(() => run([{ ...ok, range: 'A1:A6' }])).toThrow(/at least 2 rows and 2 columns/u)
+  })
+
+  it('edit_cells replaces charts, with or without cells', async () => {
+    const t = await start()
+    const made = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Budget', kind: 'sheet' })).body
+    const tools = mount(t)
+    const cells = tools.get('edit_cells')!
+    await tools.get('read_app')!({ app_id: made.app_id })
+    const chart = { type: 'line', title: 'Trend', range: 'A1:B3' }
+    const both = await cells({ app_id: made.app_id, cells: { A1: 'Day', B1: 'Sales', A2: 'Mon', B2: 3 }, charts: [chart] })
+    expect(JSON.parse(both.html).sheets[0]).toEqual({ name: 'Sheet1', cells: { A1: 'Day', B1: 'Sales', A2: 'Mon', B2: 3 }, charts: [chart] })
+    const alone = await cells({ app_id: made.app_id, charts: [chart, { ...chart, type: 'area' }] })
+    expect(JSON.parse(alone.html).sheets[0].charts).toHaveLength(2)
+    expect(JSON.parse(alone.html).sheets[0].cells).toEqual({})
+    expect(JSON.parse((await cells({ app_id: made.app_id, cells: {}, charts: [] })).html).sheets[0]).not.toHaveProperty('charts')
+    await expect(cells({ app_id: made.app_id })).rejects.toThrow(/cells or charts is required/u)
+    await expect(cells({ app_id: made.app_id, charts: [{ ...chart, range: 'B2' }] })).rejects.toThrow(/Sheet "Sheet1": charts\[0\]: range must be a range/u)
+    await expect(cells({ app_id: made.app_id, charts: 'x' })).rejects.toThrow(/charts must be a list/u)
   })
 
   it('the per-turn note points to edit_cells when a sheet is waiting', async () => {

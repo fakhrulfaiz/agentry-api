@@ -11,7 +11,12 @@ export const SHEET_TEXT_MAX = 32767
 export const SHEET_WIDTH_MAX = 2000
 
 export type CellValue = string | number | boolean
-export interface Sheet { name: string; cells: Record<string, CellValue>; colWidths?: Record<string, number>; frozenRows?: number; bold?: string[] }
+export const SHEET_MAX_CHARTS = 6
+export const CHART_TITLE_MAX = 80
+export const CHART_TYPES = ['bar', 'line', 'area', 'pie'] as const
+
+export interface Chart { type: (typeof CHART_TYPES)[number]; title: string; range: string }
+export interface Sheet { name: string; cells: Record<string, CellValue>; colWidths?: Record<string, number>; frozenRows?: number; bold?: string[]; charts?: Chart[] }
 export interface Workbook { sheets: Sheet[] }
 
 /** Thrown for a workbook or cell edit that is not valid; the message is what the model (or the caller) reads. */
@@ -56,9 +61,9 @@ function checkSheet(sheet: unknown, at: number): Sheet {
   const label = `sheets[${String(at)}]`
   if (!plain(sheet)) throw new SheetError(`${label} must be an object with a name and cells`)
   for (const key of Object.keys(sheet)) {
-    if (!['name', 'cells', 'colWidths', 'frozenRows', 'bold'].includes(key)) throw new SheetError(`${label}: unknown field "${key}" (allowed: name, cells, colWidths, frozenRows, bold)`)
+    if (!['name', 'cells', 'colWidths', 'frozenRows', 'bold', 'charts'].includes(key)) throw new SheetError(`${label}: unknown field "${key}" (allowed: name, cells, colWidths, frozenRows, bold, charts)`)
   }
-  const { name, cells, colWidths, frozenRows, bold } = sheet
+  const { name, cells, colWidths, frozenRows, bold, charts } = sheet
   if (typeof name !== 'string' || name.trim() === '' || name.length > SHEET_NAME_MAX || BAD_NAME.test(name)) {
     throw new SheetError(`${label}: name must be 1-${String(SHEET_NAME_MAX)} characters without any of [ ] : * ? / \\`)
   }
@@ -88,7 +93,28 @@ function checkSheet(sheet: unknown, at: number): Sheet {
     }
     out.bold = bold as string[]
   }
+  if (charts !== undefined) out.charts = checkCharts(label, charts)
   return out
+}
+
+/** A chart list: at most 6; each has a type, a title and a range of at least 2 rows and 2 columns (first row = series names, first column = labels). */
+function checkCharts(label: string, charts: unknown): Chart[] {
+  if (!Array.isArray(charts)) throw new SheetError(`${label}: charts must be a list such as [{"type":"bar","title":"Spending","range":"A1:C6"}]`)
+  if (charts.length > SHEET_MAX_CHARTS) throw new SheetError(`${label}: a sheet has at most ${String(SHEET_MAX_CHARTS)} charts`)
+  return charts.map((chart: unknown, at) => {
+    const where = `${label}: charts[${String(at)}]`
+    if (!plain(chart)) throw new SheetError(`${where} must be an object with type, title and range`)
+    for (const key of Object.keys(chart)) if (!['type', 'title', 'range'].includes(key)) throw new SheetError(`${where}: unknown field "${key}" (allowed: type, title, range)`)
+    const { type, title, range } = chart
+    if (typeof type !== 'string' || !(CHART_TYPES as readonly string[]).includes(type)) throw new SheetError(`${where}: type must be one of ${CHART_TYPES.join(', ')}`)
+    if (typeof title !== 'string' || title.trim() === '' || title.length > CHART_TITLE_MAX) throw new SheetError(`${where}: title must be 1-${String(CHART_TITLE_MAX)} characters`)
+    const ends = typeof range === 'string' ? range.split(':') : []
+    const a = ends.length === 2 ? parseRef(ends[0]!) : undefined
+    const b = ends.length === 2 ? parseRef(ends[1]!) : undefined
+    if (a === undefined || b === undefined) throw new SheetError(`${where}: range must be a range such as A1:C6 (${refRule})`)
+    if (b.row <= a.row || b.col <= a.col) throw new SheetError(`${where}: range ${String(range)} must run from its top-left cell to its bottom-right one and cover at least 2 rows and 2 columns (first row series names, first column labels)`)
+    return { type, title, range } as Chart
+  })
 }
 
 /**
@@ -118,24 +144,36 @@ export function parseWorkbook(text: string): Workbook {
 }
 
 /**
- * Set or clear cells of one sheet.
+ * Set or clear cells of one sheet and/or replace its charts.
  * @param workbook - a valid workbook.
  * @param sheet - the sheet's name (the first when omitted).
- * @param cells - cell reference to the new value; `null` clears the cell.
+ * @param cells - cell reference to the new value; `null` clears the cell. Optional when `charts` is given.
+ * @param charts - the sheet's whole new chart list (`[]` clears). Optional when `cells` is given.
  * @returns the new workbook (the argument is left as it was).
  */
-export function editCells(workbook: Workbook, sheet: unknown, cells: unknown): Workbook {
+export function editCells(workbook: Workbook, sheet: unknown, cells: unknown, charts?: unknown): Workbook {
   if (sheet !== undefined && sheet !== null && typeof sheet !== 'string') throw new SheetError('sheet must be the name of a sheet')
-  if (!plain(cells) || Object.keys(cells).length === 0) throw new SheetError('cells is required: an object of cell reference to value, such as {"B2":3.5,"C2":"=B2*2"}; null clears a cell')
+  const hasCharts = charts !== undefined && charts !== null
+  const hasCells = cells !== undefined && cells !== null
+  if (!hasCells && !hasCharts) throw new SheetError('cells or charts is required: cells is an object of cell reference to value, such as {"B2":3.5,"C2":"=B2*2"} (null clears a cell); charts is the sheet\'s whole chart list')
+  if (hasCells && (!plain(cells) || (Object.keys(cells).length === 0 && !hasCharts))) throw new SheetError('cells must be an object of cell reference to value, such as {"B2":3.5,"C2":"=B2*2"}; null clears a cell')
   const wanted = sheet === undefined || sheet === null || sheet === '' ? workbook.sheets[0]!.name : sheet
   const target = workbook.sheets.find(candidate => candidate.name === wanted)
   if (target === undefined) throw new SheetError(`No sheet "${wanted}" in this app (sheets: ${workbook.sheets.map(candidate => candidate.name).join(', ')})`)
   const next = { ...target.cells }
-  for (const [ref, value] of Object.entries(cells)) {
-    if (parseRef(ref) === undefined) throw new SheetError(`"${ref}" is not ${refRule}`)
-    if (value === null) { delete next[ref]; continue }
-    checkValue(`Cell ${ref}`, value)
-    next[ref] = value as CellValue
+  if (hasCells) {
+    for (const [ref, value] of Object.entries(cells)) {
+      if (parseRef(ref) === undefined) throw new SheetError(`"${ref}" is not ${refRule}`)
+      if (value === null) { delete next[ref]; continue }
+      checkValue(`Cell ${ref}`, value)
+      next[ref] = value as CellValue
+    }
   }
-  return { sheets: workbook.sheets.map(candidate => candidate === target ? { ...candidate, cells: next } : candidate) }
+  const edited: Sheet = { ...target, cells: next }
+  if (hasCharts) {
+    const list = checkCharts(`Sheet "${target.name}"`, charts)
+    if (list.length === 0) delete edited.charts
+    else edited.charts = list
+  }
+  return { sheets: workbook.sheets.map(candidate => candidate === target ? edited : candidate) }
 }

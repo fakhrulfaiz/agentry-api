@@ -7042,7 +7042,7 @@ paths:
           $ref: "#/components/responses/StoreUnavailable"
     post:
       summary: "Make an app by hand (a blank doc)"
-      description: "Extension. Stores a new app of the chat with no model turn: `app_<12 hex>`, kept as its first hand edit, so it shows in the listing with `edited: true` and can be saved (`PUT`), published and read by the agent (`read_app`, `edit_app`). `html` may be empty (a sheet then starts as a blank workbook); a sheet's `html` must be a JSON workbook (else 400 `invalid_sheet`)."
+      description: "Extension. Stores a new app of the chat with no model turn: `app_<12 hex>`, kept as its first hand edit, so it shows in the listing with `edited: true` and can be saved (`PUT`), published and read by the agent (`read_app`, `edit_app`). `html` may be empty (a sheet then starts as a blank workbook); a sheet's `html` must be a JSON workbook (else 400 `invalid_sheet`); a sheet may carry up to 6 `charts` (`{type: bar|line|area|pie, title, range}`)."
       tags:
         - Sessions
       requestBody:

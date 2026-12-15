@@ -53,19 +53,19 @@ function checkSheet(html: string): void {
 }
 
 const DESCRIPTION = [
-  'Show the person a small interactive app in the chat: a mini app, chart, calculator, dashboard, game or explainer. Plain data stays a Markdown table.',
+  'Show the person a small interactive app in the chat: a mini app, chart, calculator, game or explainer. Plain data stays a Markdown table.',
   'html: a full HTML document or fragment with inline <style> and <script> (at most 256 KB), data embedded.',
-  'kind: app (default). page is a one-page website: for a website or landing page call this with kind page at once, no files or shell (only a multi-page site or build needs those). slides is a deck (unless a .pptx is asked for). doc is a document (report, essay, notes, proposal) the person edits: body HTML only (h1-h4, p, ul, ol, blockquote, pre, table, a, strong, em). sheet is a spreadsheet: html is JSON {"sheets":[{"name":"Sheet1","cells":{"A1":"Item","B2":3.5,"B3":"=SUM(B2:B2)"},"bold":["A1:B1"]}]}, cells by A1 ref (text, number, boolean or =formula), at most 5 sheets, 2000 rows, columns A-AZ.',
+  'kind: app (default). page is a one-page website: for a website or landing page call this with kind page at once, no files or shell. slides is a deck (unless a .pptx is asked for). doc is a document (report, essay, notes, proposal) the person edits: body HTML only (h1-h4, p, ul, ol, blockquote, pre, table, a, strong, em). sheet is a spreadsheet: html is JSON {"sheets":[{"name":"Sheet1","cells":{"A1":"Item","B2":3.5,"B3":"=SUM(B2:B2)"},"bold":["A1:B1"]}]}, cells by A1 ref (text, number, boolean or =formula), at most 5 sheets, 2000 rows, columns A-AZ. Optional per sheet "charts":[{"type":"bar|line|area|pie","title":"T","range":"A1:B3"}] (range: row 1 series names, column 1 labels).',
   'For slides, html is <style> first, then <section class="slide"> elements laid out for a fixed 1920x1080 box; the app scales them and handles navigation, so write none. Put entrance animations under .slide.active.',
-  'Write the HTML straight into this call, not to a file or browser: the person sees it live. No skill or plan is needed.',
+  'Write the HTML straight into this call: the person sees it live.',
   'It runs locked: no network, storage or popups. Scripts, styles and fonts load only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com and Google Fonts; images must be data: URLs.',
   'Theme variables: --app-bg, --app-fg, --app-muted, --app-border, --app-accent, --app-font.',
-  'To change an app you showed, call again with the same app_id (a new version replaces the old); for a small change use edit_app. No secrets.',
-  'The person can edit a slide, page, doc or sheet by hand; if they did, this fails until you call read_app.',
+  'To change an app you showed, call again with the same app_id (it replaces the old version); for a small change use edit_app. No secrets.',
+  'If the person edited it by hand, this fails until you call read_app.',
 ].join('\n')
 
 const READ_APP_DESCRIPTION = 'Read an app\'s current HTML, with the person\'s hand edits. Call it before changing an app they may have edited.'
-const EDIT_CELLS_DESCRIPTION = 'Set or clear cells of a sheet: cells maps A1 refs to a text, number, boolean or =formula; null clears. You see formulas, not results. Prefer it to show_app.'
+const EDIT_CELLS_DESCRIPTION = 'Set or clear cells of a sheet (null clears) and/or replace its charts; one is required. You see formulas, not results. Prefer it to show_app.'
 const EDIT_APP_DESCRIPTION = 'Replace the exact text find with replace in an app\'s current HTML (error if find is missing, or repeated without replace_all). Prefer it to show_app for a small change.'
 
 /** What the tools need to know about the person's edits: the store, the chat, and the apps its log holds. */
@@ -262,8 +262,9 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
         app_id: { type: 'string', description: 'The id of a sheet app.' },
         sheet: { type: 'string', description: 'Sheet name (default: the first).' },
         cells: { type: 'object', description: 'A1 ref to value, e.g. {"B2":3.5,"C2":"=B2*2"}; null clears.' },
+        charts: { type: 'array', description: 'Whole chart list [{"type","title","range":"A1:C6"}]; [] clears.' },
       },
-      required: ['app_id', 'cells'],
+      required: ['app_id'],
       additionalProperties: false,
     },
     output: {
@@ -271,7 +272,7 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
     async execute(args: unknown) {
-      const { app_id: id, sheet, cells } = (args ?? {}) as { app_id?: unknown; sheet?: unknown; cells?: unknown }
+      const { app_id: id, sheet, cells, charts } = (args ?? {}) as { app_id?: unknown; sheet?: unknown; cells?: unknown; charts?: unknown }
       if (typeof id !== 'string' || id === '') throw new ShowAppError('app_id is required: the id of a sheet')
       const { shown, edit } = await lookup(id)
       const app = appOf(shown, edit)
@@ -279,7 +280,7 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       if (app.kind !== 'sheet') throw new ShowAppError(`App "${id}" is not a sheet (kind ${app.kind}); use edit_app`)
       guard(id, shown, edit)
       let html: string
-      try { html = JSON.stringify(editCells(parseWorkbook(app.html), sheet, cells)) } catch (error) { throw error instanceof SheetError ? new ShowAppError(error.message) : error }
+      try { html = JSON.stringify(editCells(parseWorkbook(app.html), sheet, cells, charts)) } catch (error) { throw error instanceof SheetError ? new ShowAppError(error.message) : error }
       if (Buffer.byteLength(html, 'utf8') > SHOW_APP_HTML_MAX) throw new ShowAppError(`the sheet would be too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)`)
       covered.set(id, Date.now())
       void refresh().catch(() => undefined)
