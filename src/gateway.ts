@@ -29,6 +29,7 @@ import type { BrowserGateDecision } from './sandbox/browser-control.ts'
 import { DeliverablesCache } from './history/deliverables-cache.ts'
 import { folderKeptFiles, s3KeptFiles, type KeptFiles } from './files/kept-files.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
+import type { AppEntry } from './history/apps.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
@@ -203,6 +204,8 @@ export class AgentsGateway {
   /** Browser recordings (`browser_recording_*` tools), stopped at turn end. */
   readonly browserRecorder: BrowserRecorder
   private readonly deliverablesCache = new DeliverablesCache<DeliverableEntry>(500)
+  /** Smaller than the deliverables cache: an entry holds each app's HTML. */
+  private readonly appsCache = new DeliverablesCache<AppEntry>(100)
   private readonly watchHub = new WatchHub()
   private readonly skillsGithub: GithubDeps | undefined
   private readonly composioRelay: ComposioRelay | undefined
@@ -897,6 +900,7 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/sessions/:session_id/artifacts/*path', handler: (_req, res, url, params, p) => this.artifactRoutes.getArtifact(res, params, p.owner, url.searchParams.get('download') === '1') },
       { method: 'GET', pattern: '/agents/sessions/:session_id/renders/pdf/*path', handler: (req, res, _url, params, p) => renderOfficePdf(this.officeRender, req, res, p.owner, routeParam(params, 'session_id'), params['path'] ?? '') },
       { method: 'GET', pattern: '/agents/sessions/:session_id/deliverables', handler: (_req, res, _url, params, p) => this.artifactRoutes.listDeliverables(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/sessions/:session_id/apps', handler: (_req, res, _url, params, p) => this.artifactRoutes.listApps(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/browser/live', handler: (req, res, _url, params, p) => this.browserRoutes.streamBrowserLive(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/control', handler: (req, res, _url, params, p) => this.browserRoutes.browserControl(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/input', handler: (req, res, _url, params, p) => this.browserRoutes.browserInput(req, res, params, p.owner) },
@@ -991,6 +995,7 @@ export class AgentsGateway {
       get openDelegations() { return g.openDelegations },
       deleteEnvironmentsForSession: ((...args: unknown[]) => Reflect.apply(g.deleteEnvironmentsForSession, g, args)) as GatewayHost['deleteEnvironmentsForSession'],
       get deliverablesCache() { return g.deliverablesCache },
+      get appsCache() { return g.appsCache },
       destroyEnvironment: ((...args: unknown[]) => Reflect.apply(g.destroyEnvironment, g, args)) as GatewayHost['destroyEnvironment'],
       discardSession: ((...args: unknown[]) => Reflect.apply(g.discardSession, g, args)) as GatewayHost['discardSession'],
       ensureLive: ((...args: unknown[]) => Reflect.apply(g.ensureLive, g, args)) as GatewayHost['ensureLive'],

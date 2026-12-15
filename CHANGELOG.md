@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-15: `GET /v1/agents/sessions/{id}/apps` ([notes](docs/changes/2026-12-15-session-apps.md)): the latest version of each app the chat made with `show_app` (mini apps, slides, web pages), with its HTML.
 - 2026-12-15: Live canvas ([notes](docs/changes/2026-12-15-tool-call-stream.md)): `show_app` takes `kind` (`app`, `slides`, `page`), and the session stream carries `agent.session.tool_call.delta` with the arguments of a `show_app` call while the model writes them (live only). Bot room `app` lines carry `kind`.
 - 2026-12-15: Workflows over MCP: `POST /v1/agents/workflows/mcp` lets Claude Code, Codex or any MCP client build, run and fix workflows with your API key (`docs/workflows-mcp.md`). Approval steps are still decided by you.
 - 2026-12-15: Running one workflow step accepts `results` of steps tested before it, so steps can be tried one after another.

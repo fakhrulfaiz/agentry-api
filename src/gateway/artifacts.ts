@@ -1,5 +1,5 @@
 /**
- * Session artifacts, deliverables, the artifact watch stream and session file reads.
+ * Session artifacts, deliverables, apps, the artifact watch stream and session file reads.
  *
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
@@ -21,12 +21,12 @@ import { WorkspaceUnavailableError, type SessionFile } from '../render/office-ap
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 
-/** Session artifacts, deliverables, the artifact watch stream and session file reads. */
+/** Session artifacts, deliverables, apps, the artifact watch stream and session file reads. */
 export class ArtifactRoutes {
   /** Copies still being made, so shutdown and tests can wait for them. */
   private readonly keeping = new Set<Promise<void>>()
 
-  constructor(private readonly host: Pick<GatewayHost, 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'appsCache' | 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
 
   /**
    * The agent handed files over: copy them aside, in the background, so they outlive the
@@ -141,9 +141,7 @@ export class ArtifactRoutes {
     const sessionId = routeParam(params, 'session_id')
     const row = await this.host.requireSession(res, owner, sessionId)
     if (!row) return
-    // A running session can present more files at any moment; otherwise the log is fixed until the row changes.
-    const live = this.host.sessionRegistry.getOAISession(sessionId)?.status
-    const version = live === 'in_progress' || live === 'requires_action' ? undefined : `${String(row.updatedAt.getTime())}:${row.status}`
+    const version = this.logVersion(sessionId, row)
     const data = await this.host.deliverablesCache.get(sessionId, version, async () => {
       const workspace = this.host.sessionRegistry.get(sessionId)?.workspace ?? await this.host.history.workspace(sessionId)
       const root = workspace === undefined ? undefined : `${workspace.replace(/\/+$/, '')}/`
@@ -151,6 +149,20 @@ export class ArtifactRoutes {
         root !== undefined && entry.path.startsWith(root) ? { ...entry, path: entry.path.slice(root.length) } : entry)
     })
     json(res, 200, { object: 'list', data })
+  }
+
+  async listApps(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const row = await this.host.requireSession(res, owner, sessionId)
+    if (!row) return
+    const data = await this.host.appsCache.get(sessionId, this.logVersion(sessionId, row), () => this.host.history.apps(sessionId))
+    json(res, 200, { object: 'list', data })
+  }
+
+  /** A running session can add to its log at any moment (`undefined`: do not cache); otherwise the log is fixed until the row changes. */
+  private logVersion(sessionId: string, row: { updatedAt: Date; status: string }): string | undefined {
+    const live = this.host.sessionRegistry.getOAISession(sessionId)?.status
+    return live === 'in_progress' || live === 'requires_action' ? undefined : `${String(row.updatedAt.getTime())}:${row.status}`
   }
 
   async getArtifact(res: ServerResponse, params: Record<string, string>, owner: OwnerId, download: boolean): Promise<void> {

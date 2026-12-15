@@ -19,6 +19,7 @@ import { BrowserRecorder } from '../sandbox/browser-recording.ts'
 import { DeliverablesCache } from '../history/deliverables-cache.ts'
 import type { KeptFiles } from '../files/kept-files.ts'
 import type { DeliverableEntry } from '../history/deliverables.ts'
+import type { AppEntry } from '../history/apps.ts'
 import { type GithubDeps } from '../skills/github.ts'
 import { type BuiltinSkill } from '../skills/resolve.ts'
 import type { ComposioRelay } from '../composio-relay.ts'
@@ -107,6 +108,7 @@ export interface GatewayHost {
   readonly delegatePresets: { acquire(owner: string, agentId: string, sandbox?: DelegateSandbox): Promise<DelegatePresetLease>; evictAgent(agentId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
   readonly deleteEnvironmentsForSession: (owner: OwnerId, sessionId: string) => Promise<void>
   readonly deliverablesCache: DeliverablesCache<DeliverableEntry>
+  readonly appsCache: DeliverablesCache<AppEntry>
   readonly destroyEnvironment: (record: EnvironmentRecord) => Promise<void>
   readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>
   readonly ensureLive: (row: SessionIndexRow) => Promise<void>
