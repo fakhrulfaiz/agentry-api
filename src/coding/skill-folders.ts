@@ -17,9 +17,10 @@ export function foldersOf(resolved: ResolvedSkills, root: string): SkillFolder[]
 
 /**
  * @param input.agentId - the saved agent whose skills to use; `undefined` (or an id that is no saved agent, as for the default chat) gives the default chat's set.
+ * @param input.projectId - the chat's project, whose skills are added.
  * @param input.root - the installed-skills folder (`skills.dir`).
  */
-export async function enabledSkillFolders(input: { store: Store; owner: OwnerId; agentId: string | undefined; builtins: readonly BuiltinSkill[]; root: string }): Promise<SkillFolder[]> {
+export async function enabledSkillFolders(input: { store: Store; owner: OwnerId; agentId: string | undefined; projectId?: string | null; builtins: readonly BuiltinSkill[]; root: string }): Promise<SkillFolder[]> {
   const agent = input.agentId === undefined ? undefined : await input.store.agents.get(input.owner, input.agentId)
-  return foldersOf(await resolveAgentSkills({ agent, owner: input.owner, store: input.store, builtins: input.builtins }), input.root)
+  return foldersOf(await resolveAgentSkills({ agent, owner: input.owner, store: input.store, builtins: input.builtins, projectId: input.projectId ?? null }), input.root)
 }

@@ -21,7 +21,7 @@ export interface BuiltinSkill {
 /** One agent's effective skills. */
 export interface ResolvedSkills {
   builtins: BuiltinSkill[]
-  /** Active library and private rows. */
+  /** Active library, private and project rows; a project row replaces a library row of the same name. */
   installed: SkillRow[]
 }
 
@@ -64,18 +64,31 @@ export async function resolveAgentSkills(input: {
   owner: OwnerId
   store: Store
   builtins: readonly BuiltinSkill[]
+  /** The session's project, if any: its active skills are added for every agent and for the default chat. */
+  projectId?: string | null
 }): Promise<ResolvedSkills> {
-  const { agent, owner, store } = input
+  const { owner, store } = input
   const rows = await store.skills.list(owner, { status: 'active' })
+  const projectRows = input.projectId == null ? [] : rows.filter(r => r.scope === 'project' && r.project_id === input.projectId && r.lifecycle !== 'archived')
+  const withProject = (resolved: ResolvedSkills): ResolvedSkills => {
+    if (projectRows.length === 0) return resolved
+    const taken = new Set(projectRows.map(r => r.name))
+    return { ...resolved, installed: [...resolved.installed.filter(r => !taken.has(r.name)), ...projectRows] }
+  }
+  return withProject(resolveBase(input.agent, input.builtins, rows))
+}
+
+/** The agent's own set (built-ins, library and private rows), without project skills. */
+function resolveBase(agent: Pick<OAIAgent, 'id' | 'skills'> | undefined, builtins: readonly BuiltinSkill[], rows: SkillRow[]): ResolvedSkills {
   const library = rows.filter(r => r.scope === 'library')
   const own = agent === undefined ? [] : rows.filter(r => r.scope === 'agent' && r.agent_id === agent.id && r.lifecycle !== 'archived')
   const selection = agent?.skills ?? null
-  if (agent === undefined) return { builtins: [...input.builtins], installed: library }
-  if (selection === null) return { builtins: [...input.builtins], installed: own }
+  if (agent === undefined) return { builtins: [...builtins], installed: library }
+  if (selection === null) return { builtins: [...builtins], installed: own }
   const builtinNames = new Set(selection.builtin)
   const libraryIds = new Set(selection.library)
   return {
-    builtins: input.builtins.filter(b => builtinNames.has(b.name)),
+    builtins: builtins.filter(b => builtinNames.has(b.name)),
     installed: [...library.filter(r => libraryIds.has(r.id)), ...own],
   }
 }

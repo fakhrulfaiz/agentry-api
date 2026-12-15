@@ -31,12 +31,14 @@ export interface InstallTarget {
   scope: SkillScope
   /** Saved agent id, for `scope: 'agent'`. */
   agentId?: string
+  /** Project id, for `scope: 'project'`. */
+  projectId?: string
 }
 
 /** The install target names an agent the caller does not have. */
 export class SkillTargetNotFoundError extends Error {
-  constructor(agentId: string) {
-    super(`Agent "${agentId}" not found`)
+  constructor(id: string, kind: 'Agent' | 'Project' = 'Agent') {
+    super(`${kind} "${id}" not found`)
     this.name = 'SkillTargetNotFoundError'
   }
 }
@@ -50,10 +52,14 @@ const now = (): number => Math.floor(Date.now() / 1000)
  * @param value - request target fields.
  * @returns the target, or a message for a bad one.
  */
-export function parseTarget(value: { scope?: unknown; agent_id?: unknown }): InstallTarget | string {
+export function parseTarget(value: { scope?: unknown; agent_id?: unknown; project_id?: unknown }): InstallTarget | string {
   const scope = value.scope ?? 'library'
-  if (scope !== 'library' && scope !== 'agent') return 'scope must be "library" or "agent"'
+  if (scope !== 'library' && scope !== 'agent' && scope !== 'project') return 'scope must be "library", "agent" or "project"'
   if (scope === 'library') return { scope }
+  if (scope === 'project') {
+    if (typeof value.project_id !== 'string' || value.project_id === '') return 'project_id is required for scope "project"'
+    return { scope, projectId: value.project_id }
+  }
   if (typeof value.agent_id !== 'string' || value.agent_id === '') return 'agent_id is required for scope "agent"'
   return { scope, agentId: value.agent_id }
 }
@@ -77,12 +83,16 @@ export async function stageSkill(
   if (target.scope === 'agent' && (target.agentId === undefined || await deps.store.agents.get(owner, target.agentId) === undefined)) {
     throw new SkillTargetNotFoundError(target.agentId ?? '')
   }
+  if (target.scope === 'project' && (target.projectId === undefined || await deps.store.projects.get(owner, target.projectId) === undefined)) {
+    throw new SkillTargetNotFoundError(target.projectId ?? '', 'Project')
+  }
   const at = now()
   const row: SkillRow = {
     id: `skill_${randomUUID().replaceAll('-', '')}`,
     owner,
     scope: target.scope,
     agent_id: target.scope === 'agent' ? target.agentId ?? null : null,
+    project_id: target.scope === 'project' ? target.projectId ?? null : null,
     name: pkg.name,
     description: pkg.description,
     source,

@@ -635,19 +635,19 @@ describe.each(harnesses)('Workflows store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql', '0032-published-app.sql', '0033-app-edit-doc.sql', '0034-app-edit-sheet.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql', '0032-published-app.sql', '0033-app-edit-doc.sql', '0034-app-edit-sheet.sql', '0035-skill-project-scope.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql', '0032-published-app.sql', '0033-app-edit-doc.sql', '0034-app-edit-sheet.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql', '0032-published-app.sql', '0033-app-edit-doc.sql', '0034-app-edit-sheet.sql', '0035-skill-project-scope.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql', '0032-published-app.sql', '0033-app-edit-doc.sql', '0034-app-edit-sheet.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql', '0032-published-app.sql', '0033-app-edit-doc.sql', '0034-app-edit-sheet.sql', '0035-skill-project-scope.sql'])
     } finally {
       await client.end()
     }
@@ -693,6 +693,7 @@ describe('Postgres migrations', () => {
         '(owner_id, project_id, created_at DESC)',
         '(status)',
         '(owner_id, skill_id, version)',
+        '(owner_id, project_id)',
         '(owner_id, scope, agent_id)',
         '(status, updated_at)',
         '(owner_id, at)',
@@ -730,7 +731,7 @@ describe('guardStore', () => {
 function skillRow(owner: OwnerId, name: string, extra: Partial<SkillRow> = {}): SkillRow {
   return {
     id: `skill_${name.replaceAll('-', '').padEnd(32, '0').slice(0, 32)}`,
-    owner, scope: 'library', agent_id: null, name, description: `${name} skill`, source: 'upload', origin: null,
+    owner, scope: 'library', agent_id: null, project_id: null, name, description: `${name} skill`, source: 'upload', origin: null,
     content_hash: 'h', has_scripts: false, status: 'active', source_session_id: null, used_count: 0, locked: false, pinned: false, lifecycle: 'active', last_used_at: null, created_at: 1_000, updated_at: 1_000, ...extra,
   }
 }

@@ -6,7 +6,7 @@ import type pg from 'pg'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { SkillNameTakenError, type SkillCollection, type SkillRow } from './store.ts'
 
-const INSERT_COLUMNS = 'id, owner_id, scope, agent_id, name, description, source, origin, content_hash, has_scripts, status, source_session_id, used_count, locked, pinned, pending_patch_body, pending_patch_reason, pending_patch_created_at, created_at, updated_at, lifecycle, last_used_at, merge_sources'
+const INSERT_COLUMNS = 'id, owner_id, scope, agent_id, name, description, source, origin, content_hash, has_scripts, status, source_session_id, used_count, locked, pinned, pending_patch_body, pending_patch_reason, pending_patch_created_at, created_at, updated_at, lifecycle, last_used_at, merge_sources, project_id'
 const COLUMNS = INSERT_COLUMNS
 
 interface SkillDbRow {
@@ -14,6 +14,7 @@ interface SkillDbRow {
   owner_id: string
   scope: SkillRow['scope']
   agent_id: string | null
+  project_id: string | null
   name: string
   description: string
   source: SkillRow['source']
@@ -44,6 +45,7 @@ function fromDb(row: SkillDbRow): SkillRow {
     owner: row.owner_id as OwnerId,
     scope: row.scope,
     agent_id: row.agent_id,
+    project_id: row.project_id,
     name: row.name,
     description: row.description,
     source: row.source,
@@ -83,12 +85,12 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
     async insert(row) {
       try {
         await pool.query(
-          `insert into skills (${INSERT_COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23)`,
+          `insert into skills (${INSERT_COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
           [row.id, row.owner, row.scope, row.agent_id, row.name, row.description, row.source, row.origin === null ? null : JSON.stringify(row.origin),
             row.content_hash, row.has_scripts, row.status, row.source_session_id ?? null, row.used_count ?? 0, row.locked ?? false, row.pinned ?? false,
             row.pending_patch?.body ?? null, row.pending_patch?.reason ?? null,
             row.pending_patch === undefined ? null : timestamp(row.pending_patch.created_at), timestamp(row.created_at), timestamp(row.updated_at),
-            row.lifecycle ?? 'active', row.last_used_at == null ? null : timestamp(row.last_used_at), row.merge_sources == null ? null : JSON.stringify(row.merge_sources)],
+            row.lifecycle ?? 'active', row.last_used_at == null ? null : timestamp(row.last_used_at), row.merge_sources == null ? null : JSON.stringify(row.merge_sources), row.project_id ?? null],
         )
       } catch (error: unknown) {
         const { code, constraint } = error as { code?: string; constraint?: string }
@@ -104,6 +106,7 @@ export function skillCollection(pool: pg.Pool): SkillCollection {
       const values: unknown[] = [owner]
       if (filter.scope !== undefined) where.push(`scope = $${String(values.push(filter.scope))}`)
       if (filter.agentId !== undefined) where.push(`agent_id = $${String(values.push(filter.agentId))}`)
+      if (filter.projectId !== undefined) where.push(`project_id = $${String(values.push(filter.projectId))}`)
       if (filter.status !== undefined) where.push(`status = $${String(values.push(filter.status))}`)
       const result = await pool.query<SkillDbRow>(`select ${COLUMNS} from skills where ${where.join(' and ')} order by created_at, id`, values)
       return result.rows.map(fromDb)

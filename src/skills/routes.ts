@@ -110,9 +110,9 @@ export class SkillInstallApi {
    * The folder of a skill the caller may read by name: one of their installed skills, else an Agentry built-in.
    * @returns the folder and what kind of skill it is, or `undefined`.
    */
-  private async folderOf(name: string, owner: OwnerId): Promise<{ dir: string; kind: 'builtin' | 'library' | 'private'; description: string; id?: string } | undefined> {
+  private async folderOf(name: string, owner: OwnerId): Promise<{ dir: string; kind: 'builtin' | 'library' | 'private' | 'project'; description: string; id?: string } | undefined> {
     const row = (await this.deps.store.skills.list(owner)).find(r => r.name === name)
-    if (row !== undefined) return { dir: skillDir(this.deps.root, row), kind: row.scope === 'agent' ? 'private' : 'library', description: row.description, id: row.id }
+    if (row !== undefined) return { dir: skillDir(this.deps.root, row), kind: row.scope === 'agent' ? 'private' : row.scope === 'project' ? 'project' : 'library', description: row.description, id: row.id }
     const builtin = this.deps.builtins?.().find(b => b.name === name)
     return builtin === undefined ? undefined : { dir: builtin.dir, kind: 'builtin', description: builtin.description }
   }
@@ -166,11 +166,12 @@ export class SkillInstallApi {
   private async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const scope = url.searchParams.get('scope') ?? undefined
     const agentId = url.searchParams.get('agent_id') ?? undefined
-    if (scope !== undefined && scope !== 'library' && scope !== 'agent') {
-      fail(res, 400, 'bad_request', 'scope must be "library" or "agent"')
+    const projectId = url.searchParams.get('project_id') ?? undefined
+    if (scope !== undefined && scope !== 'library' && scope !== 'agent' && scope !== 'project') {
+      fail(res, 400, 'bad_request', 'scope must be "library", "agent" or "project"')
       return
     }
-    const rows = await this.deps.store.skills.list(owner, { ...(scope ? { scope } : {}), ...(agentId ? { agentId } : {}) })
+    const rows = await this.deps.store.skills.list(owner, { ...(scope ? { scope } : {}), ...(agentId ? { agentId } : {}), ...(projectId ? { projectId } : {}) })
     const data = await Promise.all(rows.map(async row => toWireInstalled(row, await usedBy(this.deps.store, owner, row))))
     json(res, 200, { object: 'list', data })
   }

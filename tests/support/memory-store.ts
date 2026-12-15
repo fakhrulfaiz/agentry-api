@@ -566,7 +566,7 @@ export class MemoryStore implements Store {
       return Promise.resolve(row !== undefined && row.owner === owner ? structuredClone(row) : undefined)
     },
     list: (owner, filter = {}) => Promise.resolve([...this.#skills.values()]
-      .filter(r => r.owner === owner && (filter.scope === undefined || r.scope === filter.scope) && (filter.agentId === undefined || r.agent_id === filter.agentId) && (filter.status === undefined || r.status === filter.status))
+      .filter(r => r.owner === owner && (filter.scope === undefined || r.scope === filter.scope) && (filter.agentId === undefined || r.agent_id === filter.agentId) && (filter.projectId === undefined || r.project_id === filter.projectId) && (filter.status === undefined || r.status === filter.status))
       .sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1))
       .map(r => structuredClone(r))),
     update: (id, owner, patch) => {

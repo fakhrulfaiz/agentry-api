@@ -197,8 +197,8 @@ export interface AgentSkill {
   description?: string
   /** Where the skill came from: `builtin`, an install source (`upload`, `github`, `editor`, `chat`), or a Host discovery source such as `bundled`. */
   source?: string
-  /** `builtin` (Agentry's own), `library` (the owner's), `private` (this agent's), or `bundled` (always on, such as `office-*`). */
-  kind: 'builtin' | 'library' | 'private' | 'bundled'
+  /** `builtin` (Agentry's own), `library` (the owner's), `private` (this agent's), `project` (this chat's project's), or `bundled` (always on, such as `office-*`). */
+  kind: 'builtin' | 'library' | 'private' | 'project' | 'bundled'
   /** Installed skill id (`library` and `private` only). */
   id?: string
   /** Whether an installed skill includes executable files. */

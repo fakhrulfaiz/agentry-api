@@ -16,7 +16,7 @@ import type { ResolvedSkills } from './resolve.ts'
 export const AGENTRY_SKILL_PROVIDER = 'agentry'
 
 /** Discovery sources the provider reports, one per kind. */
-export const AGENTRY_SOURCES = { builtin: 'agentry-builtin', library: 'agentry-library', private: 'agentry-private' } as const
+export const AGENTRY_SOURCES = { builtin: 'agentry-builtin', library: 'agentry-library', private: 'agentry-private', project: 'agentry-project' } as const
 
 /** Rank of Agentry skills against other providers' duplicates (lower wins). */
 const RANK = 50
@@ -48,7 +48,7 @@ export function createAgentrySkillProvider(deps: {
       })
       return [
         ...resolved.builtins.map(b => candidate(b.name, b.description, b.dir, AGENTRY_SOURCES.builtin)),
-        ...resolved.installed.map(r => candidate(r.name, r.description, skillDir(deps.root, r), r.scope === 'agent' ? AGENTRY_SOURCES.private : AGENTRY_SOURCES.library)),
+        ...resolved.installed.map(r => candidate(r.name, r.description, skillDir(deps.root, r), r.scope === 'agent' ? AGENTRY_SOURCES.private : r.scope === 'project' ? AGENTRY_SOURCES.project : AGENTRY_SOURCES.library)),
       ]
     },
     async get(candidate): Promise<SkillDefinition | undefined> {

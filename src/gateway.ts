@@ -666,6 +666,7 @@ export class AgentsGateway {
           store: this.store,
           owner: owner as OwnerId,
           agentId: (callerSessionId === undefined ? undefined : callerAgents.get(callerSessionId)) ?? this.sessionRegistry.get(rootSessionId)?.projector.base.agent.id,
+          projectId: (await this.store.sessions.get(rootSessionId, owner as OwnerId))?.projectId ?? null,
           builtins: this.builtinSkills(),
           root: this.skillsRoot,
         }),

@@ -2414,9 +2414,12 @@ paths:
                   type: string
                 scope:
                   type: string
-                  enum: [library, agent]
+                  enum: [library, agent, project]
                 agent_id:
                   type: string
+                project_id:
+                  type: string
+                  description: Required for scope `project`; a project the caller does not have answers 404.
               required: [repo, path]
       responses:
         "201":
@@ -2490,7 +2493,7 @@ paths:
                     type: string
                   kind:
                     type: string
-                    enum: [builtin, library, private]
+                    enum: [builtin, library, private, project]
                   id:
                     type: string
                   files:
@@ -2559,7 +2562,7 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
       summary: List installed skills
-      description: The caller's library and agent-private skills, oldest first, including ones still in review.
+      description: The caller's library, agent-private and project skills, oldest first, including ones still in review.
       tags:
         - Agents
       parameters:
@@ -2568,8 +2571,13 @@ paths:
           required: false
           schema:
             type: string
-            enum: [library, agent]
+            enum: [library, agent, project]
         - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: project_id
           in: query
           required: false
           schema:
@@ -3641,9 +3649,12 @@ paths:
                   format: binary
                 scope:
                   type: string
-                  enum: [library, agent]
+                  enum: [library, agent, project]
                 agent_id:
                   type: string
+                project_id:
+                  type: string
+                  description: Required for scope `project`; a project the caller does not have answers 404.
               required: [file]
           application/json:
             schema:
@@ -3657,9 +3668,12 @@ paths:
                   type: string
                 scope:
                   type: string
-                  enum: [library, agent]
+                  enum: [library, agent, project]
                 agent_id:
                   type: string
+                project_id:
+                  type: string
+                  description: Required for scope `project`; a project the caller does not have answers 404.
               required: [name, description, body]
       responses:
         "201":
@@ -8772,8 +8786,8 @@ components:
           description: "`builtin`, an install source (`upload`, `github`, `editor`, `chat`), or a Host discovery source such as `bundled`."
         kind:
           type: string
-          enum: [builtin, library, private, bundled]
-          description: "`builtin` is Agentry's own; `library` the owner's; `private` this agent's; `bundled` is always on (such as `office-*`)."
+          enum: [builtin, library, private, project, bundled]
+          description: "`builtin` is Agentry's own; `library` the owner's; `private` this agent's; `project` this chat's project's; `bundled` is always on (such as `office-*`)."
         id:
           type: string
           description: Installed skill id (`library` and `private` only).
@@ -9205,7 +9219,7 @@ components:
         - $ref: "#/components/schemas/McpTool"
     InstalledSkill:
       type: object
-      description: A library or agent-private skill.
+      description: A library, agent-private or project skill.
       properties:
         id:
           type: string
@@ -9213,9 +9227,12 @@ components:
           const: agent.skill
         scope:
           type: string
-          enum: [library, agent]
+          enum: [library, agent, project]
         agent_id:
           type: [string, "null"]
+        project_id:
+          type: [string, "null"]
+          description: The project of a `project` skill; otherwise null. Archiving or deleting the project sets `lifecycle` to `archived`; unarchiving restores it.
         name:
           type: string
         description:

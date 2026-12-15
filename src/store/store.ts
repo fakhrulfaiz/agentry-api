@@ -258,7 +258,7 @@ export interface FileCollection {
 
 /** Agentry's durable storage. Rejections mean the backing database failed, except `InvalidCursorError`. */
 /** Where an installed skill applies: the owner's library, or one saved agent. */
-export type SkillScope = 'library' | 'agent'
+export type SkillScope = 'library' | 'agent' | 'project'
 /** How a skill was installed. */
 export type SkillSource = 'upload' | 'github' | 'editor' | 'chat'
 /** GitHub provenance of an imported skill. */
@@ -286,6 +286,8 @@ export interface SkillRow {
   scope: SkillScope
   /** Saved agent id when `scope` is `agent`; otherwise null. */
   agent_id: string | null
+  /** Project id when `scope` is `project`; otherwise null. Tests may omit it. */
+  project_id?: string | null
   name: string
   description: string
   source: SkillSource
@@ -332,7 +334,7 @@ export interface SkillCollection {
   insert(row: SkillRow): Promise<void>
   get(id: string, owner: OwnerId): Promise<SkillRow | undefined>
   /** @returns the owner's rows matching every given filter, oldest first. */
-  list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
+  list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; projectId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
   update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id' | 'locked' | 'pinned' | 'lifecycle' | 'last_used_at'>> & { pending_patch?: SkillPatch | null; merge_sources?: string[] | null }): Promise<SkillRow | undefined>
   /**

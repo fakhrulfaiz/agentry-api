@@ -69,7 +69,7 @@ interface Loaded {
  */
 export function toWireSkill(skill: SkillSummary): AgentSkill {
   if (skill.provider === AGENTRY_SKILL_PROVIDER) {
-    const kind = skill.source === AGENTRY_SOURCES.builtin ? 'builtin' : skill.source === AGENTRY_SOURCES.private ? 'private' : 'library'
+    const kind = skill.source === AGENTRY_SOURCES.builtin ? 'builtin' : skill.source === AGENTRY_SOURCES.private ? 'private' : skill.source === AGENTRY_SOURCES.project ? 'project' : 'library'
     return { name: skill.name, description: skill.description, source: kind === 'builtin' ? 'builtin' : skill.source, kind, enabled: true }
   }
   return { name: skill.name, description: skill.description, source: skill.source, kind: 'bundled', enabled: true }
@@ -160,7 +160,7 @@ export class SkillsApi {
     const merged = [...extra, ...entries.filter(e => !names.has(e.name))]
     const rows = new Map((await this.deps.installed?.(owner) ?? []).map(r => [r.name, r]))
     return merged.map((entry) => {
-      const row = entry.kind === 'library' || entry.kind === 'private' ? rows.get(entry.name) : undefined
+      const row = entry.kind === 'library' || entry.kind === 'private' || entry.kind === 'project' ? rows.get(entry.name) : undefined
       return row === undefined ? entry : { ...entry, source: row.source, id: row.id, has_scripts: row.has_scripts }
     })
   }

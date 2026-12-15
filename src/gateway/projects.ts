@@ -17,7 +17,21 @@ import type { GatewayHost } from './host.ts'
 
 /** Projects CRUD routes. */
 export class ProjectRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'skillInvalidations'>) {}
+
+  /**
+   * Archive (or restore) a project's skills with the project, so they stop (or start again) applying to its chats.
+   * They stay `project` skills: never moved to the library.
+   */
+  private async setSkillsArchived(owner: OwnerId, projectId: string, archived: boolean): Promise<void> {
+    const rows = await this.host.store.skills.list(owner, { scope: 'project', projectId })
+    const at = Math.floor(Date.now() / 1000)
+    for (const row of rows) {
+      if ((row.lifecycle === 'archived') === archived) continue
+      await this.host.store.skills.update(row.id, owner, { lifecycle: archived ? 'archived' : 'active', updated_at: at })
+    }
+    if (rows.length > 0) this.host.skillInvalidations.invalidate(owner)
+  }
 
   /** A project of this owner, or a 404 response when it is missing or foreign. */
   async projectFor(res: ServerResponse, owner: OwnerId, params: Record<string, string>): Promise<OAIProject | undefined> {
@@ -87,8 +101,12 @@ export class ProjectRoutes {
       archived_at: archive ? now : null,
       updated_at: now,
     })
-    if (updated === undefined) notFound(res, `Project "${project.id}" not found`)
-    else json(res, 200, updated)
+    if (updated === undefined) {
+      notFound(res, `Project "${project.id}" not found`)
+      return
+    }
+    await this.setSkillsArchived(owner, project.id, archive)
+    json(res, 200, updated)
   }
 
   async deleteProject(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -104,6 +122,7 @@ export class ProjectRoutes {
       return
     }
     await this.host.store.projects.delete(owner, project.id)
+    await this.setSkillsArchived(owner, project.id, true)
     json(res, 200, { id: project.id, object: 'project.deleted', deleted: true })
   }
 }

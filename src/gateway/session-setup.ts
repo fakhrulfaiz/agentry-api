@@ -107,14 +107,21 @@ export class SessionSetup {
    * @param agentCtx - agent-scoped context.
    * @param agentId - session agent id.
    * @param owner - session owner.
+   * @param sessionId - the chat, whose project's skills are added (read on every catalog read, so a moved chat follows its project).
    */
-  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId): void {
+  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId, sessionId?: string): void {
     const registry = (agentCtx as { get?: (name: string) => unknown }).get?.call(agentCtx, 'skills') as
       { registerProvider?: (create: (control: SkillProviderControl) => SkillProvider) => () => void } | undefined
     if (typeof registry?.registerProvider !== 'function') return
     const create = createAgentrySkillProvider({
       root: this.host.skillsRoot,
-      resolve: async () => resolveAgentSkills({ agent: await this.host.store.agents.get(owner, agentId), owner, store: this.host.store, builtins: this.host.builtinSkills() }),
+      resolve: async () => resolveAgentSkills({
+        agent: await this.host.store.agents.get(owner, agentId),
+        owner,
+        store: this.host.store,
+        builtins: this.host.builtinSkills(),
+        projectId: sessionId === undefined ? null : (await this.host.store.sessions.get(sessionId, owner))?.projectId ?? this.host.sessionRegistry.get(sessionId)?.projector.base.projectId ?? null,
+      }),
       onLoad: (row) => { void this.host.store.skills.countUse(row.id, owner).catch(() => undefined) },
     })
     const unregister = registry.registerProvider((control) => {
@@ -425,7 +432,7 @@ export class SessionSetup {
       createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
       builtinSkills: this.host.builtinSkills,
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
-      mountAgentrySkills: (agentCtx, agentId, owner) => this.mountAgentrySkills(agentCtx, agentId, owner),
+      mountAgentrySkills: (agentCtx, agentId, owner, sessionId) => this.mountAgentrySkills(agentCtx, agentId, owner, sessionId),
       onAgentChange: async (agentId) => { await this.host.delegatePresets?.evictAgent(agentId) },
       emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),
