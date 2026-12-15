@@ -23,6 +23,7 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Note | Summary |
 | --- | --- |
+| [2026-12-15-canvas-publish.md](changes/2026-12-15-canvas-publish.md) | `POST /agents/sessions/{id}/apps/{app_id}/publish`: publish the canvas page directly |
 | [2026-12-15-session-apps.md](changes/2026-12-15-session-apps.md) | `GET /agents/sessions/{id}/apps`: the latest version of each `show_app` app of a chat |
 | [2026-12-15-app-edits.md](changes/2026-12-15-app-edits.md) | `PUT /agents/sessions/{id}/apps/{app_id}`: hand edits of an app, `read_app`, the `show_app` guard |
 | [2026-12-15-tool-call-stream.md](changes/2026-12-15-tool-call-stream.md) | `show_app` gains `kind`, and its arguments are streamed live as `agent.session.tool_call.delta` |

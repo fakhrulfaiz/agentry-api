@@ -24,15 +24,15 @@ export function notificationCollection(pool: pg.Pool): NotificationCollection {
 
 interface SiteRecord {
   id: string; owner_id: string; name: string; destination: PublishDestination; url: string; site_ref: string; files: number; size_bytes: string
-  created_at: Date; updated_at: Date; session_id: string | null; agent_id: string | null; bot_id: string | null
+  created_at: Date; updated_at: Date; session_id: string | null; agent_id: string | null; bot_id: string | null; app_id: string | null
 }
 
-const SITE_COLUMNS = 'id, owner_id, name, destination, url, site_ref, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id'
+const SITE_COLUMNS = 'id, owner_id, name, destination, url, site_ref, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id, app_id'
 
 function siteOf(row: SiteRecord): PublishedSiteRow {
   return {
     id: row.id, owner: row.owner_id as OwnerId, name: row.name, destination: row.destination, url: row.url, siteRef: row.site_ref, files: row.files,
-    sizeBytes: Number(row.size_bytes), createdAt: seconds(row.created_at), updatedAt: seconds(row.updated_at), sessionId: row.session_id, agentId: row.agent_id, botId: row.bot_id,
+    sizeBytes: Number(row.size_bytes), createdAt: seconds(row.created_at), updatedAt: seconds(row.updated_at), sessionId: row.session_id, agentId: row.agent_id, botId: row.bot_id, appId: row.app_id,
   }
 }
 
@@ -57,10 +57,10 @@ export function publishedCollection(pool: pg.Pool): PublishedCollection {
     },
     async put(row) {
       await pool.query(
-        `insert into published_sites (${SITE_COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        `insert into published_sites (${SITE_COLUMNS}) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          on conflict (id) do update set name = excluded.name, url = excluded.url, site_ref = excluded.site_ref, files = excluded.files, size_bytes = excluded.size_bytes,
-           updated_at = excluded.updated_at, session_id = excluded.session_id, agent_id = excluded.agent_id, bot_id = excluded.bot_id`,
-        [row.id, row.owner, row.name, row.destination, row.url, row.siteRef, row.files, row.sizeBytes, date(row.createdAt), date(row.updatedAt), row.sessionId, row.agentId, row.botId])
+           updated_at = excluded.updated_at, session_id = excluded.session_id, agent_id = excluded.agent_id, bot_id = excluded.bot_id, app_id = excluded.app_id`,
+        [row.id, row.owner, row.name, row.destination, row.url, row.siteRef, row.files, row.sizeBytes, date(row.createdAt), date(row.updatedAt), row.sessionId, row.agentId, row.botId, row.appId])
     },
     async delete(owner, id) {
       const result = await pool.query('delete from published_sites where owner_id = $1 and id = $2', [owner, id])

@@ -13,6 +13,8 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '../http.ts'
 import { currentApp, currentApps } from '../history/apps.ts'
 import { SHOW_APP_HTML_MAX } from '../mount-show-app.ts'
+import { MAX_FILE_BYTES, PublishError, siteName } from '../publish/files.ts'
+import type { PublishDestination } from '../publish/types.ts'
 import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
 import { WatchLimitError } from '../files/watch.ts'
 import { watchLocalDir } from '../files/local-watch.ts'
@@ -28,7 +30,7 @@ export class ArtifactRoutes {
   /** Copies still being made, so shutdown and tests can wait for them. */
   private readonly keeping = new Set<Promise<void>>()
 
-  constructor(private readonly host: Pick<GatewayHost, 'appsCache' | 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'appsCache' | 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'publish' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
 
   /**
    * The agent handed files over: copy them aside, in the background, so they outlive the
@@ -193,6 +195,49 @@ export class ArtifactRoutes {
     const edit = { owner, sessionId, appId, title: current.title, kind: current.kind, html: body['html'], createdAtMs }
     await this.host.store.appEdits.put(edit)
     json(res, 200, currentApp(shown, edit))
+  }
+
+  /**
+   * The person confirmed Publish on the canvas: put `html` online as the site's `index.html` and record it against the chat and app.
+   * Reads nothing from the chat's workspace (a sandbox or this machine), so it works for both kinds of chat.
+   * 400 bad `destination`/`html`, 404 `app_not_found`, 409 `no_host`, 413 `app_too_large`, 502 `publish_failed`.
+   */
+  async publishApp(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const appId = routeParam(params, 'app_id')
+    const row = await this.host.requireSession(res, owner, sessionId)
+    if (!row) return
+    const body = await readBody(req)
+    const wanted = body['destination']
+    if (wanted !== undefined && wanted !== 'netlify' && wanted !== 'vercel' && wanted !== 'agentry') { badRequest(res, 'destination must be "netlify", "vercel" or "agentry"'); return }
+    if (typeof body['html'] !== 'string' || body['html'].trim() === '') { badRequest(res, 'html is required'); return }
+    if (body['name'] !== undefined && typeof body['name'] !== 'string') { badRequest(res, 'name must be a text'); return }
+    if (Buffer.byteLength(body['html'], 'utf8') > MAX_FILE_BYTES) {
+      json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(MAX_FILE_BYTES / 1024 / 1024)} MB)` } })
+      return
+    }
+    const shown = (await this.host.history.apps(sessionId)).find(app => app.app_id === appId)
+    if (shown === undefined) {
+      json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
+      return
+    }
+    const title = currentApp(shown, await this.host.store.appEdits.get(owner, sessionId, appId)).title
+    const name = siteName(typeof body['name'] === 'string' && body['name'].trim() !== '' ? body['name'] : title)
+    // The person pressed Publish, so the tokens are looked up as the owner, not as the chat's agent.
+    const context = { owner, sessionId, agentId: row.agentId, botId: null, appId, asOwner: true }
+    let destination: PublishDestination
+    try {
+      destination = await this.host.publish.destinationFor(context, wanted)
+    } catch (error: unknown) {
+      if (error instanceof PublishError) { json(res, 409, { error: { type: 'invalid_request_error', code: 'no_host', message: error.message } }); return }
+      throw error
+    }
+    try {
+      json(res, 200, await this.host.publish.publishHtml(context, { name, destination, html: body['html'] }))
+    } catch (error: unknown) {
+      if (error instanceof PublishError) { json(res, 502, { error: { type: 'server_error', code: 'publish_failed', message: error.message } }); return }
+      throw error
+    }
   }
 
   /** A running session can add to its log at any moment (`undefined`: do not cache); otherwise the log is fixed until the row changes. */

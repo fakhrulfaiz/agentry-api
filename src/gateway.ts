@@ -901,6 +901,7 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/sessions/:session_id/renders/pdf/*path', handler: (req, res, _url, params, p) => renderOfficePdf(this.officeRender, req, res, p.owner, routeParam(params, 'session_id'), params['path'] ?? '') },
       { method: 'GET', pattern: '/agents/sessions/:session_id/deliverables', handler: (_req, res, _url, params, p) => this.artifactRoutes.listDeliverables(res, params, p.owner) },
       { method: 'PUT', pattern: '/agents/sessions/:session_id/apps/:app_id', handler: (req, res, _url, params, p) => this.artifactRoutes.saveApp(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/apps/:app_id/publish', handler: (req, res, _url, params, p) => this.artifactRoutes.publishApp(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/apps', handler: (_req, res, _url, params, p) => this.artifactRoutes.listApps(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/browser/live', handler: (req, res, _url, params, p) => this.browserRoutes.streamBrowserLive(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/control', handler: (req, res, _url, params, p) => this.browserRoutes.browserControl(req, res, params, p.owner) },

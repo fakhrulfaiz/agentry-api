@@ -7076,6 +7076,79 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/apps/{app_id}/publish:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - name: app_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      summary: "Publish an app's page (the canvas Publish button)"
+      description: "Puts `html` online as the site's `index.html` at Netlify, Vercel or an Agentry link, through the same service as `publish_site` (same limits, same name updates the same address). The page is the request body: nothing is read from the chat's workspace, so it works the same for a chat in a sandbox and a chat on the API's machine. The caller's confirmation is the approval. Deploy tokens are the owner's own Vault secrets. The record carries `session_id` and `app_id`."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                destination: { enum: [netlify, vercel, agentry], description: "Where to publish; omit to use what is set up." }
+                name: { type: string, description: "Site name; made safe (lower case letters, digits, hyphens); empty falls back to the app's title." }
+                html: { type: string, description: "The whole page (at most 25 MB, else 413 `app_too_large`)." }
+              required: [html]
+      responses:
+        "200":
+          description: The site.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, url, destination, files, size_bytes, skipped, republished]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  url: { type: string }
+                  destination: { enum: [netlify, vercel, agentry] }
+                  files: { type: integer }
+                  size_bytes: { type: integer }
+                  skipped: { type: array, items: { type: string } }
+                  republished: { type: boolean, description: "True when the same name already had a site and it was updated." }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "The chat is not yours or does not exist, or `app_not_found`: the app was not shown in this chat."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`no_host`: the chosen destination (or any, when omitted) is not set up: no token in the Vault, or Agentry links are off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`app_too_large`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: "`publish_failed`: the host refused (for example a token it does not accept)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/browser/live:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -8377,7 +8450,7 @@ components:
         y: { type: number }
     PublishedSite:
       type: object
-      required: [id, name, destination, url, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id]
+      required: [id, name, destination, url, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id, app_id]
       properties:
         id: { type: string }
         name: { type: string }
@@ -8390,6 +8463,7 @@ components:
         session_id: { oneOf: [{ type: string }, { type: "null" }] }
         agent_id: { oneOf: [{ type: string }, { type: "null" }] }
         bot_id: { oneOf: [{ type: string }, { type: "null" }] }
+        app_id: { oneOf: [{ type: string }, { type: "null" }], description: "The app of the chat it was published from (canvas Publish); null for `publish_site`." }
     QuietHours:
       type: object
       required: [start, end, tz]
