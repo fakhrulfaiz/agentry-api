@@ -15,6 +15,7 @@ import { normalizeWorkspaceSubdir, shellQuote } from '../sandbox/workspace-subdi
 import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { absoluteFilePath, parseFileListQuery, parseFileWrite, selectFilePage, type SdkEnvironmentFile } from '../environment/file-compat.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { listSandboxSkills, readSandboxSkillFile, sandboxSkillHasScripts, SandboxSkillFileError } from '../skills/sandbox-skills.ts'
 import type { GatewayHost } from './host.ts'
 
 /** Files and folders of an environment. */
@@ -129,6 +130,62 @@ export class EnvironmentFileRoutes {
       const data = names.slice(0, limit).map(name => ({ name, path: folder === undefined ? name : `${folder}/${name}` }))
       json(res, 200, { object: 'list', path: folder ?? '', data, has_more: names.length > limit })
     } catch (error: unknown) {
+      json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(error) } })
+    }
+  }
+
+  /** `GET /agents/environments/{id}/skills`: the skills in the sandbox's `.agents/skills`; an unreachable sandbox answers `unavailable: true`. */
+  async listEnvironmentSkills(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const record = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
+    if (!record) {
+      notFound(res, 'environment not found')
+      return
+    }
+    const provider = this.host.providerOr400(res, record)
+    if (provider === undefined) return
+    try {
+      const skills = await listSandboxSkills(provider, record)
+      json(res, 200, { object: 'list', data: skills.map(s => ({ name: s.name, description: s.description, has_scripts: sandboxSkillHasScripts(s), files: s.files.length })) })
+    } catch {
+      json(res, 200, { object: 'list', data: [], unavailable: true })
+    }
+  }
+
+  /** `GET /agents/environments/{id}/skills/{name}`: one sandbox skill with its files and `SKILL.md`. */
+  async viewEnvironmentSkill(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const record = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
+    if (!record) {
+      notFound(res, 'environment not found')
+      return
+    }
+    const name = routeParam(params, 'name')
+    const provider = this.host.providerOr400(res, record)
+    if (provider === undefined) return
+    try {
+      const skill = (await listSandboxSkills(provider, record, name))[0]
+      if (skill === undefined) notFound(res, `Skill "${name}" not found in this sandbox`)
+      else json(res, 200, { name: skill.name, description: skill.description, kind: 'sandbox', files: skill.files, skill_md: skill.skill_md })
+    } catch (error: unknown) {
+      json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(error) } })
+    }
+  }
+
+  /** `GET /agents/environments/{id}/skills/{name}/files/{path}`: one text file of a sandbox skill. */
+  async readEnvironmentSkillFile(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const record = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
+    if (!record) {
+      notFound(res, 'environment not found')
+      return
+    }
+    const provider = this.host.providerOr400(res, record)
+    if (provider === undefined) return
+    try {
+      json(res, 200, await readSandboxSkillFile(provider, record, routeParam(params, 'name'), params['path'] ?? ''))
+    } catch (error: unknown) {
+      if (error instanceof SandboxSkillFileError) {
+        json(res, error.status, { error: { type: 'invalid_request_error', message: error.message, code: error.code } })
+        return
+      }
       json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(error) } })
     }
   }

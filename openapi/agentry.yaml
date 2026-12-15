@@ -6229,6 +6229,128 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/environments/{environment_id}/skills:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+    get:
+      summary: List the skills in a sandbox
+      description: "The folders of `.agents/skills` in the environment's workspace that hold a `SKILL.md` with a `name` and a `description`; others are skipped. Read as text through the file provider; a stopped or unreachable sandbox answers 200 with `data: []` and `unavailable: true` (it is not started)."
+      tags:
+        - Environments
+      responses:
+        "200":
+          description: The skills.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        description: { type: string }
+                        has_scripts: { type: boolean }
+                        files: { type: integer }
+                      required: [name, description, has_scripts, files]
+                  unavailable:
+                    type: boolean
+                required: [object, data]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/agents/environments/{environment_id}/skills/{name}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: View one sandbox skill
+      description: "At most 200 files are read; `node_modules` and `.git` are ignored. An unreachable sandbox answers 503 `sandbox_unavailable`."
+      tags:
+        - Environments
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  description: { type: string }
+                  kind:
+                    const: sandbox
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        bytes: { type: integer }
+                      required: [path, bytes]
+                  skill_md: { type: string }
+                required: [name, description, kind, files, skill_md]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: "`sandbox_unavailable`."
+  /v1/agents/environments/{environment_id}/skills/{name}/files/{path}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        required: true
+        description: File path inside the skill folder; may contain `/`.
+        schema:
+          type: string
+    get:
+      summary: Read one sandbox skill file as text
+      description: Text files up to 1 MB. A path leaving the folder answers 400, a larger file 413, a binary file 415.
+      tags:
+        - Environments
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  bytes: { type: integer }
+                  content: { type: string }
+                required: [path, bytes, content]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: "`file_too_large`."
+        "415":
+          description: "`not_text`."
+        "503":
+          description: "`sandbox_unavailable`."
   /v1/agents/environments/{environment_id}/folders:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
