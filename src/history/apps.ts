@@ -2,7 +2,7 @@
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { itemsFromEvent } from '../items.ts'
-import { EDIT_APP_TOOL, SHOW_APP_TOOL, type ShowAppKind } from '../mount-show-app.ts'
+import { EDIT_APP_TOOL, EDIT_CELLS_TOOL, SHOW_APP_TOOL, type ShowAppKind } from '../mount-show-app.ts'
 import type { AppEditRow } from '../store/store.ts'
 
 /** The latest version of one app, as returned by `GET /v1/agents/sessions/{id}/apps` and `PUT .../apps/{app_id}`. */
@@ -43,14 +43,14 @@ export function appsFromEvents(events: readonly SessionEvent[]): ShownApp[] {
   for (const event of events) {
     if (event.type !== 'tool/call' && event.type !== 'tool/result') continue
     for (const item of itemsFromEvent(event, '')) {
-      if (item.type === 'function_call' && (item.name === SHOW_APP_TOOL || item.name === EDIT_APP_TOOL)) calls.set(item.call_id, { ...(item.arguments as Record<string, unknown>), [TOOL_KEY]: item.name })
+      if (item.type === 'function_call' && (item.name === SHOW_APP_TOOL || item.name === EDIT_APP_TOOL || item.name === EDIT_CELLS_TOOL)) calls.set(item.call_id, { ...(item.arguments as Record<string, unknown>), [TOOL_KEY]: item.name })
       if (item.type !== 'function_call_output' || item.status !== 'completed') continue
       const call = calls.get(item.call_id)
       if (call === undefined) continue
       const result = fields(item.output)
       const { app_id } = result
-      // `show_app` carries the page in its arguments; `edit_app` (a replacement of text) in its result.
-      const args = call[TOOL_KEY] === EDIT_APP_TOOL ? result : call
+      // `show_app` carries the page in its arguments; `edit_app` and `edit_cells` (a replacement of text) in its result.
+      const args = call[TOOL_KEY] === EDIT_APP_TOOL || call[TOOL_KEY] === EDIT_CELLS_TOOL ? result : call
       if (typeof app_id !== 'string' || typeof args.html !== 'string') continue
       apps.set(app_id, {
         app_id,

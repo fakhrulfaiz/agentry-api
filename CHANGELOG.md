@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-15: Sheets canvas ([notes](docs/changes/2026-12-15-sheets-canvas.md)): `show_app` takes `kind: sheet` (a JSON workbook, validated; also on `POST`/`PUT .../apps`, 400 `invalid_sheet`); new tool `edit_cells`; publishing a sheet answers 400 `kind_not_publishable`. Migration `0034-app-edit-sheet.sql`.
 - 2026-12-15: Docs canvas ([notes](docs/changes/2026-12-15-docs-canvas.md)): `show_app` takes `kind: doc` (an editable document); new tool `edit_app` (exact-text replacement in an app, any kind); `POST /v1/agents/sessions/{id}/apps` makes an app by hand (a blank doc) with no model turn. Migration `0033-app-edit-doc.sql`.
 - 2026-12-15: `GET /v1/agents/published/destinations` ([notes](docs/changes/2026-12-15-canvas-publish.md)): the destinations (Netlify, Vercel, Agentry link) the caller can publish to now.
 - 2026-12-15: Direct publish from the canvas ([notes](docs/changes/2026-12-15-canvas-publish.md)): `POST /v1/agents/sessions/{id}/apps/{app_id}/publish` puts the posted page online (Netlify, Vercel or an Agentry link) with no agent turn and no workspace read, so it works for sandbox and local chats; published rows carry `app_id`. Migration `0032-published-app.sql`.

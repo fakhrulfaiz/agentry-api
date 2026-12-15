@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '../http.ts'
 import { appOf, currentApps } from '../history/apps.ts'
 import { refreshCanvasNote, SHOW_APP_HTML_MAX, SHOW_APP_KINDS, SHOW_APP_TITLE_MAX } from '../mount-show-app.ts'
+import { parseWorkbook, SheetError } from '../sheet-workbook.ts'
 import { MAX_FILE_BYTES, PublishError, siteName } from '../publish/files.ts'
 import type { PublishDestination } from '../publish/types.ts'
 import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
@@ -24,6 +25,20 @@ import { type SandboxTarget } from '../history/sandbox-changes.ts'
 import { WorkspaceUnavailableError, type SessionFile } from '../render/office-api.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+
+const BLANK_WORKBOOK = '{"sheets":[{"name":"Sheet1","cells":{}}]}'
+
+/** A sheet's html must be a valid workbook; answers 400 `invalid_sheet` and returns false when it is not. */
+function validSheet(res: ServerResponse, html: unknown): boolean {
+  try {
+    parseWorkbook(String(html))
+    return true
+  } catch (error) {
+    if (!(error instanceof SheetError)) throw error
+    json(res, 400, { error: { type: 'invalid_request_error', code: 'invalid_sheet', message: error.message } })
+    return false
+  }
+}
 
 /** Session artifacts, deliverables, apps, the artifact watch stream and session file reads. */
 export class ArtifactRoutes {
@@ -165,7 +180,7 @@ export class ArtifactRoutes {
 
   /**
    * The person edited an app by hand: store the new HTML as its latest version.
-   * 404 `app_not_found`, 409 `app_changed` (the app is newer than `base_updated_at`), 413 `app_too_large`.
+   * 400 `invalid_sheet` (a sheet's html is not a valid workbook), 404 `app_not_found`, 409 `app_changed` (the app is newer than `base_updated_at`), 413 `app_too_large`.
    */
   async saveApp(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const sessionId = routeParam(params, 'session_id')
@@ -186,6 +201,7 @@ export class ArtifactRoutes {
       json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
       return
     }
+    if (current.kind === 'sheet' && !validSheet(res, body['html'])) return
     if (current.updated_at !== body['base_updated_at']) {
       json(res, 409, { error: { type: 'invalid_request_error', code: 'app_changed', message: 'The app changed since you opened it' } })
       return
@@ -200,7 +216,7 @@ export class ArtifactRoutes {
 
   /**
    * The person makes an app by hand (a blank doc): it has no `show_app` line, only its first edit row.
-   * 400 `title` missing or too long, unknown `kind`; 404 session; 413 `app_too_large`.
+   * 400 `title` missing or too long, unknown `kind`, `invalid_sheet`; 404 session; 413 `app_too_large`.
    */
   async createApp(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const sessionId = routeParam(params, 'session_id')
@@ -211,12 +227,16 @@ export class ArtifactRoutes {
     if (title.trim().length > SHOW_APP_TITLE_MAX) { badRequest(res, `title is too long (at most ${String(SHOW_APP_TITLE_MAX)} characters)`); return }
     const kind = SHOW_APP_KINDS.find(known => known === body['kind'])
     if (kind === undefined) { badRequest(res, `kind must be one of ${SHOW_APP_KINDS.join(', ')}`); return }
-    const html = body['html'] ?? ''
-    if (typeof html !== 'string') { badRequest(res, 'html must be a text'); return }
+    const given = body['html'] ?? ''
+    if (typeof given !== 'string') { badRequest(res, 'html must be a text'); return }
+    let html: string = given
+    // A blank sheet is an empty workbook, not an empty text.
+    if (kind === 'sheet' && html.trim() === '') html = BLANK_WORKBOOK
     if (Buffer.byteLength(html, 'utf8') > SHOW_APP_HTML_MAX) {
       json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)` } })
       return
     }
+    if (kind === 'sheet' && !validSheet(res, html)) return
     const edit = { owner, sessionId, appId: `app_${randomBytes(6).toString('hex')}`, title: title.trim(), kind, html, createdAtMs: Date.now() }
     await this.host.store.appEdits.put(edit)
     await refreshCanvasNote(sessionId)
@@ -226,7 +246,7 @@ export class ArtifactRoutes {
   /**
    * The person confirmed Publish on the canvas: put `html` online as the site's `index.html` and record it against the chat and app.
    * Reads nothing from the chat's workspace (a sandbox or this machine), so it works for both kinds of chat.
-   * 400 bad `destination`/`html`, 404 `app_not_found`, 409 `no_host`, 413 `app_too_large`, 502 `publish_failed`.
+   * 400 bad `destination`/`html`, 400 `kind_not_publishable` (a sheet), 404 `app_not_found`, 409 `no_host`, 413 `app_too_large`, 502 `publish_failed`.
    */
   async publishApp(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const sessionId = routeParam(params, 'session_id')
@@ -246,6 +266,10 @@ export class ArtifactRoutes {
     const found = appOf(shown, await this.host.store.appEdits.get(owner, sessionId, appId))
     if (found === undefined) {
       json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
+      return
+    }
+    if (found.kind === 'sheet') {
+      json(res, 400, { error: { type: 'invalid_request_error', code: 'kind_not_publishable', message: 'A spreadsheet cannot be published' } })
       return
     }
     const title = found.title

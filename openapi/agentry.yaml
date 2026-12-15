@@ -7042,7 +7042,7 @@ paths:
           $ref: "#/components/responses/StoreUnavailable"
     post:
       summary: "Make an app by hand (a blank doc)"
-      description: "Extension. Stores a new app of the chat with no model turn: `app_<12 hex>`, kept as its first hand edit, so it shows in the listing with `edited: true` and can be saved (`PUT`), published and read by the agent (`read_app`, `edit_app`). `html` may be empty."
+      description: "Extension. Stores a new app of the chat with no model turn: `app_<12 hex>`, kept as its first hand edit, so it shows in the listing with `edited: true` and can be saved (`PUT`), published and read by the agent (`read_app`, `edit_app`). `html` may be empty (a sheet then starts as a blank workbook); a sheet's `html` must be a JSON workbook (else 400 `invalid_sheet`)."
       tags:
         - Sessions
       requestBody:
@@ -7057,7 +7057,7 @@ paths:
                   description: At most 120 characters.
                 kind:
                   type: string
-                  enum: [app, slides, page, doc]
+                  enum: [app, slides, page, doc, sheet]
                 html:
                   type: string
                   description: At most 256 KB (else 413 `app_too_large`); defaults to empty.
@@ -7078,7 +7078,7 @@ paths:
                     type: string
                   kind:
                     type: string
-                    enum: [app, slides, page, doc]
+                    enum: [app, slides, page, doc, sheet]
                   updated_at:
                     type: integer
                     description: Epoch seconds; the `base_updated_at` of the first save.
@@ -7113,7 +7113,7 @@ paths:
         schema: { type: string }
     put:
       summary: "Save a hand edit of an app (the person edited its text)"
-      description: "Stores `html` as the app's newest version: the listing, the canvas and the agent (`read_app`) see it. `base_updated_at` is the `updated_at` the client last saw; when the app has changed since (the agent showed it again, or another edit), the answer is 409 `app_changed`. The agent's `show_app` or `edit_app` on an app with an unread edit fails until it calls `read_app`. Works for an app made by hand too."
+      description: "Stores `html` as the app's newest version: the listing, the canvas and the agent (`read_app`) see it. `base_updated_at` is the `updated_at` the client last saw; when the app has changed since (the agent showed it again, or another edit), the answer is 409 `app_changed`. The agent's `show_app` or `edit_app` on an app with an unread edit fails until it calls `read_app`. Works for an app made by hand too. A sheet's `html` must be a valid JSON workbook (else 400 `invalid_sheet`)."
       tags:
         - Sessions
       requestBody:
@@ -7171,7 +7171,7 @@ paths:
         schema: { type: string }
     post:
       summary: "Publish an app's page (the canvas Publish button)"
-      description: "Puts `html` online as the site's `index.html` at Netlify, Vercel or an Agentry link, through the same service as `publish_site` (same limits, same name updates the same address). The page is the request body: nothing is read from the chat's workspace, so it works the same for a chat in a sandbox and a chat on the API's machine. The caller's confirmation is the approval. Deploy tokens are the owner's own Vault secrets. The record carries `session_id` and `app_id`."
+      description: "Puts `html` online as the site's `index.html` at Netlify, Vercel or an Agentry link, through the same service as `publish_site` (same limits, same name updates the same address). The page is the request body: nothing is read from the chat's workspace, so it works the same for a chat in a sandbox and a chat on the API's machine. The caller's confirmation is the approval. Deploy tokens are the owner's own Vault secrets. The record carries `session_id` and `app_id`. A sheet is not publishable: 400 `kind_not_publishable`."
       tags:
         - Sessions
       requestBody:
@@ -11012,7 +11012,7 @@ components:
           type: string
         kind:
           type: string
-          enum: [app, slides, page, doc]
+          enum: [app, slides, page, doc, sheet]
         updated_at:
           type: integer
           description: Epoch seconds of the latest version.

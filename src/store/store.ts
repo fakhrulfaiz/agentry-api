@@ -403,7 +403,7 @@ export interface AppEditRow {
   sessionId: string
   appId: string
   title: string
-  kind: 'app' | 'slides' | 'page' | 'doc'
+  kind: 'app' | 'slides' | 'page' | 'doc' | 'sheet'
   html: string
   /** Epoch milliseconds of the save. */
   createdAtMs: number
