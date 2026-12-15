@@ -17,6 +17,7 @@ import type { OwnerId } from './auth/authenticator.ts'
 
 import type { ConnectRequest } from './connect-request.ts'
 import type { ToolGroupModes, ToolMode } from './tool-groups.ts'
+import type { ToolCallDelta } from './history/tool-stream.ts'
 
 /** Conversation roles accepted on input messages. */
 export type Role = 'user' | 'assistant' | 'system'
@@ -411,7 +412,7 @@ export interface RoomMessage {
   author: RoomMessageAuthor
   role: RoomMessageRole
   /**
-   * On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed (`show_app`).
+   * On an `app` line: JSON `{ app_id, title, kind, html }` of a mini app the bot showed (`show_app`).
    * On a `files` line: JSON `{ files: [{ path, description? }] }` the bot delivered (`present`).
    * On a `site` line: the `publish_site` result.
    */
@@ -1012,6 +1013,13 @@ export type OAISessionEvent =
   | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }
   | OAIApprovalAutoEvent
+  | OAIToolCallDeltaEvent
+
+/**
+ * Ephemeral: a piece of the raw JSON arguments of a `show_app` call while the model writes it. `offset` is the string
+ * length already sent for this `call_id`.
+ */
+export type OAIToolCallDeltaEvent = ToolCallDelta & { event_id: string }
 
 /** Ephemeral: a tool call was allowed without asking, by the chat's approval level or an "Always allow" entry. */
 export interface OAIApprovalAutoEvent {

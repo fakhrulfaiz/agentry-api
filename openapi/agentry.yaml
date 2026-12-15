@@ -6650,7 +6650,7 @@ paths:
 
         Ids. Every event derived from the Session log carries an `id:`. Session status, turn, assistant message and slash-command events are numbered `1, 2, 3, ...` (`agent.session.created` is always 1). Item frames for the rest of the item log (user messages, reasoning, tool calls and outputs; `agent.session.turn.item.added` for a call, `agent.session.turn.item.done` otherwise) are numbered after the frame before them: `<n>.1`, `<n>.2`, ... (a reasoning item comes before the assistant message it belongs to). So the item frames never moved an existing id, and an integer `Last-Event-ID` saved before they existed still resumes at the same place. Compare ids as (`n`, `sub`) pairs, not as decimals (`12.10` follows `12.9`). The sequence is a pure function of the Session log, so ids and the payload `event_id` (`evt_<session_id>_<id>`) survive server restarts. A user message item's attachments carry their file ids, as in `GET .../items`.
 
-        Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
+        Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: `agent.session.tool_call.delta` (the arguments of a `show_app` call while the model writes them), the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
 
         Resume. Send `Last-Event-ID: <n>` or `<n>.<sub>` to receive every event after it, derived from the Session log, then live events without gaps or duplicates. A value that is not an id replays the whole history. A `Last-Event-ID` connection to a session with pending approvals additionally receives one ephemeral `agent.session.requires_action` snapshot. Without the header the stream starts with one status snapshot (`idle`, `in_progress`, `requires_action`, or `failed`).
   /v1/agents/sessions/{session_id}/items:
@@ -12399,6 +12399,33 @@ components:
         - tool_name
         - prompt
         - decided_by
+    ToolCallDeltaEvent:
+      description: "Ephemeral (no `id:`, never replayed). A piece of the raw JSON argument text of a `show_app` call while the model writes it. `offset` is the string length already sent for this `call_id`; on a gap, wait for the finished item."
+      type: object
+      properties:
+        type:
+          const: agent.session.tool_call.delta
+        event_id:
+          type: string
+        session_id:
+          type: string
+        call_id:
+          type: string
+        name:
+          const: show_app
+        offset:
+          type: integer
+          minimum: 0
+        delta:
+          type: string
+      required:
+        - type
+        - event_id
+        - session_id
+        - call_id
+        - name
+        - offset
+        - delta
     SubagentCreatedEvent:
       description: Ephemeral (no `id:`, never replayed). A subagent of this session started.
       type: object
@@ -12527,6 +12554,7 @@ components:
         - $ref: "#/components/schemas/JobRemovedEvent"
         - $ref: "#/components/schemas/LearningProposedEvent"
         - $ref: "#/components/schemas/ApprovalAutoEvent"
+        - $ref: "#/components/schemas/ToolCallDeltaEvent"
       discriminator:
         propertyName: type
     ScheduleStatus:

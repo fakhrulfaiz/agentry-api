@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { updateBotProfile } from './bot-records.ts'
 import { textFromContent } from './input.ts'
-import { runShowApp, ShowAppError, SHOW_APP_TOOL } from './mount-show-app.ts'
+import { runShowApp, ShowAppError, SHOW_APP_TOOL, type ShowAppKind } from './mount-show-app.ts'
 import { drainRoomQueue, queueRoomLine } from './room-queue.ts'
 import {
   appendRoomMessage,
@@ -129,7 +129,7 @@ interface Settled {
   itemId?: string
   approvals: Array<{ id: string; prompt: string }>
   /** `show_app` calls of the turn, in order (`appId` once the tool's result named it). */
-  apps: Array<{ itemId?: string; callId: string; title: string; html: string; appId?: string }>
+  apps: Array<{ itemId?: string; callId: string; title: string; kind: ShowAppKind; html: string; appId?: string }>
   /** `present` and `publish_site` calls of the turn; `output` once the call answered. */
   deliveries: Array<{ callId: string; tool: 'present' | 'publish_site'; args: unknown; output?: string }>
 }
@@ -163,6 +163,7 @@ function collectApp(result: Settled, event: RoomTurnEvent): void {
       result.apps.push({
         callId: item.call_id,
         title: shown.title,
+        kind: shown.kind,
         html: (args as { html: string }).html,
         ...(typeof (args as { app_id?: unknown }).app_id === 'string' ? { appId: (args as { app_id: string }).app_id } : {}),
         ...(typeof item.id === 'string' && item.id !== '' ? { itemId: item.id } : {}),
@@ -693,7 +694,7 @@ export class RoomTurns implements RoomTurnsLike {
       await appendRoomMessage(this.#deps.store, owner, roomId, {
         author: { kind: 'bot', bot_id: botId },
         role: 'app',
-        text: JSON.stringify({ app_id: app.appId, title: app.title, html: app.html }),
+        text: JSON.stringify({ app_id: app.appId, title: app.title, kind: app.kind, html: app.html }),
         session_id: sessionId,
         reply_to: triggerMessageId,
         ...(app.itemId !== undefined ? { item_id: app.itemId } : {}),

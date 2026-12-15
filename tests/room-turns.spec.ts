@@ -285,7 +285,7 @@ describe('room turns', () => {
 
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     const app = messages.find(message => message.role === 'app')
-    expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', html: '<p>tip</p>' })
+    expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', kind: 'app', html: '<p>tip</p>' })
     expect(app).toMatchObject({ item_id: 'item_call_1', reply_to: trigger.id })
   })
 

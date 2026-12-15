@@ -7,6 +7,12 @@ describe('show_app', () => {
     expect(runShowApp({ title: 'Tip calc', html: '<p>hi</p>', app_id: 'app_abc123' }).app_id).toBe('app_abc123')
   })
 
+  it('echoes the kind, app when none is given, and refuses an unknown one', () => {
+    expect(runShowApp({ title: 'x', html: '<p/>', kind: 'slides' }).kind).toBe('slides')
+    expect(runShowApp({ title: 'x', html: '<p/>' }).kind).toBe('app')
+    expect(() => runShowApp({ title: 'x', html: '<p/>', kind: 'x' })).toThrow(ShowAppError)
+  })
+
   it('refuses html over the size limit and a missing title', () => {
     expect(() => runShowApp({ title: 'x', html: 'a'.repeat(SHOW_APP_HTML_MAX + 1) })).toThrow(/too large/u)
     expect(() => runShowApp({ html: '<p/>' })).toThrow(ShowAppError)
