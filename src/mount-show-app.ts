@@ -7,8 +7,12 @@
 import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import type { OwnerId } from './auth/authenticator.ts'
+import { currentApp, type ShownApp } from './history/apps.ts'
+import type { Store } from './store/store.ts'
 
 export const SHOW_APP_TOOL = 'show_app'
+export const READ_APP_TOOL = 'read_app'
 export const SHOW_APP_TITLE_MAX = 120
 export const SHOW_APP_HTML_MAX = 256 * 1024
 export const SHOW_APP_KINDS = ['app', 'slides', 'page'] as const
@@ -49,7 +53,19 @@ const DESCRIPTION = [
   'Theme variables you can use (light and dark are set for you): --app-bg, --app-fg, --app-muted, --app-border, --app-accent, --app-font.',
   'To change an app you showed, call again with the same app_id; the new version replaces the old one. Without app_id a new app is made.',
   'Never put secrets or personal details in it.',
+  'The person can edit text of a slide or page by hand. If they did, show_app on that app_id fails until you call read_app; then change the HTML read_app returns.',
 ].join('\n')
+
+const READ_APP_DESCRIPTION = 'Read the current HTML of an app shown in this chat, including text the person edited by hand. Call it before changing an app (show_app with its app_id) when the person may have edited it.'
+
+/** What the tools need to know about the person's edits: the store, the chat, and the apps its log holds. */
+export interface ShowAppEdits {
+  store: Pick<Store, 'appEdits'>
+  owner: OwnerId
+  sessionId: string
+  /** The apps of the chat as its log has them. */
+  apps: (sessionId: string) => Promise<ShownApp[]>
+}
 
 /** `runShowApp` for one session: a replacement that names no kind keeps the app's earlier one (kept in memory). */
 export function showAppRunner(): (args: Args) => ShowAppResult {
@@ -62,9 +78,22 @@ export function showAppRunner(): (args: Args) => ShowAppResult {
   }
 }
 
-/** Register `show_app` on an agent scope (every session, agents and bots alike). */
-export function mountShowApp(agentCtx: Context): void {
+/** Register `show_app` (and, when the chat's edits are known, `read_app`) on an agent scope (every session, agents and bots alike). */
+export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
   const run = showAppRunner()
+  // The edit the agent last read, per app (epoch ms), in this agent's lifetime.
+  const read = new Map<string, number>()
+  /** Replacing an app: refuse while the person's edit is unread, and keep the kind the chat's log has for it (a resumed chat forgets it). */
+  const replacing = async (args: Args): Promise<Args> => {
+    if (edits === undefined || typeof args.app_id !== 'string' || args.app_id === '') return args
+    const shown = (await edits.apps(edits.sessionId)).find(app => app.app_id === args.app_id)
+    const edit = await edits.store.appEdits.get(edits.owner, edits.sessionId, args.app_id)
+    // An edit older than the agent's own latest version has been built on already.
+    if (edit !== undefined && read.get(args.app_id) !== edit.createdAtMs && (shown === undefined || edit.createdAtMs > shown.shown_ms)) {
+      throw new ShowAppError(`The person edited this app. Call ${READ_APP_TOOL} first, then change that HTML.`)
+    }
+    return shown === undefined || args.kind ? args : { ...args, kind: shown.kind }
+  }
   const definition = {
     name: SHOW_APP_TOOL,
     description: DESCRIPTION,
@@ -84,8 +113,34 @@ export function mountShowApp(agentCtx: Context): void {
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
     async execute(args: unknown) {
-      return run((args ?? {}) as Args)
+      return run(await replacing((args ?? {}) as Args))
     },
   } as ToolDefinition
   agentCtx.tools.register(definition)
+  if (edits === undefined) return
+  const reader = {
+    name: READ_APP_TOOL,
+    description: READ_APP_DESCRIPTION,
+    parameters: {
+      type: 'object',
+      properties: { app_id: { type: 'string', description: 'The id show_app returned.' } },
+      required: ['app_id'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object' },
+      render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
+    },
+    async execute(args: unknown) {
+      const id = (args as { app_id?: unknown } | undefined)?.app_id
+      if (typeof id !== 'string' || id === '') throw new ShowAppError('app_id is required: the id show_app returned')
+      const shown = (await edits.apps(edits.sessionId)).find(app => app.app_id === id)
+      if (shown === undefined) throw new ShowAppError(`No app "${id}" was shown in this chat`)
+      const edit = await edits.store.appEdits.get(edits.owner, edits.sessionId, id)
+      const app = currentApp(shown, edit)
+      read.set(id, app.edited && edit !== undefined ? edit.createdAtMs : 0)
+      return { app_id: app.app_id, title: app.title, kind: app.kind, html: app.html }
+    },
+  } as ToolDefinition
+  agentCtx.tools.register(reader)
 }

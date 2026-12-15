@@ -14,6 +14,7 @@ import { agentNoteCollection } from './postgres-agent-notes.ts'
 import { learningDataCollection } from './postgres-learning-data.ts'
 import { learningLedgerCollection } from './postgres-learning-ledger.ts'
 import { problemCollection, usageCollection } from './postgres-usage.ts'
+import { appEditCollection } from './postgres-app-edits.ts'
 import { notificationCollection, publishedCollection, replayCollection } from './postgres-features.ts'
 import { skillCollection } from './postgres-skills.ts'
 import { workflowRunCollection, workflowStepCollection, workflowVersionCollection } from './postgres-workflows.ts'
@@ -453,6 +454,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     skills: skillCollection(pool),
     skillVersions: skillVersionCollection(pool),
     agentNotes: agentNoteCollection(pool),
+    appEdits: appEditCollection(pool),
     learningData: learningDataCollection(pool),
     learningLedger: learningLedgerCollection(pool),
     usage: usageCollection(pool),

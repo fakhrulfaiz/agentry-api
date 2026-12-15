@@ -79,7 +79,7 @@ export function ownToolCatalog(): ReadonlyMap<string, CatalogTool> {
   mountAgentryAppTools(ctx, { owner, store: stub, sessionId: 'catalog', key: async () => undefined, url: '', watch: () => {}, reserved: async () => new Set(), isWrite: () => false, scope: 'bot' })
   mountSandboxTools(ctx, { owner, store: stub, provider: stub, provision: stub, destroy: stub, describe: stub })
   mountSkillTools(ctx, { owner, deps: stub, agentId: async () => undefined })
-  mountShowApp(ctx)
+  mountShowApp(ctx, { store: stub, owner, sessionId: 'catalog', apps: async () => [] })
   mountSecretRequest(ctx, { vault: stub, owner, agentId: 'catalog', sandbox: true })
   mountPublish(ctx, { service: stub, context: stub, reader: stub })
   mountRememberTool(ctx, { owner, store: stub, agentId: 'catalog' })

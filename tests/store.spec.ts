@@ -47,7 +47,7 @@ const harnesses: Array<[string, Harness]> = [
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
       try {
-        await client.query('truncate workflow_deliveries, workflow_steps, workflow_runs, workflow_versions, workflows, notification_settings, published_sites, replays, usage_events, usage_prices, usage_settings, problems, room_queue, room_messages, rooms, bot_profiles, bot_departments, agentry_presets, mcp_servers, kanban_cards, channel_bindings, channel_pairing_codes, channel_configs, admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
+        await client.query('truncate workflow_deliveries, workflow_steps, workflow_runs, workflow_versions, workflows, notification_settings, published_sites, replays, usage_events, usage_prices, usage_settings, problems, room_queue, room_messages, rooms, bot_profiles, bot_departments, agentry_presets, mcp_servers, kanban_cards, channel_bindings, channel_pairing_codes, channel_configs, admin_audit, learning_state, learning_audit, learning_reviews, learning_curator, learning_session_docs, agent_notes, app_edits, app_tools, external_runs, library_sources, owner_secrets, skill_versions, skills, files, sessions, projects, environments, environment_templates, agents, owners')
       } finally {
         await client.end()
       }
@@ -635,19 +635,19 @@ describe.each(harnesses)('Workflows store (%s)', (_name, harness) => {
 describe('Postgres migrations', () => {
   it('migrations apply from empty', async () => {
     const url = await postgres!.createDatabase('empty')
-    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql'] })
+    expect(await migrate(url)).toEqual({ applied: ['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql'] })
     expect(await migrate(url)).toEqual({ applied: [] })
   })
 
   it('migrations are idempotent under concurrent start', async () => {
     const url = await postgres!.createDatabase('concurrent')
     const results = await Promise.all([migrate(url), migrate(url)])
-    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql'])
+    expect(results.flatMap(result => result.applied)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql'])
     const client = new pg.Client({ connectionString: url })
     await client.connect()
     try {
       const rows = await client.query<{ name: string }>('select name from schema_migrations')
-      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql'])
+      expect(rows.rows.map(row => row.name)).toEqual(['0001-initial.sql', '0002-session-config.sql', '0003-files.sql', '0004-skills.sql', '0005-projects.sql', '0006-owner-secrets.sql', '0007-library-sources.sql', '0008-app-tools.sql', '0009-external-runs.sql', '0010-agent-memory.sql', '0011-agent-note-replaces.sql', '0012-skill-learning-updates.sql', '0013-learning-recall-curator.sql', '0014-learning-ledger.sql', '0015-bots.sql', '0016-rooms.sql', '0017-channels.sql', '0018-channel-configs.sql', '0019-bot-departments.sql', '0020-vault-meta.sql', '0021-usage-and-problems.sql', '0022-notifications.sql', '0023-published-sites.sql', '0024-replays.sql', '0025-agentry-presets.sql', '0026-mcp-servers.sql', '0027-published-sites-vercel.sql', '0028-kanban.sql', '0029-workflows.sql', '0030-usage-workflow.sql', '0031-app-edits.sql'])
     } finally {
       await client.end()
     }
@@ -661,7 +661,7 @@ describe('Postgres migrations', () => {
         "select table_name from information_schema.tables where table_schema = 'public' and table_name not like 'chat\\_state\\_%' order by table_name",
       )
       expect(tables.rows.map(row => row.table_name)).toEqual([
-        'admin_audit', 'agent_notes', 'agentry_presets', 'agents', 'app_tools', 'bot_departments', 'bot_profiles', 'channel_bindings', 'channel_configs', 'channel_pairing_codes', 'environment_templates', 'environments', 'external_runs', 'files', 'kanban_cards', 'learning_audit', 'learning_curator', 'learning_reviews', 'learning_session_docs', 'learning_state', 'library_sources', 'mcp_servers', 'notification_settings', 'owner_secrets', 'owners', 'problems', 'projects', 'published_sites', 'replays', 'room_messages', 'room_queue', 'rooms', 'schema_migrations', 'sessions', 'skill_versions', 'skills', 'usage_events', 'usage_prices', 'usage_settings', 'workflow_deliveries', 'workflow_runs', 'workflow_steps', 'workflow_versions', 'workflows',
+        'admin_audit', 'agent_notes', 'agentry_presets', 'agents', 'app_edits', 'app_tools', 'bot_departments', 'bot_profiles', 'channel_bindings', 'channel_configs', 'channel_pairing_codes', 'environment_templates', 'environments', 'external_runs', 'files', 'kanban_cards', 'learning_audit', 'learning_curator', 'learning_reviews', 'learning_session_docs', 'learning_state', 'library_sources', 'mcp_servers', 'notification_settings', 'owner_secrets', 'owners', 'problems', 'projects', 'published_sites', 'replays', 'room_messages', 'room_queue', 'rooms', 'schema_migrations', 'sessions', 'skill_versions', 'skills', 'usage_events', 'usage_prices', 'usage_settings', 'workflow_deliveries', 'workflow_runs', 'workflow_steps', 'workflow_versions', 'workflows',
       ])
       const indexes = await client.query<{ indexdef: string }>(
         "select indexdef from pg_indexes where schemaname = 'public' and indexname like '%\\_idx' and indexname not similar to '(bot|channel|room|chat)%' order by indexname",
@@ -1094,6 +1094,20 @@ describe.each(harnesses)('Notifications, published sites and replays store (%s)'
     expect(await store.published.delete(B, 'pub_1')).toBe(false)
     expect(await store.published.delete(A, 'pub_1')).toBe(true)
     expect(await store.published.list(A)).toEqual([])
+  })
+
+  it('keeps the newest edit of an app per chat, owner-scoped', async () => {
+    const store = await harness.fresh()
+    await store.ensureOwner(A)
+    await store.ensureOwner(B)
+    await store.sessions.insert(sessionRow('sess_e', A))
+    const edit = { owner: A, sessionId: 'sess_e', appId: 'app_1', title: 'Deck', kind: 'slides' as const, html: '<p>1</p>', createdAtMs: 1_700_000_000_123 }
+    await store.appEdits.put(edit)
+    await store.appEdits.put({ ...edit, html: '<p>2</p>', createdAtMs: 1_700_000_000_456 })
+    expect(await store.appEdits.list(A, 'sess_e')).toEqual([{ ...edit, html: '<p>2</p>', createdAtMs: 1_700_000_000_456 }])
+    expect(await store.appEdits.get(A, 'sess_e', 'app_1')).toMatchObject({ html: '<p>2</p>' })
+    expect(await store.appEdits.get(B, 'sess_e', 'app_1')).toBeUndefined()
+    expect(await store.appEdits.list(B, 'sess_e')).toEqual([])
   })
 
   it('lists only ready replays of the bot, newest first, and deletes by owner', async () => {

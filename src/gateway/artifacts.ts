@@ -10,7 +10,9 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
-import { badRequest, errorMessage, json, notFound, routeParam } from '../http.ts'
+import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '../http.ts'
+import { currentApp, currentApps } from '../history/apps.ts'
+import { SHOW_APP_HTML_MAX } from '../mount-show-app.ts'
 import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
 import { WatchLimitError } from '../files/watch.ts'
 import { watchLocalDir } from '../files/local-watch.ts'
@@ -155,8 +157,42 @@ export class ArtifactRoutes {
     const sessionId = routeParam(params, 'session_id')
     const row = await this.host.requireSession(res, owner, sessionId)
     if (!row) return
-    const data = await this.host.appsCache.get(sessionId, this.logVersion(sessionId, row), () => this.host.history.apps(sessionId))
-    json(res, 200, { object: 'list', data })
+    const shown = await this.host.appsCache.get(sessionId, this.logVersion(sessionId, row), () => this.host.history.apps(sessionId))
+    json(res, 200, { object: 'list', data: currentApps(shown, await this.host.store.appEdits.list(owner, sessionId)) })
+  }
+
+  /**
+   * The person edited an app by hand: store the new HTML as its latest version.
+   * 404 `app_not_found`, 409 `app_changed` (the app is newer than `base_updated_at`), 413 `app_too_large`.
+   */
+  async saveApp(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const appId = routeParam(params, 'app_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    const body = await readBody(req)
+    if (typeof body['html'] !== 'string' || body['html'].trim() === '') { badRequest(res, 'html is required'); return }
+    if (typeof body['base_updated_at'] !== 'number' || !Number.isInteger(body['base_updated_at'])) { badRequest(res, 'base_updated_at is required: the updated_at of the app you last saw'); return }
+    if (Buffer.byteLength(body['html'], 'utf8') > SHOW_APP_HTML_MAX) {
+      json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)` } })
+      return
+    }
+    // Read the log afresh: the agent may have changed the app a moment ago.
+    const shown = (await this.host.history.apps(sessionId)).find(app => app.app_id === appId)
+    if (shown === undefined) {
+      json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
+      return
+    }
+    const before = await this.host.store.appEdits.get(owner, sessionId, appId)
+    const current = currentApp(shown, before)
+    if (current.updated_at !== body['base_updated_at']) {
+      json(res, 409, { error: { type: 'invalid_request_error', code: 'app_changed', message: 'The app changed since you opened it' } })
+      return
+    }
+    // Strictly after the agent's version and any earlier edit, so the edit always counts as the newest.
+    const createdAtMs = Math.max(Date.now(), shown.shown_ms + 1, (before?.createdAtMs ?? 0) + 1)
+    const edit = { owner, sessionId, appId, title: current.title, kind: current.kind, html: body['html'], createdAtMs }
+    await this.host.store.appEdits.put(edit)
+    json(res, 200, currentApp(shown, edit))
   }
 
   /** A running session can add to its log at any moment (`undefined`: do not cache); otherwise the log is fixed until the row changes. */

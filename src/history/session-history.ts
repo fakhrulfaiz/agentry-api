@@ -20,7 +20,7 @@ import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import { toolResultImageRefs } from '../files/tool-images.ts'
 import { foldChild } from './child-projector.ts'
 import { deliverablesFromEvents, type DeliverableEntry } from './deliverables.ts'
-import { appsFromEvents, type AppEntry } from './apps.ts'
+import { appsFromEvents, type ShownApp } from './apps.ts'
 import { compareFramePositions, foldSession, framePosition, type FramePosition, type ProjectionBase, type ReplayFrame, type StoredSessionItem, type WireProjector } from './projector.ts'
 
 /** A subagent rebuilt from its own Session log. */
@@ -73,7 +73,7 @@ export interface SessionHistory {
    * @param sessionId - session id.
    * @returns the latest version of each `show_app` app; empty when the log is missing.
    */
-  apps(sessionId: string): Promise<AppEntry[]>
+  apps(sessionId: string): Promise<ShownApp[]>
   /**
    * @param sessionId - session id (a subagent's Host session id works too).
    * @returns the image references in its tool results, oldest first; empty when the log is missing.

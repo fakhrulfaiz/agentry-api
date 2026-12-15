@@ -16,8 +16,8 @@ describe('apps', () => {
     show('c3', { title: 'Deck v2', app_id: 'app_a', html: '<p>2</p>' }, { app_id: 'app_a', title: 'Deck v2', kind: 'slides' })
     show('c4', { title: 'Broken', app_id: 'app_a', html: '<p>3</p>' }, 'html is too large', true)
     expect(await createSessionHistory(query).apps('s')).toEqual([
-      { app_id: 'app_a', title: 'Deck v2', kind: 'slides', updated_at: 6, versions: 2, html: '<p>2</p>' },
-      { app_id: 'app_b', title: 'Calc', kind: 'app', updated_at: 4, versions: 1, html: '<p>calc</p>' },
+      { app_id: 'app_a', title: 'Deck v2', kind: 'slides', updated_at: 6, versions: 2, html: '<p>2</p>', shown_ms: 6000 },
+      { app_id: 'app_b', title: 'Calc', kind: 'app', updated_at: 4, versions: 1, html: '<p>calc</p>', shown_ms: 4000 },
     ])
   })
 })

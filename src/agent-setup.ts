@@ -7,6 +7,7 @@
  */
 import { mountSecretRequest } from './mount-secret-request.ts'
 import { mountShowApp } from './mount-show-app.ts'
+import type { ShownApp } from './history/apps.ts'
 import { mountPublish, PUBLISH_TOOL } from './mount-publish.ts'
 import { localReader, sandboxReader } from './publish/reader.ts'
 import type { PublishService } from './publish/service.ts'
@@ -136,6 +137,8 @@ export interface AgentSetupHost {
   botComputerNote?: ((owner: OwnerId, botId: string, roomId: string | undefined, environmentId: string) => Promise<string | undefined>) | undefined
   /** The owner's stored app wrapper tools (`app_tool_create`). */
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
+  /** The apps a chat's log holds (`show_app`), for `read_app` and the edit check; absent where there is no log. */
+  appsOf?: ((sessionId: string) => Promise<ShownApp[]>) | undefined
   /** Whether running a Composio tool asks for approval by the configured rules. */
   isComposioWrite: (slug: string) => boolean
   /** Every Host tool name, so a wrapper cannot take one. */
@@ -339,7 +342,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       mountLearnTool(scopeCtx, { owner, agentId: agent.id, memory: learningOf(agent).memory, autoApprove: learningOf(agent).auto_approve, sessionId, service: () => { try { return (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get?.('selfLearning', false) as SelfLearningService | undefined } catch { return undefined } } })
     }
     // A small app shown right in the chat (every session; the web app renders it in a locked frame).
-    mountShowApp(scopeCtx)
+    mountShowApp(scopeCtx, sessionId !== undefined && host.appsOf !== undefined ? { store: host.store, owner, sessionId, apps: host.appsOf } : undefined)
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
     // Put a folder of the workspace online (asks the person first).
     if (sessionId !== undefined && host.publish !== undefined) {

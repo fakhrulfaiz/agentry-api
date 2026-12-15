@@ -15,6 +15,8 @@ import {
   RESUMABLE_STATUSES,
   SkillNameTakenError,
   type AgentNoteCollection,
+  type AppEditCollection,
+  type AppEditRow,
   type AgentNoteRow,
   type LearningDataCollection,
   type LearningLedgerCollection,
@@ -480,6 +482,13 @@ export class MemoryStore implements Store {
     findBySlug: slug => this.#async(() => { const row = [...this.#published.values()].find(r => r.destination === 'agentry' && r.siteRef === slug); return row === undefined ? undefined : { ...row } }),
     put: row => this.#async(() => { this.#requireOwner(row.owner); this.#published.set(row.id, { ...row }) }),
     delete: (owner, id) => this.#async(() => this.#published.get(id)?.owner === owner && this.#published.delete(id)),
+  }
+
+  readonly #appEdits = new Map<string, AppEditRow>()
+  readonly appEdits: AppEditCollection = {
+    put: row => this.#async(() => { this.#appEdits.set(`${row.sessionId}\0${row.appId}`, { ...row }) }),
+    get: (owner, sessionId, appId) => this.#async(() => { const row = this.#appEdits.get(`${sessionId}\0${appId}`); return row?.owner === owner ? { ...row } : undefined }),
+    list: (owner, sessionId) => this.#async(() => [...this.#appEdits.values()].filter(r => r.owner === owner && r.sessionId === sessionId).map(r => ({ ...r }))),
   }
 
   readonly #replays = new Map<string, ReplayRow>()

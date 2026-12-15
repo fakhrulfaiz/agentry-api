@@ -397,6 +397,26 @@ export interface AgentNoteRow {
   updated_at: number
 }
 
+/** The latest version of an app (`show_app`) the person edited by hand; the agent's later `show_app` call replaces it. */
+export interface AppEditRow {
+  owner: OwnerId
+  sessionId: string
+  appId: string
+  title: string
+  kind: 'app' | 'slides' | 'page'
+  html: string
+  /** Epoch milliseconds of the save. */
+  createdAtMs: number
+}
+
+/** App edits by chat, owner-scoped; one row per app (the newest), deleted with the chat. */
+export interface AppEditCollection {
+  /** Insert or replace the app's edit. */
+  put(row: AppEditRow): Promise<void>
+  get(owner: OwnerId, sessionId: string, appId: string): Promise<AppEditRow | undefined>
+  list(owner: OwnerId, sessionId: string): Promise<AppEditRow[]>
+}
+
 /** Notes of saved agents, owner-scoped. Deleting an agent deletes its notes. */
 export interface AgentNoteCollection {
   insert(row: AgentNoteRow): Promise<void>
@@ -612,6 +632,8 @@ export interface Store {
   /** Append-only applied versions of learned skills. */
   skillVersions: SkillVersionCollection
   agentNotes: AgentNoteCollection
+  /** Apps the person edited by hand in the canvas. */
+  appEdits: AppEditCollection
   /** Recall index and curator state for agents that learn. */
   learningData: LearningDataCollection
   /** Self-learning counters, proposals, audit and review log. */
@@ -946,6 +968,11 @@ export function guardStore(store: Store): Store {
       delete: guard(store.agentNotes.delete.bind(store.agentNotes)),
       deleteAll: guard(store.agentNotes.deleteAll.bind(store.agentNotes)),
       pendingByAgent: guard(store.agentNotes.pendingByAgent.bind(store.agentNotes)),
+    },
+    appEdits: {
+      put: guard(store.appEdits.put.bind(store.appEdits)),
+      get: guard(store.appEdits.get.bind(store.appEdits)),
+      list: guard(store.appEdits.list.bind(store.appEdits)),
     },
     learningData: Object.fromEntries(
       (Object.keys(store.learningData) as Array<keyof LearningDataCollection>)

@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-15: Canvas edits ([notes](docs/changes/2026-12-15-app-edits.md)): `PUT /v1/agents/sessions/{id}/apps/{app_id}` saves a hand edit of an app as its newest version (409 `app_changed`, 413 `app_too_large`); `GET .../apps` adds `edited`; new tool `read_app`, and `show_app` on an app with an unread edit fails until the agent calls it. Migration `0031-app-edits.sql`.
 - 2026-12-15: `GET /v1/agents/sessions/{id}/apps` ([notes](docs/changes/2026-12-15-session-apps.md)): the latest version of each app the chat made with `show_app` (mini apps, slides, web pages), with its HTML.
 - 2026-12-15: Live canvas ([notes](docs/changes/2026-12-15-tool-call-stream.md)): `show_app` takes `kind` (`app`, `slides`, `page`), and the session stream carries `agent.session.tool_call.delta` with the arguments of a `show_app` call while the model writes them (live only). Bot room `app` lines carry `kind`.
 - 2026-12-15: Workflows over MCP: `POST /v1/agents/workflows/mcp` lets Claude Code, Codex or any MCP client build, run and fix workflows with your API key (`docs/workflows-mcp.md`). Approval steps are still decided by you.

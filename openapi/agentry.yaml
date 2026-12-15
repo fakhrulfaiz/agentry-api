@@ -6990,7 +6990,7 @@ paths:
       - $ref: "#/components/parameters/SessionId"
     get:
       summary: "List the apps the agent made with show_app (mini apps, slides, web pages)"
-      description: "The latest version of each app, from the successful `show_app` calls in the session log."
+      description: "The latest version of each app: the agent's last successful `show_app` call, or the person's hand edit when it is newer (`edited: true`)."
       tags:
         - Sessions
       responses:
@@ -7016,6 +7016,64 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/apps/{app_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - name: app_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      summary: "Save a hand edit of an app (the person edited its text)"
+      description: "Stores `html` as the app's newest version: the listing, the canvas and the agent (`read_app`) see it. `base_updated_at` is the `updated_at` the client last saw; when the app has changed since (the agent showed it again, or another edit), the answer is 409 `app_changed`. The agent's `show_app` on an app with an unread edit fails until it calls `read_app`."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                html:
+                  type: string
+                  description: The whole new HTML (at most 256 KB, else 413 `app_too_large`).
+                base_updated_at:
+                  type: integer
+                  description: The `updated_at` of the app as the client last saw it.
+              required:
+                - html
+                - base_updated_at
+      responses:
+        "200":
+          description: The app at its new version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`app_changed`: the app is newer than `base_updated_at`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`app_too_large`: html is over 256 KB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/browser/live:
@@ -10805,6 +10863,9 @@ components:
         html:
           type: string
           description: The HTML of the latest version.
+        edited:
+          type: boolean
+          description: True when the latest version is the person's hand edit.
       required:
         - app_id
         - title
@@ -10812,6 +10873,7 @@ components:
         - updated_at
         - versions
         - html
+        - edited
     ArtifactEntry:
       type: object
       properties:
