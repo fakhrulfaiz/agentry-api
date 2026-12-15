@@ -57,7 +57,7 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     label: 'Core',
     summary: 'Files, shell, web, questions, todo list, skills, mini apps and publishing.',
     locked: true,
-    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'skill', 'web_search', 'web_fetch', 'present', 'job_list', 'job_output', 'job_kill', 'working_directory', 'show_app', 'read_app', 'secret_request', 'publish_site'],
+    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'skill', 'web_search', 'web_fetch', 'present', 'job_list', 'job_output', 'job_kill', 'working_directory', 'show_app', 'read_app', 'edit_app', 'secret_request', 'publish_site'],
   },
   {
     id: 'bots',

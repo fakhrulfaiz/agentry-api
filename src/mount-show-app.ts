@@ -8,16 +8,17 @@ import { randomBytes } from 'node:crypto'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
-import { currentApp, type ShownApp } from './history/apps.ts'
-import type { Store } from './store/store.ts'
+import { appOf, type ShownApp } from './history/apps.ts'
+import type { AppEditRow, Store } from './store/store.ts'
 
 export const SHOW_APP_TOOL = 'show_app'
 export const READ_APP_TOOL = 'read_app'
+export const EDIT_APP_TOOL = 'edit_app'
 export const SHOW_APP_TITLE_MAX = 120
 export const SHOW_APP_HTML_MAX = 256 * 1024
-export const SHOW_APP_KINDS = ['app', 'slides', 'page'] as const
+export const SHOW_APP_KINDS = ['app', 'slides', 'page', 'doc'] as const
 
-/** How the web shows it: a small app in the chat, a slide deck, or a whole web page. */
+/** How the web shows it: a small app in the chat, a slide deck, a whole web page, or an editable document. */
 export type ShowAppKind = typeof SHOW_APP_KINDS[number]
 
 interface Args { title?: unknown; kind?: unknown; html?: unknown; app_id?: unknown }
@@ -46,17 +47,17 @@ export function runShowApp(args: Args): ShowAppResult {
 const DESCRIPTION = [
   'Show the person a small interactive app right in the chat: a mini app, chart, calculator, small dashboard, game or visual explainer. Plain data stays a Markdown table.',
   'html: one full HTML document or a fragment with inline <style> and <script> (at most 256 KB). Embed the data in it.',
-  'kind: app (default) is the small app above. page is a one-page website: for a website or landing page, call this with kind page at once, no files or shell (only a multi-page site, framework or build needs those). slides is a deck; use it for slides or a presentation unless a .pptx is asked for.',
+  'kind: app (default). page is a one-page website: for a website or landing page call this with kind page at once, no files or shell (only a multi-page site, framework or build needs those). slides is a deck; use it for slides or a presentation unless a .pptx is asked for. doc is a document (report, essay, notes, proposal) the person edits: body HTML only (h1-h4, p, ul, ol, blockquote, pre, table, a, strong, em), no scripts or styles.',
   'For slides, html holds only <style> first and then <section class="slide"> elements, each laid out for a fixed 1920x1080 box. The app scales them and handles navigation, so write no navigation code. Put entrance animations under .slide.active.',
-  'Write the HTML straight into this call; do not save it to a file, open it in a browser, screenshot or test it: the person sees it live and asks for changes there. No skill or plan is needed.',
-  'It runs locked: no network requests, no storage, no popups, no forms that post. Scripts, styles and fonts load only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com and Google Fonts; images must be data: URLs.',
-  'Theme variables you can use (light and dark are set for you): --app-bg, --app-fg, --app-muted, --app-border, --app-accent, --app-font.',
-  'To change an app you showed, call again with the same app_id; the new version replaces the old one. Without app_id a new app is made.',
-  'Never put secrets or personal details in it.',
-  'The person can edit text of a slide or page by hand. If they did, show_app on that app_id fails until you call read_app; then change the HTML read_app returns.',
+  'Write the HTML straight into this call; do not save it to a file, open it in a browser or test it: the person sees it live. No skill or plan is needed.',
+  'It runs locked: no network requests, storage or popups. Scripts, styles and fonts load only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com and Google Fonts; images must be data: URLs.',
+  'Theme variables: --app-bg, --app-fg, --app-muted, --app-border, --app-accent, --app-font.',
+  'To change an app you showed, call again with the same app_id (a new version replaces the old); for a small change use edit_app. Never put secrets in it.',
+  'The person can edit a slide, page or doc by hand. If they did, this fails until you call read_app.',
 ].join('\n')
 
-const READ_APP_DESCRIPTION = 'Read the current HTML of an app shown in this chat, including text the person edited by hand. Call it before changing an app (show_app with its app_id) when the person may have edited it.'
+const READ_APP_DESCRIPTION = 'Read the current HTML of an app in this chat, including the person\'s hand edits. Call it before changing an app they may have edited.'
+const EDIT_APP_DESCRIPTION = 'Change part of an app or doc in this chat: replaces the exact text find with replace in its current HTML (error if find is missing or appears more than once, unless replace_all). Prefer it to show_app for a small change.'
 
 /** What the tools need to know about the person's edits: the store, the chat, and the apps its log holds. */
 export interface ShowAppEdits {
@@ -86,13 +87,20 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
   /** Replacing an app: refuse while the person's edit is unread, and keep the kind the chat's log has for it (a resumed chat forgets it). */
   const replacing = async (args: Args): Promise<Args> => {
     if (edits === undefined || typeof args.app_id !== 'string' || args.app_id === '') return args
-    const shown = (await edits.apps(edits.sessionId)).find(app => app.app_id === args.app_id)
-    const edit = await edits.store.appEdits.get(edits.owner, edits.sessionId, args.app_id)
-    // An edit older than the agent's own latest version has been built on already.
-    if (edit !== undefined && read.get(args.app_id) !== edit.createdAtMs && (shown === undefined || edit.createdAtMs > shown.shown_ms)) {
+    const { shown, edit } = await lookup(args.app_id)
+    guard(args.app_id, shown, edit)
+    const kind = shown?.kind ?? edit?.kind
+    return kind === undefined || args.kind ? args : { ...args, kind }
+  }
+  const lookup = async (id: string) => {
+    const shown = (await edits!.apps(edits!.sessionId)).find(app => app.app_id === id)
+    return { shown, edit: await edits!.store.appEdits.get(edits!.owner, edits!.sessionId, id) }
+  }
+  /** An edit older than the agent's own latest version has been built on already. */
+  const guard = (id: string, shown: ShownApp | undefined, edit: AppEditRow | undefined): void => {
+    if (edit !== undefined && read.get(id) !== edit.createdAtMs && (shown === undefined || edit.createdAtMs > shown.shown_ms)) {
       throw new ShowAppError(`The person edited this app. Call ${READ_APP_TOOL} first, then change that HTML.`)
     }
-    return shown === undefined || args.kind ? args : { ...args, kind: shown.kind }
   }
   const definition = {
     name: SHOW_APP_TOOL,
@@ -101,7 +109,7 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       type: 'object',
       properties: {
         title: { type: 'string', description: 'Short name of the app, at most 120 characters.' },
-        kind: { type: 'string', enum: [...SHOW_APP_KINDS], description: 'app (default), slides or page.' },
+        kind: { type: 'string', enum: [...SHOW_APP_KINDS], description: 'app (default), slides, page or doc.' },
         app_id: { type: 'string', description: 'The id returned by an earlier show_app call, to replace that app with a new version.' },
         html: { type: 'string', description: 'A full HTML document or a fragment, with inline style and script. At most 256 KB.' },
       },
@@ -134,13 +142,49 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
     async execute(args: unknown) {
       const id = (args as { app_id?: unknown } | undefined)?.app_id
       if (typeof id !== 'string' || id === '') throw new ShowAppError('app_id is required: the id show_app returned')
-      const shown = (await edits.apps(edits.sessionId)).find(app => app.app_id === id)
-      if (shown === undefined) throw new ShowAppError(`No app "${id}" was shown in this chat`)
-      const edit = await edits.store.appEdits.get(edits.owner, edits.sessionId, id)
-      const app = currentApp(shown, edit)
+      const { shown, edit } = await lookup(id)
+      const app = appOf(shown, edit)
+      if (app === undefined) throw new ShowAppError(`No app "${id}" was shown in this chat`)
       read.set(id, app.edited && edit !== undefined ? edit.createdAtMs : 0)
       return { app_id: app.app_id, title: app.title, kind: app.kind, html: app.html }
     },
   } as ToolDefinition
   agentCtx.tools.register(reader)
+  const editor = {
+    name: EDIT_APP_TOOL,
+    description: EDIT_APP_DESCRIPTION,
+    parameters: {
+      type: 'object',
+      properties: {
+        app_id: { type: 'string', description: 'The id show_app returned.' },
+        find: { type: 'string', description: 'The exact text to replace, as read_app shows it.' },
+        replace: { type: 'string', description: 'The new text (may be empty to delete).' },
+        replace_all: { type: 'boolean', description: 'Replace every occurrence (default: find must be unique).' },
+      },
+      required: ['app_id', 'find', 'replace'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object' },
+      render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
+    },
+    async execute(args: unknown) {
+      const { app_id: id, find, replace, replace_all: all } = (args ?? {}) as { app_id?: unknown; find?: unknown; replace?: unknown; replace_all?: unknown }
+      if (typeof id !== 'string' || id === '') throw new ShowAppError('app_id is required: the id show_app returned')
+      if (typeof find !== 'string' || find === '') throw new ShowAppError('find is required: the exact text to replace')
+      if (typeof replace !== 'string') throw new ShowAppError('replace is required: the new text (may be empty)')
+      const { shown, edit } = await lookup(id)
+      const app = appOf(shown, edit)
+      if (app === undefined) throw new ShowAppError(`No app "${id}" was shown in this chat`)
+      guard(id, shown, edit)
+      const count = app.html.split(find).length - 1
+      if (count === 0) throw new ShowAppError(`find was not found in the app's HTML. Call ${READ_APP_TOOL} and copy the text exactly.`)
+      if (count > 1 && all !== true) throw new ShowAppError(`find appears ${String(count)} times; include more surrounding text to make it unique, or set replace_all`)
+      const html = app.html.split(find).join(replace)
+      if (html.trim() === '') throw new ShowAppError('the app would be empty')
+      if (Buffer.byteLength(html, 'utf8') > SHOW_APP_HTML_MAX) throw new ShowAppError(`html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB); make the app smaller`)
+      return { app_id: app.app_id, title: app.title, kind: app.kind, html }
+    },
+  } as ToolDefinition
+  agentCtx.tools.register(editor)
 }

@@ -90,6 +90,60 @@ describe('app edits', () => {
   })
 })
 
+describe('apps made by hand (POST) and edit_app', () => {
+  it('creates a doc that lists as edited, saves, and answers the errors', async () => {
+    const t = await start()
+    const made = await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: ' Notes ', kind: 'doc', html: '<p></p>' })
+    expect(made).toMatchObject({ status: 200, body: { title: 'Notes', kind: 'doc' } })
+    expect(made.body.app_id).toMatch(/^app_[0-9a-f]{12}$/u)
+    const list = await t.call('alice', 'GET', '/agents/sessions/s1/apps')
+    expect(list.body.data.map((app: any) => app.app_id)).toEqual(['app_a', made.body.app_id])
+    expect(list.body.data[1]).toMatchObject({ kind: 'doc', edited: true, html: '<p></p>', updated_at: made.body.updated_at, versions: 1 })
+    const saved = await t.call('alice', 'PUT', `/agents/sessions/s1/apps/${String(made.body.app_id)}`, { html: '<p>hi</p>', base_updated_at: made.body.updated_at })
+    expect(saved).toMatchObject({ status: 200, body: { kind: 'doc', html: '<p>hi</p>', edited: true } })
+    expect((await t.call('alice', 'PUT', `/agents/sessions/s1/apps/${String(made.body.app_id)}`, { html: '<p>x</p>', base_updated_at: made.body.updated_at - 5 })).status).toBe(409)
+    const post = (owner: string, session: string, body: object) => t.call(owner, 'POST', `/agents/sessions/${session}/apps`, body)
+    expect((await post('alice', 's1', { title: '', kind: 'doc' })).status).toBe(400)
+    expect((await post('alice', 's1', { title: 'x', kind: 'sheet' })).status).toBe(400)
+    expect((await post('alice', 's1', { title: 'x'.repeat(121), kind: 'doc' })).status).toBe(400)
+    expect((await post('bob', 's1', { title: 'x', kind: 'doc' })).status).toBe(404)
+    expect((await post('alice', 'nope', { title: 'x', kind: 'doc' })).status).toBe(404)
+    expect(await post('alice', 's1', { title: 'x', kind: 'doc', html: 'a'.repeat(SHOW_APP_HTML_MAX + 1) })).toMatchObject({ status: 413, body: { error: { code: 'app_too_large' } } })
+  })
+
+  function tools(t: Awaited<ReturnType<typeof start>>) {
+    const registered = new Map<string, (args: unknown) => Promise<any>>()
+    mountShowApp({ tools: { register: (d: { name: string; execute: (a: unknown) => Promise<unknown> }) => { registered.set(d.name, d.execute) } } } as unknown as Context, {
+      store: t.store, owner: ownerId('alice'), sessionId: 's1', apps: id => t.history.apps(id),
+    })
+    return { show: registered.get('show_app')!, read: registered.get('read_app')!, edit: registered.get('edit_app')! }
+  }
+
+  it('edit_app replaces text, refuses a missing or repeated find, and guards an unread hand edit', async () => {
+    const t = await start()
+    const { read, edit, show } = tools(t)
+    expect(await edit({ app_id: 'app_a', find: 'one', replace: 'uno' })).toEqual({ app_id: 'app_a', title: 'Deck', kind: 'slides', html: '<p>uno</p>' })
+    await expect(edit({ app_id: 'app_a', find: 'zzz', replace: 'x' })).rejects.toThrow(/not found/u)
+    await expect(edit({ app_id: 'nope', find: 'a', replace: 'b' })).rejects.toThrow(/No app/u)
+    // The person made a doc by hand with a repeated word.
+    const made = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Doc', kind: 'doc', html: '<p>a b a</p>' })).body
+    await expect(edit({ app_id: made.app_id, find: 'a', replace: 'c' })).rejects.toThrow(/Call read_app first/u)
+    expect((await read({ app_id: made.app_id })).html).toBe('<p>a b a</p>')
+    await expect(edit({ app_id: made.app_id, find: 'a', replace: 'c' })).rejects.toThrow(/2 times/u)
+    expect(await edit({ app_id: made.app_id, find: 'a', replace: 'c', replace_all: true })).toMatchObject({ kind: 'doc', html: '<p>c b c</p>' })
+    // show_app on a hand-made app keeps its kind.
+    expect(await show({ title: 'Doc', app_id: made.app_id, html: '<p>new</p>' })).toMatchObject({ kind: 'doc' })
+  })
+
+  it('the log counts an edit_app result as a new version of the app', async () => {
+    const t = await start()
+    t.query.append('s1', logEvent('tool/call', { callId: 'e1', name: 'edit_app', arguments: JSON.stringify({ app_id: 'app_a', find: 'one', replace: 'two' }) }, 90, 30_000))
+    t.query.append('s1', logEvent('tool/result', { message: { source: { kind: 'tool', callId: 'e1' }, content: [{ toolCallId: 'e1', content: [{ type: 'text', text: JSON.stringify({ app_id: 'app_a', title: 'Deck', kind: 'slides', html: '<p>two</p>' }) }], isError: false }] } }, 91, 30_000))
+    const list = await t.call('alice', 'GET', '/agents/sessions/s1/apps')
+    expect(list.body.data[0]).toMatchObject({ html: '<p>two</p>', versions: 2, updated_at: 30, edited: false })
+  })
+})
+
 describe('show_app and read_app after an edit', () => {
   function tools(t: Awaited<ReturnType<typeof start>>) {
     const registered = new Map<string, (args: unknown) => Promise<any>>()

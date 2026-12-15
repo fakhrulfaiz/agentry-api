@@ -5,14 +5,14 @@
  */
 
 import { readFile } from 'node:fs/promises'
-import { createHash } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '../http.ts'
-import { currentApp, currentApps } from '../history/apps.ts'
-import { SHOW_APP_HTML_MAX } from '../mount-show-app.ts'
+import { appOf, currentApps } from '../history/apps.ts'
+import { SHOW_APP_HTML_MAX, SHOW_APP_KINDS, SHOW_APP_TITLE_MAX } from '../mount-show-app.ts'
 import { MAX_FILE_BYTES, PublishError, siteName } from '../publish/files.ts'
 import type { PublishDestination } from '../publish/types.ts'
 import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
@@ -180,21 +180,45 @@ export class ArtifactRoutes {
     }
     // Read the log afresh: the agent may have changed the app a moment ago.
     const shown = (await this.host.history.apps(sessionId)).find(app => app.app_id === appId)
-    if (shown === undefined) {
+    const before = await this.host.store.appEdits.get(owner, sessionId, appId)
+    const current = appOf(shown, before)
+    if (current === undefined) {
       json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
       return
     }
-    const before = await this.host.store.appEdits.get(owner, sessionId, appId)
-    const current = currentApp(shown, before)
     if (current.updated_at !== body['base_updated_at']) {
       json(res, 409, { error: { type: 'invalid_request_error', code: 'app_changed', message: 'The app changed since you opened it' } })
       return
     }
     // Strictly after the agent's version and any earlier edit, so the edit always counts as the newest.
-    const createdAtMs = Math.max(Date.now(), shown.shown_ms + 1, (before?.createdAtMs ?? 0) + 1)
+    const createdAtMs = Math.max(Date.now(), (shown?.shown_ms ?? 0) + 1, (before?.createdAtMs ?? 0) + 1)
     const edit = { owner, sessionId, appId, title: current.title, kind: current.kind, html: body['html'], createdAtMs }
     await this.host.store.appEdits.put(edit)
-    json(res, 200, currentApp(shown, edit))
+    json(res, 200, appOf(shown, edit))
+  }
+
+  /**
+   * The person makes an app by hand (a blank doc): it has no `show_app` line, only its first edit row.
+   * 400 `title` missing or too long, unknown `kind`; 404 session; 413 `app_too_large`.
+   */
+  async createApp(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    const body = await readBody(req)
+    const title = body['title']
+    if (typeof title !== 'string' || title.trim() === '') { badRequest(res, 'title is required'); return }
+    if (title.trim().length > SHOW_APP_TITLE_MAX) { badRequest(res, `title is too long (at most ${String(SHOW_APP_TITLE_MAX)} characters)`); return }
+    const kind = SHOW_APP_KINDS.find(known => known === body['kind'])
+    if (kind === undefined) { badRequest(res, `kind must be one of ${SHOW_APP_KINDS.join(', ')}`); return }
+    const html = body['html'] ?? ''
+    if (typeof html !== 'string') { badRequest(res, 'html must be a text'); return }
+    if (Buffer.byteLength(html, 'utf8') > SHOW_APP_HTML_MAX) {
+      json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)` } })
+      return
+    }
+    const edit = { owner, sessionId, appId: `app_${randomBytes(6).toString('hex')}`, title: title.trim(), kind, html, createdAtMs: Date.now() }
+    await this.host.store.appEdits.put(edit)
+    json(res, 200, { app_id: edit.appId, title: edit.title, kind, updated_at: Math.floor(edit.createdAtMs / 1000) })
   }
 
   /**
@@ -217,11 +241,12 @@ export class ArtifactRoutes {
       return
     }
     const shown = (await this.host.history.apps(sessionId)).find(app => app.app_id === appId)
-    if (shown === undefined) {
+    const found = appOf(shown, await this.host.store.appEdits.get(owner, sessionId, appId))
+    if (found === undefined) {
       json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
       return
     }
-    const title = currentApp(shown, await this.host.store.appEdits.get(owner, sessionId, appId)).title
+    const title = found.title
     const name = siteName(typeof body['name'] === 'string' && body['name'].trim() !== '' ? body['name'] : title)
     // The person pressed Publish, so the tokens are looked up as the owner, not as the chat's agent.
     const context = { owner, sessionId, agentId: row.agentId, botId: null, appId, asOwner: true }

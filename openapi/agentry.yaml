@@ -7011,8 +7011,8 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
       - $ref: "#/components/parameters/SessionId"
     get:
-      summary: "List the apps the agent made with show_app (mini apps, slides, web pages)"
-      description: "The latest version of each app: the agent's last successful `show_app` call, or the person's hand edit when it is newer (`edited: true`)."
+      summary: "List the apps of the chat (mini apps, slides, web pages, docs)"
+      description: "The latest version of each app: the agent's last successful `show_app` or `edit_app` call, or the person's hand edit when it is newer (`edited: true`). Apps the person made by hand (`POST` below) follow the agent's, oldest first."
       tags:
         - Sessions
       responses:
@@ -7040,6 +7040,69 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: "Make an app by hand (a blank doc)"
+      description: "Extension. Stores a new app of the chat with no model turn: `app_<12 hex>`, kept as its first hand edit, so it shows in the listing with `edited: true` and can be saved (`PUT`), published and read by the agent (`read_app`, `edit_app`). `html` may be empty."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: At most 120 characters.
+                kind:
+                  type: string
+                  enum: [app, slides, page, doc]
+                html:
+                  type: string
+                  description: At most 256 KB (else 413 `app_too_large`); defaults to empty.
+              required:
+                - title
+                - kind
+      responses:
+        "200":
+          description: The new app.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  app_id:
+                    type: string
+                  title:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [app, slides, page, doc]
+                  updated_at:
+                    type: integer
+                    description: Epoch seconds; the `base_updated_at` of the first save.
+                required:
+                  - app_id
+                  - title
+                  - kind
+                  - updated_at
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: "`app_too_large`: html is over 256 KB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/apps/{app_id}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7050,7 +7113,7 @@ paths:
         schema: { type: string }
     put:
       summary: "Save a hand edit of an app (the person edited its text)"
-      description: "Stores `html` as the app's newest version: the listing, the canvas and the agent (`read_app`) see it. `base_updated_at` is the `updated_at` the client last saw; when the app has changed since (the agent showed it again, or another edit), the answer is 409 `app_changed`. The agent's `show_app` on an app with an unread edit fails until it calls `read_app`."
+      description: "Stores `html` as the app's newest version: the listing, the canvas and the agent (`read_app`) see it. `base_updated_at` is the `updated_at` the client last saw; when the app has changed since (the agent showed it again, or another edit), the answer is 409 `app_changed`. The agent's `show_app` or `edit_app` on an app with an unread edit fails until it calls `read_app`. Works for an app made by hand too."
       tags:
         - Sessions
       requestBody:
@@ -10949,7 +11012,7 @@ components:
           type: string
         kind:
           type: string
-          enum: [app, slides, page]
+          enum: [app, slides, page, doc]
         updated_at:
           type: integer
           description: Epoch seconds of the latest version.
