@@ -12,7 +12,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '../http.ts'
 import { appOf, currentApps } from '../history/apps.ts'
-import { SHOW_APP_HTML_MAX, SHOW_APP_KINDS, SHOW_APP_TITLE_MAX } from '../mount-show-app.ts'
+import { refreshCanvasNote, SHOW_APP_HTML_MAX, SHOW_APP_KINDS, SHOW_APP_TITLE_MAX } from '../mount-show-app.ts'
 import { MAX_FILE_BYTES, PublishError, siteName } from '../publish/files.ts'
 import type { PublishDestination } from '../publish/types.ts'
 import { MAX_ARTIFACT_BYTES } from '../sandbox/agentry-sandbox-provider.ts'
@@ -194,6 +194,7 @@ export class ArtifactRoutes {
     const createdAtMs = Math.max(Date.now(), (shown?.shown_ms ?? 0) + 1, (before?.createdAtMs ?? 0) + 1)
     const edit = { owner, sessionId, appId, title: current.title, kind: current.kind, html: body['html'], createdAtMs }
     await this.host.store.appEdits.put(edit)
+    await refreshCanvasNote(sessionId)
     json(res, 200, appOf(shown, edit))
   }
 
@@ -218,6 +219,7 @@ export class ArtifactRoutes {
     }
     const edit = { owner, sessionId, appId: `app_${randomBytes(6).toString('hex')}`, title: title.trim(), kind, html, createdAtMs: Date.now() }
     await this.host.store.appEdits.put(edit)
+    await refreshCanvasNote(sessionId)
     json(res, 200, { app_id: edit.appId, title: edit.title, kind, updated_at: Math.floor(edit.createdAtMs / 1000) })
   }
 

@@ -144,6 +144,35 @@ describe('apps made by hand (POST) and edit_app', () => {
   })
 })
 
+describe('the per-turn canvas note', () => {
+  it('names a hand-made doc until the agent reads or rewrites it, and stays empty for other chats', async () => {
+    const t = await start()
+    let text: () => string = () => ''
+    let order = 0
+    const ctx = {
+      tools: { register: () => {} },
+      get: () => ({}),
+      systemPrompt: { context: (c: { text: () => string; order: number }) => { text = c.text; order = c.order } },
+    } as unknown as Context
+    mountShowApp(ctx, { store: t.store, owner: ownerId('alice'), sessionId: 's1', apps: id => t.history.apps(id) })
+    await new Promise(resolve => setTimeout(resolve, 10))
+    expect(text()).toBe('')
+    expect(order).toBeGreaterThan(0)
+    const made = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Plan', kind: 'doc', html: '<p>x</p>' })).body
+    expect(text()).toBe(`This chat has an open canvas item the person made or edited by hand and you have not read:\n- "Plan" (app_id ${String(made.app_id)}, kind doc)\n"This document", "this page" or "it" means this one. Call read_app first. Then change a passage with edit_app, or rewrite it with show_app and this app_id. Never create files for it.`)
+    // Once the agent rewrites it, the note goes and a rewrite lists as the newest version.
+    const registered = new Map<string, (args: unknown) => Promise<any>>()
+    const full = { ...(ctx as object), tools: { register: (d: { name: string; execute: (a: unknown) => Promise<unknown> }) => { registered.set(d.name, d.execute) } } } as unknown as Context
+    mountShowApp(full, { store: t.store, owner: ownerId('alice'), sessionId: 's1', apps: id => t.history.apps(id) })
+    await registered.get('read_app')!({ app_id: made.app_id })
+    const shown = await registered.get('show_app')!({ title: 'Plan', app_id: made.app_id, html: '<h1>Proposal</h1>' })
+    expect(shown).toMatchObject({ app_id: made.app_id, kind: 'doc' })
+    t.show('c9', { title: 'Plan', app_id: made.app_id, html: '<h1>Proposal</h1>' }, shown, Date.now() + 1000)
+    const list = await t.call('alice', 'GET', '/agents/sessions/s1/apps')
+    expect(list.body.data.find((app: any) => app.app_id === made.app_id)).toMatchObject({ kind: 'doc', html: '<h1>Proposal</h1>', edited: false })
+  })
+})
+
 describe('show_app and read_app after an edit', () => {
   function tools(t: Awaited<ReturnType<typeof start>>) {
     const registered = new Map<string, (args: unknown) => Promise<any>>()

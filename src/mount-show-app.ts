@@ -79,11 +79,58 @@ export function showAppRunner(): (args: Args) => ShowAppResult {
   }
 }
 
+const NOTE_MAX_APPS = 5
+const NOTE_ORDER = 150
+const refreshers = new Map<string, () => Promise<void>>()
+
+/**
+ * The gateway stored or saved a hand-made app: tell that chat's live agent so its next turn knows of it.
+ * @param sessionId - the chat.
+ */
+export async function refreshCanvasNote(sessionId: string): Promise<void> {
+  await refreshers.get(sessionId)?.()
+}
+
+/** The note the model reads each turn (not part of the permanent prompt), or `''` when nothing needs saying. */
+export function canvasNote(apps: readonly Pick<AppEditRow, 'appId' | 'title' | 'kind'>[]): string {
+  if (apps.length === 0) return ''
+  const lines = apps.slice(0, NOTE_MAX_APPS).map(app => `- "${app.title}" (app_id ${app.appId}, kind ${app.kind})`)
+  return [
+    'This chat has an open canvas item the person made or edited by hand and you have not read:',
+    ...lines,
+    `"This document", "this page" or "it" means this one. Call ${READ_APP_TOOL} first. Then change a passage with ${EDIT_APP_TOOL}, or rewrite it with ${SHOW_APP_TOOL} and this app_id. Never create files for it.`,
+  ].join('\n')
+}
+
 /** Register `show_app` (and, when the chat's edits are known, `read_app`) on an agent scope (every session, agents and bots alike). */
 export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
   const run = showAppRunner()
   // The edit the agent last read, per app (epoch ms), in this agent's lifetime.
   const read = new Map<string, number>()
+  // The edit (epoch ms) the agent has seen or built on, per app: what the per-turn note leaves out.
+  const covered = new Map<string, number>()
+  let note = ''
+  /** Hand edits the agent has not seen: apps with no log line, or edited after the agent's last version, newest first. */
+  const refresh = async (): Promise<void> => {
+    if (edits === undefined) return
+    const rows = await edits.store.appEdits.list(edits.owner, edits.sessionId)
+    // Most chats have no hand edits: leave the log unread for them.
+    const shown = rows.length === 0 ? [] : await edits.apps(edits.sessionId)
+    const known = new Map(shown.map(app => [app.app_id, app.shown_ms]))
+    note = canvasNote(rows
+      .filter(row => row.createdAtMs > Math.max(known.get(row.appId) ?? 0, covered.get(row.appId) ?? 0))
+      .sort((a, b) => b.createdAtMs - a.createdAtMs))
+  }
+  if (edits !== undefined) {
+    const withPrompt = agentCtx as unknown as { get?: (name: string, strict?: boolean) => unknown; effect?: (fn: () => () => void) => void; systemPrompt?: Context['systemPrompt'] }
+    if (withPrompt.get?.('systemPrompt', false) !== undefined && typeof withPrompt.systemPrompt?.context === 'function') {
+      withPrompt.systemPrompt!.context({ name: 'agentry:canvas-apps', order: NOTE_ORDER, text: () => note, required: true })
+    }
+    const sessionId = edits.sessionId
+    refreshers.set(sessionId, refresh)
+    withPrompt.effect?.call(agentCtx, () => () => { if (refreshers.get(sessionId) === refresh) refreshers.delete(sessionId) })
+    void refresh().catch(() => undefined)
+  }
   /** Replacing an app: refuse while the person's edit is unread, and keep the kind the chat's log has for it (a resumed chat forgets it). */
   const replacing = async (args: Args): Promise<Args> => {
     if (edits === undefined || typeof args.app_id !== 'string' || args.app_id === '') return args
@@ -121,7 +168,11 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
     async execute(args: unknown) {
-      return run(await replacing((args ?? {}) as Args))
+      const result = run(await replacing((args ?? {}) as Args))
+      covered.set(result.app_id, Date.now())
+      note = ''
+      void refresh().catch(() => undefined)
+      return result
     },
   } as ToolDefinition
   agentCtx.tools.register(definition)
@@ -146,6 +197,8 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       const app = appOf(shown, edit)
       if (app === undefined) throw new ShowAppError(`No app "${id}" was shown in this chat`)
       read.set(id, app.edited && edit !== undefined ? edit.createdAtMs : 0)
+      covered.set(id, Date.now())
+      void refresh().catch(() => undefined)
       return { app_id: app.app_id, title: app.title, kind: app.kind, html: app.html }
     },
   } as ToolDefinition
@@ -183,6 +236,8 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       const html = app.html.split(find).join(replace)
       if (html.trim() === '') throw new ShowAppError('the app would be empty')
       if (Buffer.byteLength(html, 'utf8') > SHOW_APP_HTML_MAX) throw new ShowAppError(`html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB); make the app smaller`)
+      covered.set(id, Date.now())
+      void refresh().catch(() => undefined)
       return { app_id: app.app_id, title: app.title, kind: app.kind, html }
     },
   } as ToolDefinition
