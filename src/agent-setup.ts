@@ -115,7 +115,7 @@ export interface AgentSetupHost {
   createRoomSchedule?: ((owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>) | undefined
   builtinSkills: () => readonly { name: string }[]
   builtinAgentIds: () => readonly string[]
-  mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId, sessionId?: string) => void
+  mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId, chat?: { sessionId?: string | undefined; environmentId?: string }) => void
   onAgentChange: (agentId: string) => Promise<void>
   /** Announce a stored note or skill on a chat's live stream (ephemeral). */
   emitLearning: (sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>) => void
@@ -250,7 +250,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     const sandbox = inheritedSandbox === undefined
       ? await host.mountSessionPreset(agentCtx, owner, environment)
       : { ...inheritedSandbox }
-    host.mountAgentrySkills(agentCtx, agent.id, owner, sessionId)
+    host.mountAgentrySkills(agentCtx, agent.id, owner, { sessionId, ...(environment?.type === 'sandbox' && environment.environment_id !== undefined ? { environmentId: environment.environment_id } : {}) })
     if (host.vault !== undefined) {
       await mountVaultSession(agentCtx, {
         vault: host.vault, owner, agentId: agent.id, sessionId,

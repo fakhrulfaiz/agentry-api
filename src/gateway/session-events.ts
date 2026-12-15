@@ -49,7 +49,7 @@ function inputEventsFromBody(body: Record<string, unknown>): OAIInputEvent[] {
 
 /** Session input events, the event stream, commands, items and turns. */
 export class SessionEvents {
-  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'store' | 'usage'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -490,6 +490,8 @@ export class SessionEvents {
         if (status === 'in_progress' || status === 'requires_action') {
           agent.steer(message)
         } else {
+          // A new turn: the sandbox's skills may have changed since the last one.
+          this.host.skillInvalidations.refreshSession(sessionId)
           agent.followup(message)
         }
       } catch (error) {

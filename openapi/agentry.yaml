@@ -8908,8 +8908,8 @@ components:
           description: "`builtin`, an install source (`upload`, `github`, `editor`, `chat`), or a Host discovery source such as `bundled`."
         kind:
           type: string
-          enum: [builtin, library, private, project, bundled]
-          description: "`builtin` is Agentry's own; `library` the owner's; `private` this agent's; `project` this chat's project's; `bundled` is always on (such as `office-*`)."
+          enum: [builtin, library, private, project, sandbox, bundled]
+          description: "`builtin` is Agentry's own; `library` the owner's; `private` this agent's; `project` this chat's project's; `sandbox` one in this chat's sandbox; `bundled` is always on (such as `office-*`)."
         id:
           type: string
           description: Installed skill id (`library` and `private` only).

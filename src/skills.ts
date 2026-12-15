@@ -69,7 +69,7 @@ interface Loaded {
  */
 export function toWireSkill(skill: SkillSummary): AgentSkill {
   if (skill.provider === AGENTRY_SKILL_PROVIDER) {
-    const kind = skill.source === AGENTRY_SOURCES.builtin ? 'builtin' : skill.source === AGENTRY_SOURCES.private ? 'private' : skill.source === AGENTRY_SOURCES.project ? 'project' : 'library'
+    const kind = skill.source === AGENTRY_SOURCES.builtin ? 'builtin' : skill.source === AGENTRY_SOURCES.private ? 'private' : skill.source === AGENTRY_SOURCES.project ? 'project' : skill.source === AGENTRY_SOURCES.sandbox ? 'sandbox' : 'library'
     return { name: skill.name, description: skill.description, source: kind === 'builtin' ? 'builtin' : skill.source, kind, enabled: true }
   }
   return { name: skill.name, description: skill.description, source: skill.source, kind: 'bundled', enabled: true }

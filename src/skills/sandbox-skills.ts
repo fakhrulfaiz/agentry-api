@@ -3,6 +3,7 @@
  * read as text through the environment's file provider; nothing from them runs on the server.
  */
 
+import { posix } from 'node:path'
 import { parse } from 'yaml'
 import type { EnvironmentRecord } from '../environment-types.ts'
 import type { EnvironmentProvider } from '../environment/provider.ts'
@@ -27,6 +28,8 @@ export interface SandboxSkill {
   description: string
   files: { path: string; bytes: number }[]
   skill_md: string
+  /** The skill's folder inside the sandbox (absolute), where the agent's own tools can read its other files. */
+  dir: string
 }
 
 /**
@@ -98,7 +101,7 @@ export async function listSandboxSkills(provider: EnvironmentProvider, record: E
       const bytes = path === 'SKILL.md' ? Buffer.byteLength(found.skillMd) : await sizeOf(provider, record, `${SANDBOX_SKILLS_DIR}/${found.folder}/${path}`)
       if (bytes !== undefined) files.push({ path, bytes })
     }
-    out.push({ name: found.name, description: found.description, files, skill_md: found.skillMd })
+    out.push({ name: found.name, description: found.description, files, skill_md: found.skillMd, dir: posix.join(record.provider_metadata['workspace_directory'] ?? '/workspace', SANDBOX_SKILLS_DIR, found.folder) })
   }
   return out.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
 }
@@ -156,5 +159,25 @@ export async function readSandboxSkillFile(provider: EnvironmentProvider, record
     return { path, bytes: bytes.length, content }
   } catch {
     throw new SandboxSkillFileError(415, 'not_text', 'this file is not text')
+  }
+}
+
+/**
+ * One chat's view of its sandbox's skills: read once when first needed, kept until `refresh` (the chat starts a turn).
+ * A sandbox that cannot be read gives no skills (the chat starts without them) until the next refresh.
+ * @param load - reads the skills, normally `listSandboxSkills` for the chat's environment.
+ * @param warn - told why a read failed.
+ */
+export function createSandboxSkillSource(load: () => Promise<SandboxSkill[]>, warn: (message: string) => void = () => undefined): { get(): Promise<SandboxSkill[]>; refresh(): void } {
+  let cached: Promise<SandboxSkill[]> | undefined
+  return {
+    get() {
+      cached ??= load().catch((error: unknown) => {
+        warn(`agents-api: could not read the sandbox's skills: ${error instanceof Error ? error.message : String(error)}`)
+        return []
+      })
+      return cached
+    },
+    refresh() { cached = undefined },
   }
 }

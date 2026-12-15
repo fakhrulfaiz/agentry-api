@@ -22,6 +22,7 @@ import { recordingsDirOf } from '../sandbox/browser-live.ts'
 import { mountBrowserRecordingTools } from '../mount-browser-recording.ts'
 import { isWriteSlug } from '../composio-grants.ts'
 import { resolveAgentSkills } from '../skills/resolve.ts'
+import { createSandboxSkillSource, listSandboxSkills } from '../skills/sandbox-skills.ts'
 import { mountMcpTools } from '../mount-mcp-tools.ts'
 import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from '../mount-owner-composio.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
@@ -107,12 +108,22 @@ export class SessionSetup {
    * @param agentCtx - agent-scoped context.
    * @param agentId - session agent id.
    * @param owner - session owner.
-   * @param sessionId - the chat, whose project's skills are added (read on every catalog read, so a moved chat follows its project).
+   * @param chat.sessionId - the chat, whose project's skills are added (read on every catalog read, so a moved chat follows its project).
+   * @param chat.environmentId - the sandbox the chat runs in: its `.agents/skills` are added, read when the catalog is first needed and again whenever the chat starts a turn.
    */
-  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId, sessionId?: string): void {
+  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId, chat: { sessionId?: string | undefined; environmentId?: string } = {}): void {
+    const { sessionId, environmentId } = chat
     const registry = (agentCtx as { get?: (name: string) => unknown }).get?.call(agentCtx, 'skills') as
       { registerProvider?: (create: (control: SkillProviderControl) => SkillProvider) => () => void } | undefined
     if (typeof registry?.registerProvider !== 'function') return
+    const sandbox = environmentId === undefined ? undefined : createSandboxSkillSource(
+      async () => {
+        const record = await this.host.store.environments.get(owner, environmentId)
+        const provider = record === undefined || record.provider === 'local' ? undefined : this.host.sandboxes.get(record.provider)
+        return record === undefined || provider === undefined ? [] : listSandboxSkills(provider, record)
+      },
+      message => { this.host.ctx.logger.warn(message) },
+    )
     const create = createAgentrySkillProvider({
       root: this.host.skillsRoot,
       resolve: async () => resolveAgentSkills({
@@ -120,6 +131,7 @@ export class SessionSetup {
         owner,
         store: this.host.store,
         builtins: this.host.builtinSkills(),
+        sandboxSkills: await sandbox?.get() ?? [],
         projectId: sessionId === undefined ? null : (await this.host.store.sessions.get(sessionId, owner))?.projectId ?? this.host.sessionRegistry.get(sessionId)?.projector.base.projectId ?? null,
       }),
       onLoad: (row) => { void this.host.store.skills.countUse(row.id, owner).catch(() => undefined) },
@@ -127,6 +139,10 @@ export class SessionSetup {
     const unregister = registry.registerProvider((control) => {
       const forget = this.host.skillInvalidations.add(owner, control.invalidate)
       control.signal.addEventListener('abort', forget, { once: true })
+      if (sandbox !== undefined && sessionId !== undefined) {
+        const forgetSession = this.host.skillInvalidations.addSession(sessionId, () => { sandbox.refresh(); control.invalidate() })
+        control.signal.addEventListener('abort', forgetSession, { once: true })
+      }
       return create(control)
     })
     ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => unregister)
@@ -432,7 +448,7 @@ export class SessionSetup {
       createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
       builtinSkills: this.host.builtinSkills,
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
-      mountAgentrySkills: (agentCtx, agentId, owner, sessionId) => this.mountAgentrySkills(agentCtx, agentId, owner, sessionId),
+      mountAgentrySkills: (agentCtx, agentId, owner, chat) => this.mountAgentrySkills(agentCtx, agentId, owner, chat),
       onAgentChange: async (agentId) => { await this.host.delegatePresets?.evictAgent(agentId) },
       emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),

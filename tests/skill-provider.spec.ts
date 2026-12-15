@@ -31,7 +31,7 @@ function control() {
 describe('agentry skill provider', () => {
   it('lists one candidate per resolved skill', async () => {
     const f = await fixture()
-    const resolved: ResolvedSkills = { builtins: [{ name: 'create-agent', description: 'Agents', dir: f.builtinDir }], installed: [f.lib] }
+    const resolved: ResolvedSkills = { builtins: [{ name: 'create-agent', description: 'Agents', dir: f.builtinDir }], installed: [f.lib], sandbox: [] }
     const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve(resolved), root: join(f.root, 'data') })(control().ctl)
     expect(provider.name).toBe('agentry')
     const candidates = await provider.list({}) as readonly { name: string; provider: string; source: string; path?: string }[]
@@ -41,7 +41,7 @@ describe('agentry skill provider', () => {
 
   it('get returns the body without frontmatter and a directory resource base', async () => {
     const f = await fixture()
-    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [f.lib] }), root: join(f.root, 'data') })(control().ctl)
+    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [f.lib], sandbox: [] }), root: join(f.root, 'data') })(control().ctl)
     const [candidate] = await provider.list({}) as never[]
     const skill = await provider.get(candidate!, {})
     expect(skill?.content).toBe('Write haiku.\n')
@@ -55,7 +55,7 @@ describe('agentry skill provider', () => {
     await writeFile(join(learnedDir, 'SKILL.md'), '---\nname: learned\ndescription: L\n---\n\nDo it.\n')
     const learned: SkillRow = { ...f.lib, id: `skill_${'2'.repeat(32)}`, scope: 'agent', agent_id: 'agent_1', name: 'learned', source: 'chat' }
     const loaded: string[] = []
-    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [f.lib, learned] }), root: join(f.root, 'data'), onLoad: row => loaded.push(row.id) })(control().ctl)
+    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [f.lib, learned], sandbox: [] }), root: join(f.root, 'data'), onLoad: row => loaded.push(row.id) })(control().ctl)
     const candidates = await provider.list({}) as never[]
     await provider.get(candidates[0]!, {})
     await provider.get(candidates[1]!, {})
@@ -66,7 +66,7 @@ describe('agentry skill provider', () => {
   it('a missing folder makes get answer undefined', async () => {
     const f = await fixture()
     const gone = { ...f.lib, name: 'gone' }
-    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [gone] }), root: join(f.root, 'data') })(control().ctl)
+    const provider = createAgentrySkillProvider({ resolve: () => Promise.resolve({ builtins: [], installed: [gone], sandbox: [] }), root: join(f.root, 'data') })(control().ctl)
     const [candidate] = await provider.list({}) as never[]
     expect(await provider.get(candidate!, {})).toBeUndefined()
   })

@@ -52,6 +52,7 @@ Open work and live checks: `~/code/agentry-web/docs/backlog.md` (one backlog for
 - General agent: identity preset, per-agent skills, command allow-list, Composio grants/approvals, connect requests (`docs/changes/2026-11-23-agentry-general-agent.md`).
 - Browser: per-session Playwright MCP (`src/mount-browser.ts`, agent field `browser`) inside the sandbox through the envd stdio bridge (`src/sandbox/remote/stdio-bridge*.ts`), no host browser; take-over hooks in `src/index.ts` (`docs/changes/2026-11-26-browser.md`, `2026-11-27-browser-takeover.md`).
 - Workspace and files: attachments (`docs/changes/2026-11-10-attachments.md`), tool images (`2026-11-26-tool-images.md`), Office to PDF (`2026-11-26-office-render.md`), per-turn changes (`2026-11-26-turn-changes.md`), file watch (`2026-11-28-workspace-watch.md`), session jobs (`src/jobs.ts`, `2026-11-27-session-jobs.md`), skill catalog `GET /v1/agents/skills`.
+- Skills by scope: built-in, library, agent, `project` (`project_id`; archived with its project) and `sandbox` (a sandbox's `.agents/skills`, read through the file provider by `src/skills/sandbox-skills.ts`, never run on the server); `resolveAgentSkills` takes the chat's `projectId` and `sandboxSkills`, the narrowest scope wins a name (`docs/changes/2026-12-15-project-sandbox-skills.md`).
 
 ## Backlog
 

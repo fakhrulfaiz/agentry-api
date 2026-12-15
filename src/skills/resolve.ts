@@ -9,6 +9,7 @@ import { parse } from 'yaml'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { SkillRow, Store } from '../store/store.ts'
 import type { AgentSkillSelection, OAIAgent } from '../types.ts'
+import type { SandboxSkill } from './sandbox-skills.ts'
 
 /** A skill shipped in Agentry's own `skills/` folder. */
 export interface BuiltinSkill {
@@ -23,6 +24,8 @@ export interface ResolvedSkills {
   builtins: BuiltinSkill[]
   /** Active library, private and project rows; a project row replaces a library row of the same name. */
   installed: SkillRow[]
+  /** The skills in the chat's own sandbox (`.agents/skills`); empty unless the chat runs in one. They win a name over every installed skill. */
+  sandbox: SandboxSkill[]
 }
 
 /** Installed skill id grammar. */
@@ -66,6 +69,8 @@ export async function resolveAgentSkills(input: {
   builtins: readonly BuiltinSkill[]
   /** The session's project, if any: its active skills are added for every agent and for the default chat. */
   projectId?: string | null
+  /** The skills found in the chat's sandbox, if it runs in one. */
+  sandboxSkills?: readonly SandboxSkill[]
 }): Promise<ResolvedSkills> {
   const { owner, store } = input
   const rows = await store.skills.list(owner, { status: 'active' })
@@ -75,7 +80,13 @@ export async function resolveAgentSkills(input: {
     const taken = new Set(projectRows.map(r => r.name))
     return { ...resolved, installed: [...resolved.installed.filter(r => !taken.has(r.name)), ...projectRows] }
   }
-  return withProject(resolveBase(input.agent, input.builtins, rows))
+  const resolved = withProject(resolveBase(input.agent, input.builtins, rows))
+  // Narrowest scope wins a name (sandbox, project, agent, library); a sandbox skill never takes a built-in's name.
+  const builtinNames = new Set(resolved.builtins.map(b => b.name))
+  const sandbox = (input.sandboxSkills ?? []).filter(s => !builtinNames.has(s.name))
+  if (sandbox.length === 0) return resolved
+  const taken = new Set(sandbox.map(s => s.name))
+  return { ...resolved, installed: resolved.installed.filter(r => !taken.has(r.name)), sandbox }
 }
 
 /** The agent's own set (built-ins, library and private rows), without project skills. */
@@ -83,13 +94,14 @@ function resolveBase(agent: Pick<OAIAgent, 'id' | 'skills'> | undefined, builtin
   const library = rows.filter(r => r.scope === 'library')
   const own = agent === undefined ? [] : rows.filter(r => r.scope === 'agent' && r.agent_id === agent.id && r.lifecycle !== 'archived')
   const selection = agent?.skills ?? null
-  if (agent === undefined) return { builtins: [...builtins], installed: library }
-  if (selection === null) return { builtins: [...builtins], installed: own }
+  if (agent === undefined) return { builtins: [...builtins], installed: library, sandbox: [] }
+  if (selection === null) return { builtins: [...builtins], installed: own, sandbox: [] }
   const builtinNames = new Set(selection.builtin)
   const libraryIds = new Set(selection.library)
   return {
     builtins: builtins.filter(b => builtinNames.has(b.name)),
     installed: [...library.filter(r => libraryIds.has(r.id)), ...own],
+    sandbox: [],
   }
 }
 

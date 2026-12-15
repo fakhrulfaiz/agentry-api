@@ -16,7 +16,7 @@ import type { ResolvedSkills } from './resolve.ts'
 export const AGENTRY_SKILL_PROVIDER = 'agentry'
 
 /** Discovery sources the provider reports, one per kind. */
-export const AGENTRY_SOURCES = { builtin: 'agentry-builtin', library: 'agentry-library', private: 'agentry-private', project: 'agentry-project' } as const
+export const AGENTRY_SOURCES = { builtin: 'agentry-builtin', library: 'agentry-library', private: 'agentry-private', project: 'agentry-project', sandbox: 'agentry-sandbox' } as const
 
 /** Rank of Agentry skills against other providers' duplicates (lower wins). */
 const RANK = 50
@@ -49,10 +49,27 @@ export function createAgentrySkillProvider(deps: {
       return [
         ...resolved.builtins.map(b => candidate(b.name, b.description, b.dir, AGENTRY_SOURCES.builtin)),
         ...resolved.installed.map(r => candidate(r.name, r.description, skillDir(deps.root, r), r.scope === 'agent' ? AGENTRY_SOURCES.private : r.scope === 'project' ? AGENTRY_SOURCES.project : AGENTRY_SOURCES.library)),
+        // `dir` is a path inside the sandbox, where the agent's own file tools read the skill's other files.
+        ...resolved.sandbox.map(k => candidate(k.name, k.description, k.dir, AGENTRY_SOURCES.sandbox)),
       ]
     },
     async get(candidate): Promise<SkillDefinition | undefined> {
       const dir = candidate.locator as string
+      if (candidate.source === AGENTRY_SOURCES.sandbox) {
+        // The text was read from the sandbox when the catalog was built; nothing is read from this host.
+        const found = (await deps.resolve()).sandbox.find(k => k.dir === dir)
+        if (found === undefined) return undefined
+        return {
+          name: candidate.name,
+          description: candidate.description,
+          path: join(dir, 'SKILL.md'),
+          invocation: candidate.invocation,
+          source: candidate.source,
+          provider: AGENTRY_SKILL_PROVIDER,
+          resourceBase: { kind: 'directory', path: dir },
+          content: skillBody(found.skill_md),
+        }
+      }
       const text = await readFile(join(dir, 'SKILL.md'), 'utf8').catch(() => undefined)
       if (text === undefined) return undefined
       if (deps.onLoad !== undefined) {
@@ -93,6 +110,28 @@ export class SkillInvalidations {
       set.delete(invalidate)
       if (set.size === 0) this.#byOwner.delete(owner)
     }
+  }
+
+  readonly #bySession = new Map<string, Set<() => void>>()
+
+  /**
+   * @param sessionId - the chat.
+   * @param refresh - re-reads that chat's own skills (its sandbox) and tells its provider to list again.
+   * @returns a dispose function that forgets the hook.
+   */
+  addSession(sessionId: string, refresh: () => void): () => void {
+    const set = this.#bySession.get(sessionId) ?? new Set()
+    this.#bySession.set(sessionId, set)
+    set.add(refresh)
+    return () => {
+      set.delete(refresh)
+      if (set.size === 0) this.#bySession.delete(sessionId)
+    }
+  }
+
+  /** @param sessionId - a chat that starts a turn: its sandbox skills are read again. */
+  refreshSession(sessionId: string): void {
+    for (const hook of [...(this.#bySession.get(sessionId) ?? [])]) hook()
   }
 
   /** @param owner - owner whose installed skills or agents changed. */
