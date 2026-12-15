@@ -1076,6 +1076,28 @@ paths:
                 properties:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/PublishedSite" } }
+  /v1/agents/published/destinations:
+    get:
+      summary: Where the caller can publish
+      description: "Extension. The destinations the canvas publish route (`POST /v1/agents/sessions/{id}/apps/{app_id}/publish`) accepts for the caller today: `netlify` or `vercel` when the Vault holds `NETLIFY_TOKEN` / `VERCEL_TOKEN`, `agentry` when the server has `AGENTRY_PUBLIC_URL`. Empty when there is nowhere to publish."
+      responses:
+        "200":
+          description: "`{ object: list, data: { id, ready }[] }`."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, ready]
+                      properties:
+                        id: { enum: [netlify, vercel, agentry] }
+                        ready: { const: true }
   /v1/agents/published/{site_id}:
     parameters:
       - { name: site_id, in: path, required: true, schema: { type: string } }

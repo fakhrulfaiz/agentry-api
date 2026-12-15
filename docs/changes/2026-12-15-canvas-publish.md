@@ -10,3 +10,4 @@
 - Errors: 400 bad destination or html, 404, 409 `no_host` (destination not set up), 413 `app_too_large` (over 25 MB), 502 `publish_failed` (host refused).
 - Response: `{ id, name, url, destination, files, size_bytes, skipped, republished }`.
 - `GET /v1/agents/published` rows gain `app_id` (migration `0032-published-app.sql`); `session_id` is the chat's id, `null` `app_id` for `publish_site`.
+- `GET /v1/agents/published/destinations` answers `{ object: "list", data: [{ id: "netlify"|"vercel"|"agentry", ready: true }] }`: the destinations the publish route would accept for this owner now (`PublishService.destinations`, which calls the route's own `destinationFor` check), so the canvas can show Agentry links when `AGENTRY_PUBLIC_URL` is set.

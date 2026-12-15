@@ -116,6 +116,16 @@ export class PublishService {
     throw new PublishError('There is nowhere to publish to. Ask the person to save a token in their Vault as NETLIFY_TOKEN or VERCEL_TOKEN (and let this agent use it), or ask the administrator to set AGENTRY_PUBLIC_URL for Agentry links.')
   }
 
+  /** The destinations `destinationFor` would accept for this owner today (the canvas Publish route's rule). */
+  async destinations(owner: OwnerId): Promise<PublishDestination[]> {
+    const context: PublishContext = { owner, sessionId: '', agentId: null, botId: null, asOwner: true }
+    const ready: PublishDestination[] = []
+    for (const id of ['netlify', 'vercel', 'agentry'] as const) {
+      try { ready.push(await this.destinationFor(context, id)) } catch (error: unknown) { if (!(error instanceof PublishError)) throw error }
+    }
+    return ready
+  }
+
   /**
    * Look at the folder: what would go up and what is left out. Nothing is read beyond sizes.
    * @throws PublishError when the folder cannot be published.

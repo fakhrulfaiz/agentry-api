@@ -129,3 +129,13 @@ describe('publish route errors', () => {
     expect(await t.store.published.list(ownerId('alice'))).toEqual([])
   })
 })
+
+describe('GET /agents/published/destinations', () => {
+  it('lists exactly what the publish route would accept', async () => {
+    expect((await (await start()).call('alice', 'GET', '/agents/published/destinations')).body).toEqual({ object: 'list', data: [] })
+    expect((await (await start({ publicUrl: 'https://a.example' })).call('alice', 'GET', '/agents/published/destinations')).body.data).toEqual([{ id: 'agentry', ready: true }])
+    const t = await start({ tokens: true, publicUrl: 'https://a.example' })
+    expect((await t.call('alice', 'GET', '/agents/published/destinations')).body.data.map((d: { id: string }) => d.id)).toEqual(['netlify', 'vercel', 'agentry'])
+    expect((await t.call('bob', 'GET', '/agents/published/destinations')).body.data.map((d: { id: string }) => d.id)).toEqual(['agentry'])
+  })
+})
