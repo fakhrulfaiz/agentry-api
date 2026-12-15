@@ -46,9 +46,9 @@ export function runShowApp(args: Args): ShowAppResult {
 const DESCRIPTION = [
   'Show the person a small interactive app right in the chat: a mini app, chart, calculator, small dashboard, game or visual explainer. Plain data stays a Markdown table.',
   'html: one full HTML document or a fragment with inline <style> and <script> (at most 256 KB). Embed the data in it.',
-  'kind: app (default) is the small app above. page is a whole single-page website: when asked to build a website, landing page or any one-page site, call show_app with kind page, straight away, and do not write files, set up a project or use a shell (only for a multi-page site, a framework or a build step is that the right way). slides is a slide deck; use it when slides or a presentation are asked for, unless a .pptx file is asked for.',
+  'kind: app (default) is the small app above. page is a one-page website: for a website or landing page, call this with kind page at once, no files or shell (only a multi-page site, framework or build needs those). slides is a deck; use it for slides or a presentation unless a .pptx is asked for.',
   'For slides, html holds only <style> first and then <section class="slide"> elements, each laid out for a fixed 1920x1080 box. The app scales them and handles navigation, so write no navigation code. Put entrance animations under .slide.active.',
-  'Write the HTML straight into this call. Do not first save it to a file, open it in a browser, screenshot it or test it: the person sees it live in the chat and asks for changes there. No skill or plan is needed for a mini app.',
+  'Write the HTML straight into this call; do not save it to a file, open it in a browser, screenshot or test it: the person sees it live and asks for changes there. No skill or plan is needed.',
   'It runs locked: no network requests, no storage, no popups, no forms that post. Scripts, styles and fonts load only from cdn.jsdelivr.net, unpkg.com, cdnjs.cloudflare.com and Google Fonts; images must be data: URLs.',
   'Theme variables you can use (light and dark are set for you): --app-bg, --app-fg, --app-muted, --app-border, --app-accent, --app-font.',
   'To change an app you showed, call again with the same app_id; the new version replaces the old one. Without app_id a new app is made.',
