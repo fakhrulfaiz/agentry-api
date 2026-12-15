@@ -977,8 +977,13 @@ async function openStore(
     ctx.logger.warn(`agents-api: recovery: skipped (${unavailable.message}); rows are left as they are and sessions resume lazily`)
   } else {
     try {
-      const recovered = await recoverSessions({ store, resume: row => gateway.resumeSession(row) })
-      ctx.logger.info(`agents-api: recovery: resumed ${String(recovered.resumed.length)}, interrupted ${String(recovered.interrupted.length)}`)
+      const recovered = await recoverSessions({
+        store,
+        resume: row => gateway.resumeSession(row),
+        turnsOf: id => gateway.turnsOf(id),
+        continueSession: row => gateway.continueAfterRestart(row),
+      })
+      ctx.logger.info(`agents-api: recovery: resumed ${String(recovered.resumed.length)}, interrupted ${String(recovered.interrupted.length)}, bots continuing ${String(recovered.continued.length)}`)
       for (const { id, reason } of recovered.interrupted) ctx.logger.warn(`agents-api: session ${id} marked interrupted: ${reason}`)
     } catch (error: unknown) {
       ctx.logger.error(`agents-api: session recovery stopped early: ${errorMessage(error)}`)

@@ -91,7 +91,8 @@ import type { SandboxRegistry } from './sandbox/registry.ts'
 import type { EnvironmentRecord, EnvironmentTemplate, EnvironmentTemplateConfig } from './environment-types.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { StoreUnavailableError, guardStore, type SessionIndexRow, type Store } from './store/store.ts'
-import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, SessionStatus, UpdateSessionParams } from './types.ts'
+import { CONTINUE_AFTER_RESTART } from './recovery.ts'
+import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, OAITurn, SessionStatus, UpdateSessionParams } from './types.ts'
 import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
@@ -1334,6 +1335,12 @@ export class AgentsGateway {
     const event: OAIInputEvent = { type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text }] }] }
     await this.sessionEvents.applyInputEvent(owner, row, event)
   }
+
+  /** Turns of a live session, oldest first; empty when it is not live. */
+  turnsOf(sessionId: string): readonly OAITurn[] { return this.sessionRegistry.get(sessionId)?.projector.turns ?? [] }
+
+  /** Tells a resumed bot chat to carry on after a restart cut its turn off. */
+  continueAfterRestart(row: SessionIndexRow): Promise<void> { return this.triggerTurn(row.id, CONTINUE_AFTER_RESTART) }
 
   /** Keeps the outcome of an answered or dropped action on whatever transcript recorded the question. */
   async recordActionOutcome(sessionId: string, actionId: string, outcome: ActionOutcome): Promise<void> {
