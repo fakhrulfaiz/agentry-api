@@ -91,6 +91,8 @@ export interface LlmStepDeps {
   }): AsyncIterable<unknown>
   /** The route used when the node names none. */
   defaults(): { provider: string; model: string }
+  /** The provider that offers `model` (chats look it up the same way); `fallback` when none is known. */
+  provider?(model: string, fallback: string): Promise<string>
   /** Writes the call's tokens to the owner's spending ledger. */
   record?(call: { provider: string; model: string; usage: TokenUsage }): Promise<unknown>
   timeoutMs?: number
@@ -107,7 +109,9 @@ export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<
   if (mode === 'structured' && schema.length === 0) throw new Error('add at least one field to return')
   const fallback = deps.defaults()
   const signal = AbortSignal.any([step.signal, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)])
-  const route = { provider: String(fields.provider ?? '') || fallback.provider, model: String(fields.model ?? '') || fallback.model }
+  const named = String(fields.model ?? '')
+  const provider = String(fields.provider ?? '') || (named !== '' && deps.provider !== undefined ? await deps.provider(named, fallback.provider) : fallback.provider)
+  const route = { provider, model: named || fallback.model }
   const instruction = mode === 'decide' ? decisionInstruction(choices, fields.multiple === true) : mode === 'structured' ? structuredInstruction(schema) : ''
   const system = [String(fields.system ?? ''), instruction].filter(Boolean).join('\n\n')
 

@@ -134,6 +134,7 @@ import { handleMcp } from './workflows/mcp.ts'
 import { Readable } from 'node:stream'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
+import { lookUpModel } from './gateway/util.ts'
 import { WorkflowRoutes } from './gateway/workflows.ts'
 import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
 import { runCodeStep, type CodeStepDeps } from './workflows/code.ts'
@@ -395,6 +396,7 @@ export class AgentsGateway {
               usage: { input: tokens.input_tokens, cached: tokens.input_tokens_details.cached_tokens, output: tokens.output_tokens, reasoning: tokens.output_tokens_details.reasoning_tokens },
             }).catch((error: unknown) => { g.ctx.logger.warn(`workflow step ${step.stepId} usage: ${String(error)}`) })
           },
+          provider: async (model, fallback) => (await lookUpModel(g.ctx, model, fallback)).provider,
           defaults: () => {
             const { provider, model } = g.ctx.agentDefaultModel.currentSelection()
             return { provider: String(provider), model: String(model) }

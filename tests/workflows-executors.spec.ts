@@ -85,6 +85,16 @@ describe('runLlmStep', () => {
     await expect(runLlmStep({ stream, defaults }, step(node('llm', { prompt: 'x' })))).rejects.toThrow('no credit')
   })
 
+  it('sends a named model to the provider that offers it, not the default one', async () => {
+    const stream = chunks({ type: 'text-delta', text: 'ok' }, { type: 'finish', reason: { kind: 'stop' } })
+    const provider = vi.fn(async (_model: string, _fallback: string) => 'openrouter')
+    await runLlmStep({ stream, defaults, provider }, step(node('llm', { prompt: 'x', model: 'typesafe/jev-1.13' })))
+    expect(provider).toHaveBeenCalledWith('typesafe/jev-1.13', 'deepseek')
+    expect(stream).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openrouter', model: 'typesafe/jev-1.13' }))
+    await runLlmStep({ stream, defaults, provider }, step(node('llm', { prompt: 'x' })))
+    expect(provider).toHaveBeenCalledTimes(1)
+  })
+
   describe('modes', () => {
     const replies = (...texts: string[]) => {
       let call = 0
