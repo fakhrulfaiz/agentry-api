@@ -20,7 +20,7 @@ const GUIDE = `A workflow is a graph: {"nodes": [...], "edges": [...]}.
 
 Node: {"id": "unique", "kind": "...", "fields": {...}}. Leave "at" out and nodes are placed for you.
 Field values are text, numbers or true/false. Give every step a unique "stepName".
-Edge: {"from": "nodeId", "to": "nodeId", "branch": "..."}; "branch" only out of a condition (yes, no), a switch (a case or else), or a failing step (error).
+Edge: {"from": "nodeId", "to": "nodeId", "branch": "..."}; "branch" only out of a condition (yes, no), a switch (a case or else), a model step in decide mode (one of its choices or else), or a failing step (error).
 No cycles. To repeat a step over a list use "each".
 
 References, in any text field: {{input}} (what the wires carry), {{Step name}}, {{Step name.field}}, {{Step name.list.0.field}}, and {{item}} / {{item.field}} / {{index}} inside a step with "each".
@@ -116,7 +116,7 @@ async function runView(call: Call, id: unknown, runId: string, seconds: unknown)
   const names = new Map((workflow.graph as WorkflowGraph).nodes.map(node => [node.id, String(node.fields.stepName ?? node.id)]))
   return {
     run: detail.run,
-    steps: detail.steps.map(step => ({ step: names.get(step.node_id) ?? step.node_id, id: step.id, node_id: step.node_id, status: step.status, output: short(step.output), ...(step.error ? { error: step.error } : {}), ...(step.branch ? { branch: step.branch } : {}) })),
+    steps: detail.steps.map(step => ({ step: names.get(step.node_id) ?? step.node_id, id: step.id, node_id: step.node_id, status: step.status, output: short(step.output), ...(step.error ? { error: step.error } : {}), ...(step.branches?.length ? { branches: step.branches } : step.branch ? { branch: step.branch } : {}) })),
     ...(detail.run.status === 'approval' ? { note: 'Waiting for the owner to approve in the web app.' } : {}),
   }
 }

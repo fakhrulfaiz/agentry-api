@@ -151,6 +151,8 @@ export class WorkflowRunner {
   private readonly starts = new OwnerLock()
   private readonly inflight = new Set<Promise<void>>()
   private readonly controllers = new Map<string, AbortController>()
+  /** The branches a decide step chose, kept until its step record is written. */
+  private readonly chosen = new Map<string, string[]>()
   private readonly waiting = new Set<string>()
   private recovered = false
 
@@ -522,12 +524,15 @@ export class WorkflowRunner {
     const work = async () => {
       let patch: Partial<WorkflowStepRecord>
       try {
-        patch = { status: 'done', output: await perform() }
+        const output = await perform()
+        const branches = this.chosen.get(step.id)
+        patch = { status: 'done', output, ...(branches === undefined ? {} : { branches, branch: branches[0] ?? null }) }
       } catch (error: unknown) {
         patch = { status: 'failed', error: messageOf(error) }
       }
       this.controllers.delete(step.id)
       this.waiting.delete(step.id)
+      this.chosen.delete(step.id)
       // A cancelled step is no longer running, so a late answer is dropped here.
       await this.deps.store().workflowSteps.transition(owner, step.id, ['running'], { ...patch, ended_at: this.now() })
       if (step.run_id !== null) await this.advance(owner, step.run_id)
@@ -561,8 +566,10 @@ export class WorkflowRunner {
 
   private async perform(context: StepContext): Promise<string> {
     const { kind } = context.node
+    const llm = kind === 'llm' ? await this.deps.executeLlmStep(context) : undefined
+    if (llm?.branches !== undefined) this.chosen.set(context.stepId, llm.branches)
     const { output } = kind === 'agent' ? await this.deps.executeAgentStep(context)
-      : kind === 'llm' ? await this.deps.executeLlmStep(context)
+      : llm !== undefined ? llm
         : kind === 'code' ? await this.executor('executeCodeStep')(context)
           : kind === 'http' ? await this.executor('executeHttpStep')(context)
             : kind === 'app' ? await this.executor('executeAppStep')(context)
@@ -585,6 +592,9 @@ export class WorkflowRunner {
   }
 }
 
+/** The branches a finished step took: its list, else its single branch (older records), else none. */
+export const takenBranches = (step: WorkflowStepRecord): string[] => step.branches ?? (step.branch === null ? [] : [step.branch])
+
 /** `open` while the source has not finished; `dead` when it was skipped or went another way. */
 function edgeState(graph: WorkflowGraph, edge: WorkflowEdge, latest: Map<string, WorkflowStepRecord>): 'open' | 'taken' | 'dead' {
   const source = latest.get(edge.from)
@@ -595,5 +605,5 @@ function edgeState(graph: WorkflowGraph, edge: WorkflowEdge, latest: Map<string,
     return edge.branch === 'error' || (edge.branch === undefined && carriesOn) ? 'taken' : 'dead'
   }
   if (source?.status !== 'done') return 'open'
-  return edge.branch === undefined || edge.branch === source.branch ? 'taken' : 'dead'
+  return edge.branch === undefined || takenBranches(source).includes(edge.branch) ? 'taken' : 'dead'
 }

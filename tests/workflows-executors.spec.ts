@@ -88,7 +88,7 @@ describe('runLlmStep', () => {
   describe('modes', () => {
     const replies = (...texts: string[]) => {
       let call = 0
-      return vi.fn(async function* () { yield { type: 'text-delta', text: texts[Math.min(call++, texts.length - 1)] }; yield { type: 'usage', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0 } } })
+      return vi.fn(async function* (_options: unknown) { yield { type: 'text-delta', text: texts[Math.min(call++, texts.length - 1)] }; yield { type: 'usage', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0 } } })
     }
     const decide = (fields: WorkflowNode['fields'] = {}) => node('llm', { prompt: 'Route', mode: 'decide', choices: 'billing: money\nsupport: broken', ...fields })
 

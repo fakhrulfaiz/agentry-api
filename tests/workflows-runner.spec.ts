@@ -7,7 +7,7 @@ import { MemoryStore } from './support/memory-store.ts'
 
 const A = ownerId('alice')
 const node = (id: string, kind: WorkflowNodeKind, fields: WorkflowNode['fields'] = {}): WorkflowNode => ({ id, kind, at: { x: 0, y: 0 }, fields })
-const edge = (from: string, to: string, branch?: 'yes' | 'no'): WorkflowEdge => ({ id: `${from}-${to}`, from, to, type: 'text', ...(branch ? { branch } : {}) })
+const edge = (from: string, to: string, branch?: string): WorkflowEdge => ({ id: `${from}-${to}`, from, to, type: 'text', ...(branch ? { branch } : {}) })
 
 async function setup(nodes: WorkflowNode[], edges: WorkflowEdge[], overrides: Partial<WorkflowRunnerDeps> = {}) {
   const store = new MemoryStore()
@@ -188,5 +188,31 @@ describe('references, code and http steps', () => {
     expect(after.length).toBeGreaterThan(0)
     expect(after.length + (await store.workflowRuns.list(A, 'wf_1', { limit: 50 })).length).toBeLessThanOrEqual(6)
     expect(notify).toHaveBeenCalledWith(A, expect.objectContaining({ title: 'After', detail: 'result' }))
+  })
+})
+
+describe('a step that takes several branches', () => {
+  const nodes = [node('p', 'prompt', { text: 'x' }), node('r', 'llm', { mode: 'decide', choices: 'a\nb\nc' }), node('a', 'llm'), node('b', 'llm'), node('c', 'llm'), node('e', 'llm')]
+  const edges = [edge('p', 'r'), edge('r', 'a', 'a'), edge('r', 'b', 'b'), edge('r', 'c', 'c'), edge('r', 'e', 'else')]
+  const deciding = (branches: string[]) => vi.fn(async (step: StepContext) => ({ output: step.node.id, ...(step.node.id === 'r' ? { branches } : {}) }))
+
+  it('a decide step with two choices runs both followers and skips the others', async () => {
+    const { start, state } = await setup(nodes, edges, { executeLlmStep: deciding(['a', 'c']) })
+    const { steps, byNode } = await state(await start())
+    expect(byNode).toMatchObject({ r: 'done', a: 'done', b: 'skipped', c: 'done', e: 'skipped' })
+    expect(steps.find(step => step.node_id === 'r')).toMatchObject({ branches: ['a', 'c'], branch: 'a' })
+  })
+
+  it('a decide step that took else runs only the else follower', async () => {
+    const { start, state } = await setup(nodes, edges, { executeLlmStep: deciding(['else']) })
+    expect((await state(await start())).byNode).toMatchObject({ a: 'skipped', b: 'skipped', c: 'skipped', e: 'done' })
+  })
+
+  it('an old step record with only branch still takes its edge', async () => {
+    const { start, state, store } = await setup([node('p', 'prompt', { text: 'x' }), node('c', 'condition', { operator: 'contains', value: 'x' }), node('y', 'llm'), node('n', 'llm')], [edge('p', 'c'), edge('c', 'y', 'yes'), edge('c', 'n', 'no')])
+    const { byNode, steps } = await state(await start())
+    expect(byNode).toMatchObject({ y: 'done', n: 'skipped' })
+    expect(steps.find(step => step.node_id === 'c')?.branches).toBeUndefined()
+    expect(store).toBeDefined()
   })
 })
