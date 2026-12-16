@@ -2,12 +2,32 @@
 
 import type pg from 'pg'
 import type { OwnerId } from '../auth/authenticator.ts'
+import type { ModelKindCollection } from './store.ts'
 import type { NotificationCollection, NotificationData } from '../notify/types.ts'
 import type { PublishDestination, PublishedCollection, PublishedSiteRow } from '../publish/types.ts'
 import type { ReplayCollection, ReplayRow } from '../replay/types.ts'
 
 const date = (seconds: number): Date => new Date(seconds * 1000)
 const seconds = (value: Date): number => Math.floor(value.getTime() / 1000)
+
+/** @returns the collection over `model_kinds`. */
+export function modelKindCollection(pool: pg.Pool): ModelKindCollection {
+  return {
+    async all() {
+      const result = await pool.query<{ model: string; kind: 'decision' | 'embedding' }>('select model, kind from model_kinds')
+      return Object.fromEntries(result.rows.map(row => [row.model, row.kind]))
+    },
+    async set(kinds) {
+      for (const [model, kind] of Object.entries(kinds)) {
+        if (kind === 'chat') await pool.query('delete from model_kinds where model = $1', [model])
+        else await pool.query('insert into model_kinds (model, kind) values ($1, $2) on conflict (model) do update set kind = excluded.kind', [model, kind])
+      }
+    },
+    async forget(models) {
+      if (models.length > 0) await pool.query('delete from model_kinds where model = any($1::text[])', [models])
+    },
+  }
+}
 
 /** @returns the settings collection over `notification_settings`. */
 export function notificationCollection(pool: pg.Pool): NotificationCollection {

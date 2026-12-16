@@ -595,6 +595,18 @@ export interface WorkflowStepCollection {
   transition(owner: OwnerId, id: string, from: readonly WorkflowStepStatus[], patch: Partial<WorkflowStepRecord>): Promise<WorkflowStepRecord | undefined>
 }
 
+/** What a model is for: chat unless said otherwise. A decision model only answers a workflow's Decide step. */
+export type ModelKind = 'chat' | 'decision' | 'embedding'
+
+export interface ModelKindCollection {
+  /** The models that are not chat models, by id. */
+  all(): Promise<Record<string, Exclude<ModelKind, 'chat'>>>
+  /** Sets kinds by model id; `chat` removes the row. */
+  set(kinds: Record<string, ModelKind>): Promise<void>
+  /** Drops the kinds of models that are gone. */
+  forget(models: string[]): Promise<void>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -648,6 +660,8 @@ export interface Store {
   channelCodes: ChannelCodeStore
   channelConfigs: ChannelConfigStore
   externalRuns: ExternalRunCollection
+  /** What each configured model is for; chat models have no row. */
+  modelKinds: ModelKindCollection
   /** Usage ledger, prices and limits. */
   usage: UsageCollection
   /** Problems shown in the Inbox. */
@@ -936,6 +950,11 @@ export function guardStore(store: Store): Store {
       (Object.keys(store.problems) as Array<keyof ProblemCollection>)
         .map(key => [key, guard((store.problems[key] as (...args: never[]) => Promise<unknown>).bind(store.problems))]),
     ) as unknown as ProblemCollection,
+    modelKinds: {
+      all: guard(store.modelKinds.all.bind(store.modelKinds)),
+      set: guard(store.modelKinds.set.bind(store.modelKinds)),
+      forget: guard(store.modelKinds.forget.bind(store.modelKinds)),
+    },
     notifications: {
       get: guard(store.notifications.get.bind(store.notifications)),
       put: guard(store.notifications.put.bind(store.notifications)),

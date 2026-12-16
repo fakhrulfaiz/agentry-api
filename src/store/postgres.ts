@@ -15,7 +15,7 @@ import { learningDataCollection } from './postgres-learning-data.ts'
 import { learningLedgerCollection } from './postgres-learning-ledger.ts'
 import { problemCollection, usageCollection } from './postgres-usage.ts'
 import { appEditCollection } from './postgres-app-edits.ts'
-import { notificationCollection, publishedCollection, replayCollection } from './postgres-features.ts'
+import { modelKindCollection, notificationCollection, publishedCollection, replayCollection } from './postgres-features.ts'
 import { skillCollection } from './postgres-skills.ts'
 import { workflowRunCollection, workflowStepCollection, workflowVersionCollection } from './postgres-workflows.ts'
 import type { Workflow } from '../workflows/types.ts'
@@ -459,6 +459,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     learningLedger: learningLedgerCollection(pool),
     usage: usageCollection(pool),
     problems: problemCollection(pool),
+    modelKinds: modelKindCollection(pool),
     notifications: notificationCollection(pool),
     published: publishedCollection(pool),
     replays: replayCollection(pool),

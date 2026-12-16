@@ -49,6 +49,7 @@ import {
 import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
 import type { ChannelBinding, ChannelPairCode } from '../../src/channels/types.ts'
 import type { NotificationCollection, NotificationData } from '../../src/notify/types.ts'
+import type { ModelKindCollection } from '../../src/store/store.ts'
 import type { PublishedCollection, PublishedSiteRow } from '../../src/publish/types.ts'
 import type { ReplayCollection, ReplayRow } from '../../src/replay/types.ts'
 import type { PriceOverride, ProblemRow, UsageEventRow, UsageSettings } from '../../src/usage/types.ts'
@@ -468,6 +469,13 @@ export class MemoryStore implements Store {
       return removed
     }),
   }
+  readonly #modelKinds = new Map<string, 'decision' | 'embedding'>()
+  readonly modelKinds: ModelKindCollection = {
+    all: () => this.#async(() => Object.fromEntries(this.#modelKinds)),
+    set: kinds => this.#async(() => { for (const [model, kind] of Object.entries(kinds)) { if (kind === 'chat') this.#modelKinds.delete(model); else this.#modelKinds.set(model, kind) } }),
+    forget: models => this.#async(() => { for (const model of models) this.#modelKinds.delete(model) }),
+  }
+
   readonly #notifications = new Map<string, NotificationData>()
   readonly notifications: NotificationCollection = {
     get: owner => this.#async(() => { const data = this.#notifications.get(owner); return data === undefined ? undefined : structuredClone(data) }),
