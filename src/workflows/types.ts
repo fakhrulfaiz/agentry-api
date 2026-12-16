@@ -112,6 +112,8 @@ export interface WorkflowStep {
   status: WorkflowStepStatus
   output: string | null
   branch: string | null
+  /** The branches taken (a decide step can take several); `branch` stays the first for old readers. */
+  branches?: string[]
   error: string | null
   started_at: number | null
   ended_at: number | null

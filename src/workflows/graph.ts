@@ -37,6 +37,53 @@ const MAX_CASES = 20
 export const switchCases = (node: WorkflowNode): string[] =>
   [...new Set(String(node.fields.cases ?? '').split('\n').map(line => line.trim()))].filter(line => line !== '' && line !== 'else' && line !== 'error')
 
+export const MODES = ['generate', 'decide', 'structured'] as const
+export type ModelMode = typeof MODES[number]
+export const FIELD_TYPES = ['string', 'number', 'boolean', 'list'] as const
+export type SchemaField = { name: string; type: typeof FIELD_TYPES[number]; description: string }
+export type Choice = { name: string; description: string }
+
+/** The mode of a model step; a step with none is a plain call. */
+export const nodeMode = (node: WorkflowNode): ModelMode => (MODES as readonly string[]).includes(String(node.fields.mode)) ? String(node.fields.mode) as ModelMode : 'generate'
+
+const lines = (text: unknown): string[] => String(text ?? '').split('\n').map(line => line.trim()).filter(line => line !== '')
+
+/** The choices of a decide step, one `name: description` per line; names are unique and never `else` or `error`. */
+export const decisionChoices = (node: WorkflowNode): Choice[] => {
+  const seen = new Set<string>()
+  const found: Choice[] = []
+  for (const line of lines(node.fields.choices)) {
+    const cut = line.indexOf(':')
+    const name = (cut < 0 ? line : line.slice(0, cut)).trim()
+    if (name === '' || name === 'else' || name === 'error' || seen.has(name)) continue
+    seen.add(name)
+    found.push({ name, description: cut < 0 ? '' : line.slice(cut + 1).trim() })
+  }
+  return found
+}
+
+/** The fields a structured step returns, one `name: type: description` per line. */
+export const schemaFields = (node: WorkflowNode): SchemaField[] => {
+  const seen = new Set<string>()
+  const found: SchemaField[] = []
+  for (const line of lines(node.fields.schema)) {
+    const [rawName = '', rawType = '', ...rest] = line.split(':')
+    const name = rawName.trim()
+    if (name === '' || seen.has(name)) continue
+    seen.add(name)
+    const type = rawType.trim()
+    found.push({ name, type: (FIELD_TYPES as readonly string[]).includes(type) ? type as SchemaField['type'] : 'string', description: rest.join(':').trim() })
+  }
+  return found
+}
+
+/** The branch names an edge may leave a node on, other than `error`; `undefined` is the plain way. */
+export const waysOut = (node: WorkflowNode): Array<string | undefined> =>
+  node.kind === 'condition' ? ['yes', 'no']
+    : node.kind === 'switch' && isObject(node.fields) ? [...switchCases(node), 'else']
+      : node.kind === 'llm' && isObject(node.fields) && nodeMode(node) === 'decide' ? [...decisionChoices(node).map(choice => choice.name), 'else']
+        : [undefined]
+
 export const NODE_KINDS = Object.keys(PORTS) as WorkflowNodeKind[]
 export const ANNOTATION_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['text', 'note', 'shape'])
 export const CONDITION_OPERATORS = ['equals', 'contains', 'not_contains', 'starts_with', 'matches', 'greater_than', 'less_than', 'empty', 'not_empty', 'length_gt'] as const
@@ -93,6 +140,9 @@ function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean):
   // Half-typed steps save (the editor saves as you type); running them says what is missing.
   if (node.kind === 'app' && !/^[A-Z0-9_]{0,128}$/.test(String(fields.tool ?? ''))) return 'tool is not an action slug'
   if (node.kind === 'switch' && switchCases(node).length > MAX_CASES) return `at most ${MAX_CASES} cases`
+  if (node.kind === 'llm' && fields.mode !== undefined && !oneOf(MODES, fields.mode)) return `mode must be one of ${MODES.join(', ')}`
+  if (node.kind === 'llm' && lines(fields.choices).some(line => ['else', 'error'].includes(line.split(':')[0]!.trim()))) return 'a choice cannot be called else or error'
+  if (node.kind === 'llm' && decisionChoices(node).length > MAX_CASES) return `at most ${MAX_CASES} choices`
   if (WORKING_KINDS.has(node.kind)) {
     if (!whole(fields.retries, 0, MAX_RETRIES)) return `retries must be 0 to ${MAX_RETRIES}`
     if (!whole(fields.retrySeconds, 0, 600)) return 'retrySeconds must be 0 to 600'
@@ -134,11 +184,12 @@ export function validateGraph(graph: unknown, agentIdKnown: (id: string) => bool
     if (!PORTS[from.kind].out) return fail(`"${from.id}" has no output`)
     if (!PORTS[to.kind].in) return fail(`"${to.id}" takes no input`)
     if (edge.type !== 'text') return fail(`edge "${edge.id}" has type "${String(edge.type)}"; only text is supported`)
-    const ways: Array<string | undefined> = from.kind === 'condition' ? ['yes', 'no'] : from.kind === 'switch' && isObject(from.fields) ? [...switchCases(from), 'else'] : [undefined]
+    const ways = waysOut(from)
     const error = edge.branch === 'error' && WORKING_KINDS.has(from.kind)
     if (!error && !ways.includes(edge.branch as string | undefined)) {
       if (from.kind === 'condition') return fail(`edge "${edge.id}" out of a condition needs a yes or no branch`)
       if (from.kind === 'switch') return fail(`edge "${edge.id}" out of a switch needs one of its cases or else`)
+      if (from.kind === 'llm' && ways.length > 1) return fail(`edge "${edge.id}" out of a decide step needs one of its choices or else`)
       return fail(`edge "${edge.id}": only a condition or a switch has branches`)
     }
     const key = JSON.stringify([edge.from, edge.to, edge.branch ?? null])

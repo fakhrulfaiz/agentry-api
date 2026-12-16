@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { validateGraph } from '../src/workflows/graph.ts'
+import { decisionChoices, nodeMode, schemaFields, validateGraph } from '../src/workflows/graph.ts'
 import type { WorkflowEdge, WorkflowNode, WorkflowNodeKind } from '../src/workflows/types.ts'
 
 const node = (id: string, kind: WorkflowNodeKind, fields: WorkflowNode['fields'] = {}): WorkflowNode => ({ id, kind, at: { x: 0, y: 0 }, fields })
@@ -60,5 +60,45 @@ describe('validateGraph', () => {
     ['too many edges', [trigger], Array.from({ length: 401 }, () => edge('t', 't')), /at most 400 edges/],
   ])('rejects %s', (_name, nodes, edges, message) => {
     expect(check(nodes, edges)).toEqual({ ok: false, message: expect.stringMatching(message) })
+  })
+})
+
+describe('model step modes', () => {
+  const router = (fields: WorkflowNode['fields'] = {}) => node('r', 'llm', { mode: 'decide', choices: 'billing: money\nsupport: broken', ...fields })
+  const wire = (to: string, branch: string): WorkflowEdge => ({ id: `r-${to}-${branch}`, from: 'r', to, type: 'text', branch })
+
+  it('accepts an edge out of a decide step on one of its choices or else', () => {
+    const nodes = [trigger, router(), node('o1', 'output', { target: 'notify' }), node('o2', 'output', { target: 'notify' })]
+    expect(check(nodes, [edge('t', 'r'), wire('o1', 'billing'), wire('o2', 'else')])).toEqual({ ok: true })
+  })
+
+  it('rejects an edge out of a decide step on a name that is not a choice', () => {
+    const result = check([trigger, router(), out], [edge('t', 'r'), wire('o', 'sales')])
+    expect(result.ok).toBe(false)
+  })
+
+  it('rejects an unknown mode, more than 20 choices, and a choice called else or error', () => {
+    expect(check([router({ mode: 'magic' })]).ok).toBe(false)
+    const many = Array.from({ length: 21 }, (_, i) => `c${i}`).join('\n')
+    expect(check([router({ choices: many })]).ok).toBe(false)
+    expect(check([router({ choices: 'else: x' })]).ok).toBe(false)
+    expect(check([router({ choices: 'error' })]).ok).toBe(false)
+  })
+
+  it('reads choices as name: description lines, trimmed and unique', () => {
+    const choices = decisionChoices(router({ choices: ' billing : money, refunds \nbilling: again\n\nsupport' }))
+    expect(choices).toEqual([{ name: 'billing', description: 'money, refunds' }, { name: 'support', description: '' }])
+  })
+
+  it('reads structured fields as name: type: description lines', () => {
+    expect(schemaFields(node('s', 'llm', { mode: 'structured', schema: 'total: number: the amount\ntags: list\nwho' }))).toEqual([
+      { name: 'total', type: 'number', description: 'the amount' }, { name: 'tags', type: 'list', description: '' }, { name: 'who', type: 'string', description: '' },
+    ])
+  })
+
+  it('treats an llm node without a mode as generate and gives its edges no branch', () => {
+    expect(nodeMode(node('g', 'llm'))).toBe('generate')
+    expect(check([trigger, node('g', 'llm'), out], [edge('t', 'g'), edge('g', 'o')])).toEqual({ ok: true })
+    expect(check([trigger, node('g', 'llm'), out], [edge('t', 'g'), { ...edge('g', 'o'), branch: 'else' }]).ok).toBe(false)
   })
 })
