@@ -104,26 +104,26 @@ describe('runLlmStep', () => {
 
     it('decide: returns the chosen names as branches', async () => {
       const result = await runLlmStep({ stream: replies('{"choices":["support"]}'), defaults }, step(decide(), 'app crashed'))
-      expect(result).toEqual({ output: 'support', branches: ['support'] })
+      expect(result).toEqual({ output: 'app crashed', branches: ['support'] })
     })
 
     it('decide: several names when several are allowed', async () => {
-      const result = await runLlmStep({ stream: replies('{"choices":["billing","support"]}'), defaults }, step(decide({ multiple: true })))
-      expect(result).toEqual({ output: 'billing\nsupport', branches: ['billing', 'support'] })
+      const result = await runLlmStep({ stream: replies('{"choices":["billing","support"]}'), defaults }, step(decide({ multiple: true }), 'invoice and crash'))
+      expect(result).toEqual({ output: 'invoice and crash', branches: ['billing', 'support'] })
     })
 
     it('decide: retries once with the problem stated, then takes else with the raw reply', async () => {
       const stream = replies('maybe billing', 'still unsure')
-      const result = await runLlmStep({ stream, defaults }, step(decide()))
-      expect(result).toEqual({ output: 'still unsure', branches: ['else'] })
+      const result = await runLlmStep({ stream, defaults }, step(decide(), 'banana'))
+      expect(result).toEqual({ output: 'banana', branches: ['else'] })
       expect(stream).toHaveBeenCalledTimes(2)
       const second = stream.mock.calls[1]![0] as { messages: Array<{ content: Array<{ text: string }> }> }
       expect(second.messages[0]!.content[0]!.text).toContain('not valid')
     })
 
     it('decide: succeeds on the retry', async () => {
-      const result = await runLlmStep({ stream: replies('hm', '{"choices":["billing"]}'), defaults }, step(decide()))
-      expect(result).toEqual({ output: 'billing', branches: ['billing'] })
+      const result = await runLlmStep({ stream: replies('hm', '{"choices":["billing"]}'), defaults }, step(decide(), 'refund please'))
+      expect(result).toEqual({ output: 'refund please', branches: ['billing'] })
     })
 
     it('decide: fails with "add at least one choice" when none are configured', async () => {
@@ -150,7 +150,7 @@ describe('runLlmStep', () => {
       const record = vi.fn(async () => undefined)
       const deps = { stream, defaults, record, provider: async () => 'openrouter', kind: async () => 'decision' as const, decide: decideCall }
       const result = await runLlmStep(deps, step(decide({ model: 'typesafe/jev-1.13', multiple: true, minProbability: 0.3 }), 'charged twice'))
-      expect(result).toEqual({ output: 'billing', branches: ['billing'] })
+      expect(result).toEqual({ output: 'charged twice', branches: ['billing'] })
       expect(stream).not.toHaveBeenCalled()
       expect(decideCall).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openrouter', model: 'typesafe/jev-1.13', multiple: true, minProbability: 0.3, state: 'Route\n\ncharged twice' }))
       expect(record).toHaveBeenCalledTimes(1)

@@ -122,7 +122,7 @@ export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<
       const minimum = typeof fields.minProbability === 'number' ? fields.minProbability : 0.5
       const result = await deps.decide({ provider, model: named, state: text, instructions: String(fields.system ?? ''), choices, multiple: fields.multiple === true, minProbability: minimum, signal })
       if (result.usage !== undefined) await deps.record?.({ ...route, usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, cacheReadTokens: 0 } as TokenUsage })
-      return { output: result.output, branches: result.branches }
+      return { output: step.refs.input, branches: result.branches }
     }
     throw new Error(kind === 'decision' ? `${named} is a decision model; use it in a Decide step` : `${named} is a ${kind} model and cannot be used in a model step`)
   }
@@ -158,9 +158,9 @@ export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<
     reading = read(reply)
   }
   if (reading.ok) {
-    if ('names' in reading) return { output: reading.names.join('\n'), branches: reading.names }
+    if ('names' in reading) return { output: step.refs.input, branches: reading.names }
     return { output: JSON.stringify(reading.json) }
   }
-  if (mode === 'decide') return { output: reply, branches: ['else'] }
+  if (mode === 'decide') return { output: step.refs.input, branches: ['else'] }
   throw new Error(reading.problem)
 }
