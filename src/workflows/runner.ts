@@ -52,7 +52,7 @@ export interface StepContext {
 export interface WorkflowRunnerDeps {
   store: () => Store
   executeAgentStep(step: StepContext): Promise<{ output: string }>
-  executeLlmStep(step: StepContext): Promise<{ output: string }>
+  executeLlmStep(step: StepContext): Promise<{ output: string; branches?: string[] }>
   executeCodeStep?(step: StepContext): Promise<{ output: string }>
   executeHttpStep?(step: StepContext): Promise<{ output: string }>
   executeAppStep?(step: StepContext): Promise<{ output: string }>

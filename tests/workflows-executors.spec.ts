@@ -84,4 +84,59 @@ describe('runLlmStep', () => {
     const stream = chunks({ type: 'finish', reason: { kind: 'error', failure: { message: 'no credit' } } })
     await expect(runLlmStep({ stream, defaults }, step(node('llm', { prompt: 'x' })))).rejects.toThrow('no credit')
   })
+
+  describe('modes', () => {
+    const replies = (...texts: string[]) => {
+      let call = 0
+      return vi.fn(async function* () { yield { type: 'text-delta', text: texts[Math.min(call++, texts.length - 1)] }; yield { type: 'usage', usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0 } } })
+    }
+    const decide = (fields: WorkflowNode['fields'] = {}) => node('llm', { prompt: 'Route', mode: 'decide', choices: 'billing: money\nsupport: broken', ...fields })
+
+    it('decide: returns the chosen names as branches', async () => {
+      const result = await runLlmStep({ stream: replies('{"choices":["support"]}'), defaults }, step(decide(), 'app crashed'))
+      expect(result).toEqual({ output: 'support', branches: ['support'] })
+    })
+
+    it('decide: several names when several are allowed', async () => {
+      const result = await runLlmStep({ stream: replies('{"choices":["billing","support"]}'), defaults }, step(decide({ multiple: true })))
+      expect(result).toEqual({ output: 'billing\nsupport', branches: ['billing', 'support'] })
+    })
+
+    it('decide: retries once with the problem stated, then takes else with the raw reply', async () => {
+      const stream = replies('maybe billing', 'still unsure')
+      const result = await runLlmStep({ stream, defaults }, step(decide()))
+      expect(result).toEqual({ output: 'still unsure', branches: ['else'] })
+      expect(stream).toHaveBeenCalledTimes(2)
+      const second = stream.mock.calls[1]![0] as { messages: Array<{ content: Array<{ text: string }> }> }
+      expect(second.messages[0]!.content[0]!.text).toContain('not valid')
+    })
+
+    it('decide: succeeds on the retry', async () => {
+      const result = await runLlmStep({ stream: replies('hm', '{"choices":["billing"]}'), defaults }, step(decide()))
+      expect(result).toEqual({ output: 'billing', branches: ['billing'] })
+    })
+
+    it('decide: fails with "add at least one choice" when none are configured', async () => {
+      await expect(runLlmStep({ stream: replies('x'), defaults }, step(decide({ choices: '' })))).rejects.toThrow('add at least one choice')
+    })
+
+    it('structured: returns the JSON and retries once, then fails with the validation message', async () => {
+      const fields = { prompt: 'Read', mode: 'structured', schema: 'total: number' }
+      expect(await runLlmStep({ stream: replies('{"total": 3}'), defaults }, step(node('llm', fields)))).toEqual({ output: '{"total":3}' })
+      const stream = replies('{"total": "x"}', '{"total": "y"}')
+      await expect(runLlmStep({ stream, defaults }, step(node('llm', fields)))).rejects.toThrow('total')
+      expect(stream).toHaveBeenCalledTimes(2)
+    })
+
+    it('records usage for each call including the retry', async () => {
+      const record = vi.fn(async () => undefined)
+      await runLlmStep({ stream: replies('hm', '{"choices":["billing"]}'), defaults, record }, step(decide()))
+      expect(record).toHaveBeenCalledTimes(2)
+    })
+
+    it('generate: unchanged output and no branches', async () => {
+      const result = await runLlmStep({ stream: replies('Hi'), defaults }, step(node('llm', { prompt: 'x', mode: 'generate' })))
+      expect(result).toEqual({ output: 'Hi' })
+    })
+  })
 })

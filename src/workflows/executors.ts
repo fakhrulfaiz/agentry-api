@@ -6,6 +6,8 @@
 
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { decisionChoices, nodeMode, schemaFields } from './graph.ts'
+import { decisionInstruction, parseDecision, parseStructured, structuredInstruction } from './model-reply.ts'
 import type { StepContext } from './runner.ts'
 
 export const DEFAULT_STEP_TIMEOUT_MS = 1_800_000
@@ -94,32 +96,53 @@ export interface LlmStepDeps {
   timeoutMs?: number
 }
 
-export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<{ output: string }> {
+export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<{ output: string; branches?: string[] }> {
   const { fields } = step.node
   const text = [String(fields.prompt ?? ''), step.input].filter(Boolean).join('\n\n')
   if (text === '') throw new Error('nothing to send: write a prompt or wire a step into this one')
+  const mode = nodeMode(step.node)
+  const choices = decisionChoices(step.node)
+  const schema = schemaFields(step.node)
+  if (mode === 'decide' && choices.length === 0) throw new Error('add at least one choice to decide between')
+  if (mode === 'structured' && schema.length === 0) throw new Error('add at least one field to return')
   const fallback = deps.defaults()
   const signal = AbortSignal.any([step.signal, AbortSignal.timeout(deps.timeoutMs ?? DEFAULT_STEP_TIMEOUT_MS)])
   const route = { provider: String(fields.provider ?? '') || fallback.provider, model: String(fields.model ?? '') || fallback.model }
-  let output = ''
-  let usage: TokenUsage | undefined
-  const chunks = deps.stream({
-    ...route,
-    ...(fields.system ? { system: String(fields.system) } : {}),
-    messages: [{ role: 'user', content: [{ type: 'text', text }] }],
-    signal,
-  })
-  // Recorded however the call ends: the tokens are spent either way.
-  try {
-    for await (const chunk of chunks) {
-      const { type, text: delta, reason } = chunk as { type?: string; text?: string; reason?: { kind?: string; failure?: { message?: string } } }
-      if (type === 'text-delta') output += delta ?? ''
-      if (type === 'usage') usage = (chunk as { usage: TokenUsage }).usage
-      if (type === 'finish' && (reason?.kind === 'error' || reason?.kind === 'aborted')) throw new Error(reason.failure?.message ?? `the model call ${reason.kind === 'error' ? 'failed' : 'was stopped'}`)
-      signal.throwIfAborted()
+  const instruction = mode === 'decide' ? decisionInstruction(choices, fields.multiple === true) : mode === 'structured' ? structuredInstruction(schema) : ''
+  const system = [String(fields.system ?? ''), instruction].filter(Boolean).join('\n\n')
+
+  /** One model call; its tokens are recorded however it ends, since they are spent either way. */
+  async function call(message: string): Promise<string> {
+    let output = ''
+    let usage: TokenUsage | undefined
+    const chunks = deps.stream({ ...route, ...(system === '' ? {} : { system }), messages: [{ role: 'user', content: [{ type: 'text', text: message }] }], signal })
+    try {
+      for await (const chunk of chunks) {
+        const { type, text: delta, reason } = chunk as { type?: string; text?: string; reason?: { kind?: string; failure?: { message?: string } } }
+        if (type === 'text-delta') output += delta ?? ''
+        if (type === 'usage') usage = (chunk as { usage: TokenUsage }).usage
+        if (type === 'finish' && (reason?.kind === 'error' || reason?.kind === 'aborted')) throw new Error(reason.failure?.message ?? `the model call ${reason.kind === 'error' ? 'failed' : 'was stopped'}`)
+        signal.throwIfAborted()
+      }
+    } finally {
+      if (usage !== undefined) await deps.record?.({ ...route, usage })
     }
-  } finally {
-    if (usage !== undefined) await deps.record?.({ ...route, usage })
+    return output
   }
-  return { output }
+
+  const first = await call(text)
+  if (mode === 'generate') return { output: first }
+  const read = (reply: string) => mode === 'decide' ? parseDecision(reply, choices, fields.multiple === true) : parseStructured(reply, schema)
+  let reply = first
+  let reading = read(reply)
+  if (!reading.ok) {
+    reply = await call(`${text}\n\nYour last reply was not valid: ${reading.problem}. Reply again.`)
+    reading = read(reply)
+  }
+  if (reading.ok) {
+    if ('names' in reading) return { output: reading.names.join('\n'), branches: reading.names }
+    return { output: JSON.stringify(reading.json) }
+  }
+  if (mode === 'decide') return { output: reply, branches: ['else'] }
+  throw new Error(reading.problem)
 }
