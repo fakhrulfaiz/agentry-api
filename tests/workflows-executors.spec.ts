@@ -144,6 +144,23 @@ describe('runLlmStep', () => {
       expect(record).toHaveBeenCalledTimes(2)
     })
 
+    it('decide: a decision model answers through its own endpoint, with the minimum probability', async () => {
+      const decideCall = vi.fn(async (_args: unknown) => ({ output: 'billing', branches: ['billing'], usage: { inputTokens: 5, outputTokens: 0 } }))
+      const stream = replies('never used')
+      const record = vi.fn(async () => undefined)
+      const deps = { stream, defaults, record, provider: async () => 'openrouter', kind: async () => 'decision' as const, decide: decideCall }
+      const result = await runLlmStep(deps, step(decide({ model: 'typesafe/jev-1.13', multiple: true, minProbability: 0.3 }), 'charged twice'))
+      expect(result).toEqual({ output: 'billing', branches: ['billing'] })
+      expect(stream).not.toHaveBeenCalled()
+      expect(decideCall).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openrouter', model: 'typesafe/jev-1.13', multiple: true, minProbability: 0.3, state: 'Route\n\ncharged twice' }))
+      expect(record).toHaveBeenCalledTimes(1)
+    })
+
+    it('a decision model in a generate step fails with a plain message', async () => {
+      const deps = { stream: replies('x'), defaults, kind: async () => 'decision' as const }
+      await expect(runLlmStep(deps, step(node('llm', { prompt: 'x', model: 'typesafe/jev-1.13' })))).rejects.toThrow('use it in a Decide step')
+    })
+
     it('generate: unchanged output and no branches', async () => {
       const result = await runLlmStep({ stream: replies('Hi'), defaults }, step(node('llm', { prompt: 'x', mode: 'generate' })))
       expect(result).toEqual({ output: 'Hi' })

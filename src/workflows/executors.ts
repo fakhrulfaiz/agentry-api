@@ -6,7 +6,7 @@
 
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { OwnerId } from '../auth/authenticator.ts'
-import { decisionChoices, nodeMode, schemaFields } from './graph.ts'
+import { decisionChoices, nodeMode, schemaFields, type Choice } from './graph.ts'
 import { decisionInstruction, parseDecision, parseStructured, structuredInstruction } from './model-reply.ts'
 import type { StepContext } from './runner.ts'
 
@@ -93,6 +93,10 @@ export interface LlmStepDeps {
   defaults(): { provider: string; model: string }
   /** The provider that offers `model` (chats look it up the same way); `fallback` when none is known. */
   provider?(model: string, fallback: string): Promise<string>
+  /** What a model is for; chat when unknown. */
+  kind?(model: string): Promise<'chat' | 'decision' | 'embedding'>
+  /** Asks a decision model which choices fit (its own endpoint, not chat). */
+  decide?(args: { provider: string; model: string; state: string; instructions: string; choices: Choice[]; multiple: boolean; minProbability: number; signal: AbortSignal }): Promise<{ output: string; branches: string[]; usage?: { inputTokens: number; outputTokens: number } }>
   /** Writes the call's tokens to the owner's spending ledger. */
   record?(call: { provider: string; model: string; usage: TokenUsage }): Promise<unknown>
   timeoutMs?: number
@@ -112,6 +116,16 @@ export async function runLlmStep(deps: LlmStepDeps, step: StepContext): Promise<
   const named = String(fields.model ?? '')
   const provider = String(fields.provider ?? '') || (named !== '' && deps.provider !== undefined ? await deps.provider(named, fallback.provider) : fallback.provider)
   const route = { provider, model: named || fallback.model }
+  const kind = named === '' ? 'chat' : (await deps.kind?.(named)) ?? 'chat'
+  if (kind !== 'chat') {
+    if (kind === 'decision' && mode === 'decide' && deps.decide !== undefined) {
+      const minimum = typeof fields.minProbability === 'number' ? fields.minProbability : 0.5
+      const result = await deps.decide({ provider, model: named, state: text, instructions: String(fields.system ?? ''), choices, multiple: fields.multiple === true, minProbability: minimum, signal })
+      if (result.usage !== undefined) await deps.record?.({ ...route, usage: { inputTokens: result.usage.inputTokens, outputTokens: result.usage.outputTokens, cacheReadTokens: 0 } as TokenUsage })
+      return { output: result.output, branches: result.branches }
+    }
+    throw new Error(kind === 'decision' ? `${named} is a decision model; use it in a Decide step` : `${named} is a ${kind} model and cannot be used in a model step`)
+  }
   const instruction = mode === 'decide' ? decisionInstruction(choices, fields.multiple === true) : mode === 'structured' ? structuredInstruction(schema) : ''
   const system = [String(fields.system ?? ''), instruction].filter(Boolean).join('\n\n')
 

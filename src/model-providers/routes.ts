@@ -96,6 +96,8 @@ export interface ModelProviderServices {
     describe: (ref: string) => Promise<{ configured: boolean }>
     set: (ref: string, value: string) => Promise<void>
     unset: (ref: string) => Promise<void>
+    /** The stored secret; used server-side only, never answered to a client. */
+    resolve?: (ref: string) => Promise<{ value: string } | undefined>
   }
 }
 
@@ -118,6 +120,18 @@ export class ModelProvidersApi {
     /** Where model kinds are kept; without it every model is a chat model. */
     private readonly kinds: () => ModelKindCollection | undefined = () => undefined,
   ) {}
+
+  /** Where a provider is and its key, for a server-side call that is not chat (a decision model's own endpoint). Never sent to a client. */
+  async connection(provider: string): Promise<{ baseUrl: string; apiKey: string } | undefined> {
+    const services = this.services()
+    if (services === undefined) return undefined
+    const profile = this.profiles(services)[provider]
+    const baseUrl = profile?.baseURL ?? services.llm.listConfigurableProviders().find(row => row.settingsNs === NS && row.provider === provider)?.defaultBaseURL
+    const ref = profile?.apiKeyEnv
+    if (baseUrl === undefined || ref === undefined) return undefined
+    const key = await services.credentials.resolve?.(ref)
+    return key === undefined ? undefined : { baseUrl, apiKey: key.value }
+  }
 
   routes(): Route[] {
     return [

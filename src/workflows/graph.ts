@@ -142,6 +142,7 @@ function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean):
   if (node.kind === 'switch' && switchCases(node).length > MAX_CASES) return `at most ${MAX_CASES} cases`
   if (node.kind === 'llm' && fields.mode !== undefined && !oneOf(MODES, fields.mode)) return `mode must be one of ${MODES.join(', ')}`
   if (node.kind === 'llm' && lines(fields.choices).some(line => ['else', 'error'].includes(line.split(':')[0]!.trim()))) return 'a choice cannot be called else or error'
+  if (node.kind === 'llm' && fields.minProbability !== undefined && !(typeof fields.minProbability === 'number' && fields.minProbability >= 0 && fields.minProbability <= 1)) return 'minProbability must be 0 to 1'
   if (node.kind === 'llm' && decisionChoices(node).length > MAX_CASES) return `at most ${MAX_CASES} choices`
   if (WORKING_KINDS.has(node.kind)) {
     if (!whole(fields.retries, 0, MAX_RETRIES)) return `retries must be 0 to ${MAX_RETRIES}`

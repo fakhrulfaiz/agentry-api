@@ -136,6 +136,7 @@ import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
 import { lookUpModel } from './gateway/util.ts'
 import { WorkflowRoutes } from './gateway/workflows.ts'
+import { runDecision } from './workflows/decisions.ts'
 import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
 import { runCodeStep, type CodeStepDeps } from './workflows/code.ts'
 import { runAppStep } from './workflows/app.ts'
@@ -397,6 +398,8 @@ export class AgentsGateway {
             }).catch((error: unknown) => { g.ctx.logger.warn(`workflow step ${step.stepId} usage: ${String(error)}`) })
           },
           provider: async (model, fallback) => (await lookUpModel(g.ctx, model, fallback)).provider,
+          kind: async model => (await g.store.modelKinds.all())[model] ?? 'chat',
+          decide: args => runDecision({ fetch, connection: provider => g.modelProviders.connection(provider) }, args),
           defaults: () => {
             const { provider, model } = g.ctx.agentDefaultModel.currentSelection()
             return { provider: String(provider), model: String(model) }
@@ -937,10 +940,7 @@ export class AgentsGateway {
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
       ...this.codingToolsApi.routes(),
-      ...new ModelProvidersApi(() => {
-        const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
-        return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
-      }, fetch, () => this.store.modelKinds).routes(),
+      ...this.modelProviders.routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),
@@ -1407,6 +1407,15 @@ export class AgentsGateway {
   }
 
   async keptSettled(): Promise<void> { return this.artifactRoutes.keptSettled() }
+
+  #modelProviders: ModelProvidersApi | undefined
+  /** The server's model providers: its routes, and the address and key a decision model's call needs. */
+  private get modelProviders(): ModelProvidersApi {
+    return this.#modelProviders ??= new ModelProvidersApi(() => {
+      const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
+      return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
+    }, fetch, () => this.store.modelKinds)
+  }
 
   private async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> { return this.sessionCreate.agentOptionsFor(agent) }
 

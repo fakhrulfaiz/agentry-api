@@ -83,6 +83,8 @@ describe('model step modes', () => {
     expect(check([router({ choices: many })]).ok).toBe(false)
     expect(check([router({ choices: 'else: x' })]).ok).toBe(false)
     expect(check([router({ choices: 'error' })]).ok).toBe(false)
+    expect(check([router({ minProbability: 2 })]).ok).toBe(false)
+    expect(check([router({ minProbability: 0.4 })]).ok).toBe(true)
   })
 
   it('reads choices as name: description lines, trimmed and unique', () => {
