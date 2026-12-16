@@ -1,5 +1,7 @@
 /** Wire and stored shapes of workflows (spec 2026-12-14-workflows-design §5-6). Timestamps are epoch seconds. */
 
+import type { PublishedSnapshot } from './live.ts'
+
 export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'code' | 'http' | 'set' | 'app' | 'condition' | 'switch' | 'wait' | 'approval' | 'output' | 'text' | 'note' | 'shape'
 export type WorkflowTriggerType = 'manual' | 'schedule' | 'webhook' | 'message' | 'workflow'
 export type WorkflowOutputTarget = 'notify'
@@ -50,6 +52,8 @@ export interface Workflow {
   /** +1 per save; the optimistic concurrency token. */
   revision: number
   paused?: true
+  /** What triggers run: a snapshot taken by Publish, `null` for a draft, absent for a workflow made before publishing (live as saved). */
+  published?: PublishedSnapshot | null
   format: number
   created_at: number
   updated_at: number

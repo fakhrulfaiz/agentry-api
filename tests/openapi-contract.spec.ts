@@ -227,7 +227,7 @@ describe('OpenAPI responses', () => {
 
     const id = { workflow_id: made.id as string }
     const listed = await call('GET', '/v1/agents/workflows', {}, undefined, 200)
-    expect(listed.data).toEqual([{ id: made.id, title: 'Digest', steps: 2, updated_at: made.updated_at, last_run: null }])
+    expect(listed.data).toEqual([{ id: made.id, title: 'Digest', steps: 2, updated_at: made.updated_at, last_run: null, published: { revision: 1, at: made.created_at }, changed: false }])
     const detail = await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
     expect(detail.triggers).toEqual([{ node_id: 't', type: 'schedule', next_due_at: made.created_at + 300 }])
     expect(made.armed).toBeUndefined()
@@ -245,8 +245,17 @@ describe('OpenAPI responses', () => {
     expect((await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)).workflow).toMatchObject({ paused: true, revision: 4 })
     expect((await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: false }, 200)).workflow.paused).toBeUndefined()
 
+    // A draft autosave leaves what is published alone; publishing takes the draft as it is.
+    const edited = await call('PUT', '/v1/agents/workflows/{workflow_id}', id, { title: 'Draft only', baseRevision: 4, publish: false }, 200)
+    expect(edited).toMatchObject({ revision: 5, changed: true, published: { revision: 3 } })
+    const live = await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: true }, 200)
+    expect(live.workflow).toMatchObject({ revision: 5, changed: false, published: { revision: 5 } })
+    expect((await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: false }, 200)).workflow).toMatchObject({ published: null, changed: false })
+    await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: 'yes' }, 400)
+    await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: true }, 200)
+
     for (const [method, path, body] of [
-      ['GET', '', undefined], ['PUT', '', { title: 'Mine', baseRevision: 4 }], ['DELETE', '', undefined], ['POST', '/pause', { paused: true }],
+      ['GET', '', undefined], ['PUT', '', { title: 'Mine', baseRevision: 5 }], ['DELETE', '', undefined], ['POST', '/pause', { paused: true }], ['POST', '/publish', { published: true }],
       ['GET', '/versions', undefined], ['POST', `/versions/${versions.data[1].id as string}/restore`, undefined],
     ] as const) {
       const res = await fetch(`${origin}/v1/agents/workflows/${made.id as string}${path}`, { method, headers: { 'x-owner': 'bob', 'openai-beta': 'agents=v1', 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })

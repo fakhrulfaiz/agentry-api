@@ -37,6 +37,18 @@ async function setup(extra: WorkflowNode[] = [], edges: WorkflowEdge[] = []) {
 }
 
 describe('schedules', () => {
+  it('a draft never fires, and a published one fires from the snapshot, not the draft', async () => {
+    const { store, runner, workflow, clock, runs } = await setup()
+    await store.workflows.update(A, 'wf_1', { ...workflow, published: null })
+    clock.now = 5000
+    await runner.tick()
+    expect(await runs()).toEqual([])
+    const slow: WorkflowNode = { ...trigger, schedule: { kind: 'every', minutes: 1000 } }
+    await store.workflows.update(A, 'wf_1', { ...workflow, graph: { nodes: [slow], edges: [] }, published: { revision: 1, graph: workflow.graph, at: 0 } })
+    await runner.tick()
+    expect(await runs()).toHaveLength(1)
+  })
+
   it('fires when due, once however long the server was down, and counts on from that time', async () => {
     const { runner, clock, runs } = await setup()
     await runner.tick()

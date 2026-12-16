@@ -12,6 +12,7 @@ import { OwnerLock } from '../kanban/lock.ts'
 import { ANNOTATION_KINDS, NODE_KINDS, TRIGGER_TYPES, validateGraph } from '../workflows/graph.ts'
 import type { AppActions } from '../workflows/app-actions.ts'
 import type { WorkflowRunner } from '../workflows/runner.ts'
+import { liveWorkflow, publishView } from '../workflows/live.ts'
 import { armSchedules } from '../workflows/schedule.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowGraph, type WorkflowRun, type WorkflowRunRecord, type WorkflowStep, type WorkflowStepRecord, type WorkflowVersionKind } from '../workflows/types.ts'
 import type { GatewayHost } from './host.ts'
@@ -52,6 +53,7 @@ export class WorkflowRoutes {
       { method: 'PUT', pattern: one, handler: (req, res, _url, params, p) => this.save(req, res, params, p.owner) },
       { method: 'DELETE', pattern: one, handler: (_req, res, _url, params, p) => this.remove(res, params, p.owner) },
       { method: 'POST', pattern: `${one}/triggers/:node_id/reset-hook`, handler: (req, res, _url, params, p) => this.resetHook(req, res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/publish`, handler: (req, res, _url, params, p) => this.publish(req, res, params, p.owner) },
       { method: 'POST', pattern: `${one}/pause`, handler: (req, res, _url, params, p) => this.pause(req, res, params, p.owner) },
       { method: 'GET', pattern: `${one}/versions`, handler: (_req, res, _url, params, p) => this.versions(res, params, p.owner) },
       { method: 'POST', pattern: `${one}/versions/:version_id/restore`, handler: (req, res, _url, params, p) => this.restore(req, res, params, p.owner) },
@@ -95,6 +97,7 @@ export class WorkflowRoutes {
         updated_at: workflow.updated_at,
         last_run: run === undefined ? null : { status: run.status, at: run.started_at },
         ...(workflow.paused ? { paused: true } : {}),
+        ...publishView(workflow),
       }
     }))
     json(res, 200, { ...page, data })
@@ -110,7 +113,11 @@ export class WorkflowRoutes {
     const graph = raw.graph === undefined ? EMPTY : await this.checkedGraph(res, owner, raw.graph)
     if (graph === undefined) return
     const at = now()
-    const workflow: Workflow = { id: newId('wf'), title, graph, revision: 1, format: 1, created_at: at, updated_at: at, armed: armSchedules(undefined, graph, at), hooks: hooksFor(undefined, graph), ...(raw.paused === true ? { paused: true } : {}) }
+    if (raw.published !== undefined && typeof raw.published !== 'boolean') {
+      badRequest(res, 'Field "published" must be true or false')
+      return
+    }
+    const workflow: Workflow = { id: newId('wf'), title, graph, revision: 1, format: 1, created_at: at, updated_at: at, armed: armSchedules(undefined, graph, at), hooks: hooksFor(undefined, graph), ...(raw.paused === true ? { paused: true } : {}), published: raw.published === false ? null : { revision: 1, graph, at } }
     await this.host.store.workflows.create(owner, workflow)
     await this.addVersion(owner, workflow, 'auto')
     json(res, 201, wire(workflow))
@@ -130,9 +137,14 @@ export class WorkflowRoutes {
       notFound(res, 'No such webhook')
       return
     }
-    const { owner, workflow } = found
-    if (workflow.paused) {
-      writeRequestError(res, new AgentsApiRequestError('This workflow is paused', 409, 'workflow_paused'))
+    const { owner } = found
+    const workflow = liveWorkflow(found.workflow)
+    if (workflow === undefined) {
+      writeRequestError(res, found.workflow.paused ? new AgentsApiRequestError('This workflow is paused', 409, 'workflow_paused') : new AgentsApiRequestError('This workflow is not published', 409, 'workflow_not_published'))
+      return
+    }
+    if (!workflow.graph.nodes.some(node => node.id === nodeId && node.kind === 'trigger' && node.fields.triggerType === 'webhook')) {
+      notFound(res, 'No such webhook')
       return
     }
     const chunks: Buffer[] = []
@@ -166,8 +178,8 @@ export class WorkflowRoutes {
     const started: string[] = []
     const said = text.trim().toLowerCase()
     for (const entry of await this.host.store.allWorkflows()) {
-      const { workflow } = entry
-      if (entry.owner !== owner || workflow.paused) continue
+      const workflow = liveWorkflow(entry.workflow)
+      if (entry.owner !== owner || workflow === undefined) continue
       const node = workflow.graph.nodes.find(item => item.kind === 'trigger' && item.fields.triggerType === 'message'
         && [channel, ''].includes(String(item.fields.channel ?? '')) && opensWith(said, String(item.fields.match ?? '').trim().toLowerCase()))
       if (node === undefined) continue
@@ -214,7 +226,16 @@ export class WorkflowRoutes {
       const graph = raw.graph === undefined ? workflow.graph : await this.checkedGraph(res, owner, raw.graph)
       if (graph === undefined) return
       const at = now()
-      const next = withPaused({ ...workflow, title: title ?? workflow.title, graph, revision: workflow.revision + 1, updated_at: at, armed: armSchedules(workflow, graph, at), hooks: hooksFor(workflow.hooks, graph) }, typeof raw.paused === 'boolean' ? raw.paused : workflow.paused === true)
+      const revision = workflow.revision + 1
+      // Edits go live as before unless `publish: false` (the editor's autosave), which only moves the draft.
+      const keep = raw.publish === false
+      const published: Workflow['published'] =
+        workflow.published === null ? (raw.publish === true ? { revision, graph, at } : null)
+          : workflow.published === undefined ? (keep ? { revision: workflow.revision, graph: workflow.graph, at: workflow.updated_at } : undefined)
+            : keep ? workflow.published : { revision, graph, at }
+      const wasLive = workflow.published !== null
+      const armed = published === null || (keep && wasLive) ? workflow.armed : armSchedules(wasLive ? workflow : undefined, graph, at)
+      const next = withPublished(withPaused({ ...workflow, title: title ?? workflow.title, graph, revision, updated_at: at, ...(armed === undefined ? {} : { armed }), hooks: hooksFor(workflow.hooks, graph) }, typeof raw.paused === 'boolean' ? raw.paused : workflow.paused === true), published)
       await this.host.store.workflows.update(owner, next.id, next)
       if (JSON.stringify(graph) !== JSON.stringify(workflow.graph)) await this.addVersion(owner, next, 'auto')
       json(res, 200, wire(next))
@@ -245,6 +266,28 @@ export class WorkflowRoutes {
       // The graph is unchanged, so the revision is too: an open editor can still save.
       const at = now()
       const next = withPaused({ ...workflow, updated_at: at, armed: armSchedules(workflow, workflow.graph, at) }, paused)
+      await this.host.store.workflows.update(owner, next.id, next)
+      json(res, 200, await this.detail(req, owner, next))
+    })
+  }
+
+  /** Publish the draft as it is now (triggers start running it) or take the workflow back to a draft. */
+  async publish(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const raw = await readBody(req)
+    if (typeof raw.published !== 'boolean') {
+      badRequest(res, 'Field "published" must be true or false')
+      return
+    }
+    await this.lock.run(owner, async () => {
+      const workflow = await this.workflowFor(res, owner, params)
+      if (workflow === undefined) return
+      const at = now()
+      // The draft is unchanged, so the revision is too: an open editor can still save.
+      const wasLive = liveWorkflow(workflow) !== undefined
+      const published: Workflow['published'] = raw.published ? { revision: workflow.revision, graph: workflow.graph, at } : null
+      const armed = raw.published ? armSchedules(wasLive ? workflow : undefined, workflow.graph, at) : workflow.armed
+      const { paused: _paused, ...rest } = workflow
+      const next = withPublished({ ...rest, updated_at: at, ...(armed === undefined ? {} : { armed }) }, published)
       await this.host.store.workflows.update(owner, next.id, next)
       json(res, 200, await this.detail(req, owner, next))
     })
@@ -476,8 +519,14 @@ function hooksFor(previous: Workflow['hooks'], graph: WorkflowGraph): NonNullabl
   return Object.fromEntries(graph.nodes.filter(node => node.kind === 'trigger' && node.fields.triggerType === 'webhook').map(node => [node.id, previous?.[node.id] ?? newToken()]))
 }
 
-function wire({ armed: _armed, hooks: _hooks, ...workflow }: Workflow): Omit<Workflow, 'armed' | 'hooks'> {
-  return workflow
+function wire(stored: Workflow) {
+  const { armed: _armed, hooks: _hooks, published: _published, ...workflow } = stored
+  return { ...workflow, ...publishView(stored) }
+}
+
+function withPublished(workflow: Workflow, published: Workflow['published']): Workflow {
+  const { published: _old, ...rest } = workflow
+  return published === undefined ? rest : { ...rest, published }
 }
 
 function runWire({ graph: _graph, revision: _revision, from_node_id: _from, input: _input, idempotency_key: _key, ...run }: WorkflowRunRecord): WorkflowRun {

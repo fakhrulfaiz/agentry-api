@@ -10,6 +10,7 @@ import { OwnerLock } from '../kanban/lock.ts'
 import type { Store } from '../store/store.ts'
 import { evalCondition } from './conditions.ts'
 import { runSetStep } from './data.ts'
+import { liveWorkflow } from './live.ts'
 import { ANNOTATION_KINDS, switchCases, WORKING_KINDS } from './graph.ts'
 import { fill, fillValue, parsed, type Refs } from './refs.ts'
 import { latestDue, nextDue } from './schedule.ts'
@@ -274,7 +275,7 @@ export class WorkflowRunner {
 
   /** When a trigger node next fires, or `null` when it will not. */
   async nextDueAt(owner: OwnerId, workflow: Workflow, node: WorkflowNode): Promise<number | null> {
-    if (workflow.paused || node.schedule === undefined) return null
+    if (liveWorkflow(workflow) === undefined || node.schedule === undefined) return null
     const { after, last } = await this.countingFrom(owner, workflow, node)
     return node.schedule.kind === 'at' && last === node.schedule.at ? null : nextDue(node.schedule, after)
   }
@@ -325,8 +326,9 @@ export class WorkflowRunner {
     return { after: Math.max(last ?? 0, workflow.armed?.[node.id]?.at ?? workflow.updated_at), last }
   }
 
-  private async fireDue(owner: OwnerId, workflow: Workflow): Promise<void> {
-    if (workflow.paused) return
+  private async fireDue(owner: OwnerId, saved: Workflow): Promise<void> {
+    const workflow = liveWorkflow(saved)
+    if (workflow === undefined) return
     for (const node of workflow.graph.nodes) {
       if (node.kind !== 'trigger' || node.fields.triggerType !== 'schedule' || node.schedule === undefined) continue
       const { after, last } = await this.countingFrom(owner, workflow, node)
@@ -404,8 +406,8 @@ export class WorkflowRunner {
     const depth = Number(/^after:(\d+):/.exec(run.idempotency_key ?? '')?.[1] ?? 0)
     if (depth >= MAX_CHAIN) return
     for (const entry of await this.deps.store().allWorkflows()) {
-      const { workflow } = entry
-      if (entry.owner !== owner || workflow.id === run.workflow_id || workflow.paused) continue
+      const workflow = liveWorkflow(entry.workflow)
+      if (entry.owner !== owner || workflow === undefined || workflow.id === run.workflow_id) continue
       for (const node of workflow.graph.nodes) {
         if (node.kind !== 'trigger' || node.fields.triggerType !== 'workflow' || node.fields.workflowId !== run.workflow_id) continue
         if (node.fields.on !== 'any' && node.fields.on !== status) continue

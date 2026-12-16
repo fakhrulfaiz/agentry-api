@@ -425,6 +425,20 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/publish:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Publish a workflow or take it back to a draft
+      description: "Extension. Publishing makes the triggers run the draft as it is now; a draft is still run by hand. The revision does not change, and publishing also clears `paused`."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowPublish" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
   /v1/agents/workflows/{workflow_id}/versions:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -8505,6 +8519,8 @@ components:
         graph: { $ref: "#/components/schemas/WorkflowGraph" }
         revision: { type: integer }
         paused: { const: true }
+        published: { oneOf: [{ type: "null" }, { type: object, required: [revision, at], properties: { revision: { type: integer }, at: { type: integer } } }], description: "What the triggers run: `null` for a draft." }
+        changed: { type: boolean, description: "The draft differs from what is published." }
         format: { type: integer }
         created_at: { type: integer }
         updated_at: { type: integer }
@@ -8515,6 +8531,7 @@ components:
         title: { type: string, minLength: 1, maxLength: 200 }
         graph: { $ref: "#/components/schemas/WorkflowGraph" }
         paused: { type: boolean }
+        published: { type: boolean, description: "Default true. False makes a draft that no trigger runs until it is published." }
     WorkflowSave:
       type: object
       required: [baseRevision]
@@ -8522,7 +8539,13 @@ components:
         title: { type: string, minLength: 1, maxLength: 200 }
         graph: { $ref: "#/components/schemas/WorkflowGraph" }
         paused: { type: boolean }
+        publish: { type: boolean, description: "Omitted: edits to a published workflow go live. False: only the draft changes. True: publish this save." }
         baseRevision: { type: integer }
+    WorkflowPublish:
+      type: object
+      required: [published]
+      properties:
+        published: { type: boolean }
     WorkflowPause:
       type: object
       required: [paused]
@@ -8573,6 +8596,8 @@ components:
                 status: { $ref: "#/components/schemas/WorkflowRunStatus" }
                 at: { type: integer }
         paused: { const: true }
+        published: { oneOf: [{ type: "null" }, { type: object, required: [revision, at], properties: { revision: { type: integer }, at: { type: integer } } }] }
+        changed: { type: boolean }
     WorkflowList:
       type: object
       required: [object, data, first_id, last_id, has_more]
