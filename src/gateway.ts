@@ -940,7 +940,7 @@ export class AgentsGateway {
       ...new ModelProvidersApi(() => {
         const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
         return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
-      }).routes(),
+      }, fetch, () => this.store.modelKinds).routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),

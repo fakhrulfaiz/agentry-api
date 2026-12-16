@@ -11,6 +11,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Principal } from '../auth/authenticator.ts'
 import type { Route } from '../gateway.ts'
 import { json, readBody, routeParam } from '../http.ts'
+import type { ModelKind, ModelKindCollection } from '../store/store.ts'
 
 const NS = 'llm-pi-ai'
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,39}$/
@@ -114,6 +115,8 @@ export class ModelProvidersApi {
   constructor(
     private readonly services: () => ModelProviderServices | undefined,
     private readonly get: typeof fetch = fetch,
+    /** Where model kinds are kept; without it every model is a chat model. */
+    private readonly kinds: () => ModelKindCollection | undefined = () => undefined,
   ) {}
 
   routes(): Route[] {
@@ -156,6 +159,7 @@ export class ModelProvidersApi {
     const services = this.ready(res)
     if (services === undefined) return
     const directory = services.llm.listConfigurableProviders().filter(entry => entry.settingsNs === NS)
+    const kinds = await this.kinds()?.all() ?? {}
     const data = await Promise.all(Object.entries(this.profiles(services)).map(async ([id, profile]) => {
       const entry = directory.find(row => row.provider === id)
       // A profile that names no models (added on DSH's page) serves the provider's whole catalog.
@@ -169,6 +173,7 @@ export class ModelProvidersApi {
         base_url: profile.baseURL ?? null,
         api: profile.api ?? null,
         models,
+        model_kinds: Object.fromEntries(models.flatMap(model => (kinds[model] === undefined ? [] : [[model, kinds[model]]]))),
         error: entry?.error ?? null,
       }
     }))
@@ -207,6 +212,15 @@ export class ModelProvidersApi {
     const input = await readBody(req)
     const ids = Array.isArray(input['models']) ? [...new Set(input['models'].map(text).filter(model => model !== undefined))] : []
     if (ids.length === 0) return fail(res, 400, 'bad_request', 'Field "models" needs at least one model id.')
+
+    const wanted = input['kinds'] ?? {}
+    if (typeof wanted !== 'object' || wanted === null || Array.isArray(wanted)) return fail(res, 400, 'bad_request', 'Field "kinds" must map model ids to a kind.')
+    const kinds: Record<string, ModelKind> = {}
+    for (const [model, kind] of Object.entries(wanted)) {
+      if (!ids.includes(model)) return fail(res, 400, 'bad_request', `"${model}" in "kinds" is not one of the models.`)
+      if (kind !== 'chat' && kind !== 'decision' && kind !== 'embedding') return fail(res, 400, 'bad_request', 'A kind is chat, decision or embedding.')
+      kinds[model] = kind
+    }
 
     const current = this.profiles(services)[id]
     const entry = services.llm.listConfigurableProviders().find(row => row.settingsNs === NS && row.provider === id && row.declared !== true)
@@ -254,6 +268,12 @@ export class ModelProvidersApi {
       if (current === undefined && apiKey !== undefined && ref !== undefined) await services.credentials.unset(ref)
       return fail(res, 400, 'provider_rejected', message(error))
     }
+    const store = this.kinds()
+    if (store !== undefined) {
+      const before = (current?.models ?? []).map(model => model.id)
+      await store.forget(before.filter(model => !ids.includes(model)))
+      await store.set(kinds)
+    }
     json(res, 200, { object: 'model_provider', id, models: ids })
   }
 
@@ -268,6 +288,7 @@ export class ModelProvidersApi {
       return fail(res, 400, 'provider_rejected', message(error))
     }
     if (current.apiKeyEnv?.startsWith(REF_PREFIX) === true) await services.credentials.unset(current.apiKeyEnv)
+    await this.kinds()?.forget((current.models ?? []).map(model => model.id))
     json(res, 200, { object: 'model_provider.deleted', id, deleted: true })
   }
 }

@@ -4,6 +4,7 @@ import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ownerId, type Role } from '../src/auth/authenticator.ts'
 import { ModelProvidersApi, type ModelProviderServices } from '../src/model-providers/routes.ts'
+import type { ModelKindCollection } from '../src/store/store.ts'
 
 const servers: Server[] = []
 afterEach(() => { for (const s of servers.splice(0)) s.close() })
@@ -46,7 +47,13 @@ async function start(roles: Role[]) {
     architecture: { input_modalities: ['text', 'image', 'audio'] },
     reasoning: { supported_efforts: ['max', 'high', 'low', 'none'] },
   }] }))
-  const routes = new ModelProvidersApi(() => services, live).routes()
+  const kinds = new Map<string, 'decision' | 'embedding'>()
+  const modelKinds: ModelKindCollection = {
+    all: () => Promise.resolve(Object.fromEntries(kinds)),
+    set: (next) => { for (const [model, kind] of Object.entries(next)) { if (kind === 'chat') kinds.delete(model); else kinds.set(model, kind) } return Promise.resolve() },
+    forget: (models) => { for (const model of models) kinds.delete(model); return Promise.resolve() },
+  }
+  const routes = new ModelProvidersApi(() => services, live, () => modelKinds).routes()
   const server = createServer((req, res) => {
     const parts = req.url!.split('/').filter(Boolean)
     const route = routes.find(r => r.method === req.method && r.pattern.split('/').filter(Boolean).length === parts.length)!
@@ -56,7 +63,7 @@ async function start(roles: Role[]) {
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/agents/model-providers`
   const call = (method: string, path = '', body?: unknown) => fetch(`${base}${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })
-  return { call, keys, providers }
+  return { call, keys, providers, kinds }
 }
 
 describe('model providers', () => {
@@ -84,5 +91,21 @@ describe('model providers', () => {
   it('refuses a non-admin and a name another adapter owns', async () => {
     expect((await (await start(['agentry-user'])).call('POST', '/openrouter', { models: ['m'] })).status).toBe(403)
     expect((await (await start(['agentry-admin'])).call('POST', '/deepseek-official', { models: ['m'] })).status).toBe(409)
+  })
+
+  it('keeps the kind of each model, lists the ones that are not chat models, and forgets a removed model', async () => {
+    const { call, kinds } = await start(['agentry-admin'])
+    expect((await call('POST', '/openrouter', { api_key: 'k', models: ['a/chat', 'typesafe/jev-1.13'], kinds: { 'typesafe/jev-1.13': 'decision' } })).status).toBe(200)
+    expect(kinds.get('typesafe/jev-1.13')).toBe('decision')
+    const listed = await (await call('GET')).json() as { data: Array<{ model_kinds: Record<string, string> }> }
+    expect(listed.data[0]!.model_kinds).toEqual({ 'typesafe/jev-1.13': 'decision' })
+    expect((await call('POST', '/openrouter', { models: ['a/chat'] })).status).toBe(200)
+    expect(kinds.size).toBe(0)
+  })
+
+  it('refuses an unknown kind and a kind for a model that is not being saved', async () => {
+    const { call } = await start(['agentry-admin'])
+    expect((await call('POST', '/openrouter', { api_key: 'k', models: ['a/b'], kinds: { 'a/b': 'magic' } })).status).toBe(400)
+    expect((await call('POST', '/openrouter', { api_key: 'k', models: ['a/b'], kinds: { 'x/y': 'decision' } })).status).toBe(400)
   })
 })
