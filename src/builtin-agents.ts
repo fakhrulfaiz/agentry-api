@@ -9,6 +9,7 @@
  *  .
  */
 import type { OAIAgent } from './types.ts'
+import { ALL_FEATURES, type Features } from './features.ts'
 import { BOT_TOOL_NAMES } from './mount-bot-tools.ts'
 
 export const AGENTRY_AGENT_ID = 'agentry'
@@ -39,6 +40,9 @@ export const AGENTRY_AGENT_TOOLS: readonly string[] = [
   // Reading, asking and looking things up; no shell and no file writes.
   'read', 'glob', 'grep', 'ask_user_question', 'web_search', 'web_fetch',
 ]
+
+/** The assistant's tools that only make sense with bots. */
+const BOT_ASSISTANT_TOOLS: readonly string[] = ['bot_new', 'bot_list', 'bot_department_list', 'bot_department_create', 'bot_department_rename', 'bot_department_delete', 'bot_move', 'bot_set_presence']
 
 /** The assistant's brief. Short answers, ask then act, ids only from tool results, links at the end. */
 export const AGENTRY_AGENT_INSTRUCTIONS = `You are Agentry, the setup assistant of this Agentry workspace. You help the user turn what they want to do into a ready setup: a project, the place it runs (an environment), the agent that works on it, and schedules. You do not do the project work yourself; you set it up so the user can start.
@@ -121,18 +125,26 @@ export function builtinMaker(model: string): OAIAgent {
   }
 }
 
-/** The built-in agents with `model` filled in. */
-export function builtinAgents(model: string): OAIAgent[] {
+/** The assistant's brief without the bot bullet and the "Bots and departments" section (the `bots` feature is off). */
+function withoutBots(text: string): string {
+  return text
+    .replace(/^ {3}- A bot \(a helper[^\n]*\n/mu, '')
+    .replace(/## Bots and departments\n\n[^\n]*\n\n/u, '')
+}
+
+/** The built-in agents with `model` filled in. With `bots` off the assistant neither offers nor mentions bots. */
+export function builtinAgents(model: string, features: Features = ALL_FEATURES): OAIAgent[] {
+  const bots = features.enabled('bots')
   return [{
     id: AGENTRY_AGENT_ID,
     object: 'agent',
     name: 'Agentry',
     description: 'Sets up projects, environments, agents and schedules for you.',
     model,
-    instructions: AGENTRY_AGENT_INSTRUCTIONS,
+    instructions: bots ? AGENTRY_AGENT_INSTRUCTIONS : withoutBots(AGENTRY_AGENT_INSTRUCTIONS),
     tools: [],
     metadata: { description: 'Sets up projects, environments, agents and schedules for you.', icon: 'sparkles', color: 'blue' },
-    host_tools: { allow: [...AGENTRY_AGENT_TOOLS] },
+    host_tools: { allow: AGENTRY_AGENT_TOOLS.filter(name => bots || !BOT_ASSISTANT_TOOLS.includes(name)) },
     multi_agent: { enabled: true, max_concurrent_subagents: 3 },
     delegation: { mode: 'any', agent_ids: [] },
     // No connected apps of its own (so no Composio connection at start; its apps_* tools call Composio from the API) and no web browser.
@@ -145,7 +157,7 @@ export function builtinAgents(model: string): OAIAgent[] {
 }
 
 /** A built-in agent by id, including the internal maker, or `undefined`. */
-export function builtinAgent(id: string, model: string): OAIAgent | undefined {
-  if (id === MAKER_AGENT_ID) return builtinMaker(model)
-  return builtinAgents(model).find(agent => agent.id === id)
+export function builtinAgent(id: string, model: string, features: Features = ALL_FEATURES): OAIAgent | undefined {
+  if (id === MAKER_AGENT_ID) return features.enabled('bots') ? builtinMaker(model) : undefined
+  return builtinAgents(model, features).find(agent => agent.id === id)
 }

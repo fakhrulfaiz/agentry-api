@@ -31,7 +31,7 @@ const ESTIMATOR = 'dsh-token-meter: tool-schema characters / 4, plus framing; a 
 
 /** Tool discovery and preset routes. */
 export class ToolRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'toolsConfig' | 'ctx' | 'hostToolSchemas' | 'defaultModelName' | 'sandboxTools'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'features' | 'store' | 'toolsConfig' | 'ctx' | 'hostToolSchemas' | 'defaultModelName' | 'sandboxTools'>) {}
 
   /** DSH's own tools as the Host lists them, by name. */
   private async hostTools(): Promise<Map<string, CatalogTool>> {
@@ -99,7 +99,7 @@ export class ToolRoutes {
   /** `GET /agents/{agent_id}/tools?session_overrides=<json>`. */
   async agentTools(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    const agent = builtinAgent(agentId, this.host.defaultModelName()) ?? await this.host.store.agents.get(owner, agentId)
+    const agent = builtinAgent(agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, agentId)
     if (agent === undefined) {
       notFound(res, `Agent "${agentId}" not found`)
       return

@@ -605,8 +605,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     : undefined
   let restartChannelRuntime: (() => Promise<void>) | undefined
   let channelHealth: ChannelHealth = { state: 'off' }
+  const features = resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] })
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
-    features: resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] }),
+    features,
     channels: config.channels,
     workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
@@ -695,7 +696,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       channelHealth = { state: channels.enabled ? 'starting' : 'off' }
       if (!channels.enabled) return
       try {
-        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached, features })
         channelHealth = { state: 'running' }
       } catch (error: unknown) {
         channelHealth = { state: 'failed', error: channelStartError(error) }

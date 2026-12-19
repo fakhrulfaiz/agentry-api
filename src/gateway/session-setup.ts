@@ -46,6 +46,7 @@ import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { isCrownedBot } from '../bot-records.ts'
+import { createBotMounters } from '../bots-mounters.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
 import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
@@ -79,7 +80,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -333,7 +334,7 @@ export class SessionSetup {
         multiAgentEnabled: resolved.multi_agent?.enabled,
       }), (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, target, task, exec, presetId))))
       // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
-      if (isBotAgent(resolved)) {
+      if (isBotAgent(resolved) && this.host.features.enabled('bots')) {
         sources.push(async () => botTargets({
           contacts: await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName()),
           ledger,
@@ -419,7 +420,7 @@ export class SessionSetup {
    */
   async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> {
     const owner = config.owner as OwnerId
-    const agent = builtinAgent(config.agentId, this.host.defaultModelName()) ?? await this.host.store.agents.get(owner, config.agentId)
+    const agent = builtinAgent(config.agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, config.agentId)
     if (agent === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
     const setup = buildAgentSetup(this.setupHost(agent, owner), {
       agent,
@@ -446,7 +447,19 @@ export class SessionSetup {
       tools: this.host.toolsConfig,
       ...(this.host.skillsGithub === undefined ? {} : { skillsGithub: this.host.skillsGithub }),
       schedule: this.host.schedule,
-      createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
+      ...(this.host.features.enabled('bots') ? { bots: createBotMounters({
+        ctx: this.host.ctx,
+        store: this.host.store,
+        createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
+        botComputerNote: (owner, botId, roomId, environmentId) => {
+          const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+          return resolveComputerNote({
+            store: this.host.store,
+            overview: async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined,
+            allowedBrowsers: () => this.host.allowedDesktopBrowsers(),
+          }, owner, botId, roomId, environmentId)
+        },
+      }) } : {}),
       builtinSkills: this.host.builtinSkills,
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
       mountAgentrySkills: (agentCtx, agentId, owner, chat) => this.mountAgentrySkills(agentCtx, agentId, owner, chat),
@@ -476,14 +489,6 @@ export class SessionSetup {
       ownerComposioKey: (owner) => this.ownerComposioKey(owner),
       mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
       mountBrowser: (agentCtx, agent, sandbox) => this.mountBrowser(agentCtx, agent, sandbox),
-      botComputerNote: (owner, botId, roomId, environmentId) => {
-        const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
-        return resolveComputerNote({
-          store: this.host.store,
-          overview: async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined,
-          allowedBrowsers: () => this.host.allowedDesktopBrowsers(),
-        }, owner, botId, roomId, environmentId)
-      },
       storedAppTools: (owner) => this.storedAppTools(owner),
       appsOf: (sessionId) => this.host.history.apps(sessionId),
       sheetData: sheetDataOf(this.host.keptFiles),

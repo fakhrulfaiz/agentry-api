@@ -579,6 +579,7 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.usage = new UsageService({
+      features: this.features,
       store: () => this.store,
       problems: this.problems,
       catalog: options.catalogPrice ?? loadCatalogPrice,
@@ -598,7 +599,7 @@ export class AgentsGateway {
       configuredModels: async (owner) => {
         const models = new Map<string, string>()
         const agents = await this.store.agents.list(owner, { limit: 100, order: 'desc' })
-        for (const agent of [...agents.data, ...builtinAgents(this.defaultModelName())]) {
+        for (const agent of [...agents.data, ...builtinAgents(this.defaultModelName(), this.features)]) {
           try {
             models.set(agent.model, (await this.agentOptionsFor(agent)).provider)
           } catch {

@@ -59,7 +59,7 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateAgentParams
@@ -96,7 +96,7 @@ export class AgentRoutes {
     const query = listQuery(url)
     const page = await listSavedAgents(this.host.store, owner, query)
     // Built-in agents lead the first page (they have no cursor position).
-    const builtins = query.after === undefined ? builtinAgents(this.defaultModelName()) : []
+    const builtins = query.after === undefined ? builtinAgents(this.defaultModelName(), this.host.features) : []
     const pending = await this.learningPending(owner)
     const saved = page.data.map(agent => withPending(redactAgentSecrets(agent), pending))
     json(res, 200, { ...page, data: [...builtins, ...saved] })
@@ -150,7 +150,7 @@ export class AgentRoutes {
 
   async getAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    const builtin = builtinAgent(agentId, this.defaultModelName())
+    const builtin = builtinAgent(agentId, this.defaultModelName(), this.host.features)
     if (builtin) {
       json(res, 200, builtin)
       return
