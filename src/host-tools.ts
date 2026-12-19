@@ -49,10 +49,12 @@ export function applyHostToolsRestrict(
   lenient = false,
   /** Names a tool group that is off hides: dropped, never an error, when this setup has no such tool (a group lists tools of optional plugins). */
   groupDeny: readonly string[] = [],
+  /** Inherited (preset) tools to hide even when this scope registers a tool of the same name: that own tool stays, only the inherited one goes. Dropped, never an error, when no preset offers it. */
+  hideInherited: readonly string[] = [],
 ): void {
   let allow = hostTools?.allow?.filter(name => !scopeNames.has(name))
-  let deny = [...new Set([...(hostTools?.deny ?? []), ...ALWAYS_DENIED_HOST_TOOLS, ...groupDeny])].filter(name => !scopeNames.has(name))
-  const soft = new Set(groupDeny)
+  let deny = [...new Set([...(hostTools?.deny ?? []), ...ALWAYS_DENIED_HOST_TOOLS, ...groupDeny].filter(name => !scopeNames.has(name)).concat(hideInherited))]
+  const soft = new Set([...groupDeny, ...hideInherited])
   try {
     agentCtx.tools.restrict({ ...(allow != null ? { allow } : {}), deny })
   } catch (error: unknown) {

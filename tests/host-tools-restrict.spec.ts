@@ -16,4 +16,20 @@ describe('host tools mask', () => {
     expect(calls.at(-1)?.allow).toEqual(['read'])
     expect(unknownRestrictNames(new Error('boom'))).toBeUndefined()
   })
+
+  it('hides an inherited tool even when the scope registers one of that name, and drops it when no preset has it', () => {
+    const calls: Array<{ deny: string[] }> = []
+    const known = new Set(['read', 'delegate', 'plugin_manager'])
+    const ctx = { tools: { restrict: (f: { deny: string[] }) => {
+      calls.push(f)
+      const unknown = f.deny.filter(n => !known.has(n))
+      if (unknown.length > 0) throw new Error(`tools.restrict() names unknown global tools ${unknown.map(n => `"${n}"`).join(', ')}; known global tools: read`)
+      return () => {}
+    } } }
+    applyHostToolsRestrict(ctx as never, null, new Set(['delegate']), false, [], ['delegate'])
+    expect(calls.at(-1)?.deny).toContain('delegate')
+    known.delete('delegate')
+    applyHostToolsRestrict(ctx as never, null, new Set(['delegate']), false, [], ['delegate'])
+    expect(calls.at(-1)?.deny).not.toContain('delegate')
+  })
 })

@@ -150,7 +150,7 @@ describe('a helper under a chat', () => {
     expect(fake.started[0]).toMatchObject({ delivery: 'caller' })
   })
 
-  it('refuses a chat itself, which has its own delegate', async () => {
+  it('refuses a chat itself (setup hides the preset one from a chat, src/agent-setup.ts)', async () => {
     setCodingHost(hostWith({}))
     ;(await import('../src/coding/host.ts')).codingHost()!.chats.set('sess_a', { owner: 'alice', delegation: undefined })
     const answer = JSON.parse(await childDelegate(fakeCtx().ctx, 'sbx_1').definition.execute({ to: 'claude-code', task: 'x' }, { agent: chat, signal: new AbortController().signal } as never) as string) as { error?: string }
