@@ -1,11 +1,11 @@
-/** SPIKE: SQLite store checks for areas the shared contract does not cover (channels, external runs, file persistence, close). */
+/** SQLite store checks for areas the shared contract does not cover (channels, external runs, file persistence, close). */
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { openSqliteStore } from '../src/store/sqlite-store.ts'
+import { openSqliteStore } from '../src/store/sqlite/open.ts'
 
 const A = ownerId('alice')
 const B = ownerId('bob')

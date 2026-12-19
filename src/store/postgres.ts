@@ -400,7 +400,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
 }
 
 /**
- * Build the `Store` over a pool. SPIKE: the SQLite store passes a `pg.Pool` look-alike here.
+ * Build the `Store` over a pool. The SQLite store passes a `pg.Pool` look-alike here.
  * @param pool - connection pool (or a compatible adapter).
  * @param end - releases the pool.
  * @returns the store.

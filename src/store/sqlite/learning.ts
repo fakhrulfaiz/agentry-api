@@ -1,4 +1,4 @@
-/** SPIKE: the pieces of the Postgres store that have no dialect rewrite: full-text recall (FTS5) and `distinct on`. */
+/** the pieces of the Postgres store that have no dialect rewrite: full-text recall (FTS5) and `distinct on`. */
 
 import type { CompatPool } from './pg-compat.ts'
 import { keywords } from '../postgres-learning-data.ts'

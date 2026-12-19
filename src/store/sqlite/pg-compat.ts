@@ -1,5 +1,5 @@
 /**
- * SPIKE: a `pg.Pool` look-alike over `node:sqlite`, so the Postgres store files run unchanged on SQLite.
+ * A `pg.Pool` look-alike over `node:sqlite`, so the Postgres store files run unchanged on SQLite.
  *
  * It does four jobs: rewrite the Postgres dialect the store files use (placeholders, casts, `any()`, JSON
  * operators, `now()`), convert parameters (Date, boolean, array, object), convert result values back by the
@@ -104,27 +104,12 @@ function toSqlParam(value: unknown): SQLInputValue {
 }
 
 /**
- * Open a database, apply `schema` when it is empty, and wrap it as a pool.
- * @param file - path or `:memory:`.
- * @param schema - SQL text applied once, recorded in `schema_migrations`.
+ * Wrap an open, migrated database as a pool.
+ * @param db - database with the schema applied (see `migrateSqlite`).
  * @returns the pool and a close function.
  */
-export function openCompat(file: string, schema: string): { pool: CompatPool; db: DatabaseSync; close(): void } {
-  const db = new DatabaseSync(file)
-  db.exec('pragma journal_mode = wal; pragma foreign_keys = on; pragma busy_timeout = 5000; pragma synchronous = normal')
+export function openCompat(db: DatabaseSync): { pool: CompatPool; db: DatabaseSync; close(): void } {
   registerFunctions(db)
-  db.exec('create table if not exists schema_migrations (name text primary key, applied_at text not null)')
-  if (db.prepare("select 1 from schema_migrations where name = 'sqlite-0001'").get() === undefined) {
-    db.exec('begin')
-    try {
-      db.exec(schema)
-      db.prepare('insert into schema_migrations (name, applied_at) values (?, ?)').run('sqlite-0001', new Date().toISOString())
-      db.exec('commit')
-    } catch (error) {
-      db.exec('rollback')
-      throw error
-    }
-  }
   // Declared types by table and column, read back from the schema so result conversion follows it.
   const types = new Map<string, Map<string, string>>()
   for (const { name } of db.prepare("select name from sqlite_master where type = 'table' and name not like 'sqlite_%'").all() as Array<{ name: string }>) {

@@ -1,4 +1,4 @@
--- SPIKE: SQLite schema equal to the end state of Postgres migrations 0001-0037.
+-- SQLite schema equal to the end state of Postgres migrations 0001-0037.
 -- Types: timestamptz -> text (ISO-8601, UTC, millisecond), jsonb -> text (JSON), boolean -> integer 0/1.
 -- The adapter (`pg-compat.ts`) converts by the declared type names below, so keep the names `timestamptz`, `jsonb`, `boolean`.
 
