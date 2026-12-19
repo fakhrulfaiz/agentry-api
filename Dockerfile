@@ -45,12 +45,24 @@ RUN apt-get update \
 # DeepSeek Harness as published on npm at the pinned version (dsh-v0.3.0-rc.4 -> 0.3.0-rc.4): the
 # built packages only, without the source tree, its dev dependencies and the build toolchain.
 RUN npm install -g "@deepseek-ai/dsh@${DSH_TAG#dsh-v}" --no-fund --no-audit && npm cache clean --force
+# The sandbox runtime (`@agentry/api/sandbox-runtime`) drives DSH's SSH-family providers. They are
+# separate packages `@deepseek-ai/dsh` does not depend on, so npm leaves them out; unpack them at the
+# same version into DSH's own node_modules (their cordis, fs, subprocess and sandbox peers are DSH's
+# copies there; `npm install --no-save` would prune DSH's tree, so pack and extract). Keep this list
+# equal to the imports of src/sandbox (tests/dockerfile-sandbox-packages.spec.ts checks it).
+RUN set -eu; dsh=/usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai; v="${DSH_TAG#dsh-v}"; cd /tmp; \
+ for p in dsh-ssh dsh-fs-ssh dsh-subprocess-ssh dsh-sandbox-ssh; do \
+   npm pack --silent "@deepseek-ai/$p@$v" >/dev/null; mkdir -p "$dsh/$p"; tar xzf "deepseek-ai-$p-$v.tgz" -C "$dsh/$p" --strip-components=1; rm "deepseek-ai-$p-$v.tgz"; \
+ done; npm cache clean --force
 # The plugin with its own runtime dependencies; its @deepseek-ai peers are the host's (above).
 COPY --from=build /opt/agentry-api.tgz /tmp/agentry-api.tgz
 COPY --from=build /opt/channel-packages /tmp/channel-packages
 RUN mkdir -p /opt/agentry-plugin && cd /opt/agentry-plugin \
  && npm install --omit=dev --legacy-peer-deps --no-fund --no-audit /tmp/agentry-api.tgz $(cat /tmp/channel-packages) \
  && rm /tmp/agentry-api.tgz /tmp/channel-packages && npm cache clean --force
+# The plugin's files import `@deepseek-ai/*` as peers, and Node resolves them from the plugin's own
+# node_modules: point that at DSH's tree so there is one copy of cordis and the providers.
+RUN ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai /opt/agentry-plugin/node_modules/@deepseek-ai
 COPY --from=build --chown=node:node /opt/office-runtime /opt/office-runtime
 COPY --chown=node:node docker/profile /opt/agentry/profile
 COPY --chown=node:node docker/entrypoint.sh /opt/agentry/entrypoint.sh

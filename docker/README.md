@@ -56,6 +56,8 @@ Why the socket is acceptable: the agentry-sandbox `docker/README.md`.
 Nothing is shared on disk: each sandbox keeps its workspace in its own Docker volume, mounted
 inside the sandbox at the API's path name, and every file goes through envd.
 
+The sandbox runtime needs DSH's SSH-family packages (`dsh-ssh`, `dsh-fs-ssh`, `dsh-subprocess-ssh`, `dsh-sandbox-ssh`), which `@deepseek-ai/dsh` does not ship; the Dockerfile unpacks them at the pinned version into DSH's `node_modules` and links the plugin's `@deepseek-ai` to DSH's, so there is one copy of each. A new import of such a package in `src/sandbox` needs the Dockerfile's list extended (`tests/dockerfile-sandbox-packages.spec.ts` checks it).
+
 ## Build it yourself
 
 ```bash
