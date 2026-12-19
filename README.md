@@ -144,9 +144,13 @@ The wire details for create, stream, and function tools live in [HTTP API](docs/
 
 Paths other than `/health` sit under the configured `prefix` (default `/v1`). Send `OpenAI-Beta: agents=v1`.
 
+### Optional features
+
+`GET /v1/agents/features` answers which optional areas this server runs (`{ "object": "agentry.features", "data": { "bots": { "enabled": true } } }`). Everything is on unless config `features: { bots: false }` or the environment variable `AGENTRY_FEATURES_DISABLE=bots` (comma-separated, wins over config) switches it off. With `bots` off the bot, room, department and replay routes answer 404 and chats get no bot tools or prompt; saved agents, chats and usage rows that already carry a bot id still list and load. An unknown feature id fails startup. `pnpm test:no-bots` runs the suite that way.
+
 ### OpenAPI contract
 
-[`openapi/agentry.yaml`](openapi/agentry.yaml) is the machine-readable contract (OpenAPI 3.1): every route, request and response body, the error envelope, the bearer security scheme, and the SSE event stream with its `id:` and `Last-Event-ID` rules. `pnpm test` fails when a route and the spec disagree (`tests/openapi-drift.spec.ts`) or when a gateway response does not match its schema (`tests/openapi-contract.spec.ts`). Its paths carry the default `/v1` prefix.
+[`openapi/agentry.yaml`](openapi/agentry.yaml) is the machine-readable contract (OpenAPI 3.1): every route, request and response body, the error envelope, the bearer security scheme, and the SSE event stream with its `id:` and `Last-Event-ID` rules. `pnpm test` fails when a route and the spec disagree (with each feature set: operations tagged `Bots` or `Rooms` must be absent from the route table when `bots` is off) (`tests/openapi-drift.spec.ts`) or when a gateway response does not match its schema (`tests/openapi-contract.spec.ts`). Its paths carry the default `/v1` prefix.
 
 Clients generate types from the file, for example:
 

@@ -23,6 +23,7 @@ import type { BotProfile } from '../src/types.ts'
 import { openAuthenticator } from './open-auth.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
+import { botsEnabled } from './support/features.ts'
 
 const alice = ownerId('alice')
 
@@ -277,7 +278,7 @@ describe('computers list', () => {
     ])
   })
 
-  it('is routed before any bot id pattern', () => {
+  it.skipIf(!botsEnabled)('is routed before any bot id pattern', () => {
     const gateway = new AgentsGateway({} as unknown as Context, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-bot-computers')), new FakeSessionQuery()))
     const first = gateway.routeTable().find(route => route.method === 'GET' && matchRoute(route.pattern, '/agents/bots/computers') !== null)
     expect(first?.pattern).toBe('/agents/bots/computers')

@@ -100,7 +100,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -541,7 +541,7 @@ export class SessionCreate {
    */
   async resolveSessionAgent(body: CreateSessionParams, owner: OwnerId): Promise<OAIAgent> {
     if (typeof body.agent_id === 'string' && body.agent_id !== '') {
-      const saved = builtinAgent(body.agent_id, this.host.defaultModelName()) ?? await this.host.store.agents.get(owner, body.agent_id)
+      const saved = builtinAgent(body.agent_id, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, body.agent_id)
       if (!saved) throw new AgentsApiRequestError(`Agent "${body.agent_id}" not found`, 404, 'resource_not_found')
       return body.agent ? overlayAgent(saved, body.agent) : saved
     }

@@ -269,6 +269,11 @@ export function hiddenToolNames(modes: Readonly<Record<string, ToolMode>>): stri
   return names
 }
 
+/** The tools of the bot groups (`bots`, `bot_departments`): hidden for every chat while the `bots` feature is off. */
+export function botGroupToolNames(): string[] {
+  return TOOL_GROUPS.filter(group => group.id === 'bots' || group.id === 'bot_departments').flatMap(group => [...group.tools])
+}
+
 /**
  * Whether a groups-off setting hides one tool, including run-time ones.
  * @param tool - tool name.

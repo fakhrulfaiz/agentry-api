@@ -15,27 +15,22 @@ import { mountPublish, PUBLISH_TOOL } from './mount-publish.ts'
 import { localReader, sandboxReader } from './publish/reader.ts'
 import type { PublishService } from './publish/service.ts'
 import type { Vault } from './secrets/vault.ts'
-import { mountBotComputerNote } from './bot-computer.ts'
 import { mountVaultSession } from './secrets/vault-session.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import { applyHostToolsRestrict, flushRegistrations, withToolFilter, type RegistrationSink } from './host-tools.ts'
-import { hiddenToolNames } from './tool-groups.ts'
+import { botGroupToolNames, hiddenToolNames } from './tool-groups.ts'
 import { compareToolKeys, planTools, toolOrderKey } from './tool-plan.ts'
 import { resolveToolsConfig, type ToolsConfig } from './tool-presets.ts'
 import { toolTokens, type CatalogTool } from './tool-catalog.ts'
 import { COMPOSIO_KEPT_TOOLS } from './composio-relay.ts'
 import { groupOfTool } from './tool-groups.ts'
-import { BotInputError, getBot, isBotAgent } from './bot-records.ts'
 import { MAKER_AGENT_ID } from './builtin-agents.ts'
-import { BOT_TOOL_NAMES, mountBotTools, type RoomScheduleInput } from './mount-bot-tools.ts'
-import { mountBotContacts, mountBotSelfInstructions, mountRoomInstructions } from './mount-bot-social.ts'
-import { botContactsText, resolveBotContacts } from './bot-contacts.ts'
-import { listDepartments } from './bot-departments.ts'
-import { getRoom, listRoomMessages } from './room-routing.ts'
+import { isBotAgent } from './agent-kind.ts'
+import type { BotMounters } from './bots-seam.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
-import type { LearningBackend, SelfLearningService } from './self-learning/contract.ts'
+import type { SelfLearningService } from './self-learning/contract.ts'
 import { mountLearnTool } from './mount-learn-tool.ts'
 import { mountRememberTool } from './mount-remember-tool.ts'
 import { mountSessionSearchTool } from './self-learning-recall.ts'
@@ -84,7 +79,7 @@ import type {
 } from './types.ts'
 
 /** Every tool name the API may register on a session's own scope (never DSH globals). */
-const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATION_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATION_TOOL_NAMES, ...SANDBOX_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -114,8 +109,8 @@ export interface AgentSetupHost {
   }
   skillsGithub?: GithubDeps | undefined
   schedule?: (() => ScheduleService | undefined) | undefined
-  /** Create a schedule whose run delivers its result into a bot room (maker tool only). */
-  createRoomSchedule?: ((owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>) | undefined
+  /** Bot context and the maker's tools; `undefined` while the `bots` feature is off. */
+  bots?: BotMounters | undefined
   builtinSkills: () => readonly { name: string }[]
   builtinAgentIds: () => readonly string[]
   mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId, chat?: { sessionId?: string | undefined; environmentId?: string }) => void
@@ -136,8 +131,6 @@ export interface AgentSetupHost {
   ownerComposioKey: (owner: OwnerId) => Promise<string | undefined>
   mountSessionPreset: (agentCtx: Context, owner: OwnerId, environment?: OAIEnvironmentConfig) => Promise<Omit<BrowserSandbox, 'sessionId'> | undefined>
   mountBrowser: (agentCtx: Context, agent: OAIAgent, sandbox: BrowserSandbox | undefined) => Promise<void>
-  /** The "Your computer" text for a bot chat on the bot's own computer; `undefined` when it does not apply. */
-  botComputerNote?: ((owner: OwnerId, botId: string, roomId: string | undefined, environmentId: string) => Promise<string | undefined>) | undefined
   /** The owner's stored app wrapper tools (`app_tool_create`). */
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
   /** The apps a chat's log holds (`show_app`), for `read_app` and the edit check; absent where there is no log. */
@@ -173,71 +166,6 @@ export interface AgentSetupOptions {
   extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context, info: { hiddenGroups: ReadonlySet<string> }) => void | Promise<void>) | undefined
 }
 
-/** What a `files` or `site` line handed over, in words. */
-function describeDelivery(role: 'files' | 'site', text: string): string {
-  try {
-    const body = JSON.parse(text) as { files?: Array<{ path: string }>; url?: string }
-    return role === 'files' ? `delivered ${(body.files ?? []).map(file => file.path).join(', ')}` : `published ${body.url ?? 'a site'}`
-  } catch {
-    return role === 'files' ? 'delivered files' : 'published a site'
-  }
-}
-
-/**
- * Read the room context a bot turn sees. `mountRoomInstructions` bounds the
- * transcript itself; the text is maker-independent room data, not harness text.
- */
-async function roomContextFor(host: AgentSetupHost, owner: OwnerId, roomId: string): Promise<Parameters<typeof mountRoomInstructions>[1] | undefined> {
-  const room = await getRoom(host.store, owner, roomId)
-  if (room === undefined) return undefined
-  const messages = await listRoomMessages(host.store, owner, roomId)
-  const transcript = messages.map((message) => {
-    if (message.author.kind === 'you') return `You: ${message.text}`
-    // A mini app's HTML is not words to the model: name it.
-    if (message.role === 'app') {
-      let title = 'an app'
-      try { title = String((JSON.parse(message.text) as { title?: unknown }).title ?? title) } catch { /* keep the generic name */ }
-      return `Bot: [showed the mini app "${title}"]`
-    }
-    if (message.role === 'files' || message.role === 'site') return `Bot: [${describeDelivery(message.role, message.text)}]`
-    return `Bot: ${message.text}`
-  })
-  return { transcript }
-}
-
-/**
- * Copy the source agent's active learned notes into the bot. The maker never writes harness text:
- * each note goes through the reviewed learning backend, scoped to the bot as its new owner.
- */
-async function seedBotMemory(host: AgentSetupHost, owner: OwnerId, sourceAgentId: string, botId: string, sessionId: string | undefined, model: string): Promise<{ notes: number }> {
-  const source = await host.store.agents.get(owner, sourceAgentId)
-  const bot = await host.store.agents.get(owner, botId)
-  if (source === undefined) throw new BotInputError(`agent "${sourceAgentId}" not found`)
-  if (bot === undefined) throw new BotInputError(`bot "${botId}" not found`)
-  const sourceLearning = learningOf(source)
-  const botLearning = learningOf(bot)
-  if (!sourceLearning.enabled || !botLearning.enabled) return { notes: 0 }
-  const get = (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get
-  let backend: LearningBackend | undefined
-  if (get !== undefined) {
-    try { backend = get.call(host.ctx, 'learningBackend', false) as LearningBackend | undefined } catch { backend = undefined }
-  }
-  if (backend === undefined) throw new BotInputError('the learning service is not available')
-  const principal = { kind: 'owner' as const, id: owner as string, agentId: sourceAgentId }
-  const sourceTarget = { agentId: sourceAgentId, memory: sourceLearning.memory, autoApprove: sourceLearning.auto_approve }
-  const botTarget = { agentId: botId, memory: botLearning.memory, autoApprove: botLearning.auto_approve }
-  const rows = await backend.listNotes(principal, sourceTarget)
-  const active = rows.filter(row => row.status === 'active' && (row.kind === 'user' || row.kind === 'work'))
-  for (const row of active) {
-    await backend.stageNote(principal, {
-      kind: row.kind,
-      content: row.content,
-      provenance: { sessionId: sessionId ?? '', model, at: new Date().toISOString(), trigger: 'user' },
-    }, botTarget)
-  }
-  return { notes: active.length }
-}
-
 /**
  * Build the `agents.create` / `agents.resume` setup for one agent.
  * @param host - gateway-backed services.
@@ -265,24 +193,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       mountSecretRequest(agentCtx, { vault: host.vault, owner, agentId: agent.id, sessionId, sandbox: sandbox !== undefined })
     }
     mountAgentInstructions(agentCtx, agent.instructions, agent.name)
-    if (isBotAgent(agent)) {
-      mountBotSelfInstructions(agentCtx, agent.id, agent.name)
-      const profile = await getBot(host.store, owner, agent.id)
-      const departments = await listDepartments(host.store, owner)
-      const contacts = await resolveBotContacts(host.store, owner, agent.id, agent.model)
-      mountBotContacts(agentCtx, botContactsText({
-        callerName: agent.name ?? 'a bot',
-        callerDepartment: departments.find(row => row.id === profile?.department_id)?.name ?? null,
-        contacts,
-      }))
-      if (options.roomContext !== undefined) {
-        const context = await roomContextFor(host, owner, options.roomContext.roomId)
-        if (context !== undefined) mountRoomInstructions(agentCtx, context)
-        if (sandbox?.environmentId !== undefined && host.botComputerNote !== undefined) {
-          const note = await host.botComputerNote(owner, agent.id, options.roomContext.roomId, sandbox.environmentId)
-          if (note !== undefined) mountBotComputerNote(agentCtx, note)
-        }
-      }
+    if (isBotAgent(agent) && host.bots !== undefined) {
+      await host.bots.mountContext(agentCtx, { owner, agent, roomContext: options.roomContext, environmentId: sandbox?.environmentId })
     }
     await mountAgentNotes(agentCtx, host.store, owner, agent)
     // Tools this session registers on its own scope are outside DSH's mask: `host_tools.deny` skips them
@@ -294,7 +206,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     const plan = await planTools(host.store, owner, toolsConfig, agent)
     // The tools `delegate` replaced are never offered, whatever the groups say; the lenient list drops the ones a setup lacks.
     // An agent that hands over its coding does not get the tools that write code (reading and searching stay, to check the work).
-    const groupHidden = [...hiddenToolNames(plan.modes), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS, ...(agent.hand_over_coding === true ? HAND_OVER_HIDDEN_TOOLS : [])]
+    // With bots off the `bots` and `bot_departments` groups are ignored: their tools are hidden whatever a saved agent's setting says.
+    const groupHidden = [...hiddenToolNames(plan.modes), ...(host.bots === undefined ? botGroupToolNames() : []), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS, ...(agent.hand_over_coding === true ? HAND_OVER_HIDDEN_TOOLS : [])]
     const scopeNames = new Set<string>()
     const denied = new Set([...(agent.host_tools?.deny ?? []), ...groupHidden])
     const allowed = agent.built_in === true && agent.host_tools?.allow != null ? new Set(agent.host_tools.allow) : undefined
@@ -327,15 +240,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // The internal maker is the only session that sees the evolution steps. Social text lands in a
     // bot profile; copied notes go through the reviewed learning backend; schedules go through the host.
     if (agent.id === MAKER_AGENT_ID) {
-      mountBotTools(scopeCtx, {
-        owner,
-        store: host.store,
-        seedMemory: async (sourceAgentId, botId) => await seedBotMemory(host, owner, sourceAgentId, botId, sessionId, agent.model),
-        createRoomSchedule: async (input) => {
-          if (host.createRoomSchedule === undefined) throw new BotInputError('the schedule service is not available')
-          return await host.createRoomSchedule(owner, input)
-        },
-      })
+      host.bots?.mountMakerTools(scopeCtx, { owner, agent, sessionId })
     }
     // A saved agent that keeps notes can save them while it talks (the review shares the same writes).
     if (agent.built_in !== true && learningOf(agent).memory) {
@@ -482,7 +387,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // Our scope tools are registered only when they apply (`delegate` with no targets, sandbox tools with a sandbox
     // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
     // which refuses names it does not know and fails the whole session.
-    for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
+    for (const name of [...API_SCOPE_TOOL_NAMES, ...(host.bots?.toolNames ?? [])]) scopeNames.add(name)
     // No old delegation name (nor `delegate`, which this API registers itself) may reach DSH's mask: it refuses unknown names.
     const maskTools = withoutDelegationNames(agent.host_tools)
     // A sandbox's preset registers a coding `delegate` meant for helpers (src/sandbox/coding.ts); DSH no longer gates a

@@ -6,6 +6,7 @@ import { CHANNEL_ADAPTERS } from './catalog.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { listSavedAgents } from '../agent-kind.ts'
 import { AGENTRY_BOT_ID } from '../agent-kind.ts'
+import type { Features } from '../features.ts'
 import { listDepartments } from '../bot-departments.ts'
 import { getBot, listBots } from '../bot-records.ts'
 import type { ResolvedChannelsConfig } from './config.ts'
@@ -37,6 +38,8 @@ export interface ChannelRuntimeDeps {
   databaseUrl: string
   gateway: AgentsGateway
   store: Store
+  /** Which optional features are on (default: all). */
+  features?: Features | undefined
 }
 
 function providerFrom(channel: ChatChannel, thread: ChatThread): string {
@@ -136,7 +139,8 @@ async function consumePairingCode(store: Store, provider: string, platformUserId
   return (await store.channelCodes.consume(hash, provider, platformUserId)) !== undefined
 }
 
-async function handleChannelCommand(
+/** Exported for tests. */
+export async function handleChannelCommand(
   deps: ChannelRuntimeDeps,
   provider: string,
   platformUserId: string,
@@ -192,6 +196,10 @@ async function handleChannelCommand(
     if (binding.agentId === selected.id) { await post(`${selected.name ?? selected.id} is already selected.`); return true }
     await deps.store.channelBindings.setAgent(binding.ownerId, binding.id, selected.id)
     await post(`Switched to ${selected.name ?? selected.id}. Your next message starts a new chat; previous chats remain in Agentry history.`)
+    return true
+  }
+  if ((name === 'bots' || name === 'bot') && deps.features?.enabled('bots') === false) {
+    await post('Bots are not available.')
     return true
   }
   if (name === 'bots' || name === 'bot') {

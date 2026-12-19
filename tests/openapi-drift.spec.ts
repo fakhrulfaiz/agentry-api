@@ -11,6 +11,8 @@ import { openAuthenticator } from './open-auth.ts'
 import { loadSpec } from './support/openapi.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
+import { FEATURE_IDS, resolveFeatures, type Features } from '../src/features.ts'
+import { testFeatures } from './support/features.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -34,31 +36,46 @@ function toOpenApiPath(pattern: string): string {
  * Route sets to compare with the spec. Add the admin gateway here when
  * `AdminGateway.routeTable()` exists (prefix `/admin/v1`).
  */
-function routeSets(): Array<{ prefix: string; routes: ReadonlyArray<{ method: string; pattern: string }> }> {
+function routeSets(features: Features): Array<{ prefix: string; routes: ReadonlyArray<{ method: string; pattern: string }> }> {
   const agents = new AgentsGateway(
     {} as unknown as Context,
     openAuthenticator,
     '/v1',
     new MemoryStore(),
     new SessionRegistry(),
-    testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-openapi-drift')), new FakeSessionQuery()),
+    { ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-openapi-drift')), new FakeSessionQuery()), features },
   )
   return [{ prefix: '/v1', routes: agents.routeTable() }]
 }
 
-describe('openapi drift', () => {
+/** Spec operations of a feature are tagged with these names. */
+const FEATURE_TAGS: Record<(typeof FEATURE_IDS)[number], readonly string[]> = { bots: ['Bots', 'Rooms'] }
+
+/** The `METHOD path` pairs the spec declares, leaving out those tagged for a feature that is off. */
+function specPairs(features: Features): string[] {
+  const off = new Set(FEATURE_IDS.filter(id => !features.enabled(id)).flatMap(id => FEATURE_TAGS[id]))
+  const paths = loadSpec()['paths'] as Record<string, Record<string, { tags?: string[] }>>
+  return Object.entries(paths)
+    .flatMap(([path, item]) => Object.entries(item).filter(([key]) => HTTP_METHODS.has(key)).filter(([, op]) => !(op.tags ?? []).some(tag => off.has(tag))).map(([method]) => `${method.toUpperCase()} ${path}`))
+    .sort()
+}
+
+/** Plugin routes of a feature that is off are not served either (none yet: `bots` has no plugin-level routes). */
+describe.each([
+  ['all features on', resolveFeatures()],
+  ['bots off', resolveFeatures({ env: 'bots' })],
+  ['this run\'s features', testFeatures],
+])('openapi drift, %s', (_name, features) => {
   it('routes and OpenAPI paths match', () => {
     const fromRoutes = [
-      ...routeSets().flatMap(({ prefix, routes }) => routes.map(r => `${r.method} ${prefix}${toOpenApiPath(r.pattern)}`)),
+      ...routeSets(features).flatMap(({ prefix, routes }) => routes.map(r => `${r.method} ${prefix}${toOpenApiPath(r.pattern)}`)),
       ...PLUGIN_ROUTES,
     ].sort()
-    const paths = loadSpec()['paths'] as Record<string, Record<string, unknown>>
-    const fromSpec = Object.entries(paths)
-      .flatMap(([path, item]) => Object.keys(item).filter(key => HTTP_METHODS.has(key)).map(method => `${method.toUpperCase()} ${path}`))
-      .sort()
-    expect(fromSpec).toEqual(fromRoutes)
+    expect(specPairs(features)).toEqual(fromRoutes)
   })
+})
 
+describe('openapi drift', () => {
   it('declares no admin paths until the admin API exists', () => {
     const paths = Object.keys(loadSpec()['paths'] as object)
     expect(paths.filter(path => path.startsWith('/admin'))).toEqual([])

@@ -5,6 +5,11 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-19: `pnpm test:no-bots` runs the suite with `AGENTRY_FEATURES_DISABLE=bots`; the OpenAPI drift test compares the route table with the spec for each feature set (replay operations are now tagged `Bots`). `AGENTRY_FEATURES_DISABLE` is documented in `docker/README.md` and the example env file.
+- 2026-12-19: With the `bots` feature off, a chat gets no bot tools (the `bots` and `bot_departments` tool groups are ignored, also when an older saved agent has them loaded), no bot prompt context, and no `agentry_bot` is created; the setup assistant has no bot tools or prompt section and the internal maker is not offered; the channel `/bots` command answers "Bots are not available."; the usage report's `bot` group is empty and per-bot limits are not applied. Chats, agents and usage rows that already carry a bot id still list and load. Session assembly reaches bots only through the new `BotMounters` seam (`src/bots-seam.ts`, implemented in `src/bots-mounters.ts`).
+- 2026-12-19: With the `bots` feature off, the bot, room, bot-department and replay routes (`/bots`, `/rooms`, `/bot-departments`, `/agents/bots/...`) are not registered and answer 404; their handler classes are not built. A scheduled run whose target is a room reports a `schedule_failed` problem in the Inbox instead of delivering. Saved agents, chats and usage rows that carry a bot id still list and load.
+- 2026-12-19: Feature registry: `GET /v1/agents/features` answers `{ object: 'agentry.features', data: { bots: { enabled } } }`. Everything is on unless config `features.bots: false` or `AGENTRY_FEATURES_DISABLE=bots` (comma list; wins over config); an unknown id fails startup with `FeatureConfigError`. A deployment that sets nothing behaves as before.
+
 ## 0.7.0 - 2026-12-19
 
 - 2026-12-19: Release order: the `agentry/dsh-runtime` helper image of agentry-sandbox (`images/dsh-runtime`) at `0.3.0-rc.4` must be released and pulled before this API is deployed.

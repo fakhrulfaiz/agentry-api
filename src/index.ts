@@ -65,6 +65,7 @@ import { DEFAULT_ALLOWED_MEDIA_TYPES, stagingDirectory, validateUploads, type Up
 import { createFilesystemFileStore, type FileStore } from './files/file-store.ts'
 import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
+import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
@@ -100,6 +101,7 @@ export * from './schedule-resolver.ts'
 export * from './approvals/approval-bridge.ts'
 export * from './session-resource.ts'
 export * from './gateway.ts'
+export { FEATURE_IDS, FeatureConfigError, resolveFeatures, type FeatureId, type Features } from './features.ts'
 export * from './channels/catalog.ts'
 export * from './channels/config.ts'
 export * from './errors.ts'
@@ -273,6 +275,8 @@ export interface Config extends RuntimeConfigInput {
     /** Most step attempts one run may make (default 500). */
     maxStepsPerRun?: number
   }
+  /** Optional areas, all on by default: `features: { bots: false }`. `AGENTRY_FEATURES_DISABLE` (comma list) wins. Unknown ids fail startup. */
+  features?: Partial<Record<FeatureId, boolean>>
   /** API path prefix (default `/v1`). */
   prefix?: string
   /** Agentry's Postgres database. Required. */
@@ -393,6 +397,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     maxStepsPerRun: z.number().default(500),
   }).default({ maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }),
   prefix: z.string().default('/v1'),
+  features: z.dict(z.boolean()).default(ABSENT),
   database: z.object({
     url: z.string().required(),
   }).required(),
@@ -431,7 +436,8 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   if (config.dataDir !== undefined && config.dataDir !== null) {
     throw new Error('agents-api: "dataDir" was removed; agents, environments, and the session index live in Postgres (database.url)')
   }
-  return { ...config, channels: resolveChannels(config.channels) }
+  resolveFeatures({ config: config.features ?? {} })
+  return { ...config, features: config.features ?? {}, channels: resolveChannels(config.channels) }
 }, true) as unknown as z<Config, ResolvedConfig>
 
 /** Roles accepted in `auth.apiKeys[].roles`. */
@@ -599,7 +605,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     : undefined
   let restartChannelRuntime: (() => Promise<void>) | undefined
   let channelHealth: ChannelHealth = { state: 'off' }
+  const features = resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] })
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
+    features,
     channels: config.channels,
     workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
@@ -688,7 +696,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       channelHealth = { state: channels.enabled ? 'starting' : 'off' }
       if (!channels.enabled) return
       try {
-        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached, features })
         channelHealth = { state: 'running' }
       } catch (error: unknown) {
         channelHealth = { state: 'failed', error: channelStartError(error) }

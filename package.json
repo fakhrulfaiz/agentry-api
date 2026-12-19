@@ -277,6 +277,7 @@
     "check:dsh-pin": "tsx scripts/check-dsh-pin.ts",
     "typecheck": "pnpm check:dsh-pin && pnpm dsh:link && tsc -p tsconfig.typecheck.json && tsc -p tsconfig.test.json",
     "test": "pnpm check:dsh-pin && pnpm dsh:link && vitest run",
+    "test:no-bots": "pnpm check:dsh-pin && pnpm dsh:link && AGENTRY_FEATURES_DISABLE=bots vitest run",
     "build": "pnpm check:dsh-pin && pnpm dsh:link && tsdown && tsc -p tsconfig.types.json"
   }
 }

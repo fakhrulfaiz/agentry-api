@@ -30,6 +30,7 @@ pinned to that version) and live in this folder. Compose reads `.env` for both s
 | `AGENTRY_SANDBOX_URL` / `AGENTRY_SANDBOX_KEY` | optional, both or neither: Agentry Sandbox |
 | `AGENTRY_PUBLIC_URL` | optional: the public address behind a proxy |
 | `AGENTRY_TRUSTED_HOSTS` | optional, comma-separated names the API is reached by: the reverse proxy's name, `host.docker.internal`, Agentry Web's service name for the API. DSH answers 403 to any other `Host` (the entrypoint already trusts the container's hostname and address and the host of `AGENTRY_PUBLIC_URL`; an entry without a port matches any port) |
+| `AGENTRY_FEATURES_DISABLE` | optional, comma-separated feature ids to switch off; today only `bots` (no bot, room, department or replay routes: they answer 404; no bot tools in chats; `GET /v1/agents/features` tells clients). The same switch in the plugin config is `features: { bots: false }`; the variable wins. An unknown id stops the server at start. Unset keeps everything on. |
 | `AGENTRY_API_TAG`, `AGENTRY_API_PORT` | image tag (default `latest`), host port (default 3080) |
 
 The data volume (`/data`) holds the DSH home (`/data/dsh`: profile, settings, Session logs),
