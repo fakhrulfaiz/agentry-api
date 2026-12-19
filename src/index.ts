@@ -20,7 +20,7 @@
  */
 
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
@@ -81,6 +81,7 @@ import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } fr
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
 import { openPostgresStore } from './store/postgres.ts'
+import { openSqliteStore } from './store/sqlite/open.ts'
 import { StoreStartError, type Store } from './store/store.ts'
 import { channelStartError, resolveChannels, type ChannelHealth, type ResolvedChannelsConfig } from './channels/config.ts'
 import { startChannelRuntime } from './channels/runtime.ts'
@@ -279,10 +280,12 @@ export interface Config extends RuntimeConfigInput {
   features?: Partial<Record<FeatureId, boolean>>
   /** API path prefix (default `/v1`). */
   prefix?: string
-  /** Agentry's Postgres database. Required. */
+  /** Agentry's database: exactly one of `url` (Postgres, the server edition) or `file` (SQLite, the local edition). */
   database?: {
-    /** Connection URL, for example `postgres://agentry:…@postgres:5432/agentry`. */
-    url: string
+    /** Postgres connection URL, for example `postgres://agentry:…@postgres:5432/agentry`. */
+    url?: string
+    /** SQLite database file; a relative path is under the DSH home (`DSH_HOME`, default `~/.dsh`). */
+    file?: string
   }
   /** Rejected with `CodeboxRemovedError`: Codebox was removed. */
   codebox?: unknown
@@ -301,7 +304,26 @@ export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'code
   composio: { serverLabel: string; approvalVerbs: string[]; approvalSlugs: string[]; mcpUrl: string }
   uploads: UploadsConfig
   prefix: string
-  database: { url: string }
+  database: DatabaseConfig
+}
+
+/** Where Agentry keeps its records: Postgres (server edition) or a SQLite file (local edition). */
+export type DatabaseConfig = { url: string } | { file: string }
+
+/**
+ * Pick the database from `database.url` / `database.file` (env `AGENTRY_DATABASE_URL` / `AGENTRY_DATABASE_FILE` in the bundled patch).
+ * @param database - the `database` block; blank values count as unset.
+ * @returns the one that is set; a relative file resolves against the DSH home.
+ * @throws when neither or both are set.
+ */
+export function resolveDatabase(database: { url?: string | null; file?: string | null }): DatabaseConfig {
+  const url = database.url?.trim() ?? ''
+  const file = database.file?.trim() ?? ''
+  if (url !== '' && file !== '') throw new Error('agents-api: set either "database.url" (Postgres) or "database.file" (SQLite), not both')
+  if (url === '' && file === '') throw new Error('agents-api: "database.url" (Postgres) or "database.file" (SQLite) is required')
+  if (url !== '') return { url }
+  const home = process.env['DSH_HOME']?.trim()
+  return { file: resolve(home === undefined || home === '' ? join(process.env['HOME'] ?? '', '.dsh') : home, file) }
 }
 
 /** Installed skills folder when `skills.dir` is not set. */
@@ -399,7 +421,8 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   prefix: z.string().default('/v1'),
   features: z.dict(z.boolean()).default(ABSENT),
   database: z.object({
-    url: z.string().required(),
+    url: z.string(),
+    file: z.string(),
   }).required(),
   // Declared only so the transform can reject them by name.
   dataDir: z.any(),
@@ -420,6 +443,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   }).default(ABSENT),
 }), (config) => {
   validateAuth(config.auth as ResolvedAuthConfig | undefined)
+  const database = resolveDatabase(config.database as { url?: string | null; file?: string | null })
   if (typeof config.workspaces !== 'string' || config.workspaces.trim() === '') throw new Error('agents-api: "workspaces" must not be empty')
   const ttl = (config.skills as { cacheTtlSeconds: number }).cacheTtlSeconds
   if (!Number.isFinite(ttl) || ttl < 0) throw new Error('agents-api: "skills.cacheTtlSeconds" must be a finite number >= 0')
@@ -437,7 +461,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     throw new Error('agents-api: "dataDir" was removed; agents, environments, and the session index live in Postgres (database.url)')
   }
   resolveFeatures({ config: config.features ?? {} })
-  return { ...config, features: config.features ?? {}, channels: resolveChannels(config.channels) }
+  return { ...config, database, features: config.features ?? {}, channels: resolveChannels(config.channels) }
 }, true) as unknown as z<Config, ResolvedConfig>
 
 /** Roles accepted in `auth.apiKeys[].roles`. */
@@ -679,7 +703,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     : { staging, ttlMs: config.uploads.stagedTtlMinutes * 60_000, intervalMs: config.uploads.sweepIntervalMinutes * 60_000 }
   // The self-learning adapter resolves session owners from this index; the store is attached asynchronously.
   let sessionStore: Store | undefined
-  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep, async (attached) => {
+  ctx.effect(() => openStore(ctx, config.database, gateway, sweep, async (attached) => {
     sessionStore = attached
     let stopChannels: () => Promise<void> = async () => undefined
     const reloadChannels = async () => {
@@ -696,7 +720,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       channelHealth = { state: channels.enabled ? 'starting' : 'off' }
       if (!channels.enabled) return
       try {
-        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached, features })
+        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: databaseUrlOf(config.database), gateway, store: attached, features })
         channelHealth = { state: 'running' }
       } catch (error: unknown) {
         channelHealth = { state: 'failed', error: channelStartError(error) }
@@ -943,9 +967,19 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
 }
 
 /**
+ * @param database - the resolved database.
+ * @returns its Postgres URL; channels only run on Postgres until their state moves (see Task 3).
+ * @throws for the SQLite edition.
+ */
+function databaseUrlOf(database: DatabaseConfig): string {
+  if ('file' in database) throw new Error('agents-api: channels need Postgres in this build')
+  return database.url
+}
+
+/**
  * Migrate, open, and attach the store; the returned disposer detaches and closes it.
  * @param ctx - plugin context, for logging.
- * @param url - Postgres connection URL.
+ * @param database - Postgres URL or SQLite file.
  * @param gateway - gateway that serves from the store.
  * @param sweep - staging bytes, TTL, and interval of the upload sweeper started once the store is attached; `undefined` when uploads are off.
  * @param onAttach - notified when the store is attached; its disposer runs before the store closes.
@@ -954,15 +988,19 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
  */
 async function openStore(
   ctx: Context,
-  url: string,
+  database: DatabaseConfig,
   gateway: AgentsGateway,
   sweep: { staging: FileStore; ttlMs: number; intervalMs: number } | undefined,
   onAttach?: (store: Store) => void | (() => void) | Promise<void | (() => void)>,
 ): Promise<() => Promise<void>> {
   let store: Store
   try {
-    await migrate(url)
-    store = await openPostgresStore(url, error => ctx.logger.warn(`agents-api: idle Postgres connection failed: ${error.message}`))
+    if ('file' in database) {
+      store = await openSqliteStore(database.file)
+    } else {
+      await migrate(database.url)
+      store = await openPostgresStore(database.url, error => ctx.logger.warn(`agents-api: idle Postgres connection failed: ${error.message}`))
+    }
   } catch (error: unknown) {
     const failure = new StoreStartError(error)
     gateway.failStore(failure.message)

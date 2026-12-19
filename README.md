@@ -95,7 +95,8 @@ The optional Chat SDK gateway runs in this API process and supports the official
 | `auth.devKey.owner`         | none    | Owner id the key acts as                                                                                  |
 | `auth.devKey.admin`         | `true`  | Grant `agentry-admin` to the key                                                                          |
 | `prefix`                    | `/v1`   | URL prefix for every Agents API route                                                                     |
-| `database.url`              | none    | Required. Postgres connection URL for agents, templates, environments, and the session index. The bundled patch reads it from `AGENTRY_DATABASE_URL` |
+| `database.url`              | none    | Postgres (server edition); set this or `database.file`, not both. Postgres connection URL for agents, templates, environments, and the session index. The bundled patch reads it from `AGENTRY_DATABASE_URL` |
+| `database.file`             | none    | SQLite database file (local edition, no Postgres); a relative path is under `DSH_HOME`. Created mode 0600; one process at a time. The bundled patch reads it from `AGENTRY_DATABASE_FILE` |
 | `workspaces`                | none    | Required. Root of `<owner>/<session>/` session workspaces and `<owner>/<environment>/` local environments. A missing or blank value fails at load. The bundled patch reads it from `AGENTRY_WORKSPACES` |
 | `uploads.dir`               | absent  | Staging directory for uploaded bytes, outside `workspaces`; startup fails when it cannot be written. Without it `POST /agents/files` answers 501. The bundled patch does not set it; add `uploads: { dir: … }` |
 | `uploads.maxFileBytes` / `maxFilesPerMessage` / `maxMessageBytes` / `maxStagedBytesPerOwner` | 25 MiB / 10 / 50 MiB / 500 MiB | Upload limits; each is a positive integer and `maxMessageBytes`, `maxStagedBytesPerOwner` are at least `maxFileBytes` |

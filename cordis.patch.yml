@@ -9,7 +9,9 @@
         prefix: '/v1'
         workspaces: !!js process.env.AGENTRY_WORKSPACES
         database:
+          # Exactly one: Postgres (server edition) or a SQLite file (local edition).
           url: !!js process.env.AGENTRY_DATABASE_URL
+          file: !!js process.env.AGENTRY_DATABASE_FILE
         uploads:
           dir: !!js process.env.AGENTRY_UPLOADS_DIR ?? `${process.env.HOME}/.dsh/agentry-uploads`
         # Seals each owner's connector keys (Composio). At least 32 bytes; unset, the key routes answer 501.

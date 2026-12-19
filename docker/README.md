@@ -23,7 +23,7 @@ pinned to that version) and live in this folder. Compose reads `.env` for both s
 
 | Setting | |
 |---|---|
-| `POSTGRES_PASSWORD` | the bundled Postgres; letters and digits only. Or set `AGENTRY_DATABASE_URL` for another database. |
+| `POSTGRES_PASSWORD` | the bundled Postgres; letters and digits only. Or set `AGENTRY_DATABASE_URL` for another database (the image runs the server edition on Postgres; `AGENTRY_DATABASE_FILE` is the local edition's SQLite file, set instead of the URL, never both). |
 | `AGENTRY_DEV_KEY` | the API key clients and Agentry Web users sign in with (owner `dev`) |
 | `DEEPSEEK_API_KEY` | the model provider key (DSH reads provider keys from the environment) |
 | `COMPOSIO_API_KEY` | optional; without it the Composio entry does not start (a startup warning) |
