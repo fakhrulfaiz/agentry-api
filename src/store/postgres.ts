@@ -396,6 +396,16 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     await pool.end()
     throw error
   }
+  return storeOverPool(pool, () => pool.end())
+}
+
+/**
+ * Build the `Store` over a pool. SPIKE: the SQLite store passes a `pg.Pool` look-alike here.
+ * @param pool - connection pool (or a compatible adapter).
+ * @param end - releases the pool.
+ * @returns the store.
+ */
+export function storeOverPool(pool: pg.Pool, end: () => Promise<void>): Store {
   let closing: Promise<void> | undefined
   return {
     async ensureOwner(owner) {
@@ -585,7 +595,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
       )
     },
     close() {
-      closing ??= pool.end()
+      closing ??= end()
       return closing
     },
   }

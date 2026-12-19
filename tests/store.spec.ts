@@ -12,6 +12,7 @@ import type { OAIProject, SessionConfig } from '../src/types.ts'
 import { materializeAgent } from '../src/agent-records.ts'
 import { migrate } from '../src/store/migrate.ts'
 import { openPostgresStore } from '../src/store/postgres.ts'
+import { openSqliteStore } from '../src/store/sqlite-store.ts'
 import { guardStore, InvalidCursorError, SkillNameTakenError, StoreUnavailableError, type AgentNoteRow, type FileRow, type SessionIndexRow, type SkillRow, type Store } from '../src/store/store.ts'
 import type { Workflow, WorkflowRunRecord, WorkflowStepRecord, WorkflowVersionRecord } from '../src/workflows/types.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -28,7 +29,10 @@ interface Harness {
 let postgres: TestPostgres | undefined
 let shared: Store | undefined
 
+const SKIP_PG = process.env.SPIKE_SKIP_PG === '1'
+
 beforeAll(async () => {
+  if (SKIP_PG) return
   postgres = await startPostgres()
   const url = await postgres.createDatabase('contract')
   await migrate(url)
@@ -42,7 +46,8 @@ afterAll(async () => {
 
 const harnesses: Array<[string, Harness]> = [
   ['memory', { fresh: () => Promise.resolve(new MemoryStore()) }],
-  ['postgres', {
+  ['sqlite', { fresh: () => openSqliteStore(':memory:') }],
+  ...(SKIP_PG ? [] : [['postgres', {
     async fresh() {
       const client = new pg.Client({ connectionString: await contractUrl() })
       await client.connect()
@@ -53,7 +58,7 @@ const harnesses: Array<[string, Harness]> = [
       }
       return shared!
     },
-  }],
+  }] as [string, Harness]]),
 ]
 
 async function contractUrl(): Promise<string> {
