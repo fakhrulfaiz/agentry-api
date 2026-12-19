@@ -33,10 +33,13 @@ import type { OAIAgent } from '../types.ts'
 import type { Principal } from '../auth/authenticator.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { ResolvedChannelsConfig } from '../channels/config.ts'
+import type { FeatureId, Features } from '../features.ts'
 
 export interface Route {
   method: string
   pattern: string
+  /** The route belongs to this feature and is left out of the route table when the feature is off. */
+  feature?: FeatureId
   handler: (
     req: IncomingMessage,
     res: ServerResponse,
@@ -48,6 +51,8 @@ export interface Route {
 
 /** Backends wired by plugin apply. */
 export interface GatewayOptions {
+  /** Which optional features are on (default: all). */
+  features?: Features
   /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */
   webUrl?: string
   /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */

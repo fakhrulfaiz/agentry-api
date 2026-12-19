@@ -108,6 +108,8 @@ import { ChannelRoutes } from './gateway/channel-routes.ts'
 import { VaultRoutes, VaultSourceRoutes } from './gateway/vault.ts'
 import { Bitwarden } from './secrets/bitwarden.ts'
 import { UsageRoutes } from './gateway/usage.ts'
+import { FeatureRoutes } from './gateway/features.ts'
+import { ALL_FEATURES, type Features } from './features.ts'
 import { ProblemsService } from './usage/problems.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import { ReplayRecorder } from './replay/recorder.ts'
@@ -232,6 +234,8 @@ export class AgentsGateway {
   private readonly replayRoutes: ReplayRoutes
   private readonly notificationRoutes: NotificationRoutes
   private readonly usageRoutes: UsageRoutes
+  private readonly features: Features
+  private readonly featureRoutes: FeatureRoutes
   private readonly machineRoutes: MachineRoutes
   /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
   private readonly connectWatcher = new ConnectWatcher()
@@ -317,6 +321,8 @@ export class AgentsGateway {
   ) {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const g = this
+    this.features = options.features ?? ALL_FEATURES
+    this.featureRoutes = new FeatureRoutes(this.features)
     const host = this.makeHost()
     this.botComputers = new BotComputers({
       get store() { return g.store },
@@ -780,6 +786,8 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.routes = [
+      // Before `/agents/:agent_id`, so `features` is never read as an agent id.
+      { method: 'GET', pattern: '/agents/features', handler: (_req, res) => Promise.resolve(this.featureRoutes.list(res)) },
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
       { method: 'POST', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },

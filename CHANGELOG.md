@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-19: Feature registry: `GET /v1/agents/features` answers `{ object: 'agentry.features', data: { bots: { enabled } } }`. Everything is on unless config `features.bots: false` or `AGENTRY_FEATURES_DISABLE=bots` (comma list; wins over config); an unknown id fails startup with `FeatureConfigError`. A deployment that sets nothing behaves as before.
+
 ## 0.7.0 - 2026-12-19
 
 - 2026-12-19: Release order: the `agentry/dsh-runtime` helper image of agentry-sandbox (`images/dsh-runtime`) at `0.3.0-rc.4` must be released and pulled before this API is deployed.

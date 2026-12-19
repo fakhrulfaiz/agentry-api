@@ -32,6 +32,32 @@ tags:
   - name: Machines
   - name: Health
 paths:
+  /v1/agents/features:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Optional features this server runs
+      tags: [Agents]
+      description: "Extension. One entry per feature id (`bots`); a feature is off when `features.<id>` is false in config or the id is in `AGENTRY_FEATURES_DISABLE`. Routes of a disabled feature answer 404."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.features }
+                  data:
+                    type: object
+                    properties:
+                      bots:
+                        type: object
+                        properties:
+                          enabled: { type: boolean }
+                        required: [enabled]
+                    required: [bots]
+                required: [object, data]
   /v1/agents/me:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
