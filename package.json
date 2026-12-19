@@ -38,6 +38,9 @@
   "files": [
     "lib/*.js",
     "lib/migrations/*.sql",
+    "lib/sqlite/schema.sql",
+    "profiles/local.patch.yml",
+    "scripts/local-key.ts",
     "lib/agent-library/*.md",
     "cordis.patch.yml",
     "lib/types/**/*.d.ts"
