@@ -224,7 +224,7 @@ export class SessionSetup {
   /** Record the browser and desktop tools this chat now has, for `GET /agents/tool_groups` (never fails a chat). */
   cacheSandboxTools(agentCtx: Context): void {
     try {
-      this.host.sandboxTools.fill(this.host.ctx.tools.schemas(agentCtx as Parameters<Context['tools']['schemas']>[0]) as unknown as Parameters<SandboxToolCache['fill']>[0])
+      this.host.sandboxTools.fill(this.host.ctx.tools.getAll(agentCtx as Parameters<Context['tools']['getAll']>[0]) as unknown as Parameters<SandboxToolCache['fill']>[0])
     } catch (error: unknown) {
       this.host.ctx.logger.warn(`agents-api: could not record the sandbox tools: ${errorMessage(error)}`)
     }
@@ -452,7 +452,7 @@ export class SessionSetup {
       onAgentChange: async (agentId) => { await this.host.delegatePresets?.evictAgent(agentId) },
       emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),
-      schemasForAgent: (agent) => this.host.ctx.tools.schemas(agent as Parameters<Context['tools']['schemas']>[0]),
+      schemasForAgent: (agent) => this.host.ctx.tools.getAll(agent as Parameters<Context['tools']['getAll']>[0]),
       checkModel: async (model) => {
         try {
           await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, model })) })

@@ -119,8 +119,8 @@ export interface AgentSetupHost {
   onAgentChange: (agentId: string) => Promise<void>
   /** Announce a stored note or skill on a chat's live stream (ephemeral). */
   emitLearning: (sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>) => void
-  hostToolSchemas: () => Promise<Array<{ name: string; description: string }>>
-  schemasForAgent: (agent: unknown) => Array<{ name: string; description: string }>
+  hostToolSchemas: () => Promise<readonly { name: string; description: string }[]>
+  schemasForAgent: (agent: unknown) => readonly { name: string; description: string }[]
   checkModel: (model: string) => Promise<string | undefined>
   builtinLibraryItems: () => Promise<BuiltinLibraryItem[]>
   librarySourceAgents: (owner: OwnerId) => Promise<Array<{ source: LibrarySource; candidates: ImportCandidate[]; error?: string }>>

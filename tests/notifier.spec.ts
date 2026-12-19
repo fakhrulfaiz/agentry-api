@@ -46,7 +46,7 @@ async function fixture(clock = { now: Date.UTC(2026, 11, 5, 12, 0, 0) }) {
   const ctx = {
     agents: { create: ({ sessionId }: { sessionId: string }) => Promise.resolve({ agent: { id: sessionId, followup: vi.fn(), steer: vi.fn(), cancel: vi.fn(), model: fakeModel() }, dispose: vi.fn(() => Promise.resolve()) }), get: () => undefined },
     sessions: { get: () => undefined },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     llm: fakeLlm(),
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },

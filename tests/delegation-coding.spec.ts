@@ -148,22 +148,21 @@ describe('a helper under a chat', () => {
     expect(result).toMatchObject({ id: 'run_1', answer: 'The tests pass' })
     expect(result['started']).toBeUndefined()
     expect(fake.started[0]).toMatchObject({ delivery: 'caller' })
-    expect(await tool.when({ agent: helper })).toBe(true)
   })
 
-  it('is not offered to a chat itself, which has its own delegate', async () => {
+  it('refuses a chat itself, which has its own delegate', async () => {
     setCodingHost(hostWith({}))
     ;(await import('../src/coding/host.ts')).codingHost()!.chats.set('sess_a', { owner: 'alice', delegation: undefined })
-    expect(await childDelegate(fakeCtx().ctx, 'sbx_1').when({ agent: chat })).toBe(false)
+    const answer = JSON.parse(await childDelegate(fakeCtx().ctx, 'sbx_1').definition.execute({ to: 'claude-code', task: 'x' }, { agent: chat, signal: new AbortController().signal } as never) as string) as { error?: string }
+    expect(answer.error).toMatch(/No coding tool/u)
   })
 
-  it('gets nothing when the chat has delegation off, and the delegate stays hidden', async () => {
+  it('gets nothing when the chat has delegation off, and the delegate refuses', async () => {
     setCodingHost(hostWith({ rootSession: id => id === 'helper_1' ? 'sess_a' : id }))
     ;(await import('../src/coding/host.ts')).codingHost()!.chats.set('sess_a', { owner: 'alice', delegation: { mode: 'off', agent_ids: [] } })
     const fake = fakeCtx()
     expect(await childCodingTargets(fake.ctx, 'sbx_1', helper)).toEqual([])
     const tool = childDelegate(fake.ctx, 'sbx_1')
-    expect(await tool.when({ agent: helper })).toBe(false)
     const answer = JSON.parse(await tool.definition.execute({ to: 'claude-code', task: 'x' }, { agent: helper, signal: new AbortController().signal } as never) as string) as { error?: string }
     expect(answer.error).toMatch(/No coding tool/u)
     expect(fake.started).toEqual([])

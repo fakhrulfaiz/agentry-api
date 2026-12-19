@@ -357,7 +357,7 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
     const disposers = enabled.map(adapter => {
       const customPath = deps.config.adapters[adapter.id]?.options['webhookPath']
       const path = typeof customPath === 'string' && customPath.startsWith('/') ? customPath : adapter.webhookPath
-      return deps.ctx.webServer.register({ kind: 'exact', path, handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
+      return deps.ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
     })
     return async () => {
       detachNotifier()

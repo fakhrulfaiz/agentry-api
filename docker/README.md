@@ -64,7 +64,7 @@ docker build --build-arg DSH_TAG=$(cat dsh.pin) -t agentry-api .
 The build clones DeepSeek Harness (public) at the tag and Agentry Sandbox (public, `SANDBOX_REF`,
 default `main`) for its client, and takes about 8–12 minutes the first time (the DSH layers are
 cached after, locally and in CI through the GitHub Actions cache). `dsh.pin` must name a version
-that is also published on npm (`dsh-v0.2.2-rc.1` → `@deepseek-ai/dsh@0.2.2-rc.1`).
+that is also published on npm (`dsh-v0.3.0-rc.4` → `@deepseek-ai/dsh@0.3.0-rc.4`).
 
 ## CI
 

@@ -50,7 +50,7 @@ function fakeContext(): Context {
     sessions: { get: (id: string) => agents.has(id) ? { id } : undefined },
     llm: fakeLlm(),
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
-    tools: { schemas: () => [{ name: 'web_fetch', description: 'Fetch a URL', parameters: { type: 'object', properties: {} } }] },
+    tools: { getAll: () => [{ name: 'web_fetch', description: 'Fetch a URL', parameters: { type: 'object', properties: {} } }] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
   } as unknown as Context
 }

@@ -647,7 +647,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ...(runtime.artifacts === undefined ? {} : { artifacts: runtime.artifacts }),
     ...(staging === undefined ? {} : { files: { staging, limits: config.uploads } }),
     attachments: () => ctx.get('attachments'),
-    officeToPdf: () => ctx.get('officeToPdf') as OfficeToPdfLike | undefined,
+    officeToPdf: () => ctx.get('officeKit') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
@@ -845,10 +845,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   })
 
+  // Every route here checks its own credentials (API key, Keycloak, webhook signature) or is public by design, so each
+  // is `auth: 'anonymous'`: since DSH 0.3.0 a route without `auth` needs a DSH Peer and answers 503 without one.
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
       path: '/health',
+      auth: 'anonymous',
       handler: (_req: IncomingMessage, res: ServerResponse) => {
         const { status, body } = healthResponse(gateway.storeStatus())
         res.statusCode = status
@@ -864,6 +867,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       () => ctx.webServer.register({
         kind: 'prefix',
         path: RELAY_ROUTE_PATH,
+        auth: 'anonymous',
         handler: (req: IncomingMessage, res: ServerResponse) => relay.handle(req, res),
       }),
       'agents-api: composio relay',
@@ -875,6 +879,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     // `registerUpgrade` is optional only for test doubles of the web server.
     () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({
       path: `${prefix}/agents/screen-socket`,
+      auth: 'anonymous',
       handler: (req, socket, head) => gateway.screenSocket(req, socket, head),
     }) ?? (() => {}),
     'agents-api: screen socket',
@@ -885,6 +890,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     () => ctx.webServer.register({
       kind: 'prefix',
       path: '/p',
+      auth: 'anonymous',
       handler: (req: IncomingMessage, res: ServerResponse) => { void gateway.servePublished(req, res) },
     }),
     'agents-api: published sites',
@@ -894,6 +900,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     () => ctx.webServer.register({
       kind: 'prefix',
       path: prefix,
+      auth: 'anonymous',
       handler: (req: IncomingMessage, res: ServerResponse) => gateway.handle(req, res),
     }),
     `agents-api: ${prefix}`,

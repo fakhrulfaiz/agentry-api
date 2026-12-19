@@ -4,7 +4,7 @@
 # No configuration is baked in: keys, the database URL and the model credentials come from the
 # environment when the container starts.
 
-ARG DSH_TAG=dsh-v0.2.2-rc.1
+ARG DSH_TAG=dsh-v0.3.0-rc.4
 ARG SANDBOX_REF=main
 
 FROM node:24.19.0-bookworm AS build
@@ -42,7 +42,7 @@ ARG DSH_TAG
 RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates git tini procps \
  && rm -rf /var/lib/apt/lists/*
-# DeepSeek Harness as published on npm at the pinned version (dsh-v0.2.2-rc.1 -> 0.2.2-rc.1): the
+# DeepSeek Harness as published on npm at the pinned version (dsh-v0.3.0-rc.4 -> 0.3.0-rc.4): the
 # built packages only, without the source tree, its dev dependencies and the build toolchain.
 RUN npm install -g "@deepseek-ai/dsh@${DSH_TAG#dsh-v}" --no-fund --no-audit && npm cache clean --force
 # The plugin with its own runtime dependencies; its @deepseek-ai peers are the host's (above).

@@ -38,7 +38,7 @@ async function build(subject: OAIAgent, opts: { key?: boolean; tools?: ReturnTyp
     restrict: () => () => {},
     get: () => undefined,
     execute: () => Promise.resolve({ results: [] }),
-    schemas: () => defs,
+    getAll: () => defs,
   }
   const systemPrompt = { section: () => {}, remove: () => {}, getSectionOrder: () => 0 }
   const agentCtx = { tools, systemPrompt, on: () => () => {}, get: (key: string) => key === 'systemPrompt' ? systemPrompt : undefined, plugin: () => Promise.resolve() } as unknown as Context

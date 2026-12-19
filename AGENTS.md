@@ -14,7 +14,7 @@ Read this first in every session. It records decisions already made so they are 
 | Path | Role | Rule |
 |---|---|---|
 | `deepseek-harness/` | Upstream DSH checkout | Never edit on `master`. Pin to a release tag. Upstream fixes go in a separate git worktree branch and become upstream PRs. |
-| `dsh-pinned/` | Git worktree of `deepseek-harness` at tag `dsh-v0.2.2-rc.1`, built with `pnpm run build:artifacts` | `DSH_ROOT` points here. Never edit. The stale in-tree copy of this repo was deleted 2026-11-08 after its `CHANGELOG.md` and note were carried over. |
+| `dsh-pinned/` | Git worktree of `deepseek-harness` at tag `dsh-v0.3.0-rc.4`, built with `pnpm run build:artifacts` | `DSH_ROOT` points here. Never edit. The stale in-tree copy of this repo was deleted 2026-11-08 after its `CHANGELOG.md` and note were carried over. |
 | `dsh-agents-api/` | **This repo** (future `agentry-api`) | All Agentry API work happens here. |
 | `agents-api-client/` | Python smokes + Streamlit dashboard | Throwaway client; the real frontend replaces it. |
 

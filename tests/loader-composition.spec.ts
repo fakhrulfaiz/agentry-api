@@ -108,7 +108,7 @@ async function boot(databaseUrl: string, query: FakeSessionQuery, factory: 'pres
       ctx.provide('agentDefaultModel', {
         currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }),
       } as never)
-      ctx.provide('tools', { schemas: () => [] } as never)
+      ctx.provide('tools', { getAll: () => [] } as never)
       ctx.provide('llm', {} as never)
       ctx.provide('approval', {} as never)
       ctx.provide('userQuestions', {} as never)

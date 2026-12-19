@@ -37,7 +37,7 @@ async function gateway() {
       get: () => undefined,
     },
     sessions: { get: () => undefined },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     llm: fakeLlm(),
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },

@@ -24,8 +24,8 @@ export async function childCodingTargets(ctx: Context, sandboxId: string, agent:
   return codingTargets({ owner: chat.owner as never, sandboxId, delegation: chat.delegation, signedIn: await host.signedIn(chat.owner), wait: true, agentCtx: ctx, ledger: new DelegationLedger() })
 }
 
-/** @returns the tool and its step-time condition (a helper whose chat may use a coding tool). */
-export function childDelegate(ctx: Context, sandboxId: string): { definition: ToolDefinition; when: (context: { agent: unknown }) => Promise<boolean> } {
+/** @returns the tool; DSH no longer gates a tool per step, so a chat or a helper without a coding tool gets the refusal from `execute`. */
+export function childDelegate(ctx: Context, sandboxId: string): { definition: ToolDefinition } {
   const definition = {
     name: 'delegate',
     description: 'Hand a coding task to a coding tool in this sandbox and wait for its answer. `to` is the tool name (for example claude-code).',
@@ -59,5 +59,5 @@ export function childDelegate(ctx: Context, sandboxId: string): { definition: To
       }
     },
   } as unknown as ToolDefinition
-  return { definition, when: async ({ agent }) => (await childCodingTargets(ctx, sandboxId, agent)).length > 0 }
+  return { definition }
 }

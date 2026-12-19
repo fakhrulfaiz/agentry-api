@@ -119,7 +119,7 @@ export interface GatewayHost {
   readonly handles: Map<string, AgentHandle>
   readonly history: SessionHistory
   readonly hostToolCatalog: () => Promise<ReadonlySet<string>>
-  readonly hostToolSchemas: () => Promise<ReturnType<Context["tools"]["schemas"]>>
+  readonly hostToolSchemas: () => Promise<ReturnType<Context['tools']['getAll']>>
   readonly ingest: AttachmentIngest
   readonly inlineFileRefs: <T extends EnvironmentTemplateConfig>(owner: OwnerId, config: T) => Promise<T>
   readonly libraryApi: LibrarySourcesApi

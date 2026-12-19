@@ -200,7 +200,7 @@
     "typescript": "^6.0.3",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.11",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "scripts": {
     "dsh:link": "tsx scripts/link-dsh.ts",

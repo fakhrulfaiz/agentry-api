@@ -32,13 +32,13 @@ importers:
         version: 3.1189.0
       '@chat-adapter/state-pg':
         specifier: 4.45.0
-        version: 4.45.0(zod@4.4.3)
+        version: 4.45.0(zod@4.6.6)
       '@chat-adapter/telegram':
         specifier: 4.45.0
-        version: 4.45.0(zod@4.4.3)
+        version: 4.45.0(zod@4.6.6)
       '@chat-adapter/tests':
         specifier: 4.45.0
-        version: 4.45.0(chat@4.45.0(zod@4.4.3))(vitest@4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+        version: 4.45.0(chat@4.45.0(zod@4.6.6))(vitest@4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
       '@testcontainers/postgresql':
         specifier: ^12.2.1
         version: 12.2.1(bare-buffer@3.7.1)
@@ -59,7 +59,7 @@ importers:
         version: 3.0.1(ajv@8.20.0)
       chat:
         specifier: 4.45.0
-        version: 4.45.0(zod@4.4.3)
+        version: 4.45.0(zod@4.6.6)
       tsdown:
         specifier: ^0.22.2
         version: 0.22.14(tsx@4.23.15)(typescript@6.0.3)
@@ -76,8 +76,8 @@ importers:
         specifier: ^4.1.11
         version: 4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
       zod:
-        specifier: 4.4.3
-        version: 4.4.3
+        specifier: 4.6.6
+        version: 4.6.6
 
 packages:
 
@@ -1979,8 +1979,8 @@ packages:
     resolution: {integrity: sha512-zK7YHHz4ZXpW89AHXUPbQVGKI7uvkd3hzusTdotCg1UxyaVtg0zFJSTfW/Dq5f7OBBVnq6cZIaC8Ti4hb6dtCA==}
     engines: {node: '>= 14'}
 
-  zod@4.4.3:
-    resolution: {integrity: sha512-ytENFjIJFl2UwYglde2jchW2Hwm4GJFLDiSXWdTrJQBIN9Fcyp7n4DhxJEiWNAJMV1/BqWfW/kkg71UDcHJyTQ==}
+  zod@4.6.6:
+    resolution: {integrity: sha512-4UmzQUF5fxvfcYHlbjBmejU+w+hbDnWFx4aS8kBx7nPBHcO2SqPbpAG8snbdg+Xse4pRefR98hgjFgIMCI/UhA==}
 
   zwitch@2.0.4:
     resolution: {integrity: sha512-bXE4cR/kVZhKZX/RjPEflHaKVhUVl85noU3v6b8apfQEc1x4A+zBxjZ4lN8LqGd6WZ3dl98pY4o717VFmoPp+A==}
@@ -2156,18 +2156,18 @@ snapshots:
 
   '@chat-adapter/catalog@4.45.0': {}
 
-  '@chat-adapter/shared@4.45.0(zod@4.4.3)':
+  '@chat-adapter/shared@4.45.0(zod@4.6.6)':
     dependencies:
-      chat: 4.45.0(zod@4.4.3)
+      chat: 4.45.0(zod@4.6.6)
     transitivePeerDependencies:
       - ai
       - supports-color
       - workflow
       - zod
 
-  '@chat-adapter/state-pg@4.45.0(zod@4.4.3)':
+  '@chat-adapter/state-pg@4.45.0(zod@4.6.6)':
     dependencies:
-      chat: 4.45.0(zod@4.4.3)
+      chat: 4.45.0(zod@4.6.6)
       pg: 8.23.1
     transitivePeerDependencies:
       - ai
@@ -2176,19 +2176,19 @@ snapshots:
       - workflow
       - zod
 
-  '@chat-adapter/telegram@4.45.0(zod@4.4.3)':
+  '@chat-adapter/telegram@4.45.0(zod@4.6.6)':
     dependencies:
-      '@chat-adapter/shared': 4.45.0(zod@4.4.3)
-      chat: 4.45.0(zod@4.4.3)
+      '@chat-adapter/shared': 4.45.0(zod@4.6.6)
+      chat: 4.45.0(zod@4.6.6)
     transitivePeerDependencies:
       - ai
       - supports-color
       - workflow
       - zod
 
-  '@chat-adapter/tests@4.45.0(chat@4.45.0(zod@4.4.3))(vitest@4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))':
+  '@chat-adapter/tests@4.45.0(chat@4.45.0(zod@4.6.6))(vitest@4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))':
     dependencies:
-      chat: 4.45.0(zod@4.4.3)
+      chat: 4.45.0(zod@4.6.6)
       vitest: 4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
 
   '@esbuild/aix-ppc64@0.28.2':
@@ -2756,7 +2756,7 @@ snapshots:
 
   character-entities@2.0.2: {}
 
-  chat@4.45.0(zod@4.4.3):
+  chat@4.45.0(zod@4.6.6):
     dependencies:
       '@chat-adapter/catalog': 4.45.0
       '@workflow/serde': 4.1.0-beta.2
@@ -2767,7 +2767,7 @@ snapshots:
       remend: 1.5.1
       unified: 11.0.5
     optionalDependencies:
-      zod: 4.4.3
+      zod: 4.6.6
     transitivePeerDependencies:
       - supports-color
 
@@ -4015,6 +4015,6 @@ snapshots:
       compress-commons: 6.0.2
       readable-stream: 4.8.0
 
-  zod@4.4.3: {}
+  zod@4.6.6: {}
 
   zwitch@2.0.4: {}

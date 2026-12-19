@@ -2,7 +2,7 @@
  * Bridge from DSH approval and user-question requests to the Agents API
  * `approval` required action.
  *
- * DSH seams (pinned `dsh-v0.2.2-rc.1`; both are Cordis waterfalls, there is no
+ * DSH seams (pinned `dsh-v0.3.0-rc.4`; both are Cordis waterfalls, there is no
  * registration call):
  * - `approval/request`: `(req: ApprovalRequestEvent, next) => Promise<ApprovalOutcome>`
  *   with `ApprovalRequestEvent { agent; toolName; callId?; reason?; displayReason?; signal? }`

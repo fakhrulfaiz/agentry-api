@@ -99,7 +99,7 @@ async function startProcess(store: MemoryStore, query: FakeSessionQuery, schedul
       get: (id: string) => agents.get(id),
     },
     sessions: { get: (id: string) => agents.has(id) ? { id } : undefined },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     llm: fakeLlm(),
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },

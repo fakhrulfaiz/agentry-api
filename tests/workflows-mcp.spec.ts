@@ -19,7 +19,7 @@ afterEach(async () => {
 })
 
 async function start() {
-  const context = { llm: fakeLlm(), logger: { warn() {}, info() {}, error() {} }, tools: { schemas: () => [] }, agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) } } as unknown as Context
+  const context = { llm: fakeLlm(), logger: { warn() {}, info() {}, error() {} }, tools: { getAll: () => [] }, agentDefaultModel: { currentSelection: () => ({ provider: 'p', model: 'm' }) } } as unknown as Context
   const api = new AgentsGateway(context, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-mcp')), new FakeSessionQuery()))
   const server = createServer((req, res) => { void api.handle(req, res) })
   servers.push(server)

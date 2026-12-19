@@ -50,7 +50,7 @@ describe('built-in agent Library', () => {
   })
 
   it('is served at GET /agents/library/builtin', async () => {
-    const ctx = { logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, tools: { schemas: () => [] } } as unknown as Context
+    const ctx = { logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, tools: { getAll: () => [] } } as unknown as Context
     const api = new AgentsGateway(ctx, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-builtin-library')), new FakeSessionQuery()))
     const server = createServer((req, res) => { void api.handle(req, res) })
     servers.push(server)
