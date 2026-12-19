@@ -52,6 +52,7 @@ import type { UsageService } from '../usage/service.ts'
 import type { ProblemsService } from '../usage/problems.ts'
 import type { Notifier } from '../notify/service.ts'
 import type { ReplayRecorder } from '../replay/recorder.ts'
+import type { Features } from '../features.ts'
 import type { PublishService } from '../publish/service.ts'
 import type { RoomScheduleInput } from '../mount-bot-tools.ts'
 import { type SetupJob } from './types.ts'
@@ -60,6 +61,8 @@ import type { SandboxPresetLease } from '../sandbox/presets.ts'
 
 /** Services every gateway module reaches through; the gateway supplies closures over its own state. */
 export interface GatewayHost {
+  /** Which optional features are on. */
+  readonly features: Features
   /** Usage ledger, prices and spending limits. */
   readonly usage: UsageService
   /** Problems for the Inbox. */

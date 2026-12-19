@@ -70,3 +70,43 @@ describe('GET /agents/features', () => {
     expect(patterns.indexOf('/agents/features')).toBeLessThan(patterns.indexOf('/agents/:agent_id'))
   })
 })
+
+describe('routes follow the bots feature', () => {
+  const BOT_ROUTE = /^\/(bots|rooms|bot-departments|agents\/bots)(\/|$)/
+
+  it('with bots off, bot, room, department and replay routes answer 404', async () => {
+    const { call } = await start(noBots())
+    for (const path of ['/bots', '/rooms', '/bot-departments', '/agents/bots/computers', '/agents/bots/x/replays']) {
+      expect((await call('GET', path)).status, path).toBe(404)
+    }
+    expect((await call('POST', '/bots')).status).toBe(404)
+    expect((await call('POST', '/rooms/r1/messages')).status).toBe(404)
+  })
+
+  it('with bots off, GET /agents and GET /agents/sessions still answer 200', async () => {
+    const { call } = await start(noBots())
+    expect((await call('GET', '/agents')).status).toBe(200)
+    expect((await call('GET', '/agents/sessions')).status).toBe(200)
+  })
+
+  it('with bots on the bot routes answer', async () => {
+    const { call } = await start()
+    expect((await call('GET', '/bots')).status).toBe(200)
+    expect((await call('GET', '/rooms')).status).toBe(200)
+    expect((await call('GET', '/bot-departments')).status).toBe(200)
+  })
+
+  it('with bots on (default) routeTable() has every bot route, computers before :bot_id', () => {
+    const table = gateway().routeTable()
+    const patterns = table.map(route => route.pattern)
+    expect(patterns.filter(pattern => BOT_ROUTE.test(pattern)).length).toBe(22)
+    expect(patterns.indexOf('/agents/bots/computers')).toBeLessThan(patterns.indexOf('/bots/:bot_id'))
+    expect(table.length).toBeGreaterThan(200)
+    expect(gateway(noBots()).routeTable().length).toBe(table.length - 22)
+  })
+
+  it('routeTable() with bots off contains no pattern starting /bots, /rooms, /bot-departments', () => {
+    const patterns = gateway(noBots()).routeTable().map(route => route.pattern)
+    expect(patterns.filter(pattern => BOT_ROUTE.test(pattern))).toEqual([])
+  })
+})

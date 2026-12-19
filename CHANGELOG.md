@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-19: With the `bots` feature off, the bot, room, bot-department and replay routes (`/bots`, `/rooms`, `/bot-departments`, `/agents/bots/...`) are not registered and answer 404; their handler classes are not built. A scheduled run whose target is a room reports a `schedule_failed` problem in the Inbox instead of delivering. Saved agents, chats and usage rows that carry a bot id still list and load.
 - 2026-12-19: Feature registry: `GET /v1/agents/features` answers `{ object: 'agentry.features', data: { bots: { enabled } } }`. Everything is on unless config `features.bots: false` or `AGENTRY_FEATURES_DISABLE=bots` (comma list; wins over config); an unknown id fails startup with `FeatureConfigError`. A deployment that sets nothing behaves as before.
 
 ## 0.7.0 - 2026-12-19

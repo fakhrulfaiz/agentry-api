@@ -34,7 +34,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -485,6 +485,11 @@ export class SessionRoutes {
     const roomId = metadata['room_id']
     const botId = metadata['bot_id']
     if (metadata['schedule'] !== 'true' || roomId === undefined || botId === undefined) return
+    if (!this.host.features.enabled('bots')) {
+      // Rooms are off: report the lost delivery in the Inbox, never throw into the turn.
+      this.host.problems.scheduleRefused(sessionId, new Error('rooms are not available on this server'))
+      return
+    }
     const text = roomScheduleResultOf(state.projector, turnId)
     if (text === undefined) return
     const row = await this.host.store.sessions.get(sessionId, 'any')

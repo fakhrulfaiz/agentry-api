@@ -165,6 +165,12 @@ import { SubagentRoutes } from './gateway/subagents.ts'
 export type { Route, GatewayOptions, ProvisionedSession, QueuedFirstMessage } from './gateway/types.ts'
 import { type Route, type GatewayOptions, type SetupJob } from './gateway/types.ts'
 
+/** A handler class that exists only while its feature is on; its routes are filtered out otherwise, so this never throws in a served request. */
+function need<T>(value: T | undefined): T {
+  if (value === undefined) throw new Error('feature is off')
+  return value
+}
+
 /**
  * Request dispatcher registered on `ctx.webServer`.
  *
@@ -231,7 +237,8 @@ export class AgentsGateway {
   /** Screen recordings of a bot's desktop turns. */
   private readonly replays: ReplayRecorder
   readonly approvalLevels: ApprovalLevels
-  private readonly replayRoutes: ReplayRoutes
+  /** Only built when the `bots` feature is on; routes that use it are left out otherwise. */
+  private readonly replayRoutes: ReplayRoutes | undefined
   private readonly notificationRoutes: NotificationRoutes
   private readonly usageRoutes: UsageRoutes
   private readonly features: Features
@@ -263,9 +270,12 @@ export class AgentsGateway {
   private readonly commandsRunning = new Set<string>()
   private readonly agentRoutes: AgentRoutes
   private readonly toolRoutes: ToolRoutes
-  private readonly botRoutes: BotRoutes
-  private readonly botDepartmentRoutes: BotDepartmentRoutes
-  private readonly roomRoutes: RoomRoutes
+  /** Only built when the `bots` feature is on; routes that use it are left out otherwise. */
+  private readonly botRoutes: BotRoutes | undefined
+  /** Only built when the `bots` feature is on; routes that use it are left out otherwise. */
+  private readonly botDepartmentRoutes: BotDepartmentRoutes | undefined
+  /** Only built when the `bots` feature is on; routes that use it are left out otherwise. */
+  private readonly roomRoutes: RoomRoutes | undefined
   private readonly channelRoutes: ChannelRoutes
   private readonly roomTurns: RoomTurnsLike
   /** Runs of kanban cards given to a coding tool; none without coding tools. */
@@ -366,9 +376,10 @@ export class AgentsGateway {
     })
     this.agentRoutes = new AgentRoutes(host)
     this.toolRoutes = new ToolRoutes(host)
-    this.botRoutes = new BotRoutes(host, (owner, botId) => this.roomTurns.forgetBot?.(owner, botId) ?? Promise.resolve())
-    this.botDepartmentRoutes = new BotDepartmentRoutes(host)
-    this.roomRoutes = new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId))
+    const botsOn = this.features.enabled('bots')
+    this.botRoutes = botsOn ? new BotRoutes(host, (owner, botId) => this.roomTurns.forgetBot?.(owner, botId) ?? Promise.resolve()) : undefined
+    this.botDepartmentRoutes = botsOn ? new BotDepartmentRoutes(host) : undefined
+    this.roomRoutes = botsOn ? new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId)) : undefined
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
     this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined), options.channelHealth)
     this.projectRoutes = new ProjectRoutes(host)
@@ -547,7 +558,7 @@ export class AgentsGateway {
       ...(options.clock === undefined ? {} : { now: options.clock }),
       warn: message => this.ctx.logger.warn(message),
     })
-    this.replayRoutes = new ReplayRoutes({ store: () => this.store, recorder: this.replays, envdFor, ...(options.clock === undefined ? {} : { now: options.clock }) })
+    this.replayRoutes = !this.features.enabled('bots') ? undefined : new ReplayRoutes({ store: () => this.store, recorder: this.replays, envdFor, ...(options.clock === undefined ? {} : { now: options.clock }) })
     this.problems = new ProblemsService({
       raised: (row, actions) => { this.notifier.background(row.owner, this.notifier.problemItem(row, actions)) },
       scheduleDone: (info, done) => {
@@ -637,7 +648,7 @@ export class AgentsGateway {
       reread: async (owner, sessionId, runId) => (await this.store.externalRuns.list(owner, sessionId)).find(run => run.id === runId),
       warn: message => this.ctx.logger.warn(message),
     })
-    this.roomRoutes.useDirect(this.roomDirect)
+    this.roomRoutes?.useDirect(this.roomDirect)
     this.codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
       secrets: this.ownerSecrets,
@@ -785,7 +796,7 @@ export class AgentsGateway {
       })],
       warn: message => this.ctx.logger.warn(message),
     })
-    this.routes = [
+    const table: Route[] = [
       // Before `/agents/:agent_id`, so `features` is never read as an agent id.
       { method: 'GET', pattern: '/agents/features', handler: (_req, res) => Promise.resolve(this.featureRoutes.list(res)) },
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
@@ -818,10 +829,10 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/notifications', handler: (_req, res, _url, _params, p) => this.notificationRoutes.get(res, p.owner) },
       { method: 'PUT', pattern: '/agents/notifications', handler: (req, res, _url, _params, p) => this.notificationRoutes.put(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/notifications/test', handler: (_req, res, _url, _params, p) => this.notificationRoutes.test(res, p.owner) },
-      { method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => this.replayRoutes.list(res, p.owner, params) },
-      { method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => this.replayRoutes.video(req, res, p.owner, params) },
-      { method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/steps', handler: (_req, res, _url, params, p) => this.replayRoutes.steps(res, p.owner, params) },
-      { method: 'DELETE', pattern: '/agents/bots/:bot_id/replays/:replay_id', handler: (_req, res, _url, params, p) => this.replayRoutes.delete(res, p.owner, params) },
+      { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => need(this.replayRoutes).list(res, p.owner, params) },
+      { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => need(this.replayRoutes).video(req, res, p.owner, params) },
+      { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/steps', handler: (_req, res, _url, params, p) => need(this.replayRoutes).steps(res, p.owner, params) },
+      { feature: 'bots', method: 'DELETE', pattern: '/agents/bots/:bot_id/replays/:replay_id', handler: (_req, res, _url, params, p) => need(this.replayRoutes).delete(res, p.owner, params) },
       { method: 'GET', pattern: '/agents/published', handler: (_req, res, _url, _params, p) => this.publishedRoutes.list(res, p.owner) },
       { method: 'GET', pattern: '/agents/published/destinations', handler: (_req, res, _url, _params, p) => this.publishedRoutes.destinations(res, p.owner) },
       { method: 'DELETE', pattern: '/agents/published/:site_id', handler: (_req, res, _url, params, p) => this.publishedRoutes.remove(res, p.owner, routeParam(params, 'site_id')) },
@@ -835,25 +846,25 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/channels/pair-codes', handler: (req, res, _url, _params, p) => this.channelRoutes.createPairCode(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/channels', handler: (_req, res, _url, _params, p) => this.channelRoutes.list(res, p.owner) },
       { method: 'DELETE', pattern: '/agents/channels/:channel_id', handler: (_req, res, _url, params, p) => this.channelRoutes.delete(res, params, p.owner) },
-      { method: 'GET', pattern: '/bot-departments', handler: (_req, res, _url, _params, p) => this.botDepartmentRoutes.list(res, p.owner) },
-      { method: 'POST', pattern: '/bot-departments', handler: (req, res, _url, _params, p) => this.botDepartmentRoutes.create(req, res, p.owner) },
-      { method: 'POST', pattern: '/bot-departments/:department_id', handler: (req, res, _url, params, p) => this.botDepartmentRoutes.rename(req, res, params, p.owner) },
-      { method: 'DELETE', pattern: '/bot-departments/:department_id', handler: (_req, res, _url, params, p) => this.botDepartmentRoutes.delete(res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/bot-departments', handler: (_req, res, _url, _params, p) => need(this.botDepartmentRoutes).list(res, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/bot-departments', handler: (req, res, _url, _params, p) => need(this.botDepartmentRoutes).create(req, res, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/bot-departments/:department_id', handler: (req, res, _url, params, p) => need(this.botDepartmentRoutes).rename(req, res, params, p.owner) },
+      { feature: 'bots', method: 'DELETE', pattern: '/bot-departments/:department_id', handler: (_req, res, _url, params, p) => need(this.botDepartmentRoutes).delete(res, params, p.owner) },
       // Before `/bots/:bot_id`-style patterns so `computers` is never read as a bot id.
-      { method: 'GET', pattern: '/agents/bots/computers', handler: (_req, res, _url, _params, p) => this.botRoutes.computers(res, p.owner) },
-      { method: 'GET', pattern: '/bots', handler: (_req, res, url, _params, p) => this.botRoutes.list(res, url, p.owner) },
-      { method: 'POST', pattern: '/bots', handler: (req, res, _url, _params, p) => this.botRoutes.create(req, res, p.owner) },
-      { method: 'POST', pattern: '/bots/:bot_id/update', handler: (req, res, _url, params, p) => this.botRoutes.update(req, res, params, p.owner) },
-      { method: 'GET', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => this.botRoutes.get(res, params, p.owner) },
-      { method: 'DELETE', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => this.botRoutes.delete(res, params, p.owner) },
-      { method: 'GET', pattern: '/rooms', handler: (_req, res, url, _params, p) => this.roomRoutes.list(res, url, p.owner) },
-      { method: 'POST', pattern: '/rooms', handler: (req, res, _url, _params, p) => this.roomRoutes.create(req, res, p.owner) },
-      { method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => this.roomRoutes.get(res, params, p.owner) },
-      { method: 'POST', pattern: '/rooms/:room_id', handler: (req, res, _url, params, p) => this.roomRoutes.rename(req, res, params, p.owner) },
-      { method: 'DELETE', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => this.roomRoutes.delete(res, params, p.owner) },
-      { method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => this.roomRoutes.listMessages(res, params, p.owner) },
-      { method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => this.roomRoutes.postMessage(req, res, params, p.owner) },
-      { method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => this.roomRoutes.stop(res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/agents/bots/computers', handler: (_req, res, _url, _params, p) => need(this.botRoutes).computers(res, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/bots', handler: (_req, res, url, _params, p) => need(this.botRoutes).list(res, url, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/bots', handler: (req, res, _url, _params, p) => need(this.botRoutes).create(req, res, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/bots/:bot_id/update', handler: (req, res, _url, params, p) => need(this.botRoutes).update(req, res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => need(this.botRoutes).get(res, params, p.owner) },
+      { feature: 'bots', method: 'DELETE', pattern: '/bots/:bot_id', handler: (_req, res, _url, params, p) => need(this.botRoutes).delete(res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/rooms', handler: (_req, res, url, _params, p) => need(this.roomRoutes).list(res, url, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/rooms', handler: (req, res, _url, _params, p) => need(this.roomRoutes).create(req, res, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).get(res, params, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id', handler: (req, res, _url, params, p) => need(this.roomRoutes).rename(req, res, params, p.owner) },
+      { feature: 'bots', method: 'DELETE', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).delete(res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => need(this.roomRoutes).listMessages(res, params, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => need(this.roomRoutes).postMessage(req, res, params, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => need(this.roomRoutes).stop(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/tool_groups', handler: (_req, res, _url, _params, p) => this.toolRoutes.listGroups(res, p.owner) },
@@ -984,6 +995,8 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/:agent_id', handler: (req, res, _url, params, p) => this.agentRoutes.updateAgent(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.deleteAgent(res, params, p.owner) },
     ]
+    // A route of a feature that is off answers 404 like any unknown path.
+    this.routes = table.filter(route => route.feature === undefined || this.features.enabled(route.feature))
   }
 
   /** The closures the gateway's modules use instead of reaching into its private state. */
@@ -1075,6 +1088,7 @@ export class AgentsGateway {
       snapshotTarget: ((...args: unknown[]) => Reflect.apply(g.snapshotTarget, g, args)) as GatewayHost['snapshotTarget'],
       get startBrowserRelay() { return g.startBrowserRelay },
       get statusWrites() { return g.statusWrites },
+      get features() { return g.features },
       get store() { return g.store },
       templateFor: ((...args: unknown[]) => Reflect.apply(g.templateFor, g, args)) as GatewayHost['templateFor'],
       get terminals() { return g.terminals },
