@@ -22,6 +22,7 @@ import { codingHost } from './host.ts'
 import { boundedLines, CodingError, explainFailure, resultText } from './run.ts'
 import { finalizeRun, type CodingStep, type ExternalRun } from './runs.ts'
 import { allowedCoding } from './targets.ts'
+import { batchCommandLine, isBatchLauncher } from './windows-cmd.ts'
 import { settleWindows, windowKey } from './usage.ts'
 
 /** What the host knows about one coding tool on this computer. */
@@ -108,7 +109,18 @@ export interface HostSpawn {
   (path: string, args: readonly string[], options: { cwd: string; env: Record<string, string>; shell: boolean }): Pick<ChildProcess, 'stdin' | 'stdout' | 'stderr' | 'kill' | 'once'> & { pid?: number | undefined }
 }
 
-const realSpawn: HostSpawn = (path, args, options) => spawn(path, [...args], { ...options, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+/** `shell` is set for a `.cmd` / `.bat` launcher: it runs through cmd.exe with a command line quoted by hand. */
+const realSpawn: HostSpawn = (path, args, options) => {
+  const { shell, ...rest } = options
+  if (!shell) return spawn(path, [...args], { ...rest, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  let line: string
+  try {
+    line = batchCommandLine(path, args)
+  } catch (error: unknown) {
+    throw new CodingError(`${error instanceof Error ? error.message : 'the tool could not be started'}; install its own program (not the npm launcher) to use it here.`)
+  }
+  return spawn(rest.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...rest, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: true })
+}
 
 export interface HostRunInput {
   adapter: CodingAdapter
@@ -137,7 +149,7 @@ export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutc
   const args = hostArguments(adapter.id, adapter.argv(runInput))
   // The person's own login is used: nothing is passed in to sign the tool in.
   const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}) })
-  const child = (input.spawn ?? realSpawn)(input.path, args, { cwd: input.cwd, env, shell: input.platform === 'win32' && /\.(cmd|bat)$/iu.test(input.path) })
+  const child = (input.spawn ?? realSpawn)(input.path, args, { cwd: input.cwd, env, shell: input.platform === 'win32' && isBatchLauncher(input.path) })
   let exited = false
   const exit = new Promise<number | null>((resolve) => {
     child.once('exit', (code) => { exited = true; resolve(code) })
@@ -187,7 +199,10 @@ export function systemDetectDeps(source: Record<string, string | undefined> = pr
     exists: path => { try { return statSync(path).isFile() } catch { return false } },
     probe: (path, args, env) => new Promise((resolve) => {
       try {
-        const child = spawn(path, [...args], { env, stdio: 'ignore', windowsHide: true, shell: process.platform === 'win32' && /\.(cmd|bat)$/iu.test(path), timeout: 15_000 })
+        const batch = process.platform === 'win32' && isBatchLauncher(path)
+        const child = batch
+          ? spawn(env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${batchCommandLine(path, args)}"`], { env, stdio: 'ignore', windowsHide: true, windowsVerbatimArguments: true, timeout: 15_000 })
+          : spawn(path, [...args], { env, stdio: 'ignore', windowsHide: true, timeout: 15_000 })
         child.once('error', () => resolve(null))
         child.once('exit', code => resolve(code))
       } catch {
