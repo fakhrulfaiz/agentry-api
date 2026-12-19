@@ -18,6 +18,7 @@ import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
+import { botsEnabled } from './support/features.ts'
 
 const environments = createLocalProvider(join(tmpdir(), 'agentry-room-spec'))
 const servers: Server[] = []
@@ -67,7 +68,7 @@ async function start() {
   return { call, store, bot, turns: options.roomTurns! }
 }
 
-describe('/v1/rooms', () => {
+describe.skipIf(!botsEnabled)('/v1/rooms', () => {
 
   it('keeps room sessions out of the plain session list but finds them by room or bot', async () => {
     const { call, store } = await start()

@@ -17,6 +17,7 @@ import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
+import { botsEnabled } from './support/features.ts'
 
 const environments = createLocalProvider(join(tmpdir(), 'agentry-bots-spec'))
 const servers: Server[] = []
@@ -54,7 +55,7 @@ async function start() {
   return { call, store }
 }
 
-describe('/agents listing with bots', () => {
+describe.skipIf(!botsEnabled)('/agents listing with bots', () => {
   it('omits bot-kind rows from the agent list', async () => {
     const { call, store } = await start()
     const alice = ownerId('alice')
@@ -102,7 +103,7 @@ describe('/agents listing with bots', () => {
   })
 })
 
-describe('/v1/bots', () => {
+describe.skipIf(!botsEnabled)('/v1/bots', () => {
   it('updates "hand over all coding" on a bot and returns it, and refuses a non-boolean', async () => {
     const { call, store } = await start()
     const alice = ownerId('alice')

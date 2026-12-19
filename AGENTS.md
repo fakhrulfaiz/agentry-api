@@ -58,6 +58,14 @@ Open work and live checks: `~/code/agentry-web/docs/backlog.md` (one backlog for
 
 One backlog for all repos: `~/code/agentry-web/docs/backlog.md`.
 
+## Optional features (2026-12-19)
+
+- `src/features.ts` is the closed registry (`FEATURE_IDS = ['bots']`); `resolveFeatures` merges config `features.<id>` and `AGENTRY_FEATURES_DISABLE` (env wins; unknown ids throw `FeatureConfigError`). The `Features` object is injected (gateway option `features`, `GatewayHost.features`), never a global.
+- Routes carry `feature?: 'bots'` in `AgentsGateway`; the table is filtered at construction, so a disabled feature's routes answer plain 404 and their handler classes are not built. A new tagged route needs its OpenAPI operation tagged `Bots`/`Rooms` (`tests/openapi-drift.spec.ts` checks each feature set).
+- Shared code must not import bot modules: session assembly (`src/agent-setup.ts`) reaches bots only through `BotMounters` in `src/bots-seam.ts`, implemented by `src/bots-mounters.ts` and built in `gateway/session-setup.ts` only while bots are on (a test fails if `agent-setup.ts` imports a bot module). With bots off the `bots` and `bot_departments` tool groups are ignored, `builtinAgents(model, features)` drops the bot tools and prompt section, and the usage `bot` group is empty.
+- Tests: `pnpm test:no-bots` (`AGENTRY_FEATURES_DISABLE=bots`); bot specs use `describe.skipIf(!botsEnabled)` from `tests/support/features.ts`, and `testGatewayOptions` follows the run's features. CI does not run vitest today, so nothing runs this second edition there yet.
+- Migrations stay unconditional; code is not removed (`docs/changes/2026-12-19-bots-removal-measurement.md` lists what a build-time exclusion would still need).
+
 ## Working rules
 
 - Follow DSH conventions wherever code touches DSH APIs: registrations through `ctx.effect()`, branded ids, explicit config fields instead of hardcoded tunables, loud failure on misconfiguration. Read `../deepseek-harness/AGENTS.md` and its `docs/architecture.md` before relying on a DSH seam.

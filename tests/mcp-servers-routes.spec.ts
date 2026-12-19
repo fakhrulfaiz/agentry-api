@@ -12,6 +12,7 @@ import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
+import { botsEnabled } from './support/features.ts'
 
 const environments = createLocalProvider(join(tmpdir(), 'agentry-mcp-servers-spec'))
 const servers: Server[] = []
@@ -94,7 +95,7 @@ describe('MCP server routes', () => {
     expect(bad.body.error.code).toBe('invalid')
   })
 
-  it('registry: create, used_by, update keeping masked values, test stores the tools, delete detaches everywhere', async () => {
+  it.skipIf(!botsEnabled)('registry: create, used_by, update keeping masked values, test stores the tools, delete detaches everywhere', async () => {
     const { call } = await start()
     const url = `${await listen(stubMcp())}/mcp`
     expect((await call('PUT', '/agents/vault/secrets/GITHUB_TOKEN', { value: 'fake-token-value' })).status).toBe(200)

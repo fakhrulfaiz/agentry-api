@@ -33,7 +33,7 @@ afterEach(async () => {
 
 function gateway(features?: Features): AgentsGateway {
   const ctx = { llm: fakeLlm(), logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) } } as unknown as Context
-  return new AgentsGateway(ctx, keyed, '/v1', new MemoryStore(), new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), ...(features === undefined ? {} : { features }) })
+  return new AgentsGateway(ctx, keyed, '/v1', new MemoryStore(), new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), features: features ?? resolveFeatures() })
 }
 
 async function start(features?: Features) {
