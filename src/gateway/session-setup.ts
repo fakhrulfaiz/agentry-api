@@ -5,6 +5,9 @@
  */
 
 import { runsOnHost } from '../environment/local.ts'
+import { browserProfileDir } from '../browser/host-browser.ts'
+import { NoBrowserError } from '../browser/provider.ts'
+import { HOST_PROVIDER, type HostChat, type HostComputerProvider } from '../local/computer.ts'
 import { sheetDataOf } from '../files/sheet-data.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
@@ -199,7 +202,8 @@ export class SessionSetup {
    * MCP inside the sandbox through the stdio bridge (in memory, never in the
    * saved config); in a local chat, no tools and a prompt line saying why.
    */
-  async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined): Promise<void> {
+  async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined, hostChat?: HostChat): Promise<void> {
+    if (hostChat !== undefined) return this.mountHostBrowser(agentCtx, resolved, hostChat)
     const mode = browserMode(resolved, this.host.browserDefault)
     const credentials = sandboxCredentials()
     // A desktop session always gets the desktop tools (the screen is the point of a desktop), even with the browser off.
@@ -221,6 +225,36 @@ export class SessionSetup {
     } catch (error: unknown) {
       // `required: false` already tolerates a server that fails to start; this covers the client itself.
       this.host.ctx.logger.warn(`agents-api: the web browser did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
+    }
+  }
+
+  /**
+   * The chat's "This computer" environment, when it runs on one: the folder it works in and the key its browser
+   * profile is kept under (the bot, else the chat).
+   */
+  async hostChat(owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined): Promise<HostChat | undefined> {
+    if (environment?.type !== 'sandbox' || environment.environment_id === undefined || key === undefined) return undefined
+    const record = await this.host.store.environments.get(owner, environment.environment_id)
+    if (record?.provider !== HOST_PROVIDER) return undefined
+    const workspace = cwd ?? record.provider_metadata['workspace_directory']
+    return workspace === undefined ? undefined : { owner, environmentId: record.id, workspace, key }
+  }
+
+  /**
+   * The browser of a chat on "This computer": the person's installed Edge or Chrome through Playwright MCP, headless,
+   * with the bot's or chat's own profile. With none installed the chat gets a notice that there is no browser and goes on.
+   */
+  async mountHostBrowser(agentCtx: Context, resolved: OAIAgent, chat: HostChat): Promise<void> {
+    if (browserMode(resolved, this.host.browserDefault) === 'off') return
+    const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
+    if (provider?.browser === undefined || provider.profilesDir === undefined) return
+    try {
+      const started = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+      mountBrowserGuidance(agentCtx, 'host')
+      await mountMcpTools(agentCtx, [started.mcp], chat.workspace)
+    } catch (error: unknown) {
+      mountBrowserGuidance(agentCtx, 'none', false, error instanceof NoBrowserError ? error.message : 'a browser that could not start,')
+      if (!(error instanceof NoBrowserError)) this.host.ctx.logger.warn(`agents-api: the web browser did not start on this computer: ${errorMessage(error)}`)
     }
   }
 
@@ -489,7 +523,8 @@ export class SessionSetup {
       destroyEnvironment: (record) => this.host.destroyEnvironment(record),
       ownerComposioKey: (owner) => this.ownerComposioKey(owner),
       mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
-      mountBrowser: (agentCtx, agent, sandbox) => this.mountBrowser(agentCtx, agent, sandbox),
+      mountBrowser: (agentCtx, agent, sandbox, hostChat) => this.mountBrowser(agentCtx, agent, sandbox, hostChat),
+      hostChat: (owner, environment, key, cwd) => this.hostChat(owner, environment, key, cwd),
       storedAppTools: (owner) => this.storedAppTools(owner),
       appsOf: (sessionId) => this.host.history.apps(sessionId),
       sheetData: sheetDataOf(this.host.keptFiles),

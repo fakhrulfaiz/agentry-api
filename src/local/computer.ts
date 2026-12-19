@@ -10,6 +10,7 @@ import type { EnvironmentRecord } from '../environment-types.ts'
 import { directoryOperations, directorySegment } from '../environment/local.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { OwnedCollection } from '../store/store.ts'
+import type { BrowserProvider } from '../browser/provider.ts'
 import { checkFolder, FOLDER_MESSAGES, type FolderRefusal } from './folders.ts'
 
 /** Provider kind of "This computer" environments. */
@@ -26,6 +27,9 @@ const SHARED_MARKER = 'shared_bots'
 
 /** `t1`: the OS sandbox (`dsh-sandbox-local`) confines writes to the folder (default). `t0`: the host with an approval per command. */
 export type LocalTier = 't0' | 't1'
+
+/** A chat that runs on "This computer": the folder it works in and the key its browser profile is kept under (the bot, else the chat). */
+export interface HostChat { owner: string; environmentId: string; workspace: string; key: string }
 
 /** A folder that was refused, with the rule that refused it. */
 export class FolderRefusedError extends Error {
@@ -67,6 +71,9 @@ export interface HostProviderDeps {
   fs?: { exists(path: string): boolean; writable(path: string): boolean; realpath(path: string): string }
   /** Whether the OS sandbox that confines writes (tier t1) can run here; default yes. */
   confinement?(): { available: boolean; reason?: string }
+  /** The browser of chats on this computer, and where its per-bot profiles live. */
+  browser?: BrowserProvider
+  profilesDir?: string
 }
 
 /** The file system the rules look at, by default the real one. */
@@ -104,6 +111,8 @@ export interface HostComputerProvider extends SandboxProvider {
   readonly platform: NodeJS.Platform
   /** Whether tier t1 can run. */
   confinement(): { available: boolean; reason?: string }
+  readonly browser: BrowserProvider | undefined
+  readonly profilesDir: string | undefined
 }
 
 /** The provider behind "This computer". */
@@ -117,6 +126,8 @@ export function createHostProvider(deps: HostProviderDeps): HostComputerProvider
     kind: HOST_PROVIDER,
     platform: deps.platform ?? process.platform,
     confinement: () => deps.confinement?.() ?? { available: true },
+    browser: deps.browser,
+    profilesDir: deps.profilesDir,
     check: path => acceptFolder(deps, path),
     defaultFolder: owner => deps.defaultFolder(owner),
     capabilities: { templateFields: [], files: true, exec: true },

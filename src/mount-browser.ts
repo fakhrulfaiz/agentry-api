@@ -260,6 +260,16 @@ export const BROWSER_DESKTOP_GUIDANCE = BROWSER_GUIDANCE.split('\n').map((line, 
   return line
 }).join('\n')
 
+/** Guidance for the browser on the person's own computer: headless, its own profile, no live view yet. */
+export const BROWSER_HOST_GUIDANCE = [
+  'Web browser (the `mcp__browser__*` tools): a headless browser on the user\'s computer (their installed Edge or Chrome) with its own profile, kept apart from the user\'s own browser and sign-ins.',
+  ...BROWSER_GUIDANCE.split('\n').slice(1, -1),
+  '- Its sign-ins and cookies stay in this agent\'s own profile between chats. Never type passwords or one-time codes you were not given; ask the user to enter a secret with the secret request tool when one is needed.',
+].join('\n')
+
+/** Shown when the browser on this computer did not start. */
+export const BROWSER_HOST_FAILED_NOTICE = 'The web browser is turned on for this agent, but it did not start on this computer, so you have no browser tools. Say so if the user needs a browser, and carry on without it.'
+
 /** Shown when the agent has the browser on but the chat runs on the server, not in a sandbox. */
 export const BROWSER_LOCAL_NOTICE = 'The web browser is turned on for this agent, but it runs only in sandbox chats, and this chat runs on the server, so you have no browser tools here. If the user needs a browser, tell them to start the chat on a sandbox environment.'
 
@@ -275,19 +285,21 @@ export const BROWSER_ABSENT_NOTICE = `This sandbox has no web browser, so you ha
  * browser did not start; in a local chat it explains why there is no browser;
  * `absent` (auto mode, sandbox without the browser) says there is none.
  */
-export function mountBrowserGuidance(agentCtx: Context, mode: 'sandbox' | 'local' | 'absent', desktop = false): void {
+export function mountBrowserGuidance(agentCtx: Context, mode: 'sandbox' | 'local' | 'absent' | 'host' | 'none', desktop = false, detail?: string): void {
   if (agentCtx.get('systemPrompt') === undefined) return
   agentCtx.systemPrompt.section({
     name: AGENTRY_BROWSER_SECTION,
     order: agentCtx.systemPrompt.getSectionOrder('TOOL_SCHEDULE') + 2,
-    text: ({ scope }) => browserGuidanceText(mode, agentCtx.tools.get(BROWSER_PROBE_TOOL, scope) !== undefined, agentCtx.tools.get(BROWSER_RECORDING_START, scope) !== undefined, desktop),
+    text: ({ scope }) => browserGuidanceText(mode, agentCtx.tools.get(BROWSER_PROBE_TOOL, scope) !== undefined, agentCtx.tools.get(BROWSER_RECORDING_START, scope) !== undefined, desktop, detail),
   })
 }
 
 /** The section text for a chat `mode` and whether the browser tools (and the recording tools) are present. */
-export function browserGuidanceText(mode: 'sandbox' | 'local' | 'absent', hasTools: boolean, hasRecording = false, desktop = false): string {
-  const guidance = desktop ? BROWSER_DESKTOP_GUIDANCE : BROWSER_GUIDANCE
+export function browserGuidanceText(mode: 'sandbox' | 'local' | 'absent' | 'host' | 'none', hasTools: boolean, hasRecording = false, desktop = false, detail?: string): string {
+  const guidance = mode === 'host' ? BROWSER_HOST_GUIDANCE : desktop ? BROWSER_DESKTOP_GUIDANCE : BROWSER_GUIDANCE
   if (hasTools) return hasRecording ? `${guidance}\n${BROWSER_RECORDING_GUIDANCE}` : guidance
+  if (mode === 'none') return `The web browser is turned on for this agent, but there is ${detail ?? 'no browser available'} so you have no browser tools. Tell the user so if they need one, and carry on without it.`
+  if (mode === 'host') return BROWSER_HOST_FAILED_NOTICE
   if (mode === 'absent') return BROWSER_ABSENT_NOTICE
   return mode === 'local' ? BROWSER_LOCAL_NOTICE : BROWSER_MISSING_NOTICE
 }

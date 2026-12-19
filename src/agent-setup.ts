@@ -62,6 +62,7 @@ import { HAND_OVER_HIDDEN_TOOLS } from './coding/hand-over.ts'
 import { mountSandboxTools } from './mount-sandbox-tools.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import type { SandboxRegistry } from './sandbox/registry.ts'
+import type { HostChat } from './local/computer.ts'
 import type { BuiltinLibraryItem } from './agent-import/builtin-library.ts'
 import type { AgentDraft } from './agent-import/parse.ts'
 import type { ImportCandidate } from './agent-import/fetch.ts'
@@ -130,7 +131,9 @@ export interface AgentSetupHost {
   destroyEnvironment: (record: EnvironmentRecord) => Promise<void>
   ownerComposioKey: (owner: OwnerId) => Promise<string | undefined>
   mountSessionPreset: (agentCtx: Context, owner: OwnerId, environment?: OAIEnvironmentConfig) => Promise<Omit<BrowserSandbox, 'sessionId'> | undefined>
-  mountBrowser: (agentCtx: Context, agent: OAIAgent, sandbox: BrowserSandbox | undefined) => Promise<void>
+  mountBrowser: (agentCtx: Context, agent: OAIAgent, sandbox: BrowserSandbox | undefined, hostChat?: HostChat) => Promise<void>
+  /** The chat's "This computer" folder, when its environment is one (local edition). */
+  hostChat?: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined) => Promise<HostChat | undefined>
   /** The owner's stored app wrapper tools (`app_tool_create`). */
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
   /** The apps a chat's log holds (`show_app`), for `read_app` and the edit check; absent where there is no log. */
@@ -419,7 +422,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // A local child still gets the ordinary "no browser here" guidance.
     if (sessionId === undefined) {
       if (sandbox === undefined) await host.mountBrowser(agentCtx, agent, undefined)
-    } else await host.mountBrowser(agentCtx, agent, sandbox === undefined ? undefined : { ...sandbox, sessionId })
+    } else {
+      const hostChat = sandbox === undefined ? await host.hostChat?.(owner, environment, isBotAgent(agent) ? agent.id : sessionId, cwd) : undefined
+      await host.mountBrowser(agentCtx, agent, sandbox === undefined ? undefined : { ...sandbox, sessionId }, hostChat)
+    }
     mountComposio(agentCtx, {
       grants: effectiveGrants(agent),
       approvalVerbs: new Set(host.composio.approvalVerbs),

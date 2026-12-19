@@ -20,8 +20,10 @@
  */
 
 import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createHostBrowserProvider, resolvePlaywrightMcp } from './browser/host-browser.ts'
 import { createHostProvider, defaultThisComputerFolder } from './local/computer.ts'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
@@ -591,9 +593,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   // The local edition (a SQLite file) also offers "This computer": the machine itself, in a folder the person chose.
   if ('file' in config.database) {
     const appData = process.env['AGENTRY_APP_DATA_DIR']?.trim()
+    const appDataDir = appData || dirname(config.database.file)
     sandboxes.register(createHostProvider({
-      dataDir: [appData || dirname(config.database.file), ...(process.env['DSH_HOME']?.trim() ? [process.env['DSH_HOME'].trim()] : [])],
+      dataDir: [appDataDir, ...(process.env['DSH_HOME']?.trim() ? [process.env['DSH_HOME'].trim()] : [])],
       home: process.env['AGENTRY_HOST_HOME']?.trim() || homedir(),
+      profilesDir: appDataDir,
+      browser: createHostBrowserProvider({ platform: process.platform, env: process.env, dataDir: appDataDir, exists: existsSync, playwrightMcp: () => resolvePlaywrightMcp(process.env, existsSync) }),
       defaultFolder: owner => defaultThisComputerFolder(runtime.workspacesRoot, owner),
     }))
   }
