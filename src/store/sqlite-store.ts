@@ -10,6 +10,7 @@ import type { DatabaseSync } from 'node:sqlite'
 import type pg from 'pg'
 import { openCompat } from './sqlite/pg-compat.ts'
 import { sqliteLearningData, sqliteUsage } from './sqlite/learning.ts'
+import { createSqliteState } from '../channels/sqlite-state.ts'
 import { storeOverPool } from './postgres.ts'
 import type { Store } from './store.ts'
 
@@ -24,5 +25,6 @@ export function storeOnDatabase(db: DatabaseSync): Store {
     ...base,
     learningData: sqliteLearningData(base.learningData, pool),
     usage: sqliteUsage(base.usage, pool),
+    channelState: keyPrefix => createSqliteState(db, keyPrefix),
   }
 }

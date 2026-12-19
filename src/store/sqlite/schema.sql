@@ -322,7 +322,42 @@ create table channel_pairing_codes (
 );
 create index channel_pairing_codes_owner on channel_pairing_codes (owner_id, created_at desc);
 
--- The chat_state_* tables belong to @chat-adapter/state-pg, which talks to Postgres itself; not created here.
+-- Chat SDK state (subscriptions, locks, cache, lists, queues), used by `createSqliteState`. Times are epoch milliseconds.
+create table chat_state_subscriptions (
+  key_prefix text not null,
+  thread_id text not null,
+  primary key (key_prefix, thread_id)
+);
+create table chat_state_locks (
+  key_prefix text not null,
+  thread_id text not null,
+  token text not null,
+  expires_at integer not null,
+  primary key (key_prefix, thread_id)
+);
+create table chat_state_cache (
+  key_prefix text not null,
+  cache_key text not null,
+  value text not null,
+  expires_at integer,
+  primary key (key_prefix, cache_key)
+);
+create table chat_state_lists (
+  seq integer primary key autoincrement,
+  key_prefix text not null,
+  list_key text not null,
+  value text not null,
+  expires_at integer
+);
+create index chat_state_lists_key on chat_state_lists (key_prefix, list_key, seq);
+create table chat_state_queues (
+  seq integer primary key autoincrement,
+  key_prefix text not null,
+  thread_id text not null,
+  value text not null,
+  expires_at integer not null
+);
+create index chat_state_queues_key on chat_state_queues (key_prefix, thread_id, seq);
 
 create table channel_configs (
   provider text primary key,

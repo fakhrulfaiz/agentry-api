@@ -55,3 +55,12 @@ export class ChannelDependencyError extends Error {
     this.name = 'ChannelDependencyError'
   }
 }
+
+/**
+ * @param id - adapter id.
+ * @param options - the adapter's saved options.
+ * @returns whether it can receive messages with no public webhook: Telegram in `polling` mode.
+ */
+export function worksWithoutWebhook(id: string, options: Record<string, unknown> | undefined): boolean {
+  return id === 'telegram' && options?.['mode'] === 'polling'
+}

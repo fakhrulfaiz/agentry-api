@@ -1272,6 +1272,7 @@ paths:
                         setup_url: { type: string, format: uri }
                         configured: { type: boolean }
                         enabled: { type: boolean }
+                        available: { type: boolean, description: "Present and false when this install has no public address and the adapter needs one (the local edition runs Telegram by polling only)." }
                         state: { type: string, enum: [off, starting, running, failed], description: "The channel runtime, for an enabled adapter; off otherwise. One runtime serves every adapter." }
                         error: { type: string, description: "Why the runtime failed. Never carries credentials." }
         "401": { $ref: "#/components/responses/Unauthenticated" }

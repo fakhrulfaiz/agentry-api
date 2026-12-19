@@ -659,6 +659,11 @@ export interface Store {
   channelBindings: ChannelBindingStore
   channelCodes: ChannelCodeStore
   channelConfigs: ChannelConfigStore
+  /**
+   * Chat SDK state adapter kept by this store itself (the SQLite store); `undefined` for Postgres, whose channel
+   * runtime opens its own pool state. Typed `unknown` so this file does not import the Chat SDK.
+   */
+  channelState?: (keyPrefix: string) => unknown
   externalRuns: ExternalRunCollection
   /** What each configured model is for; chat models have no row. */
   modelKinds: ModelKindCollection

@@ -381,7 +381,7 @@ export class AgentsGateway {
     this.botDepartmentRoutes = botsOn ? new BotDepartmentRoutes(host) : undefined
     this.roomRoutes = botsOn ? new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId)) : undefined
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
-    this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined), options.channelHealth)
+    this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined), options.channelHealth, options.publicWebhooks ?? true)
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.mcpServerRoutes = new McpServerRoutes(host)

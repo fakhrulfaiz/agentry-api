@@ -10,7 +10,7 @@ import type { Features } from '../features.ts'
 import { listDepartments } from '../bot-departments.ts'
 import { getBot, listBots } from '../bot-records.ts'
 import type { ResolvedChannelsConfig } from './config.ts'
-import { ChannelDependencyError } from './config.ts'
+import { ChannelDependencyError, worksWithoutWebhook } from './config.ts'
 import type { Store } from '../store/store.ts'
 import type { AgentsGateway } from '../gateway.ts'
 import { NOTIFY_ACTION_ID, type NotifyMessage } from '../notify/types.ts'
@@ -35,7 +35,12 @@ interface ChatSlashCommandEvent { command: string; text: string; user: { userId:
 export interface ChannelRuntimeDeps {
   ctx: Context
   config: ResolvedChannelsConfig
-  databaseUrl: string
+  /** Postgres URL: the runtime opens its own pool for Chat SDK state. Not needed when `state` is given. */
+  databaseUrl?: string
+  /** Chat SDK state adapter from the caller (the SQLite edition); replaces the Postgres pool state. */
+  state?: unknown
+  /** Whether this API has an address platforms can post to (default true). Off: only polling adapters start (Telegram with `mode: 'polling'`). */
+  publicWebhooks?: boolean
   gateway: AgentsGateway
   store: Store
   /** Which optional features are on (default: all). */
@@ -304,11 +309,16 @@ async function dispatchWebhook(chat: ChatLike, provider: string, req: IncomingMe
 /** Start the configured Chat SDK adapters and mount one verified webhook route per adapter. */
 export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() => Promise<void>> {
   if (!deps.config.enabled) return async () => undefined
-  const enabled = CHANNEL_ADAPTERS.filter(adapter => deps.config.adapters[adapter.id]?.enabled)
-  if (enabled.length === 0) throw new Error('agents-api: channels are enabled but no adapters are configured')
-  const pool = new Pool({ connectionString: deps.databaseUrl })
+  const configured = CHANNEL_ADAPTERS.filter(adapter => deps.config.adapters[adapter.id]?.enabled)
+  if (configured.length === 0) throw new Error('agents-api: channels are enabled but no adapters are configured')
+  const publicWebhooks = deps.publicWebhooks ?? true
+  const enabled = configured.filter(adapter => publicWebhooks || worksWithoutWebhook(adapter.id, deps.config.adapters[adapter.id]?.options))
+  for (const skipped of configured.filter(adapter => !enabled.includes(adapter))) deps.ctx.logger.warn(`agents-api: channel ${skipped.id} needs a public address and is unavailable in the local edition`)
+  if (enabled.length === 0) return async () => undefined
+  if (deps.state === undefined && deps.databaseUrl === undefined) throw new Error('agents-api: channels need a state adapter or a Postgres URL')
+  const pool = deps.state === undefined ? new Pool({ connectionString: deps.databaseUrl }) : undefined
   try {
-    const [chatModule, stateModule] = await Promise.all([import('chat'), import('@chat-adapter/state-pg')])
+    const [chatModule, stateModule] = await Promise.all([import('chat'), deps.state === undefined ? import('@chat-adapter/state-pg') : Promise.resolve(undefined)])
     const adapters: Record<string, unknown> = {}
     for (const definition of enabled) {
       try {
@@ -320,9 +330,9 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
         throw new ChannelDependencyError(definition.packageName, cause)
       }
     }
-    const createState = stateModule.createPostgresState as (options: Record<string, unknown>) => unknown
+    const state = deps.state ?? (stateModule!.createPostgresState as (options: Record<string, unknown>) => unknown)({ client: pool, keyPrefix: 'agentry-channels', autoCreateSchema: false })
     const Chat = chatModule.Chat as unknown as new (options: Record<string, unknown>) => ChatLike
-    const chat = new Chat({ userName: 'agentry', adapters, state: createState({ client: pool, keyPrefix: 'agentry-channels', autoCreateSchema: false }), fallbackStreamingPlaceholderText: null, logger: 'error' })
+    const chat = new Chat({ userName: 'agentry', adapters, state, fallbackStreamingPlaceholderText: null, logger: 'error' })
     const handle = async (thread: ChatThread, message: ChatMessage, channel: ChatChannel) => handleMessage(deps, deps.store, thread, message, channel)
     chat.onDirectMessage(handle)
     chat.onNewMention(handle)
@@ -362,7 +372,7 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
     await chat.initialize()
     const telegramOptions = deps.config.adapters['telegram']?.options
     if (enabled.some(adapter => adapter.id === 'telegram') && telegramOptions) await registerTelegramCommands(telegramOptions, deps.ctx)
-    const disposers = enabled.map(adapter => {
+    const disposers = enabled.filter(adapter => publicWebhooks || !worksWithoutWebhook(adapter.id, deps.config.adapters[adapter.id]?.options)).map(adapter => {
       const customPath = deps.config.adapters[adapter.id]?.options['webhookPath']
       const path = typeof customPath === 'string' && customPath.startsWith('/') ? customPath : adapter.webhookPath
       return deps.ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
@@ -371,10 +381,10 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
       detachNotifier()
       for (const dispose of disposers) dispose()
       await chat.shutdown()
-      await pool.end()
+      await pool?.end()
     }
   } catch (error) {
-    await pool.end()
+    await pool?.end()
     throw error
   }
 }

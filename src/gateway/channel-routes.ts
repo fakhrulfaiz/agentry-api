@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import type { ChannelHealth, ResolvedChannelsConfig } from '../channels/config.ts'
+import { worksWithoutWebhook, type ChannelHealth, type ResolvedChannelsConfig } from '../channels/config.ts'
 import { CHANNEL_ADAPTERS, channelAdapter } from '../channels/catalog.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { getAdapter } from 'chat/adapters'
@@ -16,6 +16,7 @@ export class ChannelRoutes {
     private readonly vault: ChannelConfigVault,
     private readonly onConfigChanged: () => Promise<void> = async () => undefined,
     private readonly health: () => ChannelHealth = () => ({ state: 'off' }),
+    private readonly publicWebhooks = true,
   ) {}
 
   async catalog(): Promise<unknown[]> {
@@ -38,6 +39,7 @@ export class ChannelRoutes {
         setup_url: adapter.setupUrl,
         configured: saved.has(adapter.id) || this.config.adapters[adapter.id] !== undefined,
         enabled,
+        ...(this.publicWebhooks || adapter.id === 'telegram' ? {} : { available: false }),
         state: enabled ? health.state : 'off',
         ...(enabled && health.error !== undefined ? { error: health.error } : {}),
         ...(env ? { setup: {
@@ -77,8 +79,13 @@ export class ChannelRoutes {
     if (provider === 'telegram') {
       if (!isNonEmptyString(options['botToken'])) { badRequest(res, 'Telegram requires botToken'); return }
       if (options['mode'] !== undefined && !['auto', 'polling', 'webhook'].includes(String(options['mode']))) { badRequest(res, 'Telegram mode must be auto, polling, or webhook'); return }
+      if (!this.publicWebhooks) {
+        if (options['mode'] === 'webhook') { badRequest(res, 'This install has no public address, so Telegram can only use polling'); return }
+        options['mode'] = 'polling'
+      }
       if (options['mode'] === 'webhook' && !isNonEmptyString(options['secretToken'])) { badRequest(res, 'Telegram webhook mode requires secretToken'); return }
     }
+    if (!this.publicWebhooks && !worksWithoutWebhook(provider, options)) { badRequest(res, 'This install has no public address; only Telegram (polling) is available'); return }
     const previous = await this.vault.get(provider)
     await this.vault.set(provider, options, principal.owner)
     try {

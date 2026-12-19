@@ -630,9 +630,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   let restartChannelRuntime: (() => Promise<void>) | undefined
   let channelHealth: ChannelHealth = { state: 'off' }
   const features = resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] })
+  // Platforms post to a public address; the local edition has none, so only polling channels run there (`AGENTRY_PUBLIC_WEBHOOKS=1` overrides).
+  const publicWebhooks = process.env['AGENTRY_PUBLIC_WEBHOOKS'] === undefined || process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '' ? 'url' in config.database : process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '1'
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     features,
     channels: config.channels,
+    publicWebhooks,
     workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
     ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
@@ -720,7 +723,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       channelHealth = { state: channels.enabled ? 'starting' : 'off' }
       if (!channels.enabled) return
       try {
-        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: databaseUrlOf(config.database), gateway, store: attached, features })
+        stopChannels = await startChannelRuntime({ ctx, config: channels, ...('url' in config.database ? { databaseUrl: config.database.url } : {}), ...(attached.channelState === undefined ? {} : { state: attached.channelState('agentry-channels') }), publicWebhooks, gateway, store: attached, features })
         channelHealth = { state: 'running' }
       } catch (error: unknown) {
         channelHealth = { state: 'failed', error: channelStartError(error) }
@@ -964,16 +967,6 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
     throw new Error(`agents-api: "uploads.dir" (${dir}) is not writable: ${errorMessage(error)}`, { cause: error })
   }
   return () => undefined
-}
-
-/**
- * @param database - the resolved database.
- * @returns its Postgres URL; channels only run on Postgres until their state moves (see Task 3).
- * @throws for the SQLite edition.
- */
-function databaseUrlOf(database: DatabaseConfig): string {
-  if ('file' in database) throw new Error('agents-api: channels need Postgres in this build')
-  return database.url
 }
 
 /**

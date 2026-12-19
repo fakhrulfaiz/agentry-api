@@ -53,6 +53,8 @@ export interface Route {
 export interface GatewayOptions {
   /** Which optional features are on (default: all). */
   features?: Features
+  /** Whether platforms can post to this API (default true). Off in the local edition: channels other than polling ones are unavailable. */
+  publicWebhooks?: boolean
   /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */
   webUrl?: string
   /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */
