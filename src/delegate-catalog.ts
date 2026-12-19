@@ -10,22 +10,18 @@ import type { OwnerId } from './auth/authenticator.ts'
 import type { Store } from './store/store.ts'
 import type { AgentDelegation, OAIAgent } from './types.ts'
 
-/** At most this many targets are spelled out in the tool description. */
-export const DELEGATE_SEARCH_THRESHOLD = 20
+export { DELEGATE_SEARCH_THRESHOLD } from './delegation/targets.ts'
 
 /** One allowed delegate, as seen by the tool and the preset registry. */
 export interface DelegateTarget {
   id: string
   name: string
-  /** Exact qualified label the model passes to `delegate_to_agent`. */
+  /** Exact qualified label the model passes to `delegate`. */
   label: string
   description: string
   model: string
   builtIn: boolean
 }
-
-/** The fields the model-facing text and search need; useful for table-driven tests. */
-export type DelegateSummary = Pick<DelegateTarget, 'label' | 'description'>
 
 export interface DelegateCatalogDeps {
   owner: OwnerId
@@ -34,7 +30,8 @@ export interface DelegateCatalogDeps {
   store: Store
   defaultModel: string
   delegation: AgentDelegation | undefined
-  multiAgentEnabled: boolean
+  /** The agent's `multi_agent.enabled`: unset counts as on, an explicit `false` is Off. */
+  multiAgentEnabled: boolean | undefined
 }
 
 /** @returns the short id suffix that disambiguates two agents with one name. */
@@ -49,7 +46,7 @@ function shortId(id: string): string {
  */
 export async function resolveDelegateTargets(deps: DelegateCatalogDeps): Promise<DelegateTarget[]> {
   const { owner, selfId, store, defaultModel, delegation, multiAgentEnabled } = deps
-  if (!multiAgentEnabled || delegation?.mode === 'off') return []
+  if (multiAgentEnabled === false || delegation?.mode === 'off') return []
   const chosen = delegation?.mode === 'choose' ? [...new Set(delegation.agent_ids)] : undefined
   const rows: OAIAgent[] = chosen === undefined
     ? (await listSavedAgents(store, owner, { limit: 100 })).data
@@ -84,44 +81,4 @@ export async function resolveDelegateTargets(deps: DelegateCatalogDeps): Promise
     }
   }
   return targets
-}
-
-/**
- * The `delegate_to_agent` description: a short catalog below the threshold,
- * otherwise the instruction to search first.
- * @param targets - allowed targets.
- */
-export function delegateToolDescription(targets: readonly DelegateSummary[]): string {
-  const header = 'Start a saved agent on a task. Use its exact qualified name, never a bare name. A delegated child can ask for approval; its request appears in this chat for the user to answer.'
-  if (targets.length > DELEGATE_SEARCH_THRESHOLD) {
-    return `${header} More than ${String(DELEGATE_SEARCH_THRESHOLD)} agents are available: call find_agent with a query to get qualified names and descriptions, then call this tool with one.`
-  }
-  return `${header}\nAvailable agents:\n${targets.map(t => `- ${t.label} — ${t.description}`).join('\n')}`
-}
-
-/**
- * @param targets - allowed targets.
- * @param query - the model's search words.
- * @returns up to ten targets whose label or description contains the words.
- */
-export function findDelegateTargets(targets: readonly DelegateSummary[], query: string): DelegateSummary[] {
-  const words = query.toLowerCase().split(/\s+/u).filter(Boolean)
-  if (words.length === 0) return []
-  return targets
-    .filter(target => {
-      const text = `${target.label} ${target.description}`.toLowerCase()
-      return words.every(word => text.includes(word))
-    })
-    .slice(0, 10)
-}
-
-/**
- * @param targets - allowed targets.
- * @returns a refusal that lists the qualified labels the model may use.
- */
-export function unknownDelegateError(targets: readonly DelegateSummary[]): string {
-  const labels = targets.length > DELEGATE_SEARCH_THRESHOLD
-    ? [...targets.slice(0, 10).map(t => t.label), '… (call find_agent for the rest)']
-    : targets.map(t => t.label)
-  return `Unknown agent. Use one of these qualified names: ${labels.join(', ')}.`
 }

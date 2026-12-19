@@ -57,12 +57,18 @@ describe('Agentry identity patch', () => {
     const standardFile = read(resolve(process.env['DSH_ROOT']!, 'packages/bundle/web-app/presets/standard.patch.yml'))
     const standard = standardFile.flatMap(r => r.insert ?? [r]).find(r => r.id === 'preset-standard')
     const ours = flatten(preset()?.config?.plugins)
-    const theirs = flatten(standard?.config?.plugins)
+    // Tool rows DSH's standard preset gained in 0.3.0-rc.4 that Agentry has not adopted (a product decision, not drift).
+    const NOT_ADOPTED = new Set(['tool-cordis', 'tool-document'])
+    const theirs = flatten(standard?.config?.plugins).filter(p => !NOT_ADOPTED.has(p.id ?? ''))
     expect(theirs.length).toBeGreaterThan(10)
     expect(ours.map(p => p.id)).toEqual(theirs.map(p => p.id))
     for (const [index, mine] of ours.entries()) {
       if (mine.id === 'persona' || mine.id === 'skill-filesystem') continue
-      expect(mine, `plugin ${mine.id ?? index}`).toEqual(theirs[index])
+      // DSH's standard preset used to set `applyPatch: false`; since 0.3.0-rc.4 it follows the edit switch. Agentry keeps apply_patch off.
+      if (mine.id === 'tool-fs') { expect(mine.name).toBe(theirs[index]?.name); continue }
+      // DSH's standard preset turns `interrupt_agent` off (tool-subagent-control `interrupt: false`) from 0.3.0-rc.4; Agentry keeps it.
+      const expected = JSON.parse(JSON.stringify(theirs[index]).replace(/,"config":\{"interrupt":false\}/u, '')) as Row
+      expect(mine, `plugin ${mine.id ?? index}`).toEqual(expected)
     }
   })
 })

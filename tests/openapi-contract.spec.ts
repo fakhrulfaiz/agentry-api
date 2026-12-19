@@ -10,6 +10,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { createStaticKeyAuthenticator } from '../src/auth/static-key.ts'
+import { ownerId } from '../src/auth/authenticator.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
@@ -49,7 +50,7 @@ function fakeContext(): Context {
     sessions: { get: (id: string) => agents.has(id) ? { id } : undefined },
     llm: fakeLlm(),
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
-    tools: { schemas: () => [{ name: 'web_fetch', description: 'Fetch a URL', parameters: { type: 'object', properties: {} } }] },
+    tools: { getAll: () => [{ name: 'web_fetch', description: 'Fetch a URL', parameters: { type: 'object', properties: {} } }] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
   } as unknown as Context
 }
@@ -200,6 +201,140 @@ describe('OpenAPI responses', () => {
     }
     const items = await call('GET', '/v1/agents/sessions/{session_id}/items', { session_id: id }, undefined, 200)
     expect(items.data).toMatchObject([{ role: 'user', source: 'schedule', schedule_id: 'schedule-a', content: [{ text: 'Check the build' }] }])
+  })
+
+  it('validates workflow definitions, revisions and versions', async () => {
+    const owners: Authenticator = {
+      authenticate: req => Promise.resolve({ ok: true as const, principal: { owner: ownerId(String(req.headers['x-owner'] ?? 'alice')), roles: new Set(['agentry-user' as const]) } }),
+    }
+    const { call, origin } = await start(owners)
+    const agent = await call('POST', '/v1/agents', {}, { model: 'm', name: 'Helper', description: 'Helps' }, 200)
+    const graph = {
+      nodes: [
+        { id: 't', kind: 'trigger', at: { x: 0, y: 0 }, fields: { triggerType: 'schedule' }, schedule: { kind: 'every', minutes: 5 } },
+        { id: 'a', kind: 'agent', at: { x: 200, y: 0 }, fields: { agentId: agent.id } },
+        { id: 'n', kind: 'note', at: { x: 0, y: 100 }, fields: { text: 'why' } },
+      ],
+      edges: [{ id: 'e1', from: 't', to: 'a', type: 'text' }],
+    }
+    const features = await call('GET', '/v1/agents/workflows/features', {}, undefined, 200)
+    expect(features).toMatchObject({ triggers: ['manual', 'schedule', 'webhook', 'message', 'workflow'], outputs: ['notify'], format: 1 })
+    const made = await call('POST', '/v1/agents/workflows', {}, { title: 'Digest', graph }, 201)
+    expect(made).toMatchObject({ title: 'Digest', revision: 1, graph })
+    await call('POST', '/v1/agents/workflows', {}, { title: '' }, 400)
+    const bad = await call('POST', '/v1/agents/workflows', {}, { title: 'X', graph: { ...graph, edges: [{ id: 'e', from: 'a', to: 't', type: 'text' }] } }, 400)
+    expect(bad.error.message).toContain('takes no input')
+
+    const id = { workflow_id: made.id as string }
+    const listed = await call('GET', '/v1/agents/workflows', {}, undefined, 200)
+    expect(listed.data).toEqual([{ id: made.id, title: 'Digest', steps: 2, updated_at: made.updated_at, last_run: null, published: { revision: 1, at: made.created_at }, changed: false }])
+    const detail = await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
+    expect(detail.triggers).toEqual([{ node_id: 't', type: 'schedule', next_due_at: made.created_at + 300 }])
+    expect(made.armed).toBeUndefined()
+
+    const renamed = await call('PUT', '/v1/agents/workflows/{workflow_id}', id, { title: 'Daily digest', baseRevision: 1 }, 200)
+    expect(renamed).toMatchObject({ revision: 2, graph })
+    const stale = await call('PUT', '/v1/agents/workflows/{workflow_id}', id, { title: 'Old', baseRevision: 1 }, 409)
+    expect(stale).toMatchObject({ error: { code: 'revision_conflict' }, current: { workflow: { revision: 2, title: 'Daily digest' } } })
+    await call('PUT', '/v1/agents/workflows/{workflow_id}', id, { graph: { nodes: [], edges: [] }, baseRevision: 2 }, 200)
+    const versions = await call('GET', '/v1/agents/workflows/{workflow_id}/versions', id, undefined, 200)
+    expect(versions.data.map((v: any) => [v.revision, v.kind])).toEqual([[3, 'auto'], [1, 'auto']])
+    const restored = await call('POST', '/v1/agents/workflows/{workflow_id}/versions/{version_id}/restore', { ...id, version_id: versions.data[1].id }, undefined, 200)
+    expect(restored.workflow).toMatchObject({ revision: 4, graph })
+
+    expect((await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)).workflow).toMatchObject({ paused: true, revision: 4 })
+    expect((await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: false }, 200)).workflow.paused).toBeUndefined()
+
+    // A draft autosave leaves what is published alone; publishing takes the draft as it is.
+    const edited = await call('PUT', '/v1/agents/workflows/{workflow_id}', id, { title: 'Draft only', baseRevision: 4, publish: false }, 200)
+    expect(edited).toMatchObject({ revision: 5, changed: true, published: { revision: 3 } })
+    const live = await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: true }, 200)
+    expect(live.workflow).toMatchObject({ revision: 5, changed: false, published: { revision: 5 } })
+    expect((await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: false }, 200)).workflow).toMatchObject({ published: null, changed: false })
+    await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: 'yes' }, 400)
+    await call('POST', '/v1/agents/workflows/{workflow_id}/publish', id, { published: true }, 200)
+
+    for (const [method, path, body] of [
+      ['GET', '', undefined], ['PUT', '', { title: 'Mine', baseRevision: 5 }], ['DELETE', '', undefined], ['POST', '/pause', { paused: true }], ['POST', '/publish', { published: true }],
+      ['GET', '/versions', undefined], ['POST', `/versions/${versions.data[1].id as string}/restore`, undefined],
+    ] as const) {
+      const res = await fetch(`${origin}/v1/agents/workflows/${made.id as string}${path}`, { method, headers: { 'x-owner': 'bob', 'openai-beta': 'agents=v1', 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
+      expect([method, path, res.status]).toEqual([method, path, 404])
+    }
+    await call('DELETE', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
+    await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 404)
+  })
+
+  it('runs a workflow from its webhook address, which needs no token and can be replaced', async () => {
+    const { call, origin } = await start()
+    const graph = { nodes: [{ id: 'h', kind: 'trigger', at: { x: 0, y: 0 }, fields: { triggerType: 'webhook' } }], edges: [] }
+    const made = await call('POST', '/v1/agents/workflows', {}, { title: 'Hooked', graph }, 201)
+    expect(made.hooks).toBeUndefined()
+    const id = { workflow_id: made.id as string }
+    const first = (await call('GET', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)).triggers[0].hook_url as string
+    expect(first).toContain(`${origin}/v1/agents/workflows/hooks/${made.id as string}/`)
+    const send = (url: string, headers: Record<string, string> = {}) => fetch(url, { method: 'POST', headers, body: 'ping' })
+    const ran = await send(first, { 'x-github-delivery': 'd1' })
+    expect(ran.status).toBe(202)
+    const { run_id } = await ran.json() as { run_id: string }
+    expect(await (await send(first, { 'x-github-delivery': 'd1' })).json()).toEqual({ run_id })
+    const fresh = await call('POST', '/v1/agents/workflows/{workflow_id}/triggers/{node_id}/reset-hook', { ...id, node_id: 'h' }, undefined, 200)
+    expect((await send(first)).status).toBe(404)
+    expect((await send(fresh.triggers[0].hook_url)).status).toBe(202)
+    await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)
+    expect((await send(fresh.triggers[0].hook_url)).status).toBe(409)
+    const runs = await call('GET', '/v1/agents/workflows/{workflow_id}/runs', id, undefined, 200)
+    expect(runs.data.map((run: { source: string }) => run.source)).toEqual(['webhook', 'webhook'])
+  })
+
+  it('validates workflow runs, approvals and solo steps', async () => {
+    const { call } = await start()
+    const graph = {
+      nodes: [
+        { id: 't', kind: 'trigger', at: { x: 0, y: 0 }, fields: { triggerType: 'manual' } },
+        { id: 'c', kind: 'condition', at: { x: 0, y: 0 }, fields: { operator: 'contains', value: 'ship' } },
+        { id: 'ok', kind: 'approval', at: { x: 0, y: 0 }, fields: {} },
+        { id: 'o', kind: 'output', at: { x: 0, y: 0 }, fields: { target: 'notify' } },
+      ],
+      edges: [{ id: 'e1', from: 't', to: 'c', type: 'text' }, { id: 'e2', from: 'c', to: 'ok', type: 'text', branch: 'yes' }, { id: 'e3', from: 'ok', to: 'o', type: 'text' }],
+    }
+    const made = await call('POST', '/v1/agents/workflows', {}, { title: 'Release', graph }, 201)
+    const id = { workflow_id: made.id as string }
+    const runs = '/v1/agents/workflows/{workflow_id}/runs'
+    await call('POST', runs, id, {}, 400)
+    await call('POST', runs, id, { requestId: 'r0', fromNodeId: 'nope' }, 404)
+    const run = await call('POST', runs, id, { requestId: 'r1', input: 'ship it' }, 202)
+    expect(run).toMatchObject({ number: 1, status: 'approval', trigger_node_id: 't', source: 'manual' })
+    expect(run.graph).toBeUndefined()
+    expect((await call('POST', runs, id, { requestId: 'r1' }, 202)).id).toBe(run.id)
+    const list = await call('GET', runs, id, undefined, 200)
+    expect(list.data.map((item: any) => item.id)).toEqual([run.id])
+
+    const at = { ...id, run_id: run.id as string }
+    const detail = await call('GET', `${runs}/{run_id}`, at, undefined, 200)
+    const waiting = detail.steps.find((step: any) => step.node_id === 'ok')
+    expect(waiting).toMatchObject({ status: 'approval', attempt: 1 })
+    const step = { ...at, step_id: waiting.id as string }
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/retry`, step, { requestId: 'x' }, 409)
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/decision`, step, {}, 400)
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/decision`, step, { approved: true }, 200)
+    await call('POST', `${runs}/{run_id}/steps/{step_id}/decision`, step, { approved: false }, 409)
+    await vi.waitFor(async () => { expect((await call('GET', `${runs}/{run_id}`, at, undefined, 200)).run.status).toBe('done') })
+
+    const again = await call('POST', runs, id, { requestId: 'r2', input: 'ship' }, 202)
+    expect(again.number).toBe(2)
+    const stopped = await call('POST', `${runs}/{run_id}/cancel`, { ...id, run_id: again.id as string }, undefined, 200)
+    expect(stopped.status).toBe('stopped')
+
+    await call('POST', '/v1/agents/workflows/{workflow_id}/steps/{node_id}/run', { ...id, node_id: 'ok' }, { requestId: 's1' }, 400)
+    const solo = await call('POST', '/v1/agents/workflows/{workflow_id}/steps/{node_id}/run', { ...id, node_id: 'c' }, { requestId: 's2' }, 202)
+    expect(solo).toMatchObject({ run_id: null, status: 'done', branch: 'yes' }) // tested on what the last run gave it
+    await call('GET', '/v1/agents/workflows/{workflow_id}/steps/{step_id}', { ...id, step_id: solo.id as string }, undefined, 200)
+
+    await call('POST', '/v1/agents/workflows/{workflow_id}/pause', id, { paused: true }, 200)
+    expect((await call('POST', runs, id, { requestId: 'r3' }, 409)).error.code).toBe('workflow_paused')
+    await call('GET', `${runs}/{run_id}`, { ...id, run_id: 'wr_missing' }, undefined, 404)
+    await call('DELETE', '/v1/agents/workflows/{workflow_id}', id, undefined, 200)
   })
 
   it('validates scheduled task requests and responses', async () => {

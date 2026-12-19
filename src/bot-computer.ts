@@ -2,7 +2,8 @@
  * A bot's computer. `own` and `desktop` bots get a sandbox environment made for them on their first turn
  * (standard template, or the built-in Desktop template), named after the bot, with `bot_id` in its metadata.
  * It is kept between chats; one that was deleted is made again. `sandbox` is one the owner picked and `server`
- * has none. A chat may override the bot's computer with a sandbox or the server.
+ * has none. `shared` bots all use one environment per owner ("Bots' computer", found by a metadata marker, made on
+ * first need and again when deleted), each in its own folder `bots/<folder>` of its workspace. A chat may override the bot's computer with a sandbox or the server.
  */
 
 import type { OwnerId } from './auth/authenticator.ts'
@@ -21,14 +22,25 @@ export interface BotComputerDeps {
   store: Store
   /** Creates a sandbox environment and waits for it; `metadata` is kept on the record. */
   provision: (owner: OwnerId, body: Record<string, unknown>, metadata: Record<string, string>) => Promise<{ id: string }>
+  /** Whether this deployment has the sandbox provider; without it a bot works on the server (default yes). */
+  sandboxes?: (() => boolean) | undefined
   logger?: { warn: (message: string) => void } | undefined
 }
+
+/** Metadata marker of the owner's shared computer (found by it, never by name). */
+export const SHARED_MARKER = 'shared_bots'
+/** Name of the shared computer. */
+export const SHARED_NAME = "Bots' computer"
+/** One browser profile for the shared computer's sign-ins. */
+const SHARED_PROFILE = 'bots-shared'
 
 /** Resolves which environment a bot's turn runs in, making the bot's own computer when it has none yet. */
 export class BotComputers {
   readonly #deps: BotComputerDeps
   /** One creation per bot at a time, so two turns never make two computers. */
   readonly #making = new Map<string, Promise<string | undefined>>()
+  /** Shared-computer work per owner, one at a time: one computer is made, and no two bots get the same folder. */
+  readonly #shared = new Map<string, Promise<unknown>>()
 
   constructor(deps: BotComputerDeps) {
     this.#deps = deps
@@ -40,12 +52,75 @@ export class BotComputers {
    */
   async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
     const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
+    if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : undefined
     if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : undefined
     const bot = await getBot(this.#deps.store, owner, botId)
     if (bot === undefined) return undefined
     const computer = botComputerOf(bot)
+    if (computer.kind !== 'sandbox' && computer.kind !== 'server' && !this.#available()) return undefined
     if (computer.kind === 'own' || computer.kind === 'desktop') return this.ensure(owner, bot)
+    if (computer.kind === 'shared') return this.#serial(owner, () => this.#ensureShared(owner, bot.id))
     return computer.environment_id ?? undefined
+  }
+
+  /**
+   * @returns the folder (relative to the workspace, `bots/<folder>`) the bot works in when its chat runs on `environmentId`,
+   * which is the owner's shared computer; `undefined` on any other computer. Gives the bot its folder when it has none.
+   */
+  async directoryFor(owner: OwnerId, botId: string, environmentId: string): Promise<string | undefined> {
+    const record = await this.#deps.store.environments.get(owner, environmentId)
+    if (record?.provider_metadata[SHARED_MARKER] !== '1') return undefined
+    return this.#serial(owner, async () => {
+      const bot = await getBot(this.#deps.store, owner, botId)
+      if (bot === undefined) return undefined
+      return `bots/${await this.#folderOf(owner, bot)}`
+    })
+  }
+
+  #available(): boolean { return this.#deps.sandboxes?.() !== false }
+
+  #serial<T>(owner: OwnerId, work: () => Promise<T>): Promise<T> {
+    const previous = this.#shared.get(owner) ?? Promise.resolve()
+    const task = previous.then(work, work)
+    const tail = task.catch(() => undefined)
+    this.#shared.set(owner, tail)
+    void tail.then(() => { if (this.#shared.get(owner) === tail) this.#shared.delete(owner) })
+    return task
+  }
+
+  /** The bot's folder on the shared computer: kept once chosen, else its handle (a number follows when taken). */
+  async #folderOf(owner: OwnerId, bot: BotProfile): Promise<string> {
+    if (bot.computer_folder !== undefined) return bot.computer_folder
+    const taken = new Set((await this.#deps.store.bots.list(owner, { limit: 100 })).data.flatMap(other => other.id !== bot.id && other.computer_folder !== undefined ? [other.computer_folder] : []))
+    let folder = bot.handle
+    for (let n = 2; taken.has(folder); n += 1) folder = `${bot.handle}-${String(n)}`
+    const fresh = await getBot(this.#deps.store, owner, bot.id) ?? bot
+    await this.#deps.store.bots.update(owner, bot.id, { ...fresh, computer_folder: folder })
+    return folder
+  }
+
+  /** The owner's shared computer: the one with the marker that still works, else a new one. */
+  async #ensureShared(owner: OwnerId, botId: string): Promise<string | undefined> {
+    const store = this.#deps.store
+    let id: string | undefined
+    let after: string | undefined
+    scan: for (;;) {
+      const page = await store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
+      for (const record of page.data) {
+        if (record.provider_metadata[SHARED_MARKER] === '1' && await this.#usable(owner, record.id)) { id = record.id; break scan }
+      }
+      if (!page.has_more || page.last_id === null) break
+      after = page.last_id
+    }
+    id ??= (await this.#deps.provision(owner, { provider: 'sandbox', name: SHARED_NAME, profile_key: SHARED_PROFILE }, { [SHARED_MARKER]: '1', computer: 'shared' })).id
+    // Re-read: the owner may have changed the bot's computer while this one was being made.
+    const fresh = await getBot(store, owner, botId)
+    if (fresh !== undefined && botComputerOf(fresh).kind === 'shared') {
+      const folder = await this.#folderOf(owner, fresh)
+      const latest = await getBot(store, owner, botId) ?? fresh
+      if (latest.environment_id !== id) await store.bots.update(owner, botId, { ...latest, environment_id: id, computer_folder: folder })
+    }
+    return id
   }
 
   /** @returns the bot's own/desktop environment id, creating it once when it is missing. */
@@ -88,7 +163,8 @@ export class BotComputers {
     let id = await this.#findOwned(owner, bot.id, kind)
     if (id === undefined) {
       const name = `${bot.name.slice(0, 60)}'s computer`
-      id = (await this.#deps.provision(owner, { name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}) }, { bot_id: bot.id, computer: kind })).id
+      // The provider is named: the deployment's default may be plain folders on the server, which is no computer.
+      id = (await this.#deps.provision(owner, { provider: 'sandbox', name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}) }, { bot_id: bot.id, computer: kind })).id
     }
     // Re-read: the owner may have changed the bot's computer while this one was being made.
     const fresh = await getBot(store, owner, bot.id)
@@ -137,7 +213,7 @@ export async function listBotComputers(
     const none = (name: string): BotComputerRow => ({ ...base, name, place: null, state: 'none', state_at: null })
     if (kind === 'server') return none('This server')
     const record = environmentId === null ? undefined : await store.environments.get(owner, environmentId)
-    if (record === undefined) return none(`${names.get(botId) ?? 'Bot'}'s computer`)
+    if (record === undefined) return none(kind === 'shared' ? SHARED_NAME : `${names.get(botId) ?? 'Bot'}'s computer`)
     const name = record.provider_metadata['name'] ?? record.id
     const known = { ...base, name }
     const changedAt = record.updated_at ?? record.created_at
@@ -162,7 +238,7 @@ export async function listBotComputers(
     for (const room of rooms) {
       const override = room.computer
       if (override == null || !room.member_bot_ids.includes(bot.id)) continue
-      if (override.kind === computer.kind && override.environment_id === computer.environment_id) continue
+      if (override.kind === computer.kind && (override.kind === 'shared' || override.environment_id === computer.environment_id)) continue
       rows.push(await row(bot.id, override.kind, override.environment_id, room.id))
     }
   }
@@ -182,7 +258,9 @@ export function effectiveBrowser(chosen: string | undefined, allowed: readonly s
 /** What the "Your computer" text is filled from. */
 export interface ComputerNoteInput {
   name: string
-  kind: 'own' | 'desktop' | 'sandbox'
+  kind: 'own' | 'desktop' | 'shared' | 'sandbox'
+  /** Shared computer only: the bot's folder in the workspace (`bots/<folder>`). */
+  folder?: string | undefined
   /** The machine it runs on, when the sandbox service said. */
   place?: string | undefined
   workspace: string
@@ -194,6 +272,10 @@ export interface ComputerNoteInput {
 /** The "Your computer" text for a bot chat running on the bot's own computer. */
 export function computerNote(input: ComputerNoteInput): string {
   const what = input.kind === 'desktop' ? 'a desktop with a screen' : 'a Linux sandbox'
+  if (input.kind === 'shared') {
+    const home = input.folder === undefined ? input.workspace : `${input.workspace}/bots/${input.folder}`
+    return `Your computer: ${input.name} (${what}${input.place === undefined ? '' : `, on ${input.place}`}). It is shared with the owner's other bots, so other bots' files and software are on it too. Your own files belong in ${home}, which is also this chat's working directory; leave the other bots' folders alone. Software you installed and browser sign-ins stay between chats, so check what is there before reinstalling or recreating. This chat already runs on it; you don't need sandbox_create or sandbox_exec for it.`
+  }
   const lines = [
     `Your computer: ${input.name} (${what}${input.place === undefined ? '' : `, on ${input.place}`}). It is yours across all your chats: files in ${input.workspace}, software you installed and browser sign-ins stay between chats, so check what is there before reinstalling or recreating. This chat already runs on it; you don't need sandbox_create or sandbox_exec for it.`,
   ]
@@ -220,16 +302,16 @@ export async function resolveComputerNote(deps: ComputerNoteDeps, owner: OwnerId
     const bot = await getBot(deps.store, owner, botId)
     if (bot === undefined) return undefined
     const override = roomId === undefined ? undefined : (await getRoom(deps.store, owner, roomId))?.computer
-    const computer = override != null ? { kind: override.kind === 'sandbox' ? 'sandbox' as const : 'server' as const, environment_id: override.environment_id } : botComputerOf(bot)
+    const computer = override != null ? { kind: override.kind, environment_id: override.kind === 'shared' ? environmentId : override.environment_id } : botComputerOf(bot)
     if (computer.kind === 'server' || computer.environment_id !== environmentId) return undefined
     const record: EnvironmentRecord | undefined = await deps.store.environments.get(owner, environmentId)
     const workspace = record?.provider_metadata['workspace_directory']
     if (record === undefined || record.provider !== 'sandbox' || workspace === undefined) return undefined
     const sandboxId = record.provider_metadata['sandbox_id']
-    const kind = computer.kind === 'desktop' ? 'desktop' : computer.kind === 'own' ? 'own' : 'sandbox'
+    const kind = computer.kind === 'desktop' ? 'desktop' : computer.kind === 'own' ? 'own' : computer.kind === 'shared' ? 'shared' : 'sandbox'
     const place = sandboxId === undefined ? undefined : (await deps.overview().catch(() => undefined))?.sandboxes.get(sandboxId)?.place
     const name = record.provider_metadata['name'] ?? `${bot.name}'s computer`
-    if (kind !== 'desktop') return computerNote({ name, kind, place, workspace })
+    if (kind !== 'desktop') return computerNote({ name, kind, place, workspace, folder: bot.computer_folder })
     const allowed = await deps.allowedBrowsers().catch(() => [] as string[])
     return computerNote({ name, kind, place, workspace, browser: effectiveBrowser(record.provider_metadata['desktop_browser'], allowed), firefox: record.provider_metadata['desktop_firefox'] === '1' && allowed.includes('firefox') })
   } catch {

@@ -16,11 +16,13 @@ import { SandboxPolicyService } from '@deepseek-ai/dsh-sandbox-policy'
 import { startDockerTestService, type DockerTestService } from '@agentry/sandbox/testing'
 import { z } from 'zod'
 import * as runtime from '../src/sandbox/remote/plugin.ts'
-import { EnvdSshConnection } from '../src/sandbox/remote/envd-ssh.ts'
+import { EnvdSshConnection, EXPECTED_HELPER_VERSION } from '../src/sandbox/remote/envd-ssh.ts'
+import { MemorySessionDataService } from './support/live-session.ts'
 
 function haveImages(): boolean {
   try {
-    execFileSync('docker', ['image', 'inspect', 'agentry/dsh-runtime:0.2.2-rc.1', 'agentry/envd:envd-v0.6.13', 'agentry/sandbox:1'], { stdio: 'pipe', timeout: 15_000 })
+    // The images the sandbox service's defaults name (agentry-sandbox src/config.ts); the helper is DSH's pinned version.
+    execFileSync('docker', ['image', 'inspect', `ghcr.io/fakhrulfaiz/agentry-dsh-runtime:${EXPECTED_HELPER_VERSION}`, 'ghcr.io/fakhrulfaiz/agentry-envd:envd-v0.6.13', 'ghcr.io/fakhrulfaiz/agentry-sandbox:1'], { stdio: 'pipe', timeout: 15_000 })
     return true
   } catch {
     return false
@@ -35,15 +37,44 @@ let services: Context
 let fiber: { dispose(): unknown } | undefined
 let sandboxId: string
 
-const ready = (c: Context, names: string[]) => new Promise<Context>((resolve) => { c.inject(names, (inner) => { resolve(inner) }) })
+/** Leftovers of a cut-off run this old are removed; a run in progress elsewhere is younger. */
+const LEFTOVER_AGE_MS = 60 * 60 * 1000
+
+/**
+ * Remove sandboxes of owner `remote-spec` that an earlier, cut-off run left behind and that are older than an hour.
+ * The test service keeps its records in memory, so a cut-off run's sandboxes are only known to the Docker driver
+ * (`listManaged`, by its owner label); the driver's own `destroy` removes the container and its volume. Any other
+ * owner, and any younger sandbox, is never touched. A failure here never fails the suite.
+ */
+async function sweepLeftovers(service: DockerTestService): Promise<void> {
+  try {
+    for (const found of await service.backend.listManaged()) {
+      if (found.owner !== OWNER || found.id === '' || found.handle['containerId'] === undefined) continue
+      const created = Date.parse(execFileSync('docker', ['inspect', '--format', '{{.Created}}', found.handle['containerId']], { stdio: 'pipe', timeout: 15_000 }).toString().trim())
+      if (Number.isNaN(created) || Date.now() - created < LEFTOVER_AGE_MS) continue
+      await service.backend.destroy(found.id, found.handle, { keepWorkspace: false }).catch(() => undefined)
+    }
+  } catch {
+    // Cleaning up is a courtesy: Docker may not answer.
+  }
+}
+
+/** Resolves once every named service is provided; names the missing ones after `ms` instead of hanging (an unmet dependency gives no error). */
+const ready = (c: Context, names: string[], ms = 240_000) => new Promise<Context>((resolve, reject) => {
+  const timer = setTimeout(() => { reject(new Error(`services never provided: ${names.filter((n) => c.get(n as never) === undefined).join(', ')}`)) }, ms)
+  c.inject(names, (inner) => { clearTimeout(timer); resolve(inner) })
+})
 
 describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () => {
   beforeAll(async () => {
     svc = await startDockerTestService()
+    await sweepLeftovers(svc)
     workspace = await mkdtemp(join(tmpdir(), 'agentry-remote-'))
     const sbx = await svc.service.create(OWNER, { name: 'remote-spec', template: { workspacePath: workspace } } as never)
     sandboxId = sbx.id
     ctx = new Context()
+    // rc.4: the projection registry injects `sessionData` (and the sandbox policy injects the registry).
+    await ctx.plugin(MemorySessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SandboxPolicyService, { mode: (process.env['REMOTE_SPEC_MODE'] ?? 'danger-full-access') as 'danger-full-access', workspaceRoot: workspace })
     fiber = ctx.plugin(runtime, { url: svc.url, key: svc.key, owner: OWNER, sandboxId: sbx.id, workspace })
@@ -164,8 +195,9 @@ describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () =
   }, 120_000)
 
   it('runs code through the PTC runtime inside the sandbox', async () => {
+    // rc.4: the default program format is the scoped REPL, whose last expression is the result (a top-level `return` is refused).
     expect(services.ssh.ptcLaunch).toMatchObject({ kind: 'node-script', executable: '/opt/agentry/dsh/node' })
-    const spec = services.ptcRuntime.resolve({ program: "const os = await import('node:os'); return `${os.userInfo().username}:${process.cwd()}`", bindings: [], cwd: workspace } as never)
+    const spec = services.ptcRuntime.resolve({ program: "const os = await import('node:os'); `${os.userInfo().username}:${process.cwd()}`", bindings: [], cwd: workspace } as never)
     const result = await services.ptcRuntime.run(spec)
     expect(JSON.stringify(result)).toContain(`agent:${workspace}`)
   }, 120_000)
@@ -231,6 +263,7 @@ describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () =
 
   it('disposing a runtime closes its helper gracefully: background processes in the sandbox are cleaned up (review I2)', async () => {
     const other = new Context()
+    await other.plugin(MemorySessionDataService)
     await other.plugin(SessionProjectionRegistry)
     await other.plugin(SandboxPolicyService, { mode: 'danger-full-access', workspaceRoot: workspace })
     const otherFiber = other.plugin(runtime, { url: svc.url, key: svc.key, owner: OWNER, sandboxId, workspace })

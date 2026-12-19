@@ -346,6 +346,15 @@ export class SessionRegistry {
   }
 
   /**
+   * @param childId - a session id.
+   * @returns the chat it is a child of, or `undefined` when it is not a child seen live by this process.
+   */
+  parentOf(childId: string): string | undefined {
+    for (const child of this.subagents.values()) if (child.id === childId) return child.parent_session_id
+    return undefined
+  }
+
+  /**
    * Look up one child seen live by this process.
    * @param parentId - parent session id.
    * @param childId - child session id.

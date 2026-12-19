@@ -16,13 +16,20 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-29-self-learning.md](changes/2026-11-29-self-learning.md) | Native self-learning plugin: install/remove, env vars, filesystem layout with hashed principals, pending drafts only, rollback and the native DSH gate |
 | [2026-11-29-claude-code-helper.md](changes/2026-11-29-claude-code-helper.md) | Claude Code as a helper in sandbox chats: per-owner sign-in (sealed token), CLI install, per-run env, a synthetic subagent record, per-agent choice |
 | [2026-11-26-turn-changes.md](changes/2026-11-26-turn-changes.md) | Changed files per turn with diffs (`/changes`, `/turns/{id}/changes[/{index}]`): DSH recorder for local chats, a shadow git repository inside the sandbox for sandbox chats; memory only |
-| [2026-11-26-office-render.md](changes/2026-11-26-office-render.md) | `GET /agents/sessions/{id}/renders/pdf/{path}`: Office files converted to PDF by DSH's `officeToPdf` in the API process |
+| [2026-11-26-office-render.md](changes/2026-11-26-office-render.md) | `GET /agents/sessions/{id}/renders/pdf/{path}`: Office files converted to PDF by DSH's `officeKit` in the API process |
 | [http-api.md](http-api.md) | Agents API routes, create/stream input, function-tool and approval wire contracts, live model and effort changes, scheduled tasks, slash commands |
 
 ## Changes
 
 | Note | Summary |
 | --- | --- |
+| [2026-12-15-canvas-publish.md](changes/2026-12-15-canvas-publish.md) | `POST /agents/sessions/{id}/apps/{app_id}/publish`: publish the canvas page directly |
+| [2026-12-15-session-apps.md](changes/2026-12-15-session-apps.md) | `GET /agents/sessions/{id}/apps`: the latest version of each `show_app` app of a chat |
+| [2026-12-15-sheets-canvas.md](changes/2026-12-15-sheets-canvas.md) | `kind: sheet` (JSON workbook), the `edit_cells` tool, sheets are not publishable |
+| [2026-12-15-sheets-charts.md](changes/2026-12-15-sheets-charts.md) | `charts` per sheet in the JSON workbook; `edit_cells` takes `charts` |
+| [2026-12-15-docs-canvas.md](changes/2026-12-15-docs-canvas.md) | `kind: doc`, the `edit_app` tool, `POST /agents/sessions/{id}/apps` (apps made by hand) |
+| [2026-12-15-app-edits.md](changes/2026-12-15-app-edits.md) | `PUT /agents/sessions/{id}/apps/{app_id}`: hand edits of an app, `read_app`, the `show_app` guard |
+| [2026-12-15-tool-call-stream.md](changes/2026-12-15-tool-call-stream.md) | `show_app` gains `kind`, and its arguments are streamed live as `agent.session.tool_call.delta` |
 | [2026-11-28-ask-agentry.md](changes/2026-11-28-ask-agentry.md) | Ask Agentry: the Agentry tools (projects, Library, environments) with approvals, the built-in Library served by the API, the built-in `agentry` setup agent |
 | [2026-11-28-session-start-speed.md](changes/2026-11-28-session-start-speed.md) | Parallel MCP mounts, opt-in per-server timing, measurement recipe, and deferred caching / prompt-prefix work |
 | [2026-11-28-agent-library.md](changes/2026-11-28-agent-library.md) | Agent Library sources: per-owner GitHub folder or gist sources, cached listings through the import fetch, library hints in the import parser |
@@ -59,3 +66,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-08-keycloak-auth.md](changes/2026-11-08-keycloak-auth.md) | `apiKey` replaced by an `auth` block: Keycloak JWT verification in production, a fixed dev key in development |
 | [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |
+| [2026-12-15-project-sandbox-skills.md](changes/2026-12-15-project-sandbox-skills.md) | Project skills (scope `project`) and a sandbox's own skills (`.agents/skills`) used by chats in it |
+| [2026-12-14-workflows.md](changes/2026-12-14-workflows.md) | Workflows: saved graphs with revisions and versions |
+| [2026-12-12-unified-delegation.md](changes/2026-12-12-unified-delegation.md) | One `delegate` tool, Claude Code and Codex as coding tools, bots that don't block, coding cards, shared bot computer |
+| [2026-12-12-coding-usage-skills.md](changes/2026-12-12-coding-usage-skills.md) | Usage and plan windows of coding runs, the extra subagent fields, and the agent's skills for coding tools |

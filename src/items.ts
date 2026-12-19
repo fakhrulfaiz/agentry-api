@@ -5,6 +5,7 @@
 import { connectRequestFrom } from './connect-request.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { ATTACHMENT_NOTE_PREFIX } from './files/note.ts'
+import { isNoteBlock } from './coding/note-block.ts'
 import { typeFromExtension } from './files/sniff.ts'
 import { outputImageParts } from './files/tool-images.ts'
 import { parseToolArguments, textFromContent, toOAIUsage } from './input.ts'
@@ -132,6 +133,8 @@ function userContentParts(content: unknown): Array<OAIMessageItem['content'][num
   if (!Array.isArray(content)) return [{ type: 'input_text', text: textFromContent(content) }]
   const typed = content.filter((block: unknown) => {
     const rec = block as { type?: unknown; text?: unknown }
+    // The coding note is ours (flagged when added); a user's own text that looks like it stays.
+    if (isNoteBlock(block)) return false
     return !(rec?.type === 'text' && typeof rec.text === 'string' && rec.text.startsWith(ATTACHMENT_NOTE_PREFIX))
   })
   const files: OAIInputFilePart[] = []

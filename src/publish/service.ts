@@ -11,7 +11,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { zipSync } from 'fflate'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Store } from '../store/store.ts'
-import { PublishError, selectFiles, siteName, size } from './files.ts'
+import { MAX_FILE_BYTES, PublishError, selectFiles, siteName, size } from './files.ts'
 import { createNetlifyClient, NetlifyGone, NetlifyNameTaken, type NetlifyClient } from './netlify.ts'
 import type { FolderReader } from './reader.ts'
 import { createVercelClient, type VercelClient } from './vercel.ts'
@@ -37,8 +37,12 @@ export interface PublishDeps {
 export interface PublishContext {
   owner: OwnerId
   sessionId: string
-  agentId: string
+  agentId: string | null
   botId: string | null
+  /** The app the page came from (canvas Publish). */
+  appId?: string | null
+  /** Look the deploy tokens up as the owner themself (the person pressed Publish), not as this agent. */
+  asOwner?: boolean
 }
 
 export interface PublishArgs {
@@ -87,15 +91,17 @@ export class PublishService {
 
   #now(): number { return Math.floor((this.#deps.now?.() ?? Date.now()) / 1000) }
 
+  #tokenAgent(context: PublishContext): string | undefined { return context.asOwner === true ? undefined : context.agentId ?? undefined }
+
   /** The destination to use, or why none is possible. */
   async destinationFor(context: PublishContext, wanted: PublishDestination | undefined): Promise<PublishDestination> {
-    const token = await this.#deps.netlifyToken(context.owner, context.agentId)
+    const token = await this.#deps.netlifyToken(context.owner, this.#tokenAgent(context))
     const agentry = this.#deps.publicUrl !== undefined && this.#deps.publicUrl !== ''
     if (wanted === 'netlify') {
       if (token === undefined) throw new PublishError('Publishing to Netlify needs a Netlify token. Ask the person to save one in their Vault as NETLIFY_TOKEN (and let this agent use it), then try again.')
       return 'netlify'
     }
-    const vercel = await this.#deps.vercelToken?.(context.owner, context.agentId)
+    const vercel = await this.#deps.vercelToken?.(context.owner, this.#tokenAgent(context))
     if (wanted === 'vercel') {
       if (vercel === undefined) throw new PublishError('Publishing to Vercel needs a Vercel token. Ask the person to save one in their Vault as VERCEL_TOKEN (and let this agent use it), then try again.')
       return 'vercel'
@@ -108,6 +114,16 @@ export class PublishService {
     if (vercel !== undefined) return 'vercel'
     if (agentry) return 'agentry'
     throw new PublishError('There is nowhere to publish to. Ask the person to save a token in their Vault as NETLIFY_TOKEN or VERCEL_TOKEN (and let this agent use it), or ask the administrator to set AGENTRY_PUBLIC_URL for Agentry links.')
+  }
+
+  /** The destinations `destinationFor` would accept for this owner today (the canvas Publish route's rule). */
+  async destinations(owner: OwnerId): Promise<PublishDestination[]> {
+    const context: PublishContext = { owner, sessionId: '', agentId: null, botId: null, asOwner: true }
+    const ready: PublishDestination[] = []
+    for (const id of ['netlify', 'vercel', 'agentry'] as const) {
+      try { ready.push(await this.destinationFor(context, id)) } catch (error: unknown) { if (!(error instanceof PublishError)) throw error }
+    }
+    return ready
   }
 
   /**
@@ -130,26 +146,42 @@ export class PublishService {
   async upload(context: PublishContext, reader: FolderReader, args: { folder: string; name: string; destination: PublishDestination }, selection: Awaited<ReturnType<PublishService['inspect']>>): Promise<PublishResult> {
     const contents = new Map<string, Uint8Array>()
     for (const file of selection.kept) contents.set(file.path, await reader.read(args.folder, file.path))
-    const existing = await this.#deps.store().published.findByName(context.owner, args.name, args.destination)
+    return await this.#publish(context, args.name, args.destination, contents, selection.kept.length, selection.bytes, selection.skipped)
+  }
+
+  /**
+   * Publish one page held in memory as the site's `index.html` (the canvas Publish button). Reads nothing from any workspace, so it
+   * works the same for chats that run in a sandbox and chats that run on this machine.
+   * @throws PublishError when the page is empty or too large, or the destination cannot be used.
+   */
+  async publishHtml(context: PublishContext, args: { name: string; destination: PublishDestination; html: string }): Promise<PublishResult> {
+    const bytes = new TextEncoder().encode(args.html)
+    if (bytes.length === 0) throw new PublishError('There is no page to publish.')
+    if (bytes.length > MAX_FILE_BYTES) throw new PublishError('The page is too large to publish.')
+    return await this.#publish(context, args.name, args.destination, new Map([['index.html', bytes]]), 1, bytes.length, [])
+  }
+
+  async #publish(context: PublishContext, name: string, destination: PublishDestination, contents: Map<string, Uint8Array>, count: number, bytes: number, skipped: string[]): Promise<PublishResult> {
+    const existing = await this.#deps.store().published.findByName(context.owner, name, destination)
     const now = this.#now()
     let row: PublishedSiteRow
-    if (args.destination === 'netlify') row = await this.#toNetlify(context, args.name, contents, existing, now)
-    else if (args.destination === 'vercel') row = await this.#toVercel(context, args.name, contents, existing, now)
-    else row = await this.#toAgentry(context, args.name, contents, existing, now)
-    row = { ...row, files: selection.kept.length, sizeBytes: selection.bytes }
+    if (destination === 'netlify') row = await this.#toNetlify(context, name, contents, existing, now)
+    else if (destination === 'vercel') row = await this.#toVercel(context, name, contents, existing, now)
+    else row = await this.#toAgentry(context, name, contents, existing, now)
+    row = { ...row, files: count, sizeBytes: bytes }
     await this.#deps.store().published.put(row)
-    return { id: row.id, name: row.name, url: row.url, destination: row.destination, files: row.files, size_bytes: row.sizeBytes, skipped: selection.skipped, republished: existing !== undefined }
+    return { id: row.id, name: row.name, url: row.url, destination: row.destination, files: row.files, size_bytes: row.sizeBytes, skipped, republished: existing !== undefined }
   }
 
   #fresh(context: PublishContext, name: string, destination: PublishDestination, url: string, siteRef: string, now: number, previous?: PublishedSiteRow): PublishedSiteRow {
     return {
       id: previous?.id ?? `pub_${randomBytes(10).toString('hex')}`, owner: context.owner, name, destination, url, siteRef, files: 0, sizeBytes: 0,
-      createdAt: previous?.createdAt ?? now, updatedAt: now, sessionId: context.sessionId, agentId: context.agentId, botId: context.botId,
+      createdAt: previous?.createdAt ?? now, updatedAt: now, sessionId: context.sessionId, agentId: context.agentId, botId: context.botId, appId: context.appId ?? null,
     }
   }
 
   async #toNetlify(context: PublishContext, name: string, contents: Map<string, Uint8Array>, existing: PublishedSiteRow | undefined, now: number): Promise<PublishedSiteRow> {
-    const token = await this.#deps.netlifyToken(context.owner, context.agentId)
+    const token = await this.#deps.netlifyToken(context.owner, this.#tokenAgent(context))
     if (token === undefined) throw new PublishError('The Netlify token is no longer in the Vault.')
     const zip = zipSync(Object.fromEntries([...contents].map(([path, bytes]) => [path, bytes])), { level: 6 })
     if (existing !== undefined) {
@@ -173,7 +205,7 @@ export class PublishService {
   }
 
   async #toVercel(context: PublishContext, name: string, contents: Map<string, Uint8Array>, existing: PublishedSiteRow | undefined, now: number): Promise<PublishedSiteRow> {
-    const token = await this.#deps.vercelToken?.(context.owner, context.agentId)
+    const token = await this.#deps.vercelToken?.(context.owner, this.#tokenAgent(context))
     if (token === undefined) throw new PublishError('The Vercel token is no longer in the Vault.')
     // The random end keeps the project's vercel.app domain from clashing with someone else's.
     const project = existing?.siteRef ?? `${name}-${randomBytes(3).toString('hex')}`
@@ -202,7 +234,7 @@ export class PublishService {
   list(owner: OwnerId): Promise<PublishedSiteRow[]> { return this.#deps.store().published.list(owner) }
 
   wire(row: PublishedSiteRow): Record<string, unknown> {
-    return { id: row.id, name: row.name, destination: row.destination, url: row.url, files: row.files, size_bytes: row.sizeBytes, created_at: row.createdAt, updated_at: row.updatedAt, session_id: row.sessionId, agent_id: row.agentId, bot_id: row.botId }
+    return { id: row.id, name: row.name, destination: row.destination, url: row.url, files: row.files, size_bytes: row.sizeBytes, created_at: row.createdAt, updated_at: row.updatedAt, session_id: row.sessionId, agent_id: row.agentId, bot_id: row.botId, app_id: row.appId }
   }
 
   /** Delete the site (Netlify, Vercel or the stored files) and its row. @returns false when the owner has no such site. */

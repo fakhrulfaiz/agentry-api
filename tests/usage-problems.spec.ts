@@ -37,7 +37,7 @@ async function fixture(clock = { now: Date.UTC(2026, 11, 5, 12, 0, 0) }) {
       get: (id: string) => agents.get(id),
     },
     sessions: { get: (id: string) => agents.has(id) ? { id } : undefined },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     llm: fakeLlm(),
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },

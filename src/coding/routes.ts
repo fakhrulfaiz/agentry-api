@@ -1,0 +1,337 @@
+/**
+ * Coding tools over HTTP (Agentry extension, owner scoped): sign-in, settings, direct runs and stopping a delegation.
+ *
+ * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential.
+ * - `POST /agents/coding-tools` `{ preferred?, git? }`: "Use for coding" and the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`); answers like the GET.
+ * - `POST /agents/coding-tools/{tool}` `{ model }`: the tool's default model (`null` clears); answers the `CodingTool`.
+ * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
+ * - `POST /agents/coding-tools/{tool}/sign-in/complete` `{ id, code? }`: the `CodingTool`, or 202 `{ pending: true }` while a device sign-in waits.
+ * - `DELETE /agents/coding-tools/{tool}/sign-in/{id}`: cancel. `DELETE /agents/coding-tools/{tool}`: sign out.
+ * - `POST /agents/sessions/{id}/delegations` `{ to, task, new_session?, continue? }`: a direct run (`continue` is a run id of this chat and tool: that run's session goes on); answers the subagent resource.
+ * - `POST /agents/sessions/{id}/subagents/{sid}/stop`: stop a helper or a coding run; answers the subagent resource.
+ *
+ * Without secrets.key sign-in and settings answer 501 `secrets_disabled`.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { OwnerId } from '../auth/authenticator.ts'
+import { AgentsApiRequestError } from '../errors.ts'
+import type { Route } from '../gateway/types.ts'
+import type { LoggedSubagent } from '../history/session-history.ts'
+import { badRequest, errorMessage, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
+import { subagentsOf } from '../mount-delegate-tools.ts'
+import { SecretsDisabledError, type OwnerSecrets } from '../secrets/owner-secrets.ts'
+import { SignInError } from '../claude-code/signin.ts'
+import type { SessionIndexRow } from '../store/store.ts'
+import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
+import type { GitIdentity } from './git-identity.ts'
+import { DirectError, startDirect, type DirectDeps } from './direct.ts'
+import { checkGitIdentity } from './git-identity.ts'
+import { codingHost, codingSecret } from './host.ts'
+import { runResource } from './runs.ts'
+import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
+import type { SignInRegistry } from './sign-in.ts'
+
+/** A coding tool as the web app sees it. */
+export interface CodingTool {
+  id: CodingToolId
+  name: string
+  signed_in: boolean
+  /** How the person signs in: paste a code, enter a code on the tool's page, or in the sandbox's terminal. */
+  sign_in: 'code' | 'device' | 'terminal'
+  /** Epoch seconds of the stored sign-in; `null` when signed out. */
+  updated_at: number | null
+  /** The default model; `null` for the tool's own. */
+  model: string | null
+  /** The plan windows the tool last reported (empty until a run reports one); one that has reset shows no share used. */
+  plan: PlanWindow[]
+  /** Epoch seconds when the newest window was seen, "as of the last run"; `null` with none. */
+  plan_seen_at: number | null
+}
+
+export interface CodingToolsDeps {
+  /** The tools the deployment offers, in order (each has an adapter). */
+  tools: readonly CodingToolId[]
+  secrets: OwnerSecrets
+  settings: CodingSettings
+  signIns: SignInRegistry
+  direct: DirectDeps
+  requireSession(res: ServerResponse, owner: OwnerId, sessionId: string): Promise<SessionIndexRow | undefined>
+  /** One child of a session (a helper or a coding run). */
+  subagentOf(row: SessionIndexRow, id: string): Promise<LoggedSubagent | undefined>
+  /** How long a stop waits for the run to close before answering (default 3 s). */
+  stopWaitMs?: number
+}
+
+function fail(res: ServerResponse, status: number, code: string, message: string): void {
+  json(res, status, { error: { type: status >= 500 ? 'server_error' : 'invalid_request_error', message, code } })
+}
+
+/** The Task-4 routes. */
+export class CodingToolsApi {
+  constructor(private readonly deps: CodingToolsDeps) {}
+
+  routes(): Route[] {
+    return [
+      { method: 'GET', pattern: '/agents/coding-tools', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-tools', handler: (req, res, _url, _params, p) => this.setPreferred(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-tools/:tool/sign-in/complete', handler: (req, res, _url, params, p) => this.complete(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-tools/:tool/sign-in', handler: (_req, res, _url, params, p) => this.start(res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/coding-tools/:tool/sign-in/:sign_in_id', handler: (_req, res, _url, params, p) => this.cancel(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-tools/:tool', handler: (req, res, _url, params, p) => this.setModel(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/coding-tools/:tool', handler: (_req, res, _url, params, p) => this.signOut(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/delegations', handler: (req, res, _url, params, p) => this.delegate(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/subagents/:subagent_id/stop', handler: (_req, res, _url, params, p) => this.stop(res, params, p.owner) },
+    ]
+  }
+
+  async signedIn(owner: OwnerId): Promise<CodingToolId[]> {
+    const signed: CodingToolId[] = []
+    for (const tool of this.deps.tools) if ((await this.deps.secrets.status(owner, codingSecret(tool))).configured) signed.push(tool)
+    return signed
+  }
+
+  async #tool(tool: CodingToolId, owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool> {
+    const status = await this.deps.secrets.status(owner, codingSecret(tool))
+    return {
+      id: tool,
+      name: ADAPTERS.get(tool)?.name ?? tool,
+      signed_in: status.configured,
+      sign_in: this.deps.signIns.get(tool)?.kind ?? 'terminal',
+      updated_at: status.updated_at,
+      model: prefs.models[tool] ?? null,
+      ...planOf(prefs, tool),
+    }
+  }
+
+  async #listBody(owner: OwnerId) {
+    const prefs = await this.deps.settings.read(owner)
+    const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs)))
+    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
+  }
+
+  /** The tool named in the path, or an answered 404. */
+  #pathTool(res: ServerResponse, params: Record<string, string>): CodingToolId | undefined {
+    const id = routeParam(params, 'tool')
+    const tool = (CODING_TOOL_IDS as readonly string[]).includes(id) ? id as CodingToolId : undefined
+    if (tool === undefined || !this.deps.tools.includes(tool)) {
+      fail(res, 404, 'coding_tool_unavailable', `"${id}" is not a coding tool this server offers.`)
+      return undefined
+    }
+    return tool
+  }
+
+  /** Whether secrets are off; answers 501 if so. */
+  #secretsOff(res: ServerResponse): boolean {
+    if (this.deps.secrets.enabled) return false
+    fail(res, 501, 'secrets_disabled', 'This server cannot store sign-in tokens. Ask the administrator to set AGENTRY_SECRETS_KEY.')
+    return true
+  }
+
+  async list(res: ServerResponse, owner: OwnerId): Promise<void> {
+    json(res, 200, await this.#listBody(owner))
+  }
+
+  async setPreferred(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const wanted = body['preferred']
+    const hasPreferred = wanted !== undefined
+    const hasGit = body['git'] !== undefined
+    if (!hasPreferred && !hasGit) {
+      badRequest(res, 'Send preferred, git, or both')
+      return
+    }
+    if (hasPreferred && wanted !== null && (typeof wanted !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(wanted))) {
+      badRequest(res, `preferred must be null or one of: ${this.deps.tools.join(', ')}`)
+      return
+    }
+    let git: GitIdentity | null | undefined
+    if (hasGit) {
+      if (body['git'] === null) git = null
+      else {
+        const checked = checkGitIdentity(body['git'])
+        if (!checked.ok) {
+          fail(res, 400, 'bad_git_identity', checked.reason)
+          return
+        }
+        git = checked.identity
+      }
+    }
+    if (this.#secretsOff(res)) return
+    if (hasPreferred && wanted !== null) {
+      if (!this.deps.tools.includes(wanted as CodingToolId)) {
+        fail(res, 404, 'coding_tool_unavailable', `"${wanted as string}" is not a coding tool this server offers.`)
+        return
+      }
+      if (!(await this.signedIn(owner)).includes(wanted as CodingToolId)) {
+        fail(res, 409, 'not_signed_in', `Sign in to ${ADAPTERS.get(wanted as CodingToolId)?.name ?? wanted as string} first.`)
+        return
+      }
+    }
+    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }) })
+    json(res, 200, await this.#listBody(owner))
+  }
+
+  async setModel(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined) return
+    const body = await readBody(req)
+    const model = body['model']
+    if (model !== null && (typeof model !== 'string' || !MODEL_NAME.test(model.trim()))) {
+      badRequest(res, 'model must be null or a model name (letters, digits, . _ : / @ - and no spaces)')
+      return
+    }
+    if (this.#secretsOff(res)) return
+    const prefs = await this.deps.settings.write(owner, { model: { tool, model: model === null ? null : model.trim() } })
+    json(res, 200, await this.#tool(tool, owner, prefs))
+  }
+
+  async start(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined || this.#secretsOff(res)) return
+    const flow = this.deps.signIns.get(tool)
+    if (flow === undefined) {
+      fail(res, 409, 'sign_in_in_terminal', `${ADAPTERS.get(tool)?.name ?? tool} signs in inside the sandbox's terminal.`)
+      return
+    }
+    try {
+      json(res, 200, await flow.start(owner))
+    } catch (error: unknown) {
+      this.#signInFailure(res, error)
+    }
+  }
+
+  async complete(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined || this.#secretsOff(res)) return
+    const flow = this.deps.signIns.get(tool)
+    if (flow === undefined) {
+      fail(res, 409, 'sign_in_in_terminal', `${ADAPTERS.get(tool)?.name ?? tool} signs in inside the sandbox's terminal.`)
+      return
+    }
+    const body = await readBody(req)
+    if (typeof body['id'] !== 'string' || body['id'] === '') {
+      badRequest(res, 'Field "id" is required')
+      return
+    }
+    try {
+      const done = await flow.complete(owner, body['id'], typeof body['code'] === 'string' ? body['code'] : undefined)
+      if ('pending' in done) {
+        json(res, 202, { pending: true })
+        return
+      }
+      await this.deps.secrets.set(owner, codingSecret(tool), done.credential)
+      json(res, 200, await this.#tool(tool, owner, await this.deps.settings.read(owner)))
+    } catch (error: unknown) {
+      this.#signInFailure(res, error)
+    }
+  }
+
+  async cancel(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined) return
+    const id = routeParam(params, 'sign_in_id')
+    await this.deps.signIns.get(tool)?.cancel(owner, id)
+    json(res, 200, { id, cancelled: true })
+  }
+
+  async signOut(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined || this.#secretsOff(res)) return
+    await this.deps.secrets.remove(owner, codingSecret(tool))
+    const prefs = await this.deps.settings.read(owner)
+    // "Use for coding" does not stay on a tool that is signed out.
+    if (prefs.preferred === tool) await this.deps.settings.write(owner, { preferred: null })
+    // Its plan windows described the account that just left.
+    await this.deps.settings.clearPlan(owner, tool)
+    json(res, 200, await this.#tool(tool, owner, await this.deps.settings.read(owner)))
+  }
+
+  #signInFailure(res: ServerResponse, error: unknown): void {
+    if (error instanceof SecretsDisabledError) {
+      this.#secretsOff(res)
+      return
+    }
+    if (!(error instanceof SignInError)) throw error
+    const status = error.code === 'bad_code' || error.code === 'rejected' ? 400 : error.code === 'unknown_flow' ? 409 : 502
+    fail(res, status, `sign_in_${error.code}`, error.message)
+  }
+
+  async delegate(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const row = await this.deps.requireSession(res, owner, sessionId)
+    if (row === undefined) return
+    const body = await readBody(req)
+    const to = body['to']
+    if (typeof to !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(to)) {
+      badRequest(res, `Field "to" must be a coding tool: ${CODING_TOOL_IDS.join(', ')}`)
+      return
+    }
+    const task = typeof body['task'] === 'string' ? body['task'].trim() : ''
+    if (task === '' || task.length > 100_000) {
+      badRequest(res, 'Field "task" must be 1 to 100000 characters')
+      return
+    }
+    if (body['new_session'] !== undefined && typeof body['new_session'] !== 'boolean') {
+      badRequest(res, 'Field "new_session" must be true or false')
+      return
+    }
+    const continued = body['continue']
+    if (continued !== undefined && (typeof continued !== 'string' || continued === '')) {
+      badRequest(res, 'Field "continue" must be the id of a run')
+      return
+    }
+    if (continued !== undefined && body['new_session'] === true) {
+      badRequest(res, 'Fields "continue" and "new_session" cannot be used together')
+      return
+    }
+    if (continued !== undefined) {
+      // A run of this chat and of this tool; anything else is not a run to continue.
+      const host = codingHost()
+      const root = host?.rootSession(sessionId) ?? sessionId
+      const known = (await this.deps.direct.store().externalRuns.list(owner, root)).find(run => run.id === continued && run.provider === to)
+      if (known === undefined) {
+        fail(res, 404, 'run_not_found', `No ${to} run with id "${continued}" in this chat.`)
+        return
+      }
+    }
+    try {
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(continued === undefined ? {} : { continueRunId: continued }) })
+      json(res, 200, runResource(run))
+    } catch (error: unknown) {
+      if (error instanceof DirectError) fail(res, error.status, error.code, error.message)
+      else if (error instanceof AgentsApiRequestError) writeRequestError(res, error)
+      else {
+        this.deps.direct.ctx.logger.warn(`agents-api: direct coding run failed in ${sessionId}: ${errorMessage(error)}`)
+        fail(res, 500, 'coding_start_failed', 'The coding run could not start.')
+      }
+    }
+  }
+
+  async stop(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const row = await this.deps.requireSession(res, owner, routeParam(params, 'session_id'))
+    if (row === undefined) return
+    const id = routeParam(params, 'subagent_id')
+    let child = await this.deps.subagentOf(row, id)
+    if (child === undefined) {
+      notFound(res, 'subagent not found')
+      return
+    }
+    const agent = this.deps.direct.liveAgent(row.id)
+    // A closed child, or a chat that is not live (nothing of ours can be running), has nothing to stop.
+    if (child.resource.status !== 'closed' && agent !== undefined) {
+      try {
+        subagentsOf(this.deps.direct.ctx).interrupt(id, { kind: 'ancestor', agent })
+      } catch (error: unknown) {
+        fail(res, 409, 'cannot_stop', errorMessage(error))
+        return
+      }
+      const until = Date.now() + (this.deps.stopWaitMs ?? 3000)
+      while (Date.now() < until) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        child = await this.deps.subagentOf(row, id) ?? child
+        if (child.resource.status === 'closed') break
+      }
+    }
+    json(res, 200, child.resource)
+  }
+}

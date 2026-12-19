@@ -53,7 +53,7 @@ async function fixture(options: { models?: string[] } = {}): Promise<Fixture> {
       get: (id: string) => agents.get(id),
     },
     sessions: { get: (id: string) => agents.has(id) ? { id } : undefined },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     llm,
     ...(options.models === undefined ? {} : {
       get: (name: string) => name === 'llm' ? { listProviders: () => [{ id: 'deepseek-official' }], listModels: () => Promise.resolve(options.models!.map(id => ({ id }))) } : undefined,

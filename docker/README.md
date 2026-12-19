@@ -29,6 +29,7 @@ pinned to that version) and live in this folder. Compose reads `.env` for both s
 | `COMPOSIO_API_KEY` | optional; without it the Composio entry does not start (a startup warning) |
 | `AGENTRY_SANDBOX_URL` / `AGENTRY_SANDBOX_KEY` | optional, both or neither: Agentry Sandbox |
 | `AGENTRY_PUBLIC_URL` | optional: the public address behind a proxy |
+| `AGENTRY_TRUSTED_HOSTS` | optional, comma-separated names the API is reached by: the reverse proxy's name, `host.docker.internal`, Agentry Web's service name for the API. DSH answers 403 to any other `Host` (the entrypoint already trusts the container's hostname and address and the host of `AGENTRY_PUBLIC_URL`; an entry without a port matches any port) |
 | `AGENTRY_API_TAG`, `AGENTRY_API_PORT` | image tag (default `latest`), host port (default 3080) |
 
 The data volume (`/data`) holds the DSH home (`/data/dsh`: profile, settings, Session logs),
@@ -38,9 +39,9 @@ image refreshes the other profile files on every start and never touches that on
 
 The server binds the container's own address (DSH rejects wildcard binds); the port is published on
 `127.0.0.1` only because it serves plain HTTP. For other machines, put a TLS reverse proxy in front
-and set `AGENTRY_PUBLIC_URL`.
+and set `AGENTRY_PUBLIC_URL`; the proxy must send the public name as `Host`, which the entrypoint trusts for you (list any other name in `AGENTRY_TRUSTED_HOSTS`).
 
-**Agentry Web** on the same machine reaches it at `http://host.docker.internal:3080`.
+**Agentry Web** on the same machine reaches it at `http://host.docker.internal:3080`; add `host.docker.internal` to `AGENTRY_TRUSTED_HOSTS`, or every call answers 403.
 
 **Agentry Sandbox** works from the container too: set `AGENTRY_SANDBOX_URL` (e.g.
 `http://host.docker.internal:3090` for the service on this machine) and `AGENTRY_SANDBOX_KEY`.
@@ -55,6 +56,8 @@ Why the socket is acceptable: the agentry-sandbox `docker/README.md`.
 Nothing is shared on disk: each sandbox keeps its workspace in its own Docker volume, mounted
 inside the sandbox at the API's path name, and every file goes through envd.
 
+The sandbox runtime needs DSH's SSH-family packages (`dsh-ssh`, `dsh-fs-ssh`, `dsh-subprocess-ssh`, `dsh-sandbox-ssh`), which `@deepseek-ai/dsh` does not ship; the Dockerfile unpacks them at the pinned version into DSH's `node_modules` and links the plugin's `@deepseek-ai` to DSH's, so there is one copy of each. A new import of such a package in `src/sandbox` needs the Dockerfile's list extended (`tests/dockerfile-sandbox-packages.spec.ts` checks it).
+
 ## Build it yourself
 
 ```bash
@@ -64,7 +67,7 @@ docker build --build-arg DSH_TAG=$(cat dsh.pin) -t agentry-api .
 The build clones DeepSeek Harness (public) at the tag and Agentry Sandbox (public, `SANDBOX_REF`,
 default `main`) for its client, and takes about 8–12 minutes the first time (the DSH layers are
 cached after, locally and in CI through the GitHub Actions cache). `dsh.pin` must name a version
-that is also published on npm (`dsh-v0.2.2-rc.1` → `@deepseek-ai/dsh@0.2.2-rc.1`).
+that is also published on npm (`dsh-v0.3.0-rc.4` → `@deepseek-ai/dsh@0.3.0-rc.4`).
 
 ## CI
 

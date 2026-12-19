@@ -18,7 +18,7 @@ export function defaultDelegation(): AgentDelegation {
  * @param params - create or update fields.
  * @returns spreadable optional properties.
  */
-function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'approval_mode' | 'always_allow' | 'browser' | 'learning'> {
+function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'approval_mode' | 'always_allow' | 'hand_over_coding' | 'browser' | 'learning'> {
   return {
     ...(params.multi_agent !== undefined ? { multi_agent: params.multi_agent } : {}),
     ...(params.delegation !== undefined ? { delegation: params.delegation } : {}),
@@ -31,6 +31,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.send_policy !== undefined ? { send_policy: params.send_policy } : {}),
     ...(params.approval_mode !== undefined ? { approval_mode: params.approval_mode } : {}),
     ...(params.always_allow !== undefined ? { always_allow: cleanAlwaysAllow(params.always_allow) } : {}),
+    ...(params.hand_over_coding !== undefined ? { hand_over_coding: params.hand_over_coding } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
     ...(params.learning !== undefined ? { learning: params.learning } : {}),
   }

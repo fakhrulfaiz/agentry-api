@@ -23,7 +23,7 @@ interface Def { name: string; description?: string; parameters?: Record<string, 
 
 async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: Def[] = []): Promise<{ registered: string }> {
   const registered: Def[] = []
-  const tools = { register: (def: Def) => { registered.push(def); return () => {} }, guard: () => () => {}, restrict: () => () => {}, get: () => undefined, schemas: () => [...registered, ...defs] }
+  const tools = { register: (def: Def) => { registered.push(def); return () => {} }, guard: () => () => {}, restrict: () => () => {}, get: () => undefined, getAll: () => [...registered, ...defs] }
   const systemPrompt = { section: () => {}, remove: () => {}, getSectionOrder: () => 0 }
   const agentCtx = { tools, systemPrompt, on: () => () => {}, get: (key: string) => key === 'systemPrompt' ? systemPrompt : undefined, plugin: () => Promise.resolve() } as unknown as Context
   const host = {
@@ -34,7 +34,7 @@ async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: 
     schedule: () => undefined,
     builtinSkills: () => [], builtinAgentIds: () => [], mountAgentrySkills: () => {}, onAgentChange: () => Promise.resolve(), emitLearning: () => {},
     hostToolSchemas: () => Promise.resolve([]),
-    schemasForAgent: () => tools.schemas().map(def => ({ name: def.name, description: def.description ?? '', parameters: def.parameters })),
+    schemasForAgent: () => tools.getAll().map(def => ({ name: def.name, description: def.description ?? '', parameters: def.parameters })),
     checkModel: () => Promise.resolve(undefined),
     builtinLibraryItems: () => Promise.resolve([]), librarySourceAgents: () => Promise.resolve([]),
     libraryDraft: () => Promise.reject(new Error('unused')), environmentJson: () => Promise.reject(new Error('unused')),
@@ -66,7 +66,7 @@ describe('registry MCP servers at chat start', () => {
     expect((mountedGh.transport as { headers: Record<string, string> }).headers['Authorization']).toBe('Bearer fake-token-value')
     expect(mountedGh).toMatchObject({ required: false })
     // What the chat saw is kept on the entry, sorted, with sizes.
-    expect((await store.mcpServers.get(owner, gh.id))!.tools).toEqual([{ name: 'read', description: 'Read', tokens: expect.any(Number) }, { name: 'search', description: 'Search', tokens: expect.any(Number) }])
+    expect((await store.mcpServers.get(owner, gh.id))!.tools).toMatchObject([{ name: 'read', description: 'Read', tokens: expect.any(Number) }, { name: 'search', description: 'Search', tokens: expect.any(Number), parameters: { type: 'object' } }])
     // The stored entry keeps the reference, not the secret.
     expect(JSON.stringify(await store.mcpServers.get(owner, gh.id))).not.toContain('fake-token-value')
 
@@ -85,7 +85,7 @@ describe('registry MCP servers at chat start', () => {
     const vault = new Vault(new OwnerSecrets({ key: 'k'.repeat(48), store: () => store, warn: () => undefined }), async () => true)
     await vault.put(owner, 'GITHUB_TOKEN', { value: 'fake-token-value', agents: [] })
     const gh = await createServer(store, owner, { server_label: 'gh', transport: http({ Authorization: 'Bearer {{vault.GITHUB_TOKEN}}' }) }, [])
-    const agent = { id: 'agent_1', object: 'agent', created_at: 0, updated_at: 0, model: 'm', metadata: {}, tools: [], mcp_servers: [gh.id] } as OAIAgent
+    const agent = { id: 'agent_1', object: 'agent', created_at: 0, updated_at: 0, model: 'm', metadata: {}, tools: [], mcp_servers: [gh.id] } as unknown as OAIAgent
     await build(agent, store, vault)
     expect(mounted.calls[0]).toEqual([])
     await store.mcpServers.update(owner, gh.id, { ...gh, required: true })

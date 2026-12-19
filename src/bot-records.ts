@@ -24,7 +24,7 @@ const SOCIAL_PROMPT_MAX = 2_000
 const NAME_MAX_BYTES = 120
 const GREETING_MAX_BYTES = 500
 const BOT_LIMIT = 100
-export const BOT_COMPUTER_KINDS: readonly BotComputerKind[] = ['own', 'desktop', 'sandbox', 'server']
+export const BOT_COMPUTER_KINDS: readonly BotComputerKind[] = ['own', 'desktop', 'shared', 'sandbox', 'server']
 const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'working', 'needs_you', 'paused'])
 export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
 export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
@@ -108,7 +108,7 @@ function profile(input: {
     ...(input.color !== undefined ? { color: input.color } : {}),
     presence: 'available',
     contact_scope: null,
-    computer_kind: 'own',
+    computer_kind: 'shared',
     created_at: at,
     updated_at: at,
   }
@@ -155,6 +155,7 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     ...(source.skills !== undefined ? { skills: source.skills } : {}),
     ...(source.browser !== undefined ? { browser: source.browser } : {}),
     ...(source.learning !== undefined ? { learning: source.learning } : {}),
+    ...(source.hand_over_coding !== undefined ? { hand_over_coding: source.hand_over_coding } : {}),
     ...(source.host_tools !== undefined ? { host_tools: source.host_tools } : {}),
     ...(source.multi_agent !== undefined ? { multi_agent: source.multi_agent } : {}),
     ...(source.delegation !== undefined ? { delegation: source.delegation } : {}),
@@ -379,4 +380,14 @@ export async function deleteBot(store: Store, owner: OwnerId, id: string): Promi
   const deleted = await store.bots.delete(owner, id)
   if (deleted) await store.agents.delete(owner, id)
   return deleted
+}
+
+/**
+ * After a restart no bot is working: nothing is running that could finish its work.
+ * @returns how many bots were set back to `available`.
+ */
+export async function resetStalePresence(store: Store): Promise<number> {
+  const working = await store.workingBots()
+  for (const bot of working) await updateBotProfile(store, bot.owner, bot.id, { presence: 'available' })
+  return working.length
 }

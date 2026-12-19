@@ -47,7 +47,7 @@ import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConf
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 import { type ProvisionedSession, type QueuedFirstMessage, type SetupJob } from './types.ts'
-import { sessionProjectId, lookUpModel } from './util.ts'
+import { assertChatModel, sessionProjectId, lookUpModel } from './util.ts'
 
 /** `error` on the wire and `last_error` for a session whose background setup failed. */
 const SETUP_FAILED = 'The session could not be set up'
@@ -246,6 +246,7 @@ export class SessionCreate {
       if (error instanceof AgentsApiRequestError) throw error
       throw new AgentsApiRequestError(errorMessage(error), 400, 'bad_request')
     }
+    assertChatModel(await this.host.store.modelKinds.all(), resolved.model)
     const agentOptions = await this.agentOptionsFor(resolved)
     if (resolved.reasoning?.effort != null) {
       try {

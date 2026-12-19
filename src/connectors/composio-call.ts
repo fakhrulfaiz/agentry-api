@@ -24,7 +24,11 @@ export type ComposioCallResult = { ok: true; body: ComposioBody } | { ok: false;
  * @param fetchImpl - replaceable for tests.
  * @returns the answer's JSON body, or why the call could not be made (`rejected`: the key was refused).
  */
-export async function callComposio(key: string, url: string, name: string, args: unknown, fetchImpl: typeof fetch = fetch): Promise<ComposioCallResult> {
+export async function callComposio(key: string, url: string, name: string, args: unknown, fetchImpl: typeof fetch = fetch, limits: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<ComposioCallResult> {
+  const stop = (): AbortSignal => {
+    const timeout = AbortSignal.timeout(limits.timeoutMs ?? TIMEOUT_MS)
+    return limits.signal === undefined ? timeout : AbortSignal.any([limits.signal, timeout])
+  }
   const rpc = (body: unknown, session?: string): Promise<Response> => fetchImpl(url, {
     method: 'POST',
     headers: {
@@ -34,7 +38,7 @@ export async function callComposio(key: string, url: string, name: string, args:
       ...(session ? { 'mcp-session-id': session } : {}),
     },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(TIMEOUT_MS),
+    signal: stop(),
   })
   const refused = (res: Response): boolean => res.status === 401 || res.status === 403
   try {

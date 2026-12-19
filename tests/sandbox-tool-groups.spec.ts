@@ -33,7 +33,7 @@ describe('sandbox tool groups', () => {
     const visible = [{ name: 'mcp__browser__browser_navigate', description: 'Open a page', parameters: { type: 'object' } }, { name: 'mcp__browser__browser_click', description: 'Click' }, { name: 'bash', description: 'not a browser tool' }]
     const registry = new SandboxRegistry('local')
     registry.register(createLocalProvider(join(tmpdir(), 'agentry-sbx-tools-envs')))
-    const ctx = { logger: { warn: vi.fn(), info: vi.fn() }, get: () => undefined, tools: { schemas: () => visible } } as unknown as Context
+    const ctx = { logger: { warn: vi.fn(), info: vi.fn() }, get: () => undefined, tools: { getAll: () => visible } } as unknown as Context
     const api = new AgentsGateway(ctx, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), { ...testGatewayOptions(registry, new FakeSessionQuery()), sandboxToolsFile: file })
     const origin = await new Promise<string>((resolve) => {
       const server = createServer((req, res) => { void api.handle(req, res) })

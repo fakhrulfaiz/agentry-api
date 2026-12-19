@@ -17,6 +17,8 @@ export interface PublishedSiteRow {
   createdAt: number
   updatedAt: number
   sessionId: string | null
+  /** The app of the chat this site was published from (canvas Publish); `null` for `publish_site`. */
+  appId: string | null
   agentId: string | null
   botId: string | null
 }

@@ -19,6 +19,7 @@ import { BrowserRecorder } from '../sandbox/browser-recording.ts'
 import { DeliverablesCache } from '../history/deliverables-cache.ts'
 import type { KeptFiles } from '../files/kept-files.ts'
 import type { DeliverableEntry } from '../history/deliverables.ts'
+import type { ShownApp } from '../history/apps.ts'
 import { type GithubDeps } from '../skills/github.ts'
 import { type BuiltinSkill } from '../skills/resolve.ts'
 import type { ComposioRelay } from '../composio-relay.ts'
@@ -102,9 +103,12 @@ export interface GatewayHost {
   readonly connectWatcher: ConnectWatcher
   readonly ctx: Context
   readonly defaultModelName: () => string
+  /** Delegated work still running per chat. */
+  readonly openDelegations: import('../delegation/open.ts').OpenDelegations
   readonly delegatePresets: { acquire(owner: string, agentId: string, sandbox?: DelegateSandbox): Promise<DelegatePresetLease>; evictAgent(agentId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
   readonly deleteEnvironmentsForSession: (owner: OwnerId, sessionId: string) => Promise<void>
   readonly deliverablesCache: DeliverablesCache<DeliverableEntry>
+  readonly appsCache: DeliverablesCache<ShownApp>
   readonly destroyEnvironment: (record: EnvironmentRecord) => Promise<void>
   readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>
   readonly ensureLive: (row: SessionIndexRow) => Promise<void>
@@ -115,7 +119,7 @@ export interface GatewayHost {
   readonly handles: Map<string, AgentHandle>
   readonly history: SessionHistory
   readonly hostToolCatalog: () => Promise<ReadonlySet<string>>
-  readonly hostToolSchemas: () => Promise<ReturnType<Context["tools"]["schemas"]>>
+  readonly hostToolSchemas: () => Promise<ReturnType<Context['tools']['getAll']>>
   readonly ingest: AttachmentIngest
   readonly inlineFileRefs: <T extends EnvironmentTemplateConfig>(owner: OwnerId, config: T) => Promise<T>
   readonly libraryApi: LibrarySourcesApi

@@ -4,8 +4,9 @@
  */
 
 import type { KanbanCard } from '../../src/kanban/card.ts'
+import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowRunRecord, type WorkflowStepRecord, type WorkflowVersionRecord } from '../../src/workflows/types.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
-import type { ExternalRun } from '../../src/claude-code/runs.ts'
+import type { ExternalRun } from '../../src/coding/runs.ts'
 import type { OwnerId } from '../../src/auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../../src/environment-types.ts'
 import type { ListQuery } from '../../src/http.ts'
@@ -14,6 +15,8 @@ import {
   RESUMABLE_STATUSES,
   SkillNameTakenError,
   type AgentNoteCollection,
+  type AppEditCollection,
+  type AppEditRow,
   type AgentNoteRow,
   type LearningDataCollection,
   type LearningLedgerCollection,
@@ -33,6 +36,9 @@ import {
   encodeSessionCursor,
   type LibrarySource,
   type OwnedCollection,
+  type WorkflowRunCollection,
+  type WorkflowStepCollection,
+  type WorkflowVersionCollection,
   type RoomMessageCollection,
   type ProjectCollection,
   type SessionIndexPatch,
@@ -43,6 +49,7 @@ import {
 import type { AgentryPreset, McpServerRecord, BotDepartment, BotProfile, OAIAgent, OAIListResponse, OAIProject, ProjectListQuery, Room, RoomMessage, RoomQueueEntry } from '../../src/types.ts'
 import type { ChannelBinding, ChannelPairCode } from '../../src/channels/types.ts'
 import type { NotificationCollection, NotificationData } from '../../src/notify/types.ts'
+import type { ModelKindCollection } from '../../src/store/store.ts'
 import type { PublishedCollection, PublishedSiteRow } from '../../src/publish/types.ts'
 import type { ReplayCollection, ReplayRow } from '../../src/replay/types.ts'
 import type { PriceOverride, ProblemRow, UsageEventRow, UsageSettings } from '../../src/usage/types.ts'
@@ -89,7 +96,27 @@ export class MemoryStore implements Store {
       return removed
     },
   }
-  readonly bots: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
+  readonly #botRecords: OwnedCollection<BotProfile> = this.#collection<BotProfile>()
+  /** Owner of each bot, for `workingBots`. */
+  readonly #botOwners = new Map<string, OwnerId>()
+  readonly bots: OwnedCollection<BotProfile> = {
+    ...this.#botRecords,
+    create: async (owner, value) => {
+      const made = await this.#botRecords.create(owner, value)
+      this.#botOwners.set(value.id, owner)
+      return made
+    },
+    delete: async (owner, id) => {
+      this.#botOwners.delete(id)
+      return this.#botRecords.delete(owner, id)
+    },
+  }
+  async workingBots(): Promise<Array<{ owner: OwnerId; id: string }>> {
+    this.#check()
+    const found: Array<{ owner: OwnerId; id: string }> = []
+    for (const [id, owner] of this.#botOwners) if ((await this.#botRecords.get(owner, id))?.presence === 'working') found.push({ owner, id })
+    return found
+  }
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
   readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()
@@ -113,6 +140,120 @@ export class MemoryStore implements Store {
       return this.#kanbanRecords.delete(owner, id)
     },
   }
+  readonly #workflowRecords: OwnedCollection<Workflow> = this.#collection<Workflow>()
+  /** Owner per workflow, for `allWorkflows`. */
+  readonly #workflowOwners = new Map<string, OwnerId>()
+  readonly workflows: OwnedCollection<Workflow> = {
+    ...this.#workflowRecords,
+    create: async (owner, value) => {
+      const made = await this.#workflowRecords.create(owner, value)
+      this.#workflowOwners.set(value.id, owner)
+      return made
+    },
+    delete: async (owner, id) => {
+      const deleted = await this.#workflowRecords.delete(owner, id)
+      if (deleted) this.#workflowOwners.delete(id)
+      return deleted
+    },
+  }
+  #workflowVersionRows: Array<{ owner: OwnerId; row: WorkflowVersionRecord }> = []
+  #workflowRunRows: Array<{ owner: OwnerId; row: WorkflowRunRecord }> = []
+  #workflowStepRows: Array<{ owner: OwnerId; row: WorkflowStepRecord }> = []
+
+  readonly workflowVersions: WorkflowVersionCollection = {
+    insert: async (owner, version) => {
+      this.#check(); this.#requireOwner(owner)
+      this.#workflowVersionRows.push({ owner, row: structuredClone(version) })
+    },
+    get: async (owner, workflowId, id) => (await this.workflowVersions.list(owner, workflowId)).find(version => version.id === id),
+    list: async (owner, workflowId) => {
+      this.#check()
+      return this.#workflowVersionRows.filter(entry => entry.owner === owner && entry.row.workflow_id === workflowId).map(entry => structuredClone(entry.row)).reverse()
+    },
+    prune: async (owner, workflowId, keep) => {
+      const newest = await this.workflowVersions.list(owner, workflowId)
+      const ranked = [...newest.filter(version => version.kind !== 'auto'), ...newest.filter(version => version.kind === 'auto')]
+      const dropped = new Set(ranked.slice(keep).map(version => version.id))
+      this.#workflowVersionRows = this.#workflowVersionRows.filter(entry => !dropped.has(entry.row.id))
+    },
+  }
+
+  readonly workflowRuns: WorkflowRunCollection = {
+    insert: async (owner, run) => {
+      this.#check(); this.#requireOwner(owner)
+      const existing = run.idempotency_key === null ? undefined : this.#workflowRunRows.find(entry => entry.owner === owner && entry.row.workflow_id === run.workflow_id && entry.row.idempotency_key === run.idempotency_key)
+      if (existing !== undefined) return { run: structuredClone(existing.row), created: false }
+      this.#workflowRunRows.push({ owner, row: structuredClone(run) })
+      return { run: structuredClone(run), created: true }
+    },
+    get: async (owner, id) => {
+      this.#check()
+      const entry = this.#workflowRunRows.find(item => item.owner === owner && item.row.id === id)
+      return entry === undefined ? undefined : structuredClone(entry.row)
+    },
+    update: async (owner, run) => {
+      this.#check()
+      const entry = this.#workflowRunRows.find(item => item.owner === owner && item.row.id === run.id)
+      if (entry === undefined) return undefined
+      entry.row = structuredClone(run)
+      return structuredClone(run)
+    },
+    list: async (owner, workflowId, query) => {
+      this.#check()
+      let rows = this.#workflowRunRows.filter(entry => entry.owner === owner && entry.row.workflow_id === workflowId).map(entry => structuredClone(entry.row)).reverse()
+      const cursor = rows.findIndex(run => run.id === query.before)
+      if (cursor !== -1) rows = rows.slice(cursor + 1)
+      return rows.slice(0, query.limit)
+    },
+    active: async () => {
+      this.#check()
+      return this.#workflowRunRows.filter(entry => ACTIVE_RUN_STATUSES.includes(entry.row.status)).map(entry => ({ owner: entry.owner, run: structuredClone(entry.row) }))
+    },
+    lastScheduled: async (owner, workflowId, triggerNodeId) =>
+      (await this.workflowRuns.list(owner, workflowId, { limit: Number.MAX_SAFE_INTEGER })).find(run => run.source === 'schedule' && run.trigger_node_id === triggerNodeId),
+  }
+
+  readonly workflowSteps: WorkflowStepCollection = {
+    insert: async (owner, step) => {
+      this.#check(); this.#requireOwner(owner)
+      this.#workflowStepRows.push({ owner, row: structuredClone(step) })
+    },
+    running: async () => {
+      this.#check()
+      return this.#workflowStepRows.filter(entry => entry.row.status === 'running').map(entry => ({ owner: entry.owner, step: structuredClone(entry.row) }))
+    },
+    get: async (owner, id) => {
+      this.#check()
+      const entry = this.#workflowStepRows.find(item => item.owner === owner && item.row.id === id)
+      return entry === undefined ? undefined : structuredClone(entry.row)
+    },
+    forRun: async (owner, runId) => {
+      this.#check()
+      return this.#workflowStepRows.filter(entry => entry.owner === owner && entry.row.run_id === runId).map(entry => structuredClone(entry.row))
+    },
+    transition: async (owner, id, from, patch) => {
+      this.#check()
+      const entry = this.#workflowStepRows.find(item => item.owner === owner && item.row.id === id)
+      if (entry === undefined || !from.includes(entry.row.status)) return undefined
+      entry.row = { ...entry.row, ...structuredClone(patch) }
+      return structuredClone(entry.row)
+    },
+  }
+
+  async allWorkflows(): Promise<Array<{ owner: OwnerId; workflow: Workflow }>> {
+    const found = await Promise.all([...this.#workflowOwners].map(async ([id, owner]) => ({ owner, workflow: (await this.#workflowRecords.get(owner, id))! })))
+    return found
+  }
+
+  async deleteWorkflowData(owner: OwnerId, workflowId: string): Promise<void> {
+    this.#check()
+    const keep = (entry: { owner: OwnerId; row: { workflow_id: string } }) => entry.owner !== owner || entry.row.workflow_id !== workflowId
+    this.#workflowStepRows = this.#workflowStepRows.filter(keep)
+    this.#workflowRunRows = this.#workflowRunRows.filter(keep)
+    this.#workflowVersionRows = this.#workflowVersionRows.filter(keep)
+    await this.workflows.delete(owner, workflowId)
+  }
+
   async kanbanOwners(): Promise<OwnerId[]> {
     this.#check()
     return [...new Set([...this.#kanbanSeen.values()].filter(c => c.status === 'scheduled' || c.status === 'ready' || c.status === 'running').map(c => c.owner))]
@@ -228,6 +369,15 @@ export class MemoryStore implements Store {
   readonly externalRuns: ExternalRunCollection = {
     put: (owner, run) => this.#async(() => { this.#runs.set(run.id, { owner, run: structuredClone(run), seq: this.#runs.get(run.id)?.seq ?? this.#seq++ }) }),
     list: (owner, sessionId) => this.#async(() => [...this.#runs.values()].filter(e => e.owner === owner && e.run.session_id === sessionId).sort((a, b) => a.seq - b.seq).map(e => structuredClone(e.run))),
+    interruptRunning: () => this.#async(() => {
+      let count = 0
+      for (const entry of this.#runs.values()) {
+        if (entry.run.status !== 'running') continue
+        entry.run = { ...entry.run, status: 'interrupted', closed_at: Math.floor(Date.now() / 1000) }
+        count += 1
+      }
+      return count
+    }),
   }
 
   readonly #usageEvents = new Map<string, UsageEventRow>()
@@ -319,6 +469,13 @@ export class MemoryStore implements Store {
       return removed
     }),
   }
+  readonly #modelKinds = new Map<string, 'decision' | 'embedding'>()
+  readonly modelKinds: ModelKindCollection = {
+    all: () => this.#async(() => Object.fromEntries(this.#modelKinds)),
+    set: kinds => this.#async(() => { for (const [model, kind] of Object.entries(kinds)) { if (kind === 'chat') this.#modelKinds.delete(model); else this.#modelKinds.set(model, kind) } }),
+    forget: models => this.#async(() => { for (const model of models) this.#modelKinds.delete(model) }),
+  }
+
   readonly #notifications = new Map<string, NotificationData>()
   readonly notifications: NotificationCollection = {
     get: owner => this.#async(() => { const data = this.#notifications.get(owner); return data === undefined ? undefined : structuredClone(data) }),
@@ -333,6 +490,13 @@ export class MemoryStore implements Store {
     findBySlug: slug => this.#async(() => { const row = [...this.#published.values()].find(r => r.destination === 'agentry' && r.siteRef === slug); return row === undefined ? undefined : { ...row } }),
     put: row => this.#async(() => { this.#requireOwner(row.owner); this.#published.set(row.id, { ...row }) }),
     delete: (owner, id) => this.#async(() => this.#published.get(id)?.owner === owner && this.#published.delete(id)),
+  }
+
+  readonly #appEdits = new Map<string, AppEditRow>()
+  readonly appEdits: AppEditCollection = {
+    put: row => this.#async(() => { this.#appEdits.set(`${row.sessionId}\0${row.appId}`, { ...row }) }),
+    get: (owner, sessionId, appId) => this.#async(() => { const row = this.#appEdits.get(`${sessionId}\0${appId}`); return row?.owner === owner ? { ...row } : undefined }),
+    list: (owner, sessionId) => this.#async(() => [...this.#appEdits.values()].filter(r => r.owner === owner && r.sessionId === sessionId).map(r => ({ ...r }))),
   }
 
   readonly #replays = new Map<string, ReplayRow>()
@@ -410,7 +574,7 @@ export class MemoryStore implements Store {
       return Promise.resolve(row !== undefined && row.owner === owner ? structuredClone(row) : undefined)
     },
     list: (owner, filter = {}) => Promise.resolve([...this.#skills.values()]
-      .filter(r => r.owner === owner && (filter.scope === undefined || r.scope === filter.scope) && (filter.agentId === undefined || r.agent_id === filter.agentId) && (filter.status === undefined || r.status === filter.status))
+      .filter(r => r.owner === owner && (filter.scope === undefined || r.scope === filter.scope) && (filter.agentId === undefined || r.agent_id === filter.agentId) && (filter.projectId === undefined || r.project_id === filter.projectId) && (filter.status === undefined || r.status === filter.status))
       .sort((a, b) => a.created_at - b.created_at || (a.id < b.id ? -1 : 1))
       .map(r => structuredClone(r))),
     update: (id, owner, patch) => {

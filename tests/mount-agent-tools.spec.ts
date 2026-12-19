@@ -28,7 +28,7 @@ function harness(names: string[], who = 'a', extra: Record<string, unknown> = {}
   const ctx = {
     tools: {
       register(def: { name: string; parameters?: unknown; execute(a: unknown): Promise<unknown> }) { registered.set(def.name, def); return () => undefined },
-      schemas: () => [...names, ...registered.keys()].map((name) => ({ name, description: `the ${name} tool` })),
+      getAll: () => [...names, ...registered.keys()].map((name) => ({ name, description: `the ${name} tool` })),
     },
     on(_event: string, fn: typeof handler) { handler = fn; return () => undefined },
   }
@@ -81,7 +81,7 @@ describe('agent tools with a Host catalog', () => {
     const registered = new Map<string, { execute(args: unknown, exec?: unknown): Promise<unknown> }>()
     // The scope registry sees only global tools; the model-facing ones live on the default preset.
     const ctx = {
-      tools: { register(def: { name: string; execute(a: unknown): Promise<unknown> }) { registered.set(def.name, def); return () => undefined }, schemas: () => [{ name: 'working_directory' }] },
+      tools: { register(def: { name: string; execute(a: unknown): Promise<unknown> }) { registered.set(def.name, def); return () => undefined }, getAll: () => [{ name: 'working_directory' }] },
       on: () => () => undefined,
     }
     mountAgentTools(ctx as never, {

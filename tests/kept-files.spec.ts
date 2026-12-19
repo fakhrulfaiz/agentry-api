@@ -43,7 +43,7 @@ describe('a handed-over file', () => {
       get: () => undefined,
       agents: { create: async () => ({ agent: { cancel: () => {} }, dispose: async () => {} }), get: () => undefined },
       sessions: { get: () => undefined },
-      tools: { schemas: () => [] },
+      tools: { getAll: () => [] },
       agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
       logger: { warn: () => {}, info: () => {} },
     } as unknown as Context

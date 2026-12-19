@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import type { ApprovalBridge } from './approvals/approval-bridge.ts'
-import { errorMessage, json, matchRoute, normalizePath, notFound, routeParam } from './http.ts'
+import { errorMessage, json, matchRoute, normalizePath, notFound, readBody, routeParam } from './http.ts'
 import type { RoomScheduleInput } from './mount-bot-tools.ts'
 import { AGENTRY_PRESET_ID } from './preset.ts'
 import { providerRows, type AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
@@ -29,19 +29,32 @@ import type { BrowserGateDecision } from './sandbox/browser-control.ts'
 import { DeliverablesCache } from './history/deliverables-cache.ts'
 import { folderKeptFiles, s3KeptFiles, type KeptFiles } from './files/kept-files.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
+import type { ShownApp } from './history/apps.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
 import type { ComposioRelay } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfig } from './tool-presets.ts'
-import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
+import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { OwnerSecrets } from './secrets/owner-secrets.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 import { ComposioConnectorsApi } from './connectors/composio-routes.ts'
-import { CLAUDE_CODE_SECRET, setClaudeCodeHost } from './claude-code/host.ts'
-import { ClaudeCodeApi } from './claude-code/routes.ts'
+import type { CodingToolId } from './coding/adapter.ts'
+import { codingSecret, setCodingHost, codingHost } from './coding/host.ts'
+import { RunBudget } from './coding/budget.ts'
+import { codingRevision } from './coding/revision.ts'
+import { isDesktopEnvironment } from './environment/browser-image.ts'
+import { enabledSkillFolders } from './coding/skill-folders.ts'
+import { OpenDelegations } from './delegation/open.ts'
+import { watchCardTurn } from './kanban/watch.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
-import { ExternalRunRecorder } from './claude-code/service.ts'
+import { ExternalRunRecorder } from './coding/service.ts'
+import { startDirect, type DirectDeps } from './coding/direct.ts'
+import { RoomDirect } from './room-direct.ts'
+import { CodingToolsApi } from './coding/routes.ts'
+import { CodingSettings, effectivePreferred } from './coding/settings.ts'
+import { signInRegistry } from './coding/sign-in.ts'
+import { CodexSignIn } from './coding/codex-signin.ts'
 import { ClaudeSignIn } from './claude-code/signin.ts'
 import { AgentImportApi } from './agent-import/routes.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
@@ -78,7 +91,8 @@ import type { SandboxRegistry } from './sandbox/registry.ts'
 import type { EnvironmentRecord, EnvironmentTemplate, EnvironmentTemplateConfig } from './environment-types.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { StoreUnavailableError, guardStore, type SessionIndexRow, type Store } from './store/store.ts'
-import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, SessionStatus, UpdateSessionParams } from './types.ts'
+import { CONTINUE_AFTER_RESTART } from './recovery.ts'
+import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, OAITurn, SessionStatus, UpdateSessionParams } from './types.ts'
 import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
@@ -99,7 +113,7 @@ import { AgentsApiRequestError } from './errors.ts'
 import { ReplayRecorder } from './replay/recorder.ts'
 import { ReplayRoutes } from './gateway/replays.ts'
 import { ApprovalLevels } from './gateway/approval-levels.ts'
-import { textFromContent } from './input.ts'
+import { textFromContent, toOAIUsage } from './input.ts'
 import { PublishService } from './publish/service.ts'
 import { PublishedRoutes } from './gateway/published.ts'
 import { Notifier, brief } from './notify/service.ts'
@@ -116,10 +130,25 @@ import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { KanbanRoutes } from './gateway/kanban.ts'
+import { handleMcp } from './workflows/mcp.ts'
+import { Readable } from 'node:stream'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
 import { kanbanLock } from './kanban/lock.ts'
+import { lookUpModel } from './gateway/util.ts'
+import { WorkflowRoutes } from './gateway/workflows.ts'
+import { runDecision } from './workflows/decisions.ts'
+import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
+import { runCodeStep, type CodeStepDeps } from './workflows/code.ts'
+import { createRunner, runImagesFromEnv } from './throwaway.ts'
+import { runAppStep } from './workflows/app.ts'
+import { composioActions, type AppActions } from './workflows/app-actions.ts'
+import { runHttpStep } from './workflows/http.ts'
+import { WorkflowRunner } from './workflows/runner.ts'
 import type { KanbanCard } from './kanban/card.ts'
+import { ADAPTERS } from './coding/adapter.ts'
 import { cardChatMetadata } from './kanban/card-chat.ts'
+import type { CodingCardDeps } from './kanban/coding.ts'
+import { kanbanCodingDeps } from './gateway/kanban-coding.ts'
 import { SessionCreate } from './gateway/session-create.ts'
 import { SessionRoutes } from './gateway/sessions.ts'
 import { SessionEvents } from './gateway/session-events.ts'
@@ -179,6 +208,8 @@ export class AgentsGateway {
   /** Browser recordings (`browser_recording_*` tools), stopped at turn end. */
   readonly browserRecorder: BrowserRecorder
   private readonly deliverablesCache = new DeliverablesCache<DeliverableEntry>(500)
+  /** Smaller than the deliverables cache: an entry holds each app's HTML. */
+  private readonly appsCache = new DeliverablesCache<ShownApp>(100)
   private readonly watchHub = new WatchHub()
   private readonly skillsGithub: GithubDeps | undefined
   private readonly composioRelay: ComposioRelay | undefined
@@ -233,11 +264,18 @@ export class AgentsGateway {
   private readonly roomRoutes: RoomRoutes
   private readonly channelRoutes: ChannelRoutes
   private readonly roomTurns: RoomTurnsLike
+  /** Runs of kanban cards given to a coding tool; none without coding tools. */
+  private kanbanCoding: CodingCardDeps | undefined
   private readonly botComputers: BotComputers
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly mcpServerRoutes: McpServerRoutes
   private readonly kanbanRoutes: KanbanRoutes
+  private readonly workflowRoutes: WorkflowRoutes
+  private get appActions(): AppActions {
+    return composioActions({ key: owner => this.ownerSecrets.get(owner, COMPOSIO_SECRET), url: this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL })
+  }
+  readonly workflowRunner: WorkflowRunner
   private readonly kanbanDispatcher: KanbanDispatcher
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
@@ -250,9 +288,12 @@ export class AgentsGateway {
   private readonly environmentFileRoutes: EnvironmentFileRoutes
   private readonly artifactRoutes: ArtifactRoutes
   private readonly subagentRoutes: SubagentRoutes
-  private readonly claudeCodeApi: ClaudeCodeApi
+  private roomDirect: RoomDirect | undefined
+  private readonly codingToolsApi: CodingToolsApi
   /** Stops running Claude sign-ins. */
   readonly disposeClaudeSignIn: () => Promise<void>
+  /** Delegated work still running per chat: a bot turn or a kanban card waits for it. */
+  readonly openDelegations = new OpenDelegations()
   #store: Store | undefined
   #storeError: string | undefined
   /** Owners whose `owners` row this store already holds. */
@@ -280,6 +321,7 @@ export class AgentsGateway {
     this.botComputers = new BotComputers({
       get store() { return g.store },
       provision: (owner, body, metadata) => g.provisionEnvironment(owner, body, undefined, { metadata }),
+      sandboxes: () => g.sandboxes.get('sandbox') !== undefined,
       logger: g.ctx.logger,
     })
     this.roomTurns = options.roomTurns ?? new RoomTurns({
@@ -288,31 +330,41 @@ export class AgentsGateway {
       ensureLive: async (sessionId) => {
         const row = await g.store.sessions.get(sessionId, 'any')
         if (row === undefined) throw new Error(`session ${sessionId} not found`)
-        await g.sessionCreate.ensureLive(row)
+        await g.ensureLive(row)
       },
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       botEnvironment: (owner, botId, roomId) => g.botComputers.environmentFor(owner, botId, roomId),
+      botDirectory: (owner, botId, environmentId) => g.botComputers.directoryFor(owner, botId, environmentId),
       workspaceOf: async (sessionId) => g.sessionRegistry.get(sessionId)?.workspace ?? await g.history.workspace(sessionId),
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
       retargetSession: async (owner, sessionId, model) => {
         const row = await g.store.sessions.get(sessionId, owner)
         if (row !== undefined) await g.sessionRoutes.changeSettings(row, owner, { agent: { model } })
       },
+      direct: (owner, room, message) => g.roomDirect?.handle(owner, room, message) ?? Promise.resolve(undefined),
       refreshSession: async (_owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
         g.sessionRegistry.delete(sessionId)
       },
       subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
+      openDelegations: g.openDelegations,
+      stopCodingRun: async (owner, sessionId, runId) => { await g.kanbanCoding?.stop(owner, sessionId, runId) },
+      // The agent is working or a result has just woken it (a waking delivery sets `running` at once).
+      settling: (sessionId) => {
+        const agent = g.handles.get(sessionId)?.agent as { status?: string } | undefined
+        return agent !== undefined && agent.status !== 'idle'
+      },
+      whenQuiet: async (sessionId) => { await (g.handles.get(sessionId)?.agent as { whenIdle?: () => Promise<void> } | undefined)?.whenIdle?.() },
       logger: g.ctx.logger,
     })
     this.agentRoutes = new AgentRoutes(host)
     this.toolRoutes = new ToolRoutes(host)
-    this.botRoutes = new BotRoutes(host)
+    this.botRoutes = new BotRoutes(host, (owner, botId) => this.roomTurns.forgetBot?.(owner, botId) ?? Promise.resolve())
     this.botDepartmentRoutes = new BotDepartmentRoutes(host)
     this.roomRoutes = new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId))
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
-    this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined))
+    this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined), options.channelHealth)
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.mcpServerRoutes = new McpServerRoutes(host)
@@ -321,11 +373,52 @@ export class AgentsGateway {
       lock: kanbanLock,
       startCardSession: (owner, card, prompt) => g.startCardSession(owner, card, prompt),
       isLive: sessionId => g.handles.has(sessionId),
+      isQuiet: (sessionId) => {
+        const status = g.sessionRegistry.get(sessionId)?.projector.status
+        return status !== 'in_progress' && status !== 'requires_action' && !g.openDelegations.isOpen(sessionId)
+      },
       watchSession: sessionId => g.watchCardSession(sessionId),
+      get coding() { return g.kanbanCoding },
       discardCardSession: (owner, sessionId) => g.sessionRoutes.discardSession(owner, sessionId),
       logger: g.ctx.logger,
     })
-    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner))
+    this.workflowRunner = new WorkflowRunner({
+      store: () => g.store,
+      ...(options.workflow === undefined ? {} : { maxConcurrentSteps: options.workflow.maxConcurrentSteps, maxStepsPerRun: options.workflow.maxStepsPerRun }),
+      executeAgentStep: step => runAgentStep({ ...g.workflowAgentDeps(), ...(options.workflow === undefined ? {} : { timeoutMs: options.workflow.stepTimeoutMs }) }, step),
+      executeLlmStep: async (step) => {
+        // A model call outside a chat still starts only under the owner's spending limits.
+        await g.usage.assertCanStart({ owner: step.owner, agentId: null, botId: null })
+        return runLlmStep({
+          stream: options => g.ctx.llm.stream(options as never),
+          record: ({ provider, model, usage }) => {
+            const tokens = toOAIUsage(usage)!
+            return g.usage.recordTurn({
+              owner: step.owner, sessionId: `workflow:${step.workflow.id}`, turnId: step.stepId, agentId: null, botId: null, provider, model, source: 'workflow',
+              usage: { input: tokens.input_tokens, cached: tokens.input_tokens_details.cached_tokens, output: tokens.output_tokens, reasoning: tokens.output_tokens_details.reasoning_tokens },
+            }).catch((error: unknown) => { g.ctx.logger.warn(`workflow step ${step.stepId} usage: ${String(error)}`) })
+          },
+          provider: async (model, fallback) => (await lookUpModel(g.ctx, model, fallback)).provider,
+          kind: async model => (await g.store.modelKinds.all())[model] ?? 'chat',
+          decide: args => runDecision({ fetch, connection: provider => g.modelProviders.connection(provider) }, args),
+          defaults: () => {
+            const { provider, model } = g.ctx.agentDefaultModel.currentSelection()
+            return { provider: String(provider), model: String(model) }
+          },
+          ...(options.workflow === undefined ? {} : { timeoutMs: options.workflow.stepTimeoutMs }),
+        }, step)
+      },
+      executeCodeStep: step => runCodeStep({ run: (...args) => g.runWorkflowCode(...args) }, step),
+      executeAppStep: step => runAppStep({ call: (...args) => g.appActions.call(...args) }, step),
+      executeHttpStep: step => runHttpStep({ secret: async (owner, name) => (await g.vault.all(owner)).find(secret => secret.name === name)?.value }, step),
+      notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),
+      get logger() { return g.ctx.logger },
+    })
+    this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner, { publicUrl: options.publicUrl, prefix: this.prefix }, {
+      search: (...args) => g.appActions.search(...args),
+      call: (...args) => g.appActions.call(...args),
+    })
+    this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } }, sessionId => this.sessionRegistry.get(sessionId)?.projector.status === 'requires_action')
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
     this.sessionEvents = new SessionEvents(host)
@@ -499,20 +592,104 @@ export class AgentsGateway {
       },
     })
     this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch })
-    const claudeCode = options.claudeCode
-    const claudeSignIn = new ClaudeSignIn({ cli: claudeCode?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
-    this.claudeCodeApi = new ClaudeCodeApi({ enabled: claudeCode !== undefined, secrets: this.ownerSecrets, signIn: claudeSignIn })
-    if (claudeCode === undefined) {
-      setClaudeCodeHost(undefined)
+    const coding = options.coding
+    const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
+    const signIns = signInRegistry(claudeSignIn, new CodexSignIn({ cli: coding?.codexLoginCli ?? 'codex', log: message => this.ctx.logger.warn(message) }))
+    for (const [tool, flow] of options.codingSignIns ?? []) signIns.set(tool, flow)
+    const codingSettings = new CodingSettings(this.ownerSecrets)
+    const signedInTools = async (owner: string): Promise<CodingToolId[]> => {
+      const signed: CodingToolId[] = []
+      for (const tool of coding?.tools ?? []) if (await this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)) !== undefined) signed.push(tool)
+      return signed
+    }
+    const directDeps: DirectDeps = {
+      ctx: this.ctx,
+      store: () => this.store,
+      ensureLive: row => this.ensureLive(row),
+      liveAgent: sessionId => this.ctx.agents.get(SessionId(sessionId)),
+      sandboxIdOf: async (owner, sessionId) => {
+        const sandbox = await this.sandboxOfSession(owner, sessionId)
+        const id = sandbox?.record.provider_metadata['sandbox_id']
+        return typeof id === 'string' ? id : undefined
+      },
+    }
+    // Kanban cards given to a coding tool run in a chat of their own in the card's sandbox.
+    this.kanbanCoding = coding === undefined ? undefined : kanbanCodingDeps({
+      store: () => this.store,
+      direct: directDeps,
+      createChat: async (owner, card) => (await this.createCodingCardChat(owner, card)).id,
+      discardChat: (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId),
+    })
+    this.roomDirect = new RoomDirect({
+      store: () => this.store,
+      signedIn: owner => signedInTools(owner),
+      sessionOf: async (owner, roomId, botId) => {
+        if (this.roomTurns.sessionOf === undefined) throw new Error('rooms cannot name a chat')
+        return this.roomTurns.sessionOf(owner, roomId, botId)
+      },
+      start: input => startDirect(directDeps, input),
+      reread: async (owner, sessionId, runId) => (await this.store.externalRuns.list(owner, sessionId)).find(run => run.id === runId),
+      warn: message => this.ctx.logger.warn(message),
+    })
+    this.roomRoutes.useDirect(this.roomDirect)
+    this.codingToolsApi = new CodingToolsApi({
+      tools: coding?.tools ?? [],
+      secrets: this.ownerSecrets,
+      settings: codingSettings,
+      signIns,
+      direct: directDeps,
+      requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
+      subagentOf: async (row, id) => (await this.subagentRoutes.subagentsOf(row, id))[0],
+    })
+    if (coding === undefined) {
+      setCodingHost(undefined)
     } else {
+      const callerAgents = new Map<string, string>()
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
-      setClaudeCodeHost({
-        settings: claudeCode.settings,
-        token: owner => this.ownerSecrets.get(owner as OwnerId, CLAUDE_CODE_SECRET),
-        record: (owner, run) => recorder.record(owner as OwnerId, run),
+      setCodingHost({
+        timeoutMs: coding.timeoutMs,
+        credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
+        saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
+        record: async (owner, run) => {
+          // No open/close here: a delegation stays open until its result has been delivered (`codingTargets` and the
+          // ledger close it when `activation.result` settles, after DSH woke the parent). Closing when the run is stored
+          // as ended would leave the chat looking idle just before the waking turn.
+          await recorder.record(owner as OwnerId, run)
+          // The plan windows the tool reported are kept per owner and tool, as of the run's end. Tokens and cost stay on the run.
+          if (run.status !== 'running' && run.plan !== undefined && run.plan.length > 0) {
+            await codingSettings.recordPlan(owner as OwnerId, run.provider, run.plan, run.closed_at ?? Math.floor(Date.now() / 1000)).catch((error: unknown) => { this.ctx.logger.warn(`coding: could not keep plan windows: ${error instanceof Error ? error.name : 'error'}`) })
+          }
+        },
+        rootSession: sessionId => this.sessionRegistry.parentOf(sessionId) ?? sessionId,
+        tools: coding.tools,
+        signedIn: signedInTools,
+        preferred: async owner => effectivePreferred((await codingSettings.read(owner as OwnerId)).preferred, await signedInTools(owner)),
+        defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
+        gitIdentity: async owner => (await codingSettings.read(owner as OwnerId)).git ?? undefined,
+        desktop: (owner, sandboxId) => this.sandboxIsDesktop(owner as OwnerId, sandboxId),
+        findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
+        // The caller's agent when a saved agent made the call, else the chat's own agent (the default chat has none).
+        skills: async (owner, rootSessionId, callerSessionId) => enabledSkillFolders({
+          store: this.store,
+          owner: owner as OwnerId,
+          agentId: (callerSessionId === undefined ? undefined : callerAgents.get(callerSessionId)) ?? this.sessionRegistry.get(rootSessionId)?.projector.base.agent.id,
+          projectId: (await this.store.sessions.get(rootSessionId, owner as OwnerId))?.projectId ?? null,
+          builtins: this.builtinSkills(),
+          root: this.skillsRoot,
+        }),
+        callerAgents,
+        open: this.openDelegations,
+        chats: new Map(),
+        revision: async (owner) => {
+          const settings = await codingSettings.read(owner as OwnerId)
+          const signed = await signedInTools(owner)
+          return codingRevision({ signedIn: signed, preferred: effectivePreferred(settings.preferred, signed), models: settings.models })
+        },
+        mounted: new Map(),
+        budget: new RunBudget(),
       })
     }
-    this.disposeClaudeSignIn = () => claudeSignIn.dispose()
+    this.disposeClaudeSignIn = async () => { await Promise.all([...signIns.values()].map(flow => flow.dispose?.())) }
     const importApi = new AgentImportApi({
       github: options.skillsGithub ?? DEFAULT_GITHUB,
       hosts: options.importHosts ?? DEFAULT_IMPORT_HOSTS,
@@ -638,6 +815,7 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/steps', handler: (_req, res, _url, params, p) => this.replayRoutes.steps(res, p.owner, params) },
       { method: 'DELETE', pattern: '/agents/bots/:bot_id/replays/:replay_id', handler: (_req, res, _url, params, p) => this.replayRoutes.delete(res, p.owner, params) },
       { method: 'GET', pattern: '/agents/published', handler: (_req, res, _url, _params, p) => this.publishedRoutes.list(res, p.owner) },
+      { method: 'GET', pattern: '/agents/published/destinations', handler: (_req, res, _url, _params, p) => this.publishedRoutes.destinations(res, p.owner) },
       { method: 'DELETE', pattern: '/agents/published/:site_id', handler: (_req, res, _url, params, p) => this.publishedRoutes.remove(res, p.owner, routeParam(params, 'site_id')) },
       { method: 'GET', pattern: '/agents/problems', handler: (_req, res, url, _params, p) => this.usageRoutes.list(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/problems/:problem_id/dismiss', handler: (_req, res, _url, params, p) => this.usageRoutes.dismiss(res, p.owner, routeParam(params, 'problem_id')) },
@@ -678,6 +856,9 @@ export class AgentsGateway {
       { method: 'DELETE', pattern: '/agents/presets/:preset_id', handler: (_req, res, _url, params, p) => this.toolRoutes.deletePreset(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/tools', handler: (_req, res, url, _params, p) => this.agentRoutes.listHostTools(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/app-tools', handler: (_req, res, _url, _params, p) => this.appToolRoutes.listAppTools(res, p.owner) },
+      { method: 'POST', pattern: '/agents/app-tools', handler: (req, res, _url, _params, p) => this.appToolRoutes.create(req, res, p.owner) },
+      { method: 'GET', pattern: '/agents/app-tools/actions', handler: (_req, res, url) => this.appToolRoutes.actions(res, url) },
+      { method: 'POST', pattern: '/agents/app-tools/:app_tool_id/run', handler: (req, res, _url, params, p) => this.appToolRoutes.run(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/app-tools/:app_tool_id', handler: (_req, res, _url, params, p) => this.appToolRoutes.deleteAppTool(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/projects', handler: (req, res, _url, _params, p) => this.projectRoutes.createProject(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/projects', handler: (_req, res, url, _params, p) => this.projectRoutes.listProjects(res, url, p.owner) },
@@ -702,6 +883,9 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/environments', handler: (_req, res, url, _params, p) => this.environmentRoutes.listEnvironments(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/environments/:environment_id/files', handler: (req, res, _url, params, p) => this.environmentFileRoutes.writeEnvironmentFile(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/files/*path', handler: (_req, res, _url, params, p) => this.environmentFileRoutes.readEnvironmentFile(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/environments/:environment_id/skills', handler: (_req, res, _url, params, p) => this.environmentFileRoutes.listEnvironmentSkills(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/environments/:environment_id/skills/:name/files/*path', handler: (_req, res, _url, params, p) => this.environmentFileRoutes.readEnvironmentSkillFile(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/environments/:environment_id/skills/:name', handler: (_req, res, _url, params, p) => this.environmentFileRoutes.viewEnvironmentSkill(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/files', handler: (_req, res, url, params, p) => this.environmentFileRoutes.listEnvironmentFiles(res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/environments/:environment_id/folders', handler: (_req, res, url, params, p) => this.environmentFileRoutes.listEnvironmentFolders(res, url, params, p.owner) },
       { method: 'POST', pattern: '/agents/environments/:environment_id/start', handler: (req, res, _url, params, p) => this.terminalRoutes.environmentAction(req, res, params, p.owner, 'start') },
@@ -729,8 +913,15 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/sessions', handler: (_req, res, url, _params, p) => this.sessionRoutes.listSessions(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/artifacts/watch', handler: (req, res, _url, params, p) => this.artifactRoutes.streamArtifactWatch(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/artifacts/*path', handler: (_req, res, url, params, p) => this.artifactRoutes.getArtifact(res, params, p.owner, url.searchParams.get('download') === '1') },
+      { method: 'PUT', pattern: '/agents/sessions/:session_id/artifacts/*path', handler: (req, res, url, params, p) => this.artifactRoutes.putArtifact(req, res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/renders/pdf/*path', handler: (req, res, _url, params, p) => renderOfficePdf(this.officeRender, req, res, p.owner, routeParam(params, 'session_id'), params['path'] ?? '') },
       { method: 'GET', pattern: '/agents/sessions/:session_id/deliverables', handler: (_req, res, _url, params, p) => this.artifactRoutes.listDeliverables(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/apps', handler: (req, res, _url, params, p) => this.artifactRoutes.createApp(req, res, params, p.owner) },
+      { method: 'PUT', pattern: '/agents/sessions/:session_id/apps/:app_id', handler: (req, res, _url, params, p) => this.artifactRoutes.saveApp(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/apps/:app_id/publish', handler: (req, res, _url, params, p) => this.artifactRoutes.publishApp(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/sessions/:session_id/apps/:app_id/data', handler: (_req, res, _url, params, p) => this.artifactRoutes.getAppData(res, params, p.owner) },
+      { method: 'PUT', pattern: '/agents/sessions/:session_id/apps/:app_id/data', handler: (req, res, url, params, p) => this.artifactRoutes.putAppData(req, res, url, params, p.owner) },
+      { method: 'GET', pattern: '/agents/sessions/:session_id/apps', handler: (_req, res, _url, params, p) => this.artifactRoutes.listApps(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/browser/live', handler: (req, res, _url, params, p) => this.browserRoutes.streamBrowserLive(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/control', handler: (req, res, _url, params, p) => this.browserRoutes.browserControl(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/input', handler: (req, res, _url, params, p) => this.browserRoutes.browserInput(req, res, params, p.owner) },
@@ -755,11 +946,8 @@ export class AgentsGateway {
       { method: 'DELETE', pattern: '/agents/sessions/:session_id', handler: (_req, res, _url, params, p) => this.sessionRoutes.deleteSession(res, params, p.owner) },
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
-      ...this.claudeCodeApi.routes(),
-      ...new ModelProvidersApi(() => {
-        const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
-        return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
-      }).routes(),
+      ...this.codingToolsApi.routes(),
+      ...this.modelProviders.routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),
@@ -767,12 +955,17 @@ export class AgentsGateway {
       ...skillsApi.routes(),
       ...this.commandsApi.routes(),
       ...this.kanbanRoutes.routes(),
+      // Before the workflow routes, or “mcp” would read as a workflow id.
+      { method: 'POST', pattern: '/agents/workflows/mcp', handler: (req, res, _url, _params, p) => this.workflowMcp(req, res, p) },
+      { method: 'GET', pattern: '/agents/workflows/mcp', handler: async (_req, res) => { json(res, 405, { error: { type: 'invalid_request_error', message: 'This MCP endpoint has no stream; send POST', code: 'method_not_allowed' } }) } },
+      ...this.workflowRoutes.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/:server_id/test', handler: (req, res, _url, params, p) => this.mcpServerRoutes.test(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/mcp_servers/:server_id/call', handler: (req, res, _url, params, p) => this.mcpServerRoutes.call(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/mcp_servers/:server_id', handler: (_req, res, _url, params, p) => this.mcpServerRoutes.get(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/:server_id', handler: (req, res, _url, params, p) => this.mcpServerRoutes.update(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/mcp_servers/:server_id', handler: (_req, res, _url, params, p) => this.mcpServerRoutes.remove(res, params, p.owner) },
@@ -818,8 +1011,10 @@ export class AgentsGateway {
       get ctx() { return g.ctx },
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
       get delegatePresets() { return g.delegatePresets },
+      get openDelegations() { return g.openDelegations },
       deleteEnvironmentsForSession: ((...args: unknown[]) => Reflect.apply(g.deleteEnvironmentsForSession, g, args)) as GatewayHost['deleteEnvironmentsForSession'],
       get deliverablesCache() { return g.deliverablesCache },
+      get appsCache() { return g.appsCache },
       destroyEnvironment: ((...args: unknown[]) => Reflect.apply(g.destroyEnvironment, g, args)) as GatewayHost['destroyEnvironment'],
       discardSession: ((...args: unknown[]) => Reflect.apply(g.discardSession, g, args)) as GatewayHost['discardSession'],
       ensureLive: ((...args: unknown[]) => Reflect.apply(g.ensureLive, g, args)) as GatewayHost['ensureLive'],
@@ -935,6 +1130,13 @@ export class AgentsGateway {
    * @param res - outgoing response.
    */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    // The one route without a bearer token: a workflow's webhook address carries its own secret.
+    const hook = req.method === 'POST' ? /\/agents\/workflows\/hooks\/([\w-]+)\/([\w-]+)\/?$/.exec(new URL(req.url ?? '/', 'http://localhost').pathname) : null
+    if (hook !== null) {
+      if (this.#store === undefined) storeUnavailable(res, this.#storeError ?? 'agents store is opening')
+      else await this.workflowRoutes.hook(req, res, hook[1]!, hook[2]!)
+      return
+    }
     const auth = requireAnyRole(await this.authenticator.authenticate(req), ['agentry-user', 'agentry-admin'])
     if (!auth.ok) {
       this.rejectAuth(res, auth)
@@ -987,6 +1189,26 @@ export class AgentsGateway {
     notFound(res, `Cannot ${method} ${pathname}`)
   }
 
+  /** The workflows MCP endpoint: each tool runs a route here as the caller. */
+  private async workflowMcp(req: IncomingMessage, res: ServerResponse, principal: Principal): Promise<void> {
+    // The webhook address a tool reports is built from how the client reached us.
+    const headers = { host: req.headers.host, 'x-forwarded-proto': req.headers['x-forwarded-proto'] }
+    const answer = await handleMcp(await readBody(req), (method, path, body) => new Promise((resolve, reject) => {
+      const inner = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url: `${this.prefix}${path}`, headers }) as unknown as IncomingMessage
+      let status = 200
+      const out = {
+        req: { headers: {} },
+        headersSent: false,
+        setHeader() {},
+        writeHead(code: number) { status = code; return out },
+        end(text?: string) { resolve({ status, body: text === undefined ? undefined : JSON.parse(String(text)) as unknown }) },
+      }
+      this.dispatch(inner, out as unknown as ServerResponse, principal).catch(reject)
+    }))
+    if (answer === undefined) res.writeHead(202).end()
+    else json(res, 200, answer)
+  }
+
   private rejectAuth(res: ServerResponse, failure: Extract<AuthResult, { ok: false }>): void {
     if (failure.status === 401) res.setHeader('WWW-Authenticate', 'Bearer')
     json(res, failure.status, {
@@ -1013,17 +1235,17 @@ export class AgentsGateway {
    * the global `schemas()` view is empty. The default preset's scope (leased
    * through `acquireScope`) is that list. Profiles without a preset roster keep the global registry.
    */
-  private async hostToolSchemas(): Promise<ReturnType<Context['tools']['schemas']>> {
+  private async hostToolSchemas(): Promise<ReturnType<Context['tools']['getAll']>> {
     const get = (this.ctx as { get?: (name: string) => unknown }).get
     if (typeof get === 'function') {
       try {
         const presets = get.call(this.ctx, 'agentPresets') as {
-          acquireScope?: (id?: string) => Promise<{ key: Parameters<Context['tools']['schemas']>[0] } & AsyncDisposable>
+          acquireScope?: (id?: string) => Promise<{ key: Parameters<Context['tools']['getAll']>[0] } & AsyncDisposable>
         } | undefined
         if (presets !== undefined && typeof presets.acquireScope === 'function') {
           const lease = await presets.acquireScope(AGENTRY_PRESET_ID)
           try {
-            return this.ctx.tools.schemas(lease.key)
+            return this.ctx.tools.getAll(lease.key)
           } finally {
             await lease[Symbol.asyncDispose]()
           }
@@ -1032,7 +1254,13 @@ export class AgentsGateway {
         // No preset roster, or the default preset did not mount.
       }
     }
-    return this.ctx.tools.schemas()
+    try {
+      return this.ctx.tools.getAll()
+    } catch (error: unknown) {
+      // A name with two definitions in the deciding scope throws (ToolCompositionError); the catalog route must still answer.
+      this.ctx.logger.warn(`agents-api: tool catalog unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      return []
+    }
   }
 
   /**
@@ -1090,6 +1318,21 @@ export class AgentsGateway {
     this.commandsApi.invalidate()
   }
 
+  /**
+   * The chat a coding card's run goes in: an inline agent named after the tool (the run is made by the tool, not the
+   * model, so nothing here calls a model) in the card's sandbox, tagged with the card.
+   */
+  async createCodingCardChat(owner: OwnerId, card: KanbanCard): Promise<OAIAgentSession> {
+    const coding = card.coding
+    if (coding === null || coding === undefined) throw new Error(`card "${card.id}" has no coding tool`)
+    const name = ADAPTERS.get(coding.tool)?.name ?? coding.tool
+    return this.createIdleSession(owner, {
+      agent: { model: this.defaultModelName(), name, instructions: `You are the chat of a ${name} run for a Kanban card. The tool does the work; you only keep its record.` },
+      metadata: cardChatMetadata(card, {}),
+      environment: { type: 'sandbox', environment_id: coding.environment_id },
+    })
+  }
+
   async createIdleSession(owner: OwnerId, params: Omit<CreateSessionParams, 'input' | 'stream'>): Promise<OAIAgentSession> { return this.sessionCreate.createIdleSession(owner, params) }
 
   createChannelSession(owner: OwnerId, agentId: string | null, metadata: Record<string, string>): Promise<OAIAgentSession> {
@@ -1108,6 +1351,12 @@ export class AgentsGateway {
     const event: OAIInputEvent = { type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text }] }] }
     await this.sessionEvents.applyInputEvent(owner, row, event)
   }
+
+  /** Turns of a live session, oldest first; empty when it is not live. */
+  turnsOf(sessionId: string): readonly OAITurn[] { return this.sessionRegistry.get(sessionId)?.projector.turns ?? [] }
+
+  /** Tells a resumed bot chat to carry on after a restart cut its turn off. */
+  continueAfterRestart(row: SessionIndexRow): Promise<void> { return this.triggerTurn(row.id, CONTINUE_AFTER_RESTART) }
 
   /** Keeps the outcome of an answered or dropped action on whatever transcript recorded the question. */
   async recordActionOutcome(sessionId: string, actionId: string, outcome: ActionOutcome): Promise<void> {
@@ -1128,9 +1377,10 @@ export class AgentsGateway {
     const service = this.schedule()
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
     const environmentId = await this.botComputers.environmentFor(owner, input.delivery.bot_id, input.delivery.room_id)
+    const directory = environmentId ? await this.botComputers.directoryFor(owner, input.delivery.bot_id, environmentId) : undefined
     const session = await this.createIdleSession(owner, {
       agent_id: input.delivery.bot_id,
-      ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId } } : {}),
+      ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId, ...(directory === undefined ? {} : { directory }) } } : {}),
       metadata: { room_id: input.delivery.room_id, bot_id: input.delivery.bot_id, kind: 'room_schedule', schedule: 'true' },
     })
     const entry = await service.create({
@@ -1172,11 +1422,23 @@ export class AgentsGateway {
 
   async keptSettled(): Promise<void> { return this.artifactRoutes.keptSettled() }
 
+  #modelProviders: ModelProvidersApi | undefined
+  /** The server's model providers: its routes, and the address and key a decision model's call needs. */
+  private get modelProviders(): ModelProvidersApi {
+    return this.#modelProviders ??= new ModelProvidersApi(() => {
+      const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
+      return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
+    }, fetch, () => this.store.modelKinds)
+  }
+
   private async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> { return this.sessionCreate.agentOptionsFor(agent) }
 
   installDeps(): InstallDeps { return this.sessionSetup.installDeps() }
 
   async sweepSkills(): Promise<void> { return this.sessionSetup.sweepSkills() }
+
+  /** Recovers interrupted workflow runs once, then starts scheduled ones; the plugin runs it on a timer. */
+  async workflowTick(): Promise<void> { await this.workflowRunner.tick() }
 
   /** One kanban dispatcher pass for every owner with scheduled, ready or running cards; the plugin runs it about once a minute. */
   async kanbanTick(): Promise<void> { await this.kanbanDispatcher.tickAll() }
@@ -1204,18 +1466,61 @@ export class AgentsGateway {
     return { sessionId: session.id, settled, begin: () => this.triggerTurn(session.id, prompt) }
   }
 
+  /** A workflow's `code` step: its files in a fresh directory of one of the owner's sandboxes, removed afterwards. */
+  private async runWorkflowCode(...[owner, sandboxId, files, command, opts]: Parameters<CodeStepDeps['run']>): ReturnType<CodeStepDeps['run']> {
+    if (sandboxId === 'throwaway') {
+      const images = runImagesFromEnv(process.env)
+      const sandboxes = this.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
+      if (images === undefined || sandboxes?.api === undefined) throw new Error('throwaway containers are not set up on this server; choose a sandbox')
+      const runner = createRunner(sandboxes.api(`${owner}--code-run`), `${owner}--code-run`, images, `workflow-step-${opts.stepId}`, 1000)
+      return await runner.command(files, command, opts.timeoutMs)
+    }
+    const record = await this.store.environments.get(owner, sandboxId)
+    // `local` environments run on this server: code only ever runs in an isolated sandbox.
+    if (record === undefined || record.provider !== 'sandbox') throw new Error('that sandbox does not exist')
+    if (!record.provider_metadata['sandbox_id']) throw new Error(`that sandbox failed to set up${record.error ? `: ${record.error}` : ''}`)
+    const provider = this.sandboxes.require(record.provider) as AgentrySandboxProvider
+    const directory = `.agentry/steps/${opts.stepId}`
+    // Starts a stopped sandbox before files are written into it.
+    await provider.exec(record, 'true', { signal: opts.signal })
+    for (const [name, content] of Object.entries(files)) await provider.writeFile(record, `${directory}/${name}`, Buffer.from(content))
+    const at = `'${`${provider.workspaceDir(record)}/${directory}`.replaceAll("'", "'\\''")}'`
+    return provider.exec(record, `cd ${at} && ${command}; code=$?; cd / && rm -rf ${at}; exit $code`, { timeoutMs: opts.timeoutMs, signal: opts.signal })
+  }
+
+  /** Starts the owner's workflows a channel message triggers. @returns their titles. */
+  channelWorkflows(owner: OwnerId, channel: string, text: string, messageId: string | undefined): Promise<string[]> {
+    return this.workflowRoutes.message(owner, channel, text, messageId)
+  }
+
+  /** What a workflow's `agent` step needs from the gateway: a new chat, followed like a card's. */
+  private workflowAgentDeps(): AgentStepDeps {
+    return {
+      createSession: async (owner, params) => (await this.createIdleSession(owner, params)).id,
+      send: async (sessionId, text) => {
+        const row = await this.store.sessions.get(sessionId, 'any')
+        if (row === undefined) throw new Error(`session ${sessionId} not found`)
+        await this.sessionCreate.ensureLive(row)
+        await this.triggerTurn(sessionId, text)
+      },
+      cancel: (sessionId) => {
+        this.approvals.cancelAll(sessionId)
+        this.ctx.agents.get(SessionId(sessionId))?.cancel({ kind: 'user' }, { keepInbox: true })
+      },
+      subscribe: (sessionId, listener) => this.sessionRegistry.subscribe(sessionId, listener as never),
+      isBusy: sessionId => this.openDelegations.isOpen(sessionId),
+      finalText: (sessionId) => {
+        const items = this.sessionRegistry.get(sessionId)?.projector.items ?? []
+        const last = items.findLast(item => item.type === 'message' && item.role === 'assistant' && item.subagent_id === undefined)
+        const content = (last as { content?: Array<{ text?: string }> } | undefined)?.content ?? []
+        return content.map(part => part.text ?? '').join('')
+      },
+    }
+  }
+
   /** How a card's chat ends: `idle` at the end of a turn with no open approval, `failed` when it fails or runs past two hours. */
   private watchCardSession(sessionId: string): Promise<'idle' | 'failed'> {
-    return new Promise<'idle' | 'failed'>((resolve) => {
-      let pending = 0
-      const done = (outcome: 'idle' | 'failed'): void => { clearTimeout(cap); dispose(); resolve(outcome) }
-      const cap = setTimeout(() => { done('failed') }, 7_200_000)
-      const dispose = this.sessionRegistry.subscribe(sessionId, ((event: { type: string; session?: { required_actions?: { type?: string }[] } }) => {
-        if (event.session !== undefined) pending = (event.session.required_actions ?? []).filter(a => a.type === 'approval').length
-        if (event.type === 'agent.session.turn.failed' || event.type === 'agent.session.failed') done('failed')
-        else if ((event.type === 'agent.session.idle' || event.type === 'agent.session.turn.completed') && pending === 0) done('idle')
-      }) as never)
-    })
+    return watchCardTurn({ subscribe: (id, listener) => this.sessionRegistry.subscribe(id, listener as never), open: this.openDelegations }, sessionId)
   }
 
   async mountSessionPreset(agentCtx: Context, owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<Omit<BrowserSandbox, 'sessionId'> | undefined> { return this.sessionSetup.mountSessionPreset(agentCtx, owner, environment) }
@@ -1228,7 +1533,11 @@ export class AgentsGateway {
 
   async resumeSession(row: SessionIndexRow): Promise<void> { return this.sessionCreate.resumeSession(row) }
 
-  private async ensureLive(row: SessionIndexRow): Promise<void> { return this.sessionCreate.ensureLive(row) }
+  /** Brings a session's agent to life for a message; a live one that mounted an older view of the coding tools is first replaced when nothing is running in it. */
+  private async ensureLive(row: SessionIndexRow): Promise<void> {
+    await this.sessionRoutes.refreshIfStale(row)
+    return this.sessionCreate.ensureLive(row)
+  }
 
   async agentFor(sessionId: string): Promise<Agent | undefined> { return this.sessionCreate.agentFor(sessionId) }
 
@@ -1239,6 +1548,10 @@ export class AgentsGateway {
   async agentForSchedule(sessionId: string): Promise<Agent | undefined> {
     try {
       await this.usage.checkSession(sessionId, { problem: true })
+      const row = await this.store.sessions.get(sessionId, 'any')
+      if (row !== undefined) await this.sessionRoutes.refreshIfStale(row)
+      // A scheduled delivery counts as a message of a person for the coding-run limit.
+      codingHost()?.budget.reset(sessionId)
       return await this.agentFor(sessionId)
     } catch (error: unknown) {
       if (!(error instanceof UsageLimitError) && !(error instanceof StoreUnavailableError)) this.problems.scheduleRefused(sessionId, error)
@@ -1321,6 +1634,18 @@ export class AgentsGateway {
   private async sessionFile(owner: OwnerId, sessionId: string, path: string): Promise<SessionFile | undefined> { return this.artifactRoutes.sessionFile(owner, sessionId, path) }
 
   private async attachFiles(owner: OwnerId, sessionId: string, fileIds: readonly string[], agent: OAIAgent): Promise<AttachedFiles> { return this.sessionEvents.attachFiles(owner, sessionId, fileIds, agent) }
+
+  /** Whether the owner's environment on this sandbox is a Desktop (template or image), found by scanning their environments. */
+  private async sandboxIsDesktop(owner: OwnerId, sandboxId: string): Promise<boolean> {
+    let after: string | undefined
+    for (;;) {
+      const page = await this.store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
+      const record = page.data.find(candidate => candidate.provider_metadata['sandbox_id'] === sandboxId)
+      if (record !== undefined) return isDesktopEnvironment(record)
+      if (!page.has_more || page.last_id === null) return false
+      after = page.last_id
+    }
+  }
 
   /** Whether a session environment is an Agentry Sandbox environment. */
   private async sandboxEnvironmentOf(owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<boolean> {

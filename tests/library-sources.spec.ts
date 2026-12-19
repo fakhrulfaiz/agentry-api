@@ -24,7 +24,7 @@ async function start() {
     if (url.endsWith('/README.md')) return new Response('# Agents')
     return new Response('---\nname: planner\ndescription: Plans work\n---\nPlan it.')
   })
-  const ctx = { logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, tools: { schemas: () => [] } } as unknown as Context
+  const ctx = { logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, tools: { getAll: () => [] } } as unknown as Context
   const api = new AgentsGateway(ctx, byHeader, '/v1', new MemoryStore(), new SessionRegistry(), {
     ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-library')), new FakeSessionQuery()),
     skillsGithub: { apiBase: 'https://api.github.test', codeloadBase: '', fetch: async url => github(String(url)) },

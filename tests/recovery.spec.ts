@@ -4,7 +4,7 @@ import AgentRegistry from '@deepseek-ai/dsh-agent'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { materializeAgent } from '../src/agent-records.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { NO_STORED_CONFIG, RecoveryProbeError, RecoveryUnavailableError, recoverSessions, recoveryUnavailable } from '../src/recovery.ts'
+import { AUTO_CONTINUE_MAX_AGE_MS, NO_STORED_CONFIG, RecoveryProbeError, RecoveryUnavailableError, recoverSessions, recoveryUnavailable, shouldAutoContinue } from '../src/recovery.ts'
 import type { SessionIndexRow } from '../src/store/store.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
@@ -42,7 +42,7 @@ describe('recoverSessions', () => {
     const resume = vi.fn<(r: SessionIndexRow) => Promise<void>>(() => Promise.resolve())
     const result = await recoverSessions({ store, resume })
 
-    expect(result).toEqual({ resumed: ['sess_a', 'sess_b'], interrupted: [] })
+    expect(result).toEqual({ resumed: ['sess_a', 'sess_b'], interrupted: [], continued: [] })
     expect(resume.mock.calls.map(([called]) => called.id)).toEqual(['sess_a', 'sess_b'])
     expect((await store.sessions.get('sess_a', 'any'))?.status).toBe('in_progress')
     expect((await store.sessions.get('sess_b', 'any'))?.status).toBe('requires_action')
@@ -53,7 +53,7 @@ describe('recoverSessions', () => {
     const resume = vi.fn<(r: SessionIndexRow) => Promise<void>>(r => r.id === 'sess_a' ? Promise.reject(new Error('log is corrupt')) : Promise.resolve())
     const result = await recoverSessions({ store, resume })
 
-    expect(result).toEqual({ resumed: ['sess_b'], interrupted: [{ id: 'sess_a', reason: 'log is corrupt' }] })
+    expect(result).toEqual({ resumed: ['sess_b'], interrupted: [{ id: 'sess_a', reason: 'log is corrupt' }], continued: [] })
     expect(await store.sessions.get('sess_a', 'any')).toMatchObject({ status: 'interrupted', lastError: 'log is corrupt' })
     expect((await store.sessions.get('sess_b', 'any'))?.status).toBe('in_progress')
   })
@@ -86,7 +86,7 @@ describe('recoverSessions', () => {
 
   it('does nothing when no session is running', async () => {
     const store = await seeded(row('sess_idle', 'idle'), row('sess_failed', 'failed'))
-    expect(await recoverSessions({ store, resume: () => Promise.reject(new Error('unused')) })).toEqual({ resumed: [], interrupted: [] })
+    expect(await recoverSessions({ store, resume: () => Promise.reject(new Error('unused')) })).toEqual({ resumed: [], interrupted: [], continued: [] })
   })
 })
 
@@ -100,9 +100,45 @@ describe('recoveryUnavailable against the real agent registry', () => {
     const dispose = registry.setFactory({
       createAgent: () => Promise.reject(new Error('unused')),
       resume: () => Promise.reject(new Error('unused')),
+      createFromData: () => Promise.reject(new Error('unused')),
     })
     expect(recoveryUnavailable(registry, {})).toBeUndefined()
     dispose()
     expect(recoveryUnavailable(registry, {})).toBeInstanceOf(RecoveryUnavailableError)
+  })
+})
+
+describe('shouldAutoContinue', () => {
+  const botRow = (): SessionIndexRow => {
+    const base = row('sess_bot', 'in_progress')
+    return { ...base, body: { ...base.body!, metadata: { bot_id: 'bot_1' } } }
+  }
+  const cut = { error: { code: 'interrupted' } }
+  const done = { error: null }
+  const now = row('x', 'idle').updatedAt.getTime() + 60_000
+
+  it('continues a bot whose last turn the restart cut off', () => {
+    expect(shouldAutoContinue({ row: botRow(), turns: [done, cut], now })).toBe(true)
+  })
+
+  it('leaves ordinary chats, stopped turns and finished turns alone', () => {
+    expect(shouldAutoContinue({ row: row('a', 'in_progress'), turns: [cut], now })).toBe(false)
+    expect(shouldAutoContinue({ row: botRow(), turns: [{ error: { code: 'aborted' } }], now })).toBe(false)
+    expect(shouldAutoContinue({ row: botRow(), turns: [cut, done], now })).toBe(false)
+    expect(shouldAutoContinue({ row: botRow(), turns: [], now })).toBe(false)
+  })
+
+  it('does not loop on a turn that is cut off again, or wake a long idle chat', () => {
+    expect(shouldAutoContinue({ row: botRow(), turns: [cut, cut], now })).toBe(false)
+    expect(shouldAutoContinue({ row: botRow(), turns: [cut], now: now + AUTO_CONTINUE_MAX_AGE_MS })).toBe(false)
+  })
+
+  it('recoverSessions tells only the qualifying bot to continue, and survives a refusal', async () => {
+    const store = await seeded(botRow(), row('sess_plain', 'in_progress'))
+    const continueSession = vi.fn<(r: SessionIndexRow) => Promise<void>>(() => Promise.reject(new Error('limit reached')))
+    const result = await recoverSessions({ store, resume: () => Promise.resolve(), turnsOf: () => [cut], continueSession, now: () => now })
+    expect(continueSession.mock.calls.map(([r]) => r.id)).toEqual(['sess_bot'])
+    expect(result.resumed).toEqual(['sess_bot', 'sess_plain'])
+    expect(result.continued).toEqual([])
   })
 })

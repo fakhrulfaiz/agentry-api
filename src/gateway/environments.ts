@@ -17,6 +17,7 @@ import { builtinTemplate, BUILTIN_TEMPLATES, isBuiltinTemplateId } from '../envi
 import { forgetWorkspaceAlias } from '../sandbox/workspace-alias.ts'
 import { snapshotMessage } from '../sandbox/snapshots.ts'
 import { browserPorts } from '../mount-browser.ts'
+import { stopSandboxRun } from '../coding/run.ts'
 import type { ServedFile } from '../files/content.ts'
 import type { CreateEnvironmentInput, EnvironmentCreateResult } from '../environment/provider.ts'
 import { toSdkEnvironment, type SdkEnvironment } from '../environment/environment-compat.ts'
@@ -517,6 +518,8 @@ export class EnvironmentRoutes {
       return
     }
     const sandboxId = record.provider_metadata['sandbox_id']
+    // A coding run in the sandbox ends first, while its subprocess service still exists.
+    if (sandboxId !== undefined) await stopSandboxRun(sandboxId)
     if (sandboxId !== undefined) await this.host.sandboxPresets?.evict(sandboxId)
     await provider.destroy(record)
   }

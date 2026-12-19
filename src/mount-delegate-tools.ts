@@ -1,18 +1,11 @@
 /**
- * Model-facing delegation tools. `delegate_to_agent` starts one saved agent on
- * a self-contained task as a DSH subagent; above the catalog threshold,
- * `find_agent` lets the model search qualified names first. This module owns
- * the tool surface only — the preset registry and child setup live elsewhere.
+ * Starting delegated children. The model-facing `delegate` tool lives in `src/delegation/tool.ts`; this module holds
+ * what starts a DSH child under an acquired preset, plus the live-depth helper.
  */
 import type { Context } from '@deepseek-ai/cordis'
-import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { DELEGATE_SEARCH_THRESHOLD, delegateToolDescription, findDelegateTargets, unknownDelegateError, type DelegateTarget } from './delegate-catalog.ts'
+import type { DelegateTarget } from './delegate-catalog.ts'
 
-export { DELEGATE_SEARCH_THRESHOLD }
 export type { DelegateTarget }
-
-export const DELEGATE_TOOL_NAMES = ['delegate_to_agent', 'find_agent'] as const
-
 /**
  * Mirror of DSH's `delegationDepthOf`: the persisted session header is
  * authoritative and runtime options may only deepen it. Kept structural so
@@ -38,113 +31,84 @@ export interface DelegateExec {
   signal: AbortSignal
 }
 
-export interface DelegateToolsDeps {
-  /** Resolved at session setup; an empty list means no delegation tools at all. */
-  targets: readonly DelegateTarget[]
-  /** Acquires a child preset and starts the activation. */
-  start: (target: DelegateTarget, task: string, exec: DelegateExec) => Promise<DelegateStart>
-  /** Current delegation depth; depth 1 is the shipped limit, so children cannot delegate. */
-  depthOf?: (agent: unknown) => number
-}
-
 /** The accepted activation, with its result so the caller can hold the preset lease. */
 export interface DelegateStart {
   childId: string
   result?: Promise<unknown>
 }
 
-type Args = Record<string, unknown>
-
-const object = (properties: Record<string, unknown>, required: string[] = []) => ({
-  type: 'object', properties, ...(required.length > 0 ? { required } : {}), additionalProperties: false,
-})
-
-function tool(name: string, description: string, parameters: Record<string, unknown>, run: (args: Args, exec: DelegateExec) => Promise<unknown>): ToolDefinition {
-  return {
-    name,
-    description,
-    parameters,
-    output: {
-      schema: { type: 'string' },
-      render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }],
-    },
-    async execute(args: unknown, exec?: unknown) {
-      return JSON.stringify(await run((args ?? {}) as Args, exec as DelegateExec))
-    },
-  } as ToolDefinition
-}
-
-/**
- * Register the delegation tools on a session's agent scope.
- * @param agentCtx - agent-scoped Cordis context.
- * @param deps - resolved targets, activation callback and depth check.
- */
-export function mountDelegateTools(agentCtx: Context, deps: DelegateToolsDeps): void {
-  const { targets, start } = deps
-  if (targets.length === 0) return
-  const byLabel = new Map(targets.map(target => [target.label, target]))
-  // Models often pass the plain name or id; accept either when exactly one target matches.
-  const resolveTarget = (raw: string): DelegateTarget | undefined => {
-    const wanted = raw.trim()
-    const exact = byLabel.get(wanted)
-    if (exact !== undefined) return exact
-    const lower = wanted.toLowerCase()
-    const matches = targets.filter(target => target.id === wanted || target.name.toLowerCase() === lower)
-    return matches.length === 1 ? matches[0] : undefined
-  }
-  const tools: ToolDefinition[] = [
-    tool(
-      'delegate_to_agent',
-      delegateToolDescription(targets),
-      object({
-        agent: { type: 'string', minLength: 1, description: 'The exact qualified agent name from this tool description or find_agent.' },
-        task: { type: 'string', minLength: 1, description: 'A complete, self-contained task for the saved agent.' },
-      }, ['agent', 'task']),
-      async (args, exec) => {
-        const target = resolveTarget(typeof args.agent === 'string' ? args.agent : '')
-        if (target === undefined) return { error: unknownDelegateError(targets) }
-        const task = typeof args.task === 'string' ? args.task.trim() : ''
-        if (task === '') return { error: 'task must not be empty' }
-        if ((deps.depthOf?.(exec.agent) ?? 0) >= 1) {
-          return { error: 'Delegation depth reached: do this work directly. A delegated agent cannot delegate again.' }
-        }
-        const result = await start(target, task, exec)
-        return { started: true, subagent_id: result.childId }
-      },
-    ),
-  ]
-  if (targets.length > DELEGATE_SEARCH_THRESHOLD) {
-    tools.push(tool(
-      'find_agent',
-      'Find a saved agent by name or what it does; returns exact qualified names for delegate_to_agent.',
-      object({ query: { type: 'string', minLength: 1 } }, ['query']),
-      async (args) => ({
-        agents: findDelegateTargets(targets, typeof args.query === 'string' ? args.query : '').map(target => ({ label: target.label, description: target.description })),
-      }),
-    ))
-  }
-  for (const definition of tools) agentCtx.tools.register(definition)
-}
-
 /** `ctx.subagents` as used here; the rest of the service is intentionally opaque. */
-interface SubagentsActivation {
+export interface SubagentsService {
   startActivation(spec: {
     provider: string
     label: string
     request: {
       parent: unknown
       prompt: Array<{ type: 'text'; text: string }>
-      agentPreset: string
-      agentOptions: { model: string }
-      maxDepth: number
+      agentPreset?: string
+      agentOptions?: { model: string }
+      maxDepth?: number
     }
     signal: AbortSignal
     delivery: 'parent' | 'caller'
   }): Promise<{ childId: string; result?: Promise<unknown> }>
+  sendMessage(sender: unknown, targetId: string, content: Array<{ type: 'text'; text: string }>, options: { signal: AbortSignal }): Promise<unknown>
+  interrupt(targetId: string, authority: { kind: 'ancestor'; agent: unknown }): void
+  /** Resolves once the parent's child work has been joined, after each child's answer was delivered to the parent. */
+  waitForChildren(parent: unknown): Promise<boolean>
+  /** Stop every managed descendant of these live parents (the only way, besides `interrupt`, to end an accepted external run). */
+  drainDescendants(parents: readonly unknown[]): Promise<void>
+}
+
+/** The session's `subagents` service. A Cordis context throws on a plain property read of a service it does not inject; look it up with get(). */
+export function subagentsOf(agentCtx: Context): SubagentsService {
+  const lookup = (agentCtx as { get?: (name: string) => unknown }).get
+  let subagents = (typeof lookup === 'function' ? lookup.call(agentCtx, 'subagents') : undefined) as SubagentsService | undefined
+  if (subagents === undefined) {
+    try { subagents = (agentCtx as unknown as { subagents?: SubagentsService }).subagents } catch { subagents = undefined }
+  }
+  if (subagents === undefined) throw new Error('this deployment cannot start subagents')
+  return subagents
+}
+
+/** What one child needs besides the task. */
+export interface ChildSpec {
+  provider: string
+  label: string
+  /** The child's composition, including the inherited sandbox; omitted joins the parent's. */
+  presetId?: string
+  model?: string
+  delivery: 'parent' | 'caller'
 }
 
 /**
- * Start one child under an already acquired preset.
+ * Start one child of the live parent in `exec`, one level deep.
+ * @param agentCtx - agent-scoped context with `subagents`.
+ * @param spec - provider, label, optional preset and model, and who gets the result.
+ * @param task - self-contained prompt.
+ * @param exec - tool execution with the live parent and cancellation signal.
+ */
+export async function startChild(agentCtx: Context, spec: ChildSpec, task: string, exec: DelegateExec): Promise<DelegateStart> {
+  const parent = exec.agent
+  if (parent === undefined) throw new Error('delegation needs a live parent agent')
+  const activation = await subagentsOf(agentCtx).startActivation({
+    provider: spec.provider,
+    label: spec.label,
+    request: {
+      parent,
+      prompt: [{ type: 'text', text: task }],
+      ...(spec.presetId === undefined ? {} : { agentPreset: spec.presetId }),
+      ...(spec.model === undefined ? {} : { agentOptions: { model: spec.model } }),
+      maxDepth: 1,
+    },
+    signal: exec.signal,
+    delivery: spec.delivery,
+  })
+  return { childId: activation.childId, ...(activation.result === undefined ? {} : { result: activation.result }) }
+}
+
+/**
+ * Start one saved agent under an already acquired preset.
  * @param agentCtx - agent-scoped context with `subagents`.
  * @param target - resolved saved agent.
  * @param task - self-contained prompt.
@@ -152,27 +116,5 @@ interface SubagentsActivation {
  * @param presetId - the target's composition, including the inherited sandbox.
  */
 export async function delegateActivation(agentCtx: Context, target: DelegateTarget, task: string, exec: DelegateExec, presetId: string, options: { delivery?: 'parent' | 'caller' } = {}): Promise<DelegateStart> {
-  const parent = exec.agent
-  if (parent === undefined) throw new Error('delegation needs a live parent agent')
-  // A Cordis context throws on a plain property read of a service it does not inject; look it up with get().
-  const lookup = (agentCtx as { get?: (name: string) => unknown }).get
-  let subagents = (typeof lookup === 'function' ? lookup.call(agentCtx, 'subagents') : undefined) as SubagentsActivation | undefined
-  if (subagents === undefined) {
-    try { subagents = (agentCtx as { subagents?: SubagentsActivation }).subagents } catch { subagents = undefined }
-  }
-  if (subagents === undefined) throw new Error('this deployment cannot start subagents')
-  const activation = await subagents.startActivation({
-    provider: 'spawn',
-    label: target.name,
-    request: {
-      parent,
-      prompt: [{ type: 'text', text: task }],
-      agentPreset: presetId,
-      agentOptions: { model: target.model },
-      maxDepth: 1,
-    },
-    signal: exec.signal,
-    delivery: options.delivery ?? 'parent',
-  })
-  return { childId: activation.childId, ...(activation.result === undefined ? {} : { result: activation.result }) }
+  return await startChild(agentCtx, { provider: 'spawn', label: target.name, presetId, model: target.model, delivery: options.delivery ?? 'parent' }, task, exec)
 }

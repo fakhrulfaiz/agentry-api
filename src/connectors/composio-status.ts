@@ -5,6 +5,8 @@
  */
 
 const TIMEOUT_MS = 8_000
+/** Most apps one Composio call is asked about; the catalog has thousands. */
+const BATCH = 500
 
 /** One connected account of an app. */
 export interface ConnectedAccount {
@@ -85,14 +87,18 @@ export async function listInventory(key: string, slugs: readonly string[], url: 
     if (!init.ok) return { ok: false, reason: refused(init) ? 'rejected' : 'unavailable' }
     await init.body?.cancel().catch(() => undefined)
     const session = init.headers.get('mcp-session-id') ?? undefined
-    const res = await rpc({
-      jsonrpc: '2.0',
-      id: 2,
-      method: 'tools/call',
-      params: { name: 'COMPOSIO_MANAGE_CONNECTIONS', arguments: { toolkits: slugs.map(name => ({ name, action: 'list' })) } },
-    }, session)
-    if (!res.ok) return { ok: false, reason: refused(res) ? 'rejected' : 'unavailable' }
-    return { ok: true, inventory: parseAccounts(parseRpcBody(await res.text())) }
+    const inventory: ReturnType<typeof parseAccounts> = {}
+    for (let from = 0; from < slugs.length; from += BATCH) {
+      const res = await rpc({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/call',
+        params: { name: 'COMPOSIO_MANAGE_CONNECTIONS', arguments: { toolkits: slugs.slice(from, from + BATCH).map(name => ({ name, action: 'list' })) } },
+      }, session)
+      if (!res.ok) return { ok: false, reason: refused(res) ? 'rejected' : 'unavailable' }
+      Object.assign(inventory, parseAccounts(parseRpcBody(await res.text())))
+    }
+    return { ok: true, inventory }
   } catch {
     return { ok: false, reason: 'unavailable' }
   }

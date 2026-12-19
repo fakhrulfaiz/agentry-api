@@ -49,22 +49,22 @@ export const BLOCK_RANK: Readonly<Record<ToolGroup['block'], number>> = { shared
 /** The Composio MCP tool prefix is `mcp__<serverLabel>__`; this is the default label. */
 export const COMPOSIO_TOOL_PREFIX = 'mcp__composio__'
 
-/** The groups, in the fixed order tools are listed in (group order, then name). */
-export const TOOL_GROUPS: readonly ToolGroup[] = [
+/** The built-in groups, in the fixed order tools are listed in (group order, then name). */
+export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = [
   {
     id: 'core',
     block: 'shared',
     label: 'Core',
     summary: 'Files, shell, web, questions, todo list, skills, mini apps and publishing.',
     locked: true,
-    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'skill', 'web_search', 'web_fetch', 'present', 'job_list', 'job_output', 'job_kill', 'working_directory', 'show_app', 'secret_request', 'publish_site'],
+    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'skill', 'web_search', 'web_fetch', 'present', 'job_list', 'job_output', 'job_kill', 'working_directory', 'show_app', 'read_app', 'edit_app', 'edit_doc', 'edit_cells', 'run_sheet', 'run_doc', 'run_python', 'convert_file', 'check_page', 'secret_request', 'publish_site'],
   },
   {
     id: 'bots',
     block: 'kind',
     label: 'Bots',
     summary: 'See and file bots, set their presence, create new ones and hand work to them. Plain saved agents do not need these.',
-    tools: ['bot_list', 'bot_new', 'bot_move', 'bot_set_presence', 'delegate_to_bot', 'find_bot'],
+    tools: ['bot_list', 'bot_new', 'bot_move', 'bot_set_presence'],
   },
   {
     id: 'manage',
@@ -104,8 +104,8 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
     id: 'helpers',
     block: 'kind',
     label: 'Helpers',
-    summary: 'Subagents, workflows, goals, messaging other sessions, and handing work to other agents or bots.',
-    tools: ['subagent', 'subagent_fork', 'workflow', 'list_subagent_models', 'interrupt_agent', 'send_message', 'delegate_to_agent', 'find_agent', 'create_goal', 'get_goal', 'update_goal'],
+    summary: 'Workflows, goals, and handing work to helpers, saved agents and coding tools.',
+    tools: ['workflow', 'list_subagent_models', 'create_goal', 'get_goal', 'update_goal'],
   },
   {
     id: 'learning',
@@ -143,11 +143,32 @@ export const TOOL_GROUPS: readonly ToolGroup[] = [
   },
 ]
 
-/** Group ids, in order. */
-export const TOOL_GROUP_IDS: readonly string[] = TOOL_GROUPS.map(group => group.id)
+/** The groups, in the fixed order tools are listed in (group order, then name). Mutable so external groups can be added at startup. */
+export const TOOL_GROUPS: ToolGroup[] = [...BUILTIN_TOOL_GROUPS]
 
-const GROUP_OF = new Map<string, string>()
-for (const group of TOOL_GROUPS) for (const tool of group.tools) GROUP_OF.set(tool, group.id)
+/** Group ids, in order. */
+export let TOOL_GROUP_IDS: readonly string[] = TOOL_GROUPS.map(group => group.id)
+
+let GROUP_OF = new Map<string, string>()
+function rebuildGroupIndex(): void {
+  GROUP_OF = new Map<string, string>()
+  for (const group of TOOL_GROUPS) for (const tool of group.tools) GROUP_OF.set(tool, group.id)
+  TOOL_GROUP_IDS = TOOL_GROUPS.map(group => group.id)
+}
+rebuildGroupIndex()
+
+/** Registers external tool groups (replaces any previous set). Called once at startup from config resolution. */
+export function registerExternalToolGroups(groups: readonly ToolGroup[]): void {
+  TOOL_GROUPS.splice(0, TOOL_GROUPS.length, ...BUILTIN_TOOL_GROUPS, ...groups.map((g) => ({ ...g, tools: [...g.tools], ...(g.prefixes ? { prefixes: [...g.prefixes] } : {}) })))
+  rebuildGroupIndex()
+}
+
+/** The groups, in the fixed order tools are listed in (group order, then name). */
+export function toolGroups(): readonly ToolGroup[] {
+  return TOOL_GROUPS
+}
+
+
 
 /**
  * @param tool - a tool name.

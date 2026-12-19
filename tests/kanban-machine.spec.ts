@@ -15,6 +15,8 @@ function card(id: string, over: Partial<KanbanCard> = {}): KanbanCard {
     priority: 0,
     status: 'todo',
     assignee: 'agent_a',
+    coding: null,
+    waiting_for: null,
     parents: [],
     comments: [],
     runs: [],

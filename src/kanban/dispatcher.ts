@@ -5,7 +5,8 @@
  */
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Store } from '../store/store.ts'
-import { KanbanError, type KanbanCard } from './card.ts'
+import { FAILURE_LIMIT, KanbanError, type KanbanCard } from './card.ts'
+import { codingTask, continuedRun, keepsRun, readyOrWait, settleCoding, type CodingCardDeps, type CodingCardResult } from './coding.ts'
 import type { OwnerLock } from './lock.ts'
 import { moveCard } from './machine.ts'
 
@@ -23,17 +24,20 @@ export interface DispatcherDeps {
   startCardSession: (owner: OwnerId, card: KanbanCard, prompt: string) => Promise<CardSession>
   /** Whether a chat is running in this process (used to reclaim cards after a restart). */
   isLive: (sessionId: string) => boolean
+  /** Whether a live chat has nothing going on: no turn, no question, no handed-over work. Its card's run is over. */
+  isQuiet?: (sessionId: string) => boolean
   /** How a chat that is already running ends (a chat resumed after a restart has no watcher until this attaches one). */
   watchSession?: (sessionId: string) => Promise<'idle' | 'failed'>
   /** Removes a chat that never got its prompt, so a failed start leaves no empty chat behind. */
   discardCardSession?: (owner: OwnerId, sessionId: string) => Promise<void>
+  /** Runs cards given to a coding tool; without it such cards stay where they are. */
+  coding?: CodingCardDeps | undefined
   lock?: OwnerLock
   now?: () => number
   logger?: { warn: (message: string) => void }
 }
 
-/** Failed starts or chats before a card is blocked. */
-export const FAILURE_LIMIT = 3
+export { FAILURE_LIMIT }
 
 /** The first message of a card's chat: the task, what the parents delivered, the comments, and how to report. */
 export function buildCardPrompt(card: KanbanCard, parents: readonly KanbanCard[]): string {
@@ -55,6 +59,8 @@ export function buildCardPrompt(card: KanbanCard, parents: readonly KanbanCard[]
 export class KanbanDispatcher {
   readonly #deps: DispatcherDeps
   readonly #inflight = new Set<Promise<void>>()
+  /** Coding runs this process is waiting on, by kanban run id, so a reclaim leaves them alone. */
+  readonly #watching = new Set<string>()
   readonly #lockless = { run: <T>(_owner: string, work: () => Promise<T>): Promise<T> => work() }
 
   constructor(deps: DispatcherDeps) {
@@ -84,11 +90,18 @@ export class KanbanDispatcher {
     }
   }
 
-  /** @returns the ids of the cards started. */
-  async tick(owner: OwnerId): Promise<string[]> {
-    const claimed = await this.#lock.run(owner, () => this.#claim(owner))
+  /**
+   * @param skip - cards not to start in this pass (the one whose run just ended: it waits for the next minute).
+   * @returns the ids of the cards started.
+   */
+  async tick(owner: OwnerId, skip: ReadonlySet<string> = new Set()): Promise<string[]> {
+    const claimed = await this.#lock.run(owner, () => this.#claim(owner, skip))
     const started: string[] = []
     for (const { card, parents, runId } of claimed) {
+      if ((card.coding ?? null) !== null) {
+        if (await this.#startCoding(owner, card, parents, runId)) started.push(card.id)
+        continue
+      }
       let session: CardSession | undefined
       try {
         session = await this.#deps.startCardSession(owner, card, buildCardPrompt(card, parents))
@@ -131,7 +144,7 @@ export class KanbanDispatcher {
   }
 
   /** Marks the next card of each idle agent running (a run with no chat yet). */
-  async #claim(owner: OwnerId): Promise<{ card: KanbanCard; parents: KanbanCard[]; runId: string }[]> {
+  async #claim(owner: OwnerId, skip: ReadonlySet<string>): Promise<{ card: KanbanCard; parents: KanbanCard[]; runId: string }[]> {
     let cards = await this.#all(owner)
     for (const due of cards.filter(c => c.status === 'scheduled' && c.scheduled_at !== null && c.scheduled_at <= this.#now())) {
       const next = this.#readyOrWait(cards, due)
@@ -139,18 +152,31 @@ export class KanbanDispatcher {
       cards = cards.map(c => (c.id === next.id ? next : c))
     }
     const busy = new Set(cards.filter(c => c.status === 'running' && c.assignee !== null).map(c => c.assignee!))
+    // A sandbox runs one coding run: the ones running now, and the ones claimed in this pass.
+    const sandboxes = new Set(cards.filter(c => c.status === 'running' && (c.coding ?? null) !== null).map(c => c.coding!.environment_id))
     const ready = cards
-      .filter(c => c.status === 'ready' && c.assignee !== null)
+      .filter(c => c.status === 'ready' && !skip.has(c.id) && (c.assignee !== null || (c.coding ?? null) !== null))
       .sort((a, b) => b.priority - a.priority || a.created_at - b.created_at)
     const claimed: { card: KanbanCard; parents: KanbanCard[]; runId: string }[] = []
     for (const card of ready) {
-      const agent = card.assignee!
-      if (busy.has(agent)) continue
-      if (await this.#deps.store.agents.get(owner, agent) === undefined) {
-        await this.#save(owner, moveCard(cards, card, 'blocked', { reason: 'agent_missing', now: this.#now() }))
-        continue
+      const coding = card.coding ?? null
+      if (coding !== null) {
+        const waitingFor = await this.#sandboxWait(owner, card, coding.environment_id, sandboxes)
+        if (waitingFor === 'skip') continue
+        if (waitingFor !== null) {
+          if (card.waiting_for !== waitingFor.name) await this.#save(owner, [{ ...card, waiting_for: waitingFor.name, revision: card.revision + 1, updated_at: this.#now() }])
+          continue
+        }
+        sandboxes.add(coding.environment_id)
+      } else {
+        const agent = card.assignee!
+        if (busy.has(agent)) continue
+        if (await this.#deps.store.agents.get(owner, agent) === undefined) {
+          await this.#save(owner, moveCard(cards, card, 'blocked', { reason: 'agent_missing', now: this.#now() }))
+          continue
+        }
+        busy.add(agent)
       }
-      busy.add(agent)
       const now = this.#now()
       const runId = `kr_${String(now)}_${String(card.runs.length + 1)}`
       const running: KanbanCard = {
@@ -158,6 +184,7 @@ export class KanbanDispatcher {
         status: 'running',
         runs: [...card.runs, { id: runId, session_id: '', started_at: now, ended_at: null, outcome: 'running', summary: null }],
         blocked_reason: null,
+        waiting_for: null,
         revision: card.revision + 1,
         updated_at: now,
       }
@@ -165,6 +192,112 @@ export class KanbanDispatcher {
       claimed.push({ card: running, parents: cards.filter(c => card.parents.includes(c.id)), runId })
     }
     return claimed
+  }
+
+  /**
+   * Whether a Ready coding card must wait: `null` when its sandbox is free, the busy sandbox's name when it is not,
+   * `'skip'` when it cannot run at all (no coding tools here, or its sandbox is gone, which blocks the card).
+   */
+  async #sandboxWait(owner: OwnerId, card: KanbanCard, environmentId: string, taken: ReadonlySet<string>): Promise<{ name: string } | 'skip' | null> {
+    const deps = this.#deps.coding
+    if (deps === undefined) return 'skip'
+    const state = await deps.busy(owner, environmentId)
+    if (state === undefined) {
+      const cards = await this.#all(owner)
+      await this.#save(owner, moveCard(cards, card, 'blocked', { reason: 'The sandbox of this card was deleted. Pick another sandbox and press Ready.', now: this.#now() }))
+      return 'skip'
+    }
+    return state.busy || taken.has(environmentId) ? { name: state.name } : null
+  }
+
+  /** A coding card: the tool starts in the card's chat; the card settles when the run ends. */
+  async #startCoding(owner: OwnerId, card: KanbanCard, parents: readonly KanbanCard[], runId: string): Promise<boolean> {
+    const deps = this.#deps.coding!
+    const earlier = continuedRun(card)
+    try {
+      let started
+      try {
+        started = await deps.start(owner, card, codingTask(card, parents, earlier !== undefined), earlier?.external_run_id, earlier === undefined ? undefined : codingTask(card, parents, false))
+      } catch (error: unknown) {
+        // The chat of the earlier run is gone (a sandbox reset, a deleted chat): start over with the whole card.
+        if ((error as { code?: unknown } | undefined)?.code !== 'continue_lost' || earlier === undefined) throw error
+        started = await deps.start(owner, card, codingTask(card, parents, false), undefined)
+      }
+      await this.#lock.run(owner, async () => {
+        const current = await this.#deps.store.kanbanCards.get(owner, card.id)
+        if (!this.#open(current, runId) || !keepsRun(card, current)) {
+          // The owner moved, deleted or changed the card while the run was starting: nobody wants this run.
+          await deps.stop(owner, started.sessionId, started.runId).catch((error: unknown) => { this.#deps.logger?.warn(`kanban could not stop the run of ${card.id}: ${String(error)}`) })
+          if (!this.#open(current, runId)) return
+        }
+        await this.#save(owner, [{
+          ...current,
+          runs: current.runs.map(r => (r.id === runId ? { ...r, session_id: started.sessionId, external_run_id: started.runId, coding: card.coding! } : r)),
+          revision: current.revision + 1,
+          updated_at: this.#now(),
+        }])
+      })
+      this.#watchCoding(owner, card.id, runId, started.result)
+      return true
+    } catch (error: unknown) {
+      const code = (error as { code?: unknown } | undefined)?.code
+      const name = (error as { name?: unknown } | undefined)?.name
+      if (code === 'sandbox_busy' || name === 'SandboxBusyError') {
+        // Another run took the sandbox first: wait for it, as a busy sandbox does, and count nothing.
+        const state = await deps.busy(owner, card.coding!.environment_id).catch(() => undefined)
+        await this.#lock.run(owner, () => this.#requeue(owner, card.id, runId, state?.name ?? 'the sandbox'))
+        return false
+      }
+      const message = error instanceof Error ? error.message : String(error)
+      // A tool the owner has not signed in to, or that is gone, will not work on the next try either.
+      // The same goes for any refusal of the request itself (a 4xx): a configuration error is the same on every attempt.
+      const status = (error as { status?: unknown } | undefined)?.status
+      if (code === 'not_signed_in' || code === 'coding_tool_unavailable' || code === 'needs_sandbox' || (typeof status === 'number' && status >= 400 && status < 500)) {
+        await this.#lock.run(owner, () => this.#block(owner, card.id, runId, message))
+        return false
+      }
+      await this.#lock.run(owner, () => this.#fail(owner, card.id, runId, message))
+      return false
+    }
+  }
+
+  /** The claimed card goes back to Ready, waiting for a sandbox; no failure is counted. */
+  async #requeue(owner: OwnerId, cardId: string, runId: string, waitingFor: string): Promise<void> {
+    const card = await this.#deps.store.kanbanCards.get(owner, cardId)
+    if (!this.#open(card, runId)) return
+    const moved = readyOrWait(await this.#all(owner), card, this.#now())
+    await this.#save(owner, moved.map((c, index) => (index === 0 && c.status === 'ready' ? { ...c, waiting_for: waitingFor } : c)))
+  }
+
+  /** The claimed card is blocked with a reason the owner can act on. */
+  async #block(owner: OwnerId, cardId: string, runId: string, reason: string): Promise<void> {
+    const card = await this.#deps.store.kanbanCards.get(owner, cardId)
+    if (!this.#open(card, runId)) return
+    await this.#save(owner, moveCard(await this.#all(owner), card, 'blocked', { reason, now: this.#now() }))
+  }
+
+  /** Settles the card when its coding run ends, then lets the next card for that owner start at once. */
+  #watchCoding(owner: OwnerId, cardId: string, runId: string, result: Promise<CodingCardResult>): void {
+    this.#watching.add(runId)
+    const watch = result.then(
+      outcome => this.#settleCoding(owner, cardId, runId, outcome),
+      (error: unknown) => this.#settleCoding(owner, cardId, runId, { status: 'failed', answer: '', reason: error instanceof Error ? error.message : String(error), changes: [] }),
+    ).catch((error: unknown) => { this.#deps.logger?.warn(`kanban settle for ${cardId} failed: ${String(error)}`) })
+      .then(async () => {
+        this.#watching.delete(runId)
+        // The sandbox is free again: do not make the next card wait for the minute.
+        await this.tick(owner, new Set([cardId])).catch((error: unknown) => { this.#deps.logger?.warn(`kanban dispatch for ${owner} failed: ${String(error)}`) })
+      })
+    this.#inflight.add(watch)
+    void watch.finally(() => { this.#inflight.delete(watch) })
+  }
+
+  async #settleCoding(owner: OwnerId, cardId: string, runId: string, result: CodingCardResult): Promise<void> {
+    await this.#lock.run(owner, async () => {
+      const card = await this.#deps.store.kanbanCards.get(owner, cardId)
+      if (card === undefined) return
+      await this.#save(owner, settleCoding(await this.#all(owner), card, runId, result, this.#now()))
+    })
   }
 
   /** Settles the card when the chat ends. */
@@ -217,6 +350,15 @@ export class KanbanDispatcher {
     }])
   }
 
+  /** A running coding card after a restart: a run that finished is settled, one that did not goes back to Ready. */
+  async #reclaimCoding(owner: OwnerId, cards: readonly KanbanCard[], card: KanbanCard, runId: string, sessionId: string, externalRunId: string | undefined): Promise<void> {
+    if (this.#watching.has(runId)) return
+    const found = this.#deps.coding === undefined || sessionId === '' || externalRunId === undefined ? undefined : await this.#deps.coding.resultOf(owner, sessionId, externalRunId)
+    // A run the store still shows as running has no process behind it any more.
+    const result: CodingCardResult = found ?? { status: 'interrupted', answer: '', changes: [] }
+    await this.#save(owner, settleCoding(cards, card, runId, result, this.#now()))
+  }
+
   /** After a restart: running cards whose chat is not running here go back to ready (no failure counted). */
   async reclaim(): Promise<void> {
     for (const owner of await this.#deps.store.kanbanOwners()) {
@@ -226,7 +368,12 @@ export class KanbanDispatcher {
           if (card.status !== 'running') continue
           const run = card.runs.at(-1)
           const sessionId = run?.session_id ?? ''
-          if (sessionId !== '' && this.#deps.isLive(sessionId)) {
+          if ((card.coding ?? null) !== null) {
+            if (run !== undefined) await this.#reclaimCoding(owner, cards, card, run.id, sessionId, run.external_run_id)
+            continue
+          }
+          // A chat that came back from a restart with its turn lost never ends, so its card starts over.
+          if (sessionId !== '' && this.#deps.isLive(sessionId) && this.#deps.isQuiet?.(sessionId) !== true) {
             // A chat resumed after a restart has no watcher: attach one so the card still settles.
             if (run !== undefined && this.#deps.watchSession !== undefined) this.#watch(owner, card.id, run.id, this.#deps.watchSession(sessionId))
             continue

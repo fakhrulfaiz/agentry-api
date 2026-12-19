@@ -55,6 +55,8 @@ export interface CachedSandboxTool {
   name: string
   description: string | null
   tokens: number | null
+  /** Input schema; absent in a cache written before it was kept. */
+  parameters?: Record<string, unknown>
 }
 
 /** What is cached for one group. */
@@ -99,7 +101,7 @@ export class SandboxToolCache {
     for (const group of SANDBOX_TOOL_GROUPS) {
       const tools = schemas
         .filter(schema => parseMcpPublicName(schema.name)?.serverName === group.server)
-        .map(schema => ({ name: schema.name, description: schema.description ?? null, tokens: schemaTokens({ name: schema.name, description: schema.description ?? '', parameters: schema.parameters ?? {} }) }))
+        .map(schema => ({ name: schema.name, description: schema.description ?? null, tokens: schemaTokens({ name: schema.name, description: schema.description ?? '', parameters: schema.parameters ?? {} }), parameters: schema.parameters ?? {} }))
         .sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
       if (tools.length === 0) continue
       if (JSON.stringify(this.#groups.get(group.id)?.tools) === JSON.stringify(tools)) continue

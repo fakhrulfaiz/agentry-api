@@ -60,3 +60,9 @@ export async function lookUpModel(ctx: Context, model: string, fallback: string)
   }
   return { provider: fallback, known: complete ? false : undefined }
 }
+
+/** Throws 400 `model_not_for_chat` when `model` is a decision or embedding model: those never start a chat. */
+export function assertChatModel(kinds: Record<string, string>, model: string): void {
+  const kind = kinds[model]
+  if (kind !== undefined) throw new AgentsApiRequestError(`${model} is a ${kind} model, not a chat model. Pick a chat model for this agent.`, 400, 'model_not_for_chat')
+}

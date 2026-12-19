@@ -7,9 +7,10 @@
  * the DSH Session log is their source of truth.
  */
 
+import type { Workflow, WorkflowRunRecord, WorkflowStepRecord, WorkflowStepStatus, WorkflowVersionRecord } from '../workflows/types.ts'
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AppToolRecord } from '../app-tools.ts'
-import type { ExternalRun } from '../claude-code/runs.ts'
+import type { ExternalRun } from '../coding/runs.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -257,7 +258,7 @@ export interface FileCollection {
 
 /** Agentry's durable storage. Rejections mean the backing database failed, except `InvalidCursorError`. */
 /** Where an installed skill applies: the owner's library, or one saved agent. */
-export type SkillScope = 'library' | 'agent'
+export type SkillScope = 'library' | 'agent' | 'project'
 /** How a skill was installed. */
 export type SkillSource = 'upload' | 'github' | 'editor' | 'chat'
 /** GitHub provenance of an imported skill. */
@@ -285,6 +286,8 @@ export interface SkillRow {
   scope: SkillScope
   /** Saved agent id when `scope` is `agent`; otherwise null. */
   agent_id: string | null
+  /** Project id when `scope` is `project`; otherwise null. Tests may omit it. */
+  project_id?: string | null
   name: string
   description: string
   source: SkillSource
@@ -331,7 +334,7 @@ export interface SkillCollection {
   insert(row: SkillRow): Promise<void>
   get(id: string, owner: OwnerId): Promise<SkillRow | undefined>
   /** @returns the owner's rows matching every given filter, oldest first. */
-  list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
+  list(owner: OwnerId, filter?: { scope?: SkillScope; agentId?: string; projectId?: string; status?: SkillRow['status'] }): Promise<SkillRow[]>
   /** @returns the updated row, or `undefined` when missing or foreign. */
   update(id: string, owner: OwnerId, patch: Partial<Pick<SkillRow, 'description' | 'content_hash' | 'has_scripts' | 'status' | 'origin' | 'updated_at' | 'scope' | 'agent_id' | 'locked' | 'pinned' | 'lifecycle' | 'last_used_at'>> & { pending_patch?: SkillPatch | null; merge_sources?: string[] | null }): Promise<SkillRow | undefined>
   /**
@@ -396,6 +399,26 @@ export interface AgentNoteRow {
   updated_at: number
 }
 
+/** The latest version of an app (`show_app`) the person edited by hand; the agent's later `show_app` call replaces it. */
+export interface AppEditRow {
+  owner: OwnerId
+  sessionId: string
+  appId: string
+  title: string
+  kind: 'app' | 'slides' | 'page' | 'doc' | 'sheet' | 'deck'
+  html: string
+  /** Epoch milliseconds of the save. */
+  createdAtMs: number
+}
+
+/** App edits by chat, owner-scoped; one row per app (the newest), deleted with the chat. */
+export interface AppEditCollection {
+  /** Insert or replace the app's edit. */
+  put(row: AppEditRow): Promise<void>
+  get(owner: OwnerId, sessionId: string, appId: string): Promise<AppEditRow | undefined>
+  list(owner: OwnerId, sessionId: string): Promise<AppEditRow[]>
+}
+
 /** Notes of saved agents, owner-scoped. Deleting an agent deletes its notes. */
 export interface AgentNoteCollection {
   insert(row: AgentNoteRow): Promise<void>
@@ -447,12 +470,14 @@ export interface LibrarySource {
   created_at: number
 }
 
-/** Runs of external coding agents a session delegated to (`claude-code/runs.ts`). */
+/** Runs of external coding agents a session delegated to (`coding/runs.ts`). */
 export interface ExternalRunCollection {
   /** Insert or replace by id; the session must exist. */
   put(owner: OwnerId, run: ExternalRun): Promise<void>
   /** @returns the session's runs of `owner`, oldest first. */
   list(owner: OwnerId, sessionId: string): Promise<ExternalRun[]>
+  /** Mark every run still `running` as `interrupted` (the API restarted while it ran); @returns how many. */
+  interruptRunning(): Promise<number>
 }
 
 /** One stored chat message of an agent that learns. */
@@ -537,6 +562,51 @@ export interface ProblemCollection {
   prune(before: number): Promise<number>
 }
 
+/** Saved graph snapshots of one workflow, newest first. */
+export interface WorkflowVersionCollection {
+  insert(owner: OwnerId, version: WorkflowVersionRecord): Promise<void>
+  get(owner: OwnerId, workflowId: string, id: string): Promise<WorkflowVersionRecord | undefined>
+  list(owner: OwnerId, workflowId: string): Promise<WorkflowVersionRecord[]>
+  /** Keep `keep` versions, dropping automatic ones first, oldest first. */
+  prune(owner: OwnerId, workflowId: string, keep: number): Promise<void>
+}
+
+export interface WorkflowRunCollection {
+  /** Insert a run. A repeated `idempotency_key` of the same workflow returns the first run with `created: false`. */
+  insert(owner: OwnerId, run: WorkflowRunRecord): Promise<{ run: WorkflowRunRecord; created: boolean }>
+  get(owner: OwnerId, id: string): Promise<WorkflowRunRecord | undefined>
+  update(owner: OwnerId, run: WorkflowRunRecord): Promise<WorkflowRunRecord | undefined>
+  /** Newest first; `before` is a run id and pages past it. */
+  list(owner: OwnerId, workflowId: string, query: { limit: number; before?: string }): Promise<WorkflowRunRecord[]>
+  /** Unfinished runs of every owner, oldest first (for recovery). */
+  active(): Promise<Array<{ owner: OwnerId; run: WorkflowRunRecord }>>
+  /** The newest scheduled run of one trigger node. */
+  lastScheduled(owner: OwnerId, workflowId: string, triggerNodeId: string): Promise<WorkflowRunRecord | undefined>
+}
+
+export interface WorkflowStepCollection {
+  insert(owner: OwnerId, step: WorkflowStepRecord): Promise<void>
+  /** Steps still `running`, of every owner (for recovery). */
+  running(): Promise<Array<{ owner: OwnerId; step: WorkflowStepRecord }>>
+  get(owner: OwnerId, id: string): Promise<WorkflowStepRecord | undefined>
+  /** A run's steps, oldest first. */
+  forRun(owner: OwnerId, runId: string): Promise<WorkflowStepRecord[]>
+  /** Merge `patch` only while the step is in one of `from`; atomic, so one of two racing calls wins. */
+  transition(owner: OwnerId, id: string, from: readonly WorkflowStepStatus[], patch: Partial<WorkflowStepRecord>): Promise<WorkflowStepRecord | undefined>
+}
+
+/** What a model is for: chat unless said otherwise. A decision model only answers a workflow's Decide step. */
+export type ModelKind = 'chat' | 'decision' | 'embedding'
+
+export interface ModelKindCollection {
+  /** The models that are not chat models, by id. */
+  all(): Promise<Record<string, Exclude<ModelKind, 'chat'>>>
+  /** Sets kinds by model id; `chat` removes the row. */
+  set(kinds: Record<string, ModelKind>): Promise<void>
+  /** Drops the kinds of models that are gone. */
+  forget(models: string[]): Promise<void>
+}
+
 export interface Store {
   /**
    * Record an owner. Idempotent.
@@ -545,6 +615,8 @@ export interface Store {
   ensureOwner(owner: OwnerId): Promise<void>
   /** Owners with a scheduled, ready or running kanban card (for the dispatcher's tick). */
   kanbanOwners(): Promise<OwnerId[]>
+  /** Bots whose presence is `working`, of every owner (after a restart none of them is). */
+  workingBots(): Promise<Array<{ owner: OwnerId; id: string }>>
   agents: OwnedCollection<OAIAgent>
   /** Social layer of bots; the bot's setup itself lives in `agents`. */
   bots: OwnedCollection<BotProfile>
@@ -554,6 +626,14 @@ export interface Store {
   /** The owner's MCP server registry (`mcp-servers.ts`). */
   mcpServers: OwnedCollection<McpServerRecord>
   kanbanCards: OwnedCollection<KanbanCard>
+  workflows: OwnedCollection<Workflow>
+  workflowVersions: WorkflowVersionCollection
+  workflowRuns: WorkflowRunCollection
+  workflowSteps: WorkflowStepCollection
+  /** Workflows of every owner (for the schedule tick). */
+  allWorkflows(): Promise<Array<{ owner: OwnerId; workflow: Workflow }>>
+  /** Delete a workflow with its versions, runs and steps. */
+  deleteWorkflowData(owner: OwnerId, workflowId: string): Promise<void>
   /** Rooms, their durable transcript, and the follow-up queue. */
   rooms: OwnedCollection<Room>
   roomMessages: RoomMessageCollection
@@ -566,6 +646,8 @@ export interface Store {
   /** Append-only applied versions of learned skills. */
   skillVersions: SkillVersionCollection
   agentNotes: AgentNoteCollection
+  /** Apps the person edited by hand in the canvas. */
+  appEdits: AppEditCollection
   /** Recall index and curator state for agents that learn. */
   learningData: LearningDataCollection
   /** Self-learning counters, proposals, audit and review log. */
@@ -578,6 +660,8 @@ export interface Store {
   channelCodes: ChannelCodeStore
   channelConfigs: ChannelConfigStore
   externalRuns: ExternalRunCollection
+  /** What each configured model is for; chat models have no row. */
+  modelKinds: ModelKindCollection
   /** Usage ledger, prices and limits. */
   usage: UsageCollection
   /** Problems shown in the Inbox. */
@@ -783,6 +867,13 @@ function guardSkills(skills: SkillCollection): SkillCollection {
 }
 
 /** Guard the skill-version collection the same way as skills. */
+/** Guards every method of a collection whose members are all async functions. */
+function guardAll<T extends object>(collection: T): T {
+  return Object.fromEntries(
+    Object.entries(collection).map(([key, method]) => [key, guard((method as (...args: never[]) => Promise<unknown>).bind(collection))]),
+  ) as T
+}
+
 function guardSkillVersions(versions: SkillVersionCollection): SkillVersionCollection {
   return {
     insert: guard(versions.insert.bind(versions)),
@@ -804,12 +895,19 @@ export function guardStore(store: Store): Store {
   return {
     ensureOwner: guard(store.ensureOwner.bind(store)),
     kanbanOwners: guard(store.kanbanOwners.bind(store)),
+    workingBots: guard(store.workingBots.bind(store)),
     agents: guardCollection(store.agents),
     bots: guardCollection(store.bots),
     botDepartments: guardCollection(store.botDepartments),
     agentryPresets: guardCollection(store.agentryPresets),
     mcpServers: guardCollection(store.mcpServers),
     kanbanCards: guardCollection(store.kanbanCards),
+    workflows: guardCollection(store.workflows),
+    workflowVersions: guardAll(store.workflowVersions),
+    workflowRuns: guardAll(store.workflowRuns),
+    workflowSteps: guardAll(store.workflowSteps),
+    allWorkflows: guard(store.allWorkflows.bind(store)),
+    deleteWorkflowData: guard(store.deleteWorkflowData.bind(store)),
     rooms: guardCollection(store.rooms),
     roomMessages: {
       ...guardCollection(store.roomMessages),
@@ -842,6 +940,7 @@ export function guardStore(store: Store): Store {
     externalRuns: {
       put: guard(store.externalRuns.put.bind(store.externalRuns)),
       list: guard(store.externalRuns.list.bind(store.externalRuns)),
+      interruptRunning: guard(store.externalRuns.interruptRunning.bind(store.externalRuns)),
     },
     usage: Object.fromEntries(
       (Object.keys(store.usage) as Array<keyof UsageCollection>)
@@ -851,6 +950,11 @@ export function guardStore(store: Store): Store {
       (Object.keys(store.problems) as Array<keyof ProblemCollection>)
         .map(key => [key, guard((store.problems[key] as (...args: never[]) => Promise<unknown>).bind(store.problems))]),
     ) as unknown as ProblemCollection,
+    modelKinds: {
+      all: guard(store.modelKinds.all.bind(store.modelKinds)),
+      set: guard(store.modelKinds.set.bind(store.modelKinds)),
+      forget: guard(store.modelKinds.forget.bind(store.modelKinds)),
+    },
     notifications: {
       get: guard(store.notifications.get.bind(store.notifications)),
       put: guard(store.notifications.put.bind(store.notifications)),
@@ -885,6 +989,11 @@ export function guardStore(store: Store): Store {
       delete: guard(store.agentNotes.delete.bind(store.agentNotes)),
       deleteAll: guard(store.agentNotes.deleteAll.bind(store.agentNotes)),
       pendingByAgent: guard(store.agentNotes.pendingByAgent.bind(store.agentNotes)),
+    },
+    appEdits: {
+      put: guard(store.appEdits.put.bind(store.appEdits)),
+      get: guard(store.appEdits.get.bind(store.appEdits)),
+      list: guard(store.appEdits.list.bind(store.appEdits)),
     },
     learningData: Object.fromEntries(
       (Object.keys(store.learningData) as Array<keyof LearningDataCollection>)

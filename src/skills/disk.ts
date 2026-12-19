@@ -1,6 +1,7 @@
 /**
  * Installed skill folders on disk: `<root>/<owner>/library/<name>` and
- * `<root>/<owner>/agents/<agentId>/<name>`. Writes go to a temporary sibling
+ * `<root>/<owner>/agents/<agentId>/<name>` and
+ * `<root>/<owner>/projects/<projectId>/<name>`. Writes go to a temporary sibling
  * and are renamed into place, so a reader never sees half a skill.
  */
 
@@ -16,8 +17,9 @@ import type { SkillFile, SkillPackage } from './package.ts'
  * @param row - owner, scope, agent and name of the skill.
  * @returns the skill's folder.
  */
-export function skillDir(root: string, row: Pick<SkillRow, 'owner' | 'scope' | 'agent_id' | 'name'>): string {
+export function skillDir(root: string, row: Pick<SkillRow, 'owner' | 'scope' | 'agent_id' | 'project_id' | 'name'>): string {
   const owner = directorySegment(row.owner, 'owner')
+  if (row.scope === 'project') return join(root, owner, 'projects', directorySegment(row.project_id ?? '', 'project'), row.name)
   return row.scope === 'agent'
     ? join(root, owner, 'agents', directorySegment(row.agent_id ?? '', 'agent'), row.name)
     : join(root, owner, 'library', row.name)

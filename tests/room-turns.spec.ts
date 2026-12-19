@@ -9,6 +9,7 @@ import { ownerId, type OwnerId } from '../src/auth/authenticator.ts'
 import { evolveAgentToBot, getBot, updateBotProfile } from '../src/bot-records.ts'
 import { queueRoomLine } from '../src/room-queue.ts'
 import { appendRoomMessage, createRoom, getRoom, listRoomMessages } from '../src/room-routing.ts'
+import { OpenDelegations } from '../src/delegation/open.ts'
 import { RoomTurns, type RoomTurnDeps, type RoomTurnEvent } from '../src/room-turns.ts'
 import type { OAIAgentSession } from '../src/types.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -23,7 +24,8 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
   const sent: string[] = []
   const socialAtCreate: Array<string | null | undefined> = []
   const refresh = vi.fn(async () => {})
-  let listener: Listener | undefined
+  const listeners = new Set<Listener>()
+  const fire = (event: RoomTurnEvent): void => { for (const fn of [...listeners]) fn(event) }
   let reply = 'A reply from the bot'
   let approval = false
   let duringTurn: (() => void | Promise<void>) | undefined
@@ -67,12 +69,12 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
     },
     triggerTurn: async (_sessionId, text) => {
       sent.push(text)
-      listener?.({
+      fire({
         type: 'agent.session.item.done',
         item: { id: 'item_reply_1', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] },
       })
       if (approval) {
-        listener?.({
+        fire({
           type: 'agent.session.requires_action',
           session: {
             required_actions: [{
@@ -89,15 +91,13 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
       const pending = duringTurn
       duringTurn = undefined
       if (pending !== undefined) await pending()
-      listener?.({ type: 'agent.session.idle' })
+      fire({ type: 'agent.session.idle' })
     },
     cancelTurn: vi.fn(),
     refreshSession: refresh,
     subscribe: (_sessionId, fn) => {
-      listener = fn
-      return () => {
-        if (listener === fn) listener = undefined
-      }
+      listeners.add(fn)
+      return () => { listeners.delete(fn) }
     },
     logger: { warn: vi.fn() },
     ...extra,
@@ -121,7 +121,7 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
     setApproval: (value: boolean) => { approval = value },
     setDuringTurn: (fn: (() => void | Promise<void>) | undefined) => { duringTurn = fn },
     setDuringEnsure: (fn: (() => void | Promise<void>) | undefined) => { duringEnsure = fn },
-    emit: (event: RoomTurnEvent) => { listener?.(event) },
+    emit: fire,
     cancelTurn: deps.cancelTurn,
     addRoomSession: async (roomId: string, botId: string, extra: Record<string, string>) => {
       const id = `sched_${String(extra.schedule === 'true' ? 1 : 0)}`
@@ -209,6 +209,38 @@ describe('room turns', () => {
     expect(messages.some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
   })
 
+  it('a bot turn ends at its first idle while work is open: the line is stored, the chat is free, the result is a second line', async () => {
+    const open = new OpenDelegations()
+    // A result that wakes the bot sets its agent running at once, before the run is closed.
+    let working = false
+    const h = await harness({ openDelegations: open, settling: () => working, timeoutMs: 60, maxTurnMs: 5_000 })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'fix the build')
+    h.setReply('On it')
+    h.setDuringTurn(() => { open.opened('sess_1', 'run_1') })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    expect((await listRoomMessages(h.store, h.owner, room.id)).filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['On it'])
+    expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+    // The result wakes the bot after the quiet limit: no timer ends the wait.
+    await new Promise(resolve => setTimeout(resolve, 150))
+    working = true
+    open.closed('sess_1', 'run_1')
+    h.emit({ type: 'agent.session.turn.created', turn: { id: 'turn_late' } } as RoomTurnEvent)
+    h.emit({ type: 'agent.session.item.done', item: { id: 'item_reply_2', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Fixed' }] } })
+    h.emit({ type: 'agent.session.turn.completed', turn: { id: 'turn_late' } } as RoomTurnEvent)
+    working = false
+    h.emit({ type: 'agent.session.idle' })
+
+    await vi.waitFor(async () => {
+      const messages = await listRoomMessages(h.store, h.owner, room.id)
+      expect(messages.filter(message => message.role === 'assistant').map(message => message.text)).toEqual(['On it', 'Fixed'])
+    })
+    expect((await listRoomMessages(h.store, h.owner, room.id)).some(message => message.role === 'activity' && message.text.includes('timed out'))).toBe(false)
+  })
+
   it('still ends a turn that goes quiet', async () => {
     const h = await harness({ timeoutMs: 60, maxTurnMs: 5_000 })
     const { profile } = await h.bot('Ada', 'ada')
@@ -253,7 +285,7 @@ describe('room turns', () => {
 
     const messages = await listRoomMessages(h.store, h.owner, room.id)
     const app = messages.find(message => message.role === 'app')
-    expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', html: '<p>tip</p>' })
+    expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', kind: 'app', html: '<p>tip</p>' })
     expect(app).toMatchObject({ item_id: 'item_call_1', reply_to: trigger.id })
   })
 
@@ -319,6 +351,21 @@ describe('room turns', () => {
 
     expect(h.sent).toEqual(['first queued', 'second queued'])
     expect((await h.store.roomQueue.list(h.owner, { limit: 20 })).data).toEqual([])
+  })
+
+  it('a queued line that starts with a coding tool goes to the tool, not to the bot\'s model', async () => {
+    const direct = vi.fn(async (_owner: unknown, _room: unknown, message: { text: string }) => message.text.startsWith('@codex') ? { done: Promise.resolve() } : undefined)
+    const h = await harness({ direct })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const tool = await line(h.store, h.owner, room.id, '@codex fix the login test')
+    const plain = await line(h.store, h.owner, room.id, 'and what is next?')
+    await queueRoomLine(h.store, h.owner, room.id, tool.id)
+    await queueRoomLine(h.store, h.owner, room.id, plain.id)
+    await h.turns.replay(h.owner, room.id)
+    expect(direct).toHaveBeenCalledTimes(2)
+    expect(h.sent).toEqual(['and what is next?'])
+    expect((await h.store.roomQueue.list(h.owner, { limit: 50 })).data.filter(entry => entry.room_id === room.id)).toEqual([])
   })
 
   it('keeps a queued line when its dispatch fails', async () => {

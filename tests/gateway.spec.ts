@@ -18,6 +18,8 @@ import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { openAuthenticator } from './open-auth.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { delegatePresetId, type DelegatePresets } from '../src/delegate/presets.ts'
+import { OLD_DELEGATION_TOOLS, REPLACED_CONTROL_TOOLS } from '../src/delegation/compat.ts'
+import { DELEGATION_TOOL_NAMES } from '../src/delegation/tool.ts'
 import { delegateRuntimeHost } from '../src/delegate/host.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { SessionRegistry } from '../src/session-registry.ts'
@@ -83,7 +85,7 @@ function fakeContext(options?: {
 }): {
   ctx: Context
   agents: Map<string, FakeAgent>
-  registeredTools: Array<{ name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }>
+  registeredTools: Array<{ name: string; description?: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }>
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
@@ -93,7 +95,7 @@ function fakeContext(options?: {
   mountedPresets.length = 0
   const agents = new Map<string, FakeAgent>()
   const sessions = new Map<string, { id: string }>()
-  const registeredTools: Array<{ name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }> = []
+  const registeredTools: Array<{ name: string; description?: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }> = []
   const restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }> = []
   const promptSections: Array<{ name: string; order: number; text: string }> = []
   const pluginCalls: Array<Record<string, unknown>> = []
@@ -187,7 +189,7 @@ function fakeContext(options?: {
     llm: fakeLlm(),
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
     tools: {
-      schemas: () => [
+      getAll: () => [
         { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: {} } },
         { name: 'web_fetch', description: 'Fetch a URL', parameters: { type: 'object', properties: { url: { type: 'string' } } } },
       ],
@@ -226,7 +228,7 @@ function gateway(apiKey = '', options?: {
   store: MemoryStore
   registry: SessionRegistry
   agents: Map<string, FakeAgent>
-  registeredTools: Array<{ name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }>
+  registeredTools: Array<{ name: string; description?: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }>
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
@@ -841,7 +843,7 @@ describe('AgentsGateway', () => {
         },
       }),
     })).json() as { id: string }
-    expect(registeredTools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && name !== 'show_app' && name !== 'publish_site' && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
+    expect(registeredTools.map(tool => tool.name).filter(name => !name.startsWith('skill_') && !APP_TOOL_NAMES.has(name) && name !== 'show_app' && name !== 'read_app' && name !== 'edit_app' && name !== 'edit_doc' && name !== 'edit_cells' && name !== 'publish_site' && !(DELEGATION_TOOL_NAMES as readonly string[]).includes(name) && !(AGENTRY_TOOL_NAMES as readonly string[]).includes(name))).toEqual(['get_weather'])
 
     feed(created.id, logEvent('turn/start', { turn: 1 }, 1))
     const events: unknown[] = []
@@ -947,7 +949,7 @@ describe('AgentsGateway', () => {
         environment: { type: 'none' },
       }),
     })).status).toBe(200)
-    expect(restrictCalls).toEqual([{ deny: ['web_search', 'plugin_manager'] }])
+    expect(restrictCalls).toEqual([{ deny: ['web_search', 'plugin_manager', ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] }])
 
     expect((await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -959,7 +961,7 @@ describe('AgentsGateway', () => {
         environment: { type: 'none' },
       }),
     })).status).toBe(200)
-    expect(restrictCalls.at(-1)).toEqual({ allow: ['web_fetch'], deny: ['web_search', 'plugin_manager'] })
+    expect(restrictCalls.at(-1)).toEqual({ allow: ['web_fetch'], deny: ['web_search', 'plugin_manager', ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] })
 
     await expectSetupFailed(store, await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -2263,12 +2265,15 @@ describe('saved-agent delegation', () => {
       body: JSON.stringify({ agent_id: parent.id }),
     })).status).toBe(200)
     const names = registeredTools.map(tool => tool.name)
-    expect(names).toContain('delegate_to_agent')
-    expect(names).not.toContain('find_agent')
+    expect(names).toContain('delegate')
+    expect(names).toContain('delegations')
+    for (const old of ['delegate_to_agent', 'find_agent', 'delegate_to_bot', 'find_bot']) expect(names).not.toContain(old)
+    const delegate = registeredTools.find(tool => tool.name === 'delegate')!
+    expect(delegate.description).toContain('Writer (Yours)')
 
     const exec = { callId: 'c1', signal: new AbortController().signal, agent: {} }
-    const call = registeredTools.find(tool => tool.name === 'delegate_to_agent')!.execute
-    expect(JSON.parse(await call({ agent: 'Writer (Yours)', task: 'Draft the notes' }, exec) as string)).toEqual({ started: true, subagent_id: 'session_child' })
+    const call = delegate.execute
+    expect(JSON.parse(await call({ to: 'Writer (Yours)', task: 'Draft the notes' }, exec) as string)).toEqual({ started: true, id: 'session_child' })
     expect(acquire).toHaveBeenCalledWith(TEST_OWNER, writer.id, undefined)
     expect(activationCalls).toMatchObject([{
       label: 'Writer',
@@ -2278,15 +2283,34 @@ describe('saved-agent delegation', () => {
         agentOptions: { model: 'm2' },
       },
     }])
-    expect(JSON.parse(await call({ agent: 'Nobody (Yours)', task: 'x' }, exec) as string)).toMatchObject({ error: /Unknown agent/ })
+    expect(JSON.parse(await call({ to: 'Nobody (Yours)', task: 'x' }, exec) as string)).toMatchObject({ error: /Unknown target/ })
 
-    for (const overrides of [{ multi_agent: { enabled: false } }, { delegation: { mode: 'off', agent_ids: [] } }]) {
+    // Off, or an explicit subagents switch Off, keeps saved agents out; an unset switch counts as on.
+    for (const [overrides, offered] of [[{ multi_agent: { enabled: false } }, false], [{ delegation: { mode: 'off', agent_ids: [] } }, false], [{ multi_agent: undefined }, true]] as const) {
       const h = gateway(undefined, { delegatePresets: presets })
       const r = await h.base
+      await seedAgent(h.store, { model: 'm2', name: 'Writer', description: 'Writes docs' })
       const p = await coordinator(h.store, overrides)
       await fetch(`${r}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent_id: p.id }) })
-      expect(h.registeredTools.map(tool => tool.name)).not.toContain('delegate_to_agent')
+      const description = h.registeredTools.find(tool => tool.name === 'delegate')!.description
+      expect((description ?? '').includes('Writer (Yours)')).toBe(offered)
     }
+  })
+
+  it('a saved agent whose tool list names only old delegation tools still starts, with the same abilities', async () => {
+    const { presets } = fakePresets()
+    const { base, store, registeredTools, restrictCalls } = gateway(undefined, { delegatePresets: presets })
+    const root = await base
+    await seedAgent(store, { model: 'm2', name: 'Writer', description: 'Writes docs' })
+    const old = await coordinator(store, { host_tools: { allow: ['read', 'delegate_to_agent'], deny: ['subagent_claude_code', 'delegate_to_bot'] } })
+    expect((await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent_id: old.id }) })).status).toBe(200)
+    const mask = restrictCalls.at(-1) as { allow?: string[]; deny?: string[] }
+    for (const name of [...OLD_DELEGATION_TOOLS.filter(name => name !== 'subagent_claude_code')]) expect(mask.allow ?? []).not.toContain(name)
+    expect(mask.allow).toEqual(['read'])
+    // `allow` named no helper, so the helpers are out; the saved agents stay.
+    const description = registeredTools.find(tool => tool.name === 'delegate')!.description
+    expect(description).toContain('Writer (Yours)')
+    expect(description).not.toContain('- helper:')
   })
 
   it('evicts a saved agent\'s presets when it is updated or deleted', async () => {

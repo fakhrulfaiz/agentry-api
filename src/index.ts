@@ -51,9 +51,10 @@ import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { resolveAdmins } from './gateway/machines.ts'
 import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
-import { setClaudeCodeHost } from './claude-code/host.ts'
-import { claudeCodeConfig } from './claude-code/service.ts'
-import { agentryPresetRows, claudeCodeRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { setCodingHost } from './coding/host.ts'
+import { collectSandboxLeftover } from './sandbox/leftover.ts'
+import { codingConfig } from './coding/service.ts'
+import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { helperAgentOf, setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
@@ -70,7 +71,9 @@ import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
+import { ToolCallStreamer } from './history/tool-stream.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
+import { resetStalePresence } from './bot-records.ts'
 import { installScheduleResolver } from './schedule-resolver.ts'
 import { learningTargetFor, provideSelfLearningApiHost, selfLearningAvailable, selfLearningLimits, watchSelfLearningAdapter } from './self-learning-adapter.ts'
 import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } from './runtime-config.ts'
@@ -78,7 +81,7 @@ import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
 import { openPostgresStore } from './store/postgres.ts'
 import { StoreStartError, type Store } from './store/store.ts'
-import { resolveChannels, type ResolvedChannelsConfig } from './channels/config.ts'
+import { channelStartError, resolveChannels, type ChannelHealth, type ResolvedChannelsConfig } from './channels/config.ts'
 import { startChannelRuntime } from './channels/runtime.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 
@@ -259,6 +262,17 @@ export interface Config extends RuntimeConfigInput {
    * Set `dir` to a directory outside `workspaces`; startup fails when it cannot be created or written.
    */
   uploads?: Partial<UploadsConfig>
+  /** Limits of workflow runs. */
+  workflow?: {
+    /** Steps of one run that execute at the same time, 1 to 16 (default 4). */
+    maxConcurrentSteps?: number
+    /** How long an agent or model step may run, not counting a wait for the owner (default 30 minutes). */
+    stepTimeoutMs?: number
+    /** How often schedules are checked, at least 1000 (default 30000). */
+    scheduleTickMs?: number
+    /** Most step attempts one run may make (default 500). */
+    maxStepsPerRun?: number
+  }
   /** API path prefix (default `/v1`). */
   prefix?: string
   /** Agentry's Postgres database. Required. */
@@ -273,7 +287,8 @@ export interface Config extends RuntimeConfigInput {
 }
 
 /** `Config` after validation: `auth`, `prefix`, `database`, and `workspaces` are always present; `codebox` and `dataDir` never are. */
-export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser' | 'channels'> & {
+export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'codebox' | 'dataDir' | 'skills' | 'commands' | 'uploads' | 'composio' | 'browser' | 'channels' | 'workflow'> & {
+  workflow: { maxConcurrentSteps: number; stepTimeoutMs: number; scheduleTickMs: number; maxStepsPerRun: number }
   auth: ResolvedAuthConfig
   browser: { default: 'auto' | 'on' | 'off' | boolean; liveFps: number }
   channels: ResolvedChannelsConfig
@@ -371,6 +386,12 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     sweepIntervalMinutes: 15,
     allowedMediaTypes: [...DEFAULT_ALLOWED_MEDIA_TYPES],
   } as UploadsConfig),
+  workflow: z.object({
+    maxConcurrentSteps: z.number().default(4),
+    stepTimeoutMs: z.number().default(1_800_000),
+    scheduleTickMs: z.number().default(30_000),
+    maxStepsPerRun: z.number().default(500),
+  }).default({ maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }),
   prefix: z.string().default('/v1'),
   database: z.object({
     url: z.string().required(),
@@ -400,6 +421,11 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   const commandsTtl = (config.commands as { cacheTtlSeconds: number }).cacheTtlSeconds
   if (!Number.isFinite(commandsTtl) || commandsTtl < 0) throw new Error('agents-api: "commands.cacheTtlSeconds" must be a finite number >= 0')
   validateUploads(config.uploads as UploadsConfig)
+  const workflow = config.workflow as ResolvedConfig['workflow']
+  for (const [name, min, max] of [['maxConcurrentSteps', 1, 16], ['stepTimeoutMs', 1, 2_147_483_647], ['scheduleTickMs', 1000, 2_147_483_647], ['maxStepsPerRun', 1, 100_000]] as const) {
+    const value = workflow[name]
+    if (!Number.isInteger(value) || value < min || value > max) throw new Error(`agents-api: "workflow.${name}" must be an integer from ${String(min)} to ${String(max)}`)
+  }
   validateSecretsKey((config.secrets as { key?: string } | undefined | null)?.key ?? undefined)
   if (config.codebox !== undefined && config.codebox !== null) throw new CodeboxRemovedError('the "codebox" config block')
   if (config.dataDir !== undefined && config.dataDir !== null) {
@@ -526,7 +552,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     builtinSkills = loaded
     if (loaded.length === 0) ctx.logger.warn(`agents-api: no built-in skills under ${config.skills.builtinDir}`)
   })
-  const claudeCode = claudeCodeConfig()
+  const coding = codingConfig(process.env, message => ctx.logger.warn(message))
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
   const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
@@ -551,13 +577,15 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       const api = createSandboxApi({ ...sandboxConfig, owner })
       const copied = await copySkillsInto(api, sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
       ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
+      // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
+      await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
     })
     ctx.effect(() => () => { setSandboxPrepare(undefined) })
     sandboxPresets = createSandboxPresets({
       presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
       rows: () => presetRows,
-      // Claude Code helper in sandbox chats, only with AGENTRY_CLAUDE_CODE=1.
-      ...(claudeCode === undefined ? {} : { extraRows: claudeCodeRows }),
+      // The coding provider in sandbox chats, only with AGENTRY_CODING_TOOLS (or AGENTRY_CLAUDE_CODE=1).
+      ...(coding === undefined ? {} : { extraRows: codingRows }),
     })
     ctx.effect(() => () => { void sandboxPresets?.dispose() })
   }
@@ -570,13 +598,16 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     })
     : undefined
   let restartChannelRuntime: (() => Promise<void>) | undefined
+  let channelHealth: ChannelHealth = { state: 'off' }
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     channels: config.channels,
+    workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
     ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
     ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
     ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),
     restartChannelRuntime: async () => { await restartChannelRuntime?.() },
+    channelHealth: () => channelHealth,
     sandboxes,
     ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
     delegatePresets,
@@ -607,7 +638,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     composio: config.composio,
     tools: resolveToolsConfig(config.tools ?? undefined),
     secretsKey: config.secrets?.key ?? undefined,
-    claudeCode,
+    coding,
     importHosts: config.agents?.importHosts ?? DEFAULT_IMPORT_HOSTS,
     ...(relay === undefined ? {} : { composioRelay: relay }),
     browserDefault: config.browser.default,
@@ -616,7 +647,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ...(runtime.artifacts === undefined ? {} : { artifacts: runtime.artifacts }),
     ...(staging === undefined ? {} : { files: { staging, limits: config.uploads } }),
     attachments: () => ctx.get('attachments'),
-    officeToPdf: () => ctx.get('officeToPdf') as OfficeToPdfLike | undefined,
+    officeToPdf: () => ctx.get('officeKit') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
@@ -624,9 +655,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   })
 
   ctx.effect(() => () => {
-    setClaudeCodeHost(undefined)
+    setCodingHost(undefined)
     void gateway.disposeClaudeSignIn()
-  }, 'agents-api: claude code')
+  }, 'agents-api: coding tools')
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {
@@ -654,9 +685,15 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
         if (options) adapters[saved.provider] = { enabled: true, options }
       }
       const channels: ResolvedChannelsConfig = { enabled: config.channels.enabled || Object.values(adapters).some(adapter => adapter.enabled), adapters }
-      stopChannels = channels.enabled
-        ? await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
-        : async () => undefined
+      channelHealth = { state: channels.enabled ? 'starting' : 'off' }
+      if (!channels.enabled) return
+      try {
+        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        channelHealth = { state: 'running' }
+      } catch (error: unknown) {
+        channelHealth = { state: 'failed', error: channelStartError(error) }
+        throw error
+      }
     }
     // Channels are optional and start in the background. A failure to start them (e.g. a network
     // error calling Telegram during `chat.initialize()`) used to throw out of onAttach: the store was
@@ -708,7 +745,25 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   }, 'agents-api: kanban dispatcher')
 
+  ctx.effect(() => {
+    // The first pass also fails the steps a restart cut off.
+    const run = () => { void gateway.workflowTick().catch((error: unknown) => { ctx.logger.warn(`agents-api: workflow tick failed: ${errorMessage(error)}`) }) }
+    const first = setTimeout(run, 15_000)
+    const timer = setInterval(run, config.workflow.scheduleTickMs)
+    first.unref()
+    timer.unref()
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, 'agents-api: workflow schedules')
+
   installScheduleResolver(ctx, sessionId => gateway.agentForSchedule(sessionId))
+
+  // `show_app` arguments reach the session's stream while the model writes them (live only, never replayed).
+  const toolStream = new ToolCallStreamer((sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) })
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => { toolStream.accept(agent.session.id, frame) }, { global: true })
+  ctx.effect(() => () => { toolStream.dispose() }, 'agents-api: tool call stream')
 
   ctx.effect(() => {
     // Stalled sessions and long-waiting requests become Problems.
@@ -790,10 +845,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     }
   })
 
+  // Every route here checks its own credentials (API key, Keycloak, webhook signature) or is public by design, so each
+  // is `auth: 'anonymous'`: since DSH 0.3.0 a route without `auth` needs a DSH Peer and answers 503 without one.
   ctx.effect(
     () => ctx.webServer.register({
       kind: 'exact',
       path: '/health',
+      auth: 'anonymous',
       handler: (_req: IncomingMessage, res: ServerResponse) => {
         const { status, body } = healthResponse(gateway.storeStatus())
         res.statusCode = status
@@ -809,6 +867,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       () => ctx.webServer.register({
         kind: 'prefix',
         path: RELAY_ROUTE_PATH,
+        auth: 'anonymous',
         handler: (req: IncomingMessage, res: ServerResponse) => relay.handle(req, res),
       }),
       'agents-api: composio relay',
@@ -820,6 +879,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     // `registerUpgrade` is optional only for test doubles of the web server.
     () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({
       path: `${prefix}/agents/screen-socket`,
+      auth: 'anonymous',
       handler: (req, socket, head) => gateway.screenSocket(req, socket, head),
     }) ?? (() => {}),
     'agents-api: screen socket',
@@ -830,6 +890,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     () => ctx.webServer.register({
       kind: 'prefix',
       path: '/p',
+      auth: 'anonymous',
       handler: (req: IncomingMessage, res: ServerResponse) => { void gateway.servePublished(req, res) },
     }),
     'agents-api: published sites',
@@ -839,6 +900,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     () => ctx.webServer.register({
       kind: 'prefix',
       path: prefix,
+      auth: 'anonymous',
       handler: (req: IncomingMessage, res: ServerResponse) => gateway.handle(req, res),
     }),
     `agents-api: ${prefix}`,
@@ -922,12 +984,31 @@ async function openStore(
     ctx.logger.warn(`agents-api: recovery: skipped (${unavailable.message}); rows are left as they are and sessions resume lazily`)
   } else {
     try {
-      const recovered = await recoverSessions({ store, resume: row => gateway.resumeSession(row) })
-      ctx.logger.info(`agents-api: recovery: resumed ${String(recovered.resumed.length)}, interrupted ${String(recovered.interrupted.length)}`)
+      const recovered = await recoverSessions({
+        store,
+        resume: row => gateway.resumeSession(row),
+        turnsOf: id => gateway.turnsOf(id),
+        continueSession: row => gateway.continueAfterRestart(row),
+      })
+      ctx.logger.info(`agents-api: recovery: resumed ${String(recovered.resumed.length)}, interrupted ${String(recovered.interrupted.length)}, bots continuing ${String(recovered.continued.length)}`)
       for (const { id, reason } of recovered.interrupted) ctx.logger.warn(`agents-api: session ${id} marked interrupted: ${reason}`)
     } catch (error: unknown) {
       ctx.logger.error(`agents-api: session recovery stopped early: ${errorMessage(error)}`)
     }
+  }
+  try {
+    // A coding run the restart cut off stays "running" forever otherwise; it can be continued.
+    const interrupted = await store.externalRuns.interruptRunning()
+    if (interrupted > 0) ctx.logger.info(`agents-api: recovery: ${String(interrupted)} coding run(s) marked interrupted`)
+  } catch (error: unknown) {
+    ctx.logger.warn(`agents-api: could not mark interrupted coding runs: ${errorMessage(error)}`)
+  }
+  try {
+    // A bot left "working" by a restart would stay so: what it was waiting for is gone.
+    const reset = await resetStalePresence(store)
+    if (reset > 0) ctx.logger.info(`agents-api: recovery: ${String(reset)} bot(s) set back to available`)
+  } catch (error: unknown) {
+    ctx.logger.warn(`agents-api: could not reset bot presence: ${errorMessage(error)}`)
   }
   const stopSweeper = sweep === undefined
     ? undefined

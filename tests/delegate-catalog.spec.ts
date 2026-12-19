@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { DELEGATE_SEARCH_THRESHOLD, delegateToolDescription, findDelegateTargets, resolveDelegateTargets } from '../src/delegate-catalog.ts'
+import { resolveDelegateTargets } from '../src/delegate-catalog.ts'
 import type { OwnerId } from '../src/auth/authenticator.ts'
 import type { AgentDelegation, OAIAgent } from '../src/types.ts'
 
@@ -65,6 +65,12 @@ describe('delegate target catalog', () => {
     expect(await resolveDelegateTargets({ ...args, multiAgentEnabled: false })).toEqual([])
   })
 
+  it('counts an unset subagent switch as on', async () => {
+    const store = fakeStore([agent('agent_1', 'Reviewer', 'Reviews code')])
+    const targets = await resolveDelegateTargets({ owner, selfId: 'x', store: store as never, defaultModel: 'm1', delegation: undefined, multiAgentEnabled: undefined })
+    expect(targets.map(t => t.id)).toEqual(['agent_1', 'agentry'])
+  })
+
   it('falls back to legacy metadata and the first instruction line', async () => {
     const { description: _legacyDescription, ...legacyBase } = agent('agent_1', 'Old', '')
     const legacy: OAIAgent = { ...legacyBase, metadata: { description: 'Legacy summary' } }
@@ -72,24 +78,5 @@ describe('delegate target catalog', () => {
     const bare: OAIAgent = { ...bareBase, instructions: 'First line\nSecond line' }
     const targets = await resolveDelegateTargets({ owner, selfId: 'x', store: fakeStore([legacy, bare]) as never, defaultModel: 'm1', delegation: any, multiAgentEnabled: true })
     expect(targets.map(t => t.description)).toEqual(['Legacy summary', 'First line', 'Sets up projects, environments, agents and schedules for you.'])
-  })
-
-  it('describes all targets below the search threshold and asks for find_agent above it', () => {
-    const few = Array.from({ length: DELEGATE_SEARCH_THRESHOLD }, (_, i) => ({ label: `A${i} (Yours)`, description: `Does ${i}` }))
-    const many = [...few, { label: 'Next (Yours)', description: 'Does more' }]
-    expect(delegateToolDescription(few)).toContain('A0 (Yours) — Does 0')
-    expect(delegateToolDescription(few)).not.toContain('find_agent')
-    expect(delegateToolDescription(many)).toContain('find_agent')
-    expect(delegateToolDescription(many)).not.toContain('A0 (Yours) — Does 0')
-  })
-
-  it('finds targets by name or description, case-insensitively', () => {
-    const targets = [
-      { label: 'Code reviewer (Yours)', description: 'Reviews pull requests' },
-      { label: 'Mailer (Yours)', description: 'Sends email' },
-    ]
-    expect(findDelegateTargets(targets, 'REVIEW')).toEqual([targets[0]])
-    expect(findDelegateTargets(targets, 'email')).toEqual([targets[1]])
-    expect(findDelegateTargets(targets, 'nothing')).toEqual([])
   })
 })

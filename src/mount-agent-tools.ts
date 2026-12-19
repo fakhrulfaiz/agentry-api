@@ -162,7 +162,7 @@ function tool(name: string, description: string, parameters: Record<string, unkn
 export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
   const { owner, store } = deps
   const schemas = async (agent?: unknown) => {
-    const all = (await (deps.listTools?.(agent) ?? agentCtx.tools.schemas(agent as never))) as { name: string; description?: string }[]
+    const all = (await (deps.listTools?.(agent) ?? agentCtx.tools.getAll(agent as never))) as { name: string; description?: string }[]
     return all.filter((s) => !s.name.startsWith('agent_'))
   }
   const notFound = (id: unknown) => ({ error: `no agent with id ${String(id)}` })

@@ -1,7 +1,7 @@
 {
   "name": "@agentry/api",
   "description": "OpenAI Agents API HTTP gateway for DeepSeek Harness",
-  "version": "0.5.0",
+  "version": "0.7.0",
   "publishConfig": {
     "access": "public"
   },
@@ -29,8 +29,8 @@
     "./self-learning": {
       "default": "./lib/self-learning.js"
     },
-    "./claude-code-sandbox": {
-      "default": "./lib/claude-code-sandbox.js"
+    "./coding-sandbox": {
+      "default": "./lib/coding-sandbox.js"
     },
     "./package.json": "./package.json",
     "./cordis.patch.yml": "./cordis.patch.yml"
@@ -50,37 +50,30 @@
   },
   "dependencies": {
     "busboy": "^1.6.0",
+    "exceljs": "4.4.0",
     "fflate": "0.8.3",
     "jose": "6.2.3",
+    "linkedom": "0.18.15",
+    "marked": "18.4.2",
     "pg": "^8.23.1",
     "yaml": "2.9.1"
   },
   "peerDependencies": {
-    "@aws-sdk/client-s3": "^3.0.0",
     "@adeli/chat-sdk-adapter": "*",
     "@agentphone/chat-sdk-adapter": "*",
-    "@getdial/chat-sdk-adapter": "*",
-    "@kapso/chat-adapter": "*",
-    "@larksuite/vercel-chat-adapter": "*",
-    "@linqapp/chat-sdk-adapter": "*",
-    "@liveblocks/chat-sdk-adapter": "*",
+    "@aws-sdk/client-s3": "^3.0.0",
     "@beeper/chat-adapter-matrix": "*",
-    "@novu/chat-sdk-adapter": "*",
-    "@photon-ai/chat-adapter": "*",
-    "@resend/chat-sdk-adapter": "*",
-    "chat-adapter-sendblue": "*",
-    "@veltdev/chat-sdk-adapter": "*",
-    "@zernio/chat-sdk-adapter": "*",
     "@chat-adapter/discord": "4.45.0",
     "@chat-adapter/gchat": "4.45.0",
-    "@chat-adapter/gmail": "4.45.0",
     "@chat-adapter/github": "4.45.0",
     "@chat-adapter/gitlab": "4.45.0",
+    "@chat-adapter/gmail": "4.45.0",
     "@chat-adapter/instagram": "4.45.0",
     "@chat-adapter/linear": "4.45.0",
     "@chat-adapter/messenger": "4.45.0",
     "@chat-adapter/notion": "4.45.0",
     "@chat-adapter/slack": "4.45.0",
+    "@chat-adapter/state-pg": "4.45.0",
     "@chat-adapter/teams": "4.45.0",
     "@chat-adapter/telegram": "4.45.0",
     "@chat-adapter/twilio": "4.45.0",
@@ -88,69 +81,145 @@
     "@chat-adapter/web": "4.45.0",
     "@chat-adapter/whatsapp": "4.45.0",
     "@chat-adapter/x": "4.45.0",
-    "@chat-adapter/state-pg": "4.45.0",
-    "chat": "4.45.0",
     "@deepseek-ai/cordis": "^4.1.0",
-    "@deepseek-ai/dsh-agent": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-agent-default-model": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-attachment": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-commands": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-fs-ssh": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-host-webserver": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-llm": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-mcp-client": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-ptc-runtime-node": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-sandbox-ssh": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-schedule": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-session": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-session-persistence": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-session-query": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-skill": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-ssh": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-subprocess-ssh": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-system-prompt": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-tool-schedule": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-token-meter": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-user-approval": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-user-questions": ">=0.2.2-rc.1",
-    "@deepseek-ai/dsh-working-directory": ">=0.2.2-rc.1",
-    "@deepseek-ai/schemastery": ">=0.0.1-0"
+    "@deepseek-ai/dsh-agent": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-agent-default-model": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-attachment": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-commands": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-fs-ssh": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-host-webserver": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-mcp-client": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-ptc-runtime-node": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-sandbox-ssh": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-schedule": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-session": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-persistence": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-session-query": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-skill": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-ssh": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-subprocess-ssh": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-system-prompt": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-token-meter": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-tool-schedule": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-tools": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-user-approval": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-user-questions": ">=0.3.0-rc.4",
+    "@deepseek-ai/dsh-working-directory": ">=0.3.0-rc.4",
+    "@deepseek-ai/schemastery": ">=0.0.1-0",
+    "@getdial/chat-sdk-adapter": "*",
+    "@kapso/chat-adapter": "*",
+    "@larksuite/vercel-chat-adapter": "*",
+    "@linqapp/chat-sdk-adapter": "*",
+    "@liveblocks/chat-sdk-adapter": "*",
+    "@novu/chat-sdk-adapter": "*",
+    "@photon-ai/chat-adapter": "*",
+    "@resend/chat-sdk-adapter": "*",
+    "@veltdev/chat-sdk-adapter": "*",
+    "@zernio/chat-sdk-adapter": "*",
+    "chat": "4.45.0",
+    "chat-adapter-sendblue": "*"
   },
   "peerDependenciesMeta": {
-    "@adeli/chat-sdk-adapter": { "optional": true },
-    "@agentphone/chat-sdk-adapter": { "optional": true },
-    "@getdial/chat-sdk-adapter": { "optional": true },
-    "@kapso/chat-adapter": { "optional": true },
-    "@larksuite/vercel-chat-adapter": { "optional": true },
-    "@linqapp/chat-sdk-adapter": { "optional": true },
-    "@liveblocks/chat-sdk-adapter": { "optional": true },
-    "@beeper/chat-adapter-matrix": { "optional": true },
-    "@novu/chat-sdk-adapter": { "optional": true },
-    "@photon-ai/chat-adapter": { "optional": true },
-    "@resend/chat-sdk-adapter": { "optional": true },
-    "chat-adapter-sendblue": { "optional": true },
-    "@veltdev/chat-sdk-adapter": { "optional": true },
-    "@zernio/chat-sdk-adapter": { "optional": true },
-    "@chat-adapter/discord": { "optional": true },
-    "@chat-adapter/gchat": { "optional": true },
-    "@chat-adapter/gmail": { "optional": true },
-    "@chat-adapter/github": { "optional": true },
-    "@chat-adapter/gitlab": { "optional": true },
-    "@chat-adapter/instagram": { "optional": true },
-    "@chat-adapter/linear": { "optional": true },
-    "@chat-adapter/messenger": { "optional": true },
-    "@chat-adapter/notion": { "optional": true },
-    "@chat-adapter/slack": { "optional": true },
-    "@chat-adapter/teams": { "optional": true },
-    "@chat-adapter/telegram": { "optional": true },
-    "@chat-adapter/twilio": { "optional": true },
-    "@chat-adapter/twitch": { "optional": true },
-    "@chat-adapter/web": { "optional": true },
-    "@chat-adapter/whatsapp": { "optional": true },
-    "@chat-adapter/x": { "optional": true },
-    "@chat-adapter/state-pg": { "optional": true },
-    "chat": { "optional": true },
+    "@adeli/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@agentphone/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@getdial/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@kapso/chat-adapter": {
+      "optional": true
+    },
+    "@larksuite/vercel-chat-adapter": {
+      "optional": true
+    },
+    "@linqapp/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@liveblocks/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@beeper/chat-adapter-matrix": {
+      "optional": true
+    },
+    "@novu/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@photon-ai/chat-adapter": {
+      "optional": true
+    },
+    "@resend/chat-sdk-adapter": {
+      "optional": true
+    },
+    "chat-adapter-sendblue": {
+      "optional": true
+    },
+    "@veltdev/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@zernio/chat-sdk-adapter": {
+      "optional": true
+    },
+    "@chat-adapter/discord": {
+      "optional": true
+    },
+    "@chat-adapter/gchat": {
+      "optional": true
+    },
+    "@chat-adapter/gmail": {
+      "optional": true
+    },
+    "@chat-adapter/github": {
+      "optional": true
+    },
+    "@chat-adapter/gitlab": {
+      "optional": true
+    },
+    "@chat-adapter/instagram": {
+      "optional": true
+    },
+    "@chat-adapter/linear": {
+      "optional": true
+    },
+    "@chat-adapter/messenger": {
+      "optional": true
+    },
+    "@chat-adapter/notion": {
+      "optional": true
+    },
+    "@chat-adapter/slack": {
+      "optional": true
+    },
+    "@chat-adapter/teams": {
+      "optional": true
+    },
+    "@chat-adapter/telegram": {
+      "optional": true
+    },
+    "@chat-adapter/twilio": {
+      "optional": true
+    },
+    "@chat-adapter/twitch": {
+      "optional": true
+    },
+    "@chat-adapter/web": {
+      "optional": true
+    },
+    "@chat-adapter/whatsapp": {
+      "optional": true
+    },
+    "@chat-adapter/x": {
+      "optional": true
+    },
+    "@chat-adapter/state-pg": {
+      "optional": true
+    },
+    "chat": {
+      "optional": true
+    },
     "@aws-sdk/client-s3": {
       "optional": true
     },
@@ -183,8 +252,8 @@
     }
   },
   "devDependencies": {
-    "@aws-sdk/client-s3": "3.1189.0",
     "@agentry/sandbox": "link:../agentry-sandbox",
+    "@aws-sdk/client-s3": "3.1189.0",
     "@chat-adapter/state-pg": "4.45.0",
     "@chat-adapter/telegram": "4.45.0",
     "@chat-adapter/tests": "4.45.0",
@@ -200,7 +269,7 @@
     "typescript": "^6.0.3",
     "vite-tsconfig-paths": "^6.1.1",
     "vitest": "^4.1.11",
-    "zod": "4.4.3"
+    "zod": "4.6.6"
   },
   "scripts": {
     "dsh:link": "tsx scripts/link-dsh.ts",

@@ -4,7 +4,11 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
-import { settleClaudeCodeCalls } from '../claude-code/runs.ts'
+import { refreshCanvasNote } from '../mount-show-app.ts'
+import { settleCodingCalls } from '../coding/runs.ts'
+import { NOTE_FLAG } from '../coding/note-block.ts'
+import { codingHost } from '../coding/host.ts'
+import { takeNote } from '../coding/notes.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -46,7 +50,7 @@ function inputEventsFromBody(body: Record<string, unknown>): OAIInputEvent[] {
 
 /** Session input events, the event stream, commands, items and turns. */
 export class SessionEvents {
-  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'store' | 'usage'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -196,7 +200,7 @@ export class SessionEvents {
   ): Promise<OAIAgentSession & { session: OAIAgentSession; items: unknown[]; turns: unknown[] }> {
     const page = { limit: 100, order: 'asc' as const }
     const folded = await this.host.history.fold(base)
-    const items = settleClaudeCodeCalls(await withFileIds(this.host.store, owner, base.sessionId, paginate(folded.items, page).data))
+    const items = settleCodingCalls(await withFileIds(this.host.store, owner, base.sessionId, paginate(folded.items, page).data))
     return { ...session, session, items, turns: paginate(folded.turns, page).data }
   }
 
@@ -297,7 +301,7 @@ export class SessionEvents {
     const row = await this.host.requireSession(res, owner, routeParam(params, 'session_id'))
     if (!row) return
     const page = await this.host.history.items(baseOf(row), listQuery(url))
-    json(res, 200, { ...page, data: settleClaudeCodeCalls(await withFileIds(this.host.store, owner, row.id, page.data)) })
+    json(res, 200, { ...page, data: settleCodingCalls(await withFileIds(this.host.store, owner, row.id, page.data)) })
   }
 
   async listTurns(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -462,13 +466,26 @@ export class SessionEvents {
     return this.#send(sessionId, userText, attached)
   }
 
-  #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+  async #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
+    // A person (or a Kanban start) wrote: the coding runs a model may start in this chat count from here.
+    codingHost()?.budget.reset(sessionId)
+    // What a coding run the user started directly came to rides with this message, once.
+    const note = await takeNote(this.host.store, sessionId).catch((error: unknown) => {
+      this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)
+      return undefined
+    })
+    // The model is told what is on the canvas before each new turn of a chat that already has some.
+    if ((this.host.sessionRegistry.get(sessionId)?.projector.turns.length ?? 0) > 0) {
+      await refreshCanvasNote(sessionId).catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not read the canvas of ${sessionId}: ${errorMessage(error)}`) })
+    }
     return new Promise((resolve, reject) => {
       try {
         const agent = this.host.ctx.agents.get(SessionId(sessionId))
         if (!agent) throw new Error(`Agent "${sessionId}" is not running`)
         const message = createUserMessage({
           content: [
+            // Our own block, first and flagged: the item list hides it, and a typed tag is never taken for it.
+            ...(note === undefined ? [] : [{ type: 'text' as const, text: note.text, [NOTE_FLAG]: true }]),
             ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
             ...(attached === undefined ? [] : [...attached.blocks, { type: 'text' as const, text: attached.note }]),
           ],
@@ -478,6 +495,8 @@ export class SessionEvents {
         if (status === 'in_progress' || status === 'requires_action') {
           agent.steer(message)
         } else {
+          // A new turn: the sandbox's skills may have changed since the last one.
+          this.host.skillInvalidations.refreshSession(sessionId)
           agent.followup(message)
         }
       } catch (error) {
@@ -486,7 +505,7 @@ export class SessionEvents {
         })
         return
       }
-      void (attached?.commit() ?? Promise.resolve()).then(() => {
+      void Promise.all([attached?.commit(), note?.commit().catch(() => undefined)]).then(() => {
         resolve()
       })
     })

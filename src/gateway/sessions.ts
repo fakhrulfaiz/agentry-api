@@ -16,6 +16,9 @@ import { isApprovalMode } from '../approvals/levels.ts'
 import { SESSION_APPROVAL_KEY, type ApprovalLevels } from './approval-levels.ts'
 import { errorMessage, json, listQuery, metadataFilter, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { browserPorts } from '../mount-browser.ts'
+import { subagentsOf } from '../mount-delegate-tools.ts'
+import { codingHost } from '../coding/host.ts'
+import { hasOpenWork } from '../delegation/busy.ts'
 import { applySessionUpdate, configOf, sessionFromRow } from '../session-resource.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { encodeSessionCursor, type SessionIndexRow } from '../store/store.ts'
@@ -31,7 +34,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -232,6 +235,7 @@ export class SessionRoutes {
     }
     await this.discardSession(owner, sessionId)
     this.host.deliverablesCache.delete(sessionId)
+    this.host.appsCache.delete(sessionId)
     json(res, 200, { id: sessionId, object: 'agent.session.deleted', deleted: true })
   }
 
@@ -245,6 +249,8 @@ export class SessionRoutes {
    * @throws StoreUnavailableError when the store is unavailable.
    */
   async discardSession(owner: OwnerId, sessionId: string): Promise<void> {
+    // The chat's coding runs end first: the run's row goes with the session, and its sandbox may go with the environments.
+    await this.stopLiveAgent(sessionId)
     await this.host.deleteEnvironmentsForSession(owner, sessionId)
     await this.host.store.files.deleteForSession(owner, sessionId)
     await this.host.keptFiles.remove(sessionId).catch((error: unknown) => {
@@ -255,6 +261,27 @@ export class SessionRoutes {
     this.host.statusWrites.delete(sessionId)
     this.host.vault.clearTemp(sessionId)
     await this.stopLiveAgent(sessionId)
+  }
+
+  /**
+   * A live chat that mounted an older view of the owner's coding tools (a sign-in, sign-out, "Use for coding" or a default
+   * model changed since) gets a new agent at its next message, but only when it has no turn and no open work: DSH answers
+   * a result only to the agent that handed the work over, so a new agent would lose it. Otherwise it stays as it is and is
+   * looked at again at the next message after the work ends.
+   * @param row - the session about to receive a message.
+   */
+  async refreshIfStale(row: SessionIndexRow): Promise<void> {
+    const coding = codingHost()
+    const mounted = coding?.mounted.get(row.id)
+    if (coding === undefined || mounted === undefined || this.host.sessionRegistry.get(row.id) === undefined) return
+    if (mounted.revision === await coding.revision(mounted.owner)) return
+    const status = this.host.sessionRegistry.get(row.id)?.projector.status
+    const agentStatus = (this.host.handles.get(row.id)?.agent as { status?: string } | undefined)?.status
+    if (status === 'in_progress' || status === 'requires_action' || (agentStatus !== undefined && agentStatus !== 'idle')) return
+    const settling = (): boolean => false
+    if (await hasOpenWork({ open: this.host.openDelegations, settling, store: this.host.store }, row.ownerId as OwnerId, row.id)) return
+    await this.stopLiveAgent(row.id)
+    this.host.sessionRegistry.delete(row.id)
   }
 
   /**
@@ -277,7 +304,16 @@ export class SessionRoutes {
     this.host.approvals.cancelAll(sessionId)
     this.host.pendingBySession.get(sessionId)?.rejectAll(new Error(`Session "${sessionId}" was deleted`))
     this.host.pendingBySession.delete(sessionId)
-    this.host.ctx.agents.get(SessionId(sessionId))?.cancel({ kind: 'user' }, { keepInbox: true })
+    const live = this.host.ctx.agents.get(SessionId(sessionId))
+    live?.cancel({ kind: 'user' }, { keepInbox: true })
+    if (live !== undefined) {
+      // DSH keeps an accepted coding run independent of its parent: only this ends it (it needs no stored row).
+      try {
+        await subagentsOf(this.host.ctx).drainDescendants([live])
+      } catch (error: unknown) {
+        this.host.ctx.logger.warn(`agents-api: could not stop the work of ${sessionId}: ${errorMessage(error)}`)
+      }
+    }
     const handle = this.host.handles.get(sessionId)
     this.host.handles.delete(sessionId)
     if (handle) {
@@ -348,7 +384,7 @@ export class SessionRoutes {
     void this.host.problems.describe(sessionId).then((info) => {
       // A chat that started in a paired channel already shows its requests there.
       if (info === undefined || info.metadata['channel'] !== undefined) return
-      for (const action of requests) this.host.notifier.background(info.owner, this.host.notifier.interactionItem({ name: info.name, sessionId, botId: info.botId }, action))
+      for (const action of requests) this.host.notifier.background(info.owner, this.host.notifier.interactionItem({ name: info.name, sessionId, botId: info.metadata['kanban_card'] === undefined ? info.botId : null }, action))
     }).catch(() => undefined)
   }
 

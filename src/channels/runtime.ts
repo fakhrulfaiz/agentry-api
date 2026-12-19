@@ -57,6 +57,9 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
     await thread.post('Open Agentry Settings → Channels, create a pairing code, then send /pair CODE here.')
     return
   }
+  // A message a workflow waits for starts it and stays out of the chat.
+  const started = await deps.gateway.channelWorkflows(binding.ownerId, provider, message.text, (message as { id?: string }).id)
+  if (started.length > 0) { await thread.post(`Started ${started.join(', ')}.`); return }
   let sessionId = binding.sessionId
   if (!sessionId || !(await store.sessions.get(sessionId, binding.ownerId))) {
     const created = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
@@ -354,7 +357,7 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
     const disposers = enabled.map(adapter => {
       const customPath = deps.config.adapters[adapter.id]?.options['webhookPath']
       const path = typeof customPath === 'string' && customPath.startsWith('/') ? customPath : adapter.webhookPath
-      return deps.ctx.webServer.register({ kind: 'exact', path, handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
+      return deps.ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
     })
     return async () => {
       detachNotifier()

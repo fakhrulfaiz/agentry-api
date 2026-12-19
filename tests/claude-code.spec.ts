@@ -1,16 +1,15 @@
-/** Claude Code as a helper: sign-in, token sealing, per-run env, the synthetic subagent record, failure wording, the editor choice. */
+/** Claude Code sign-in: token sealing, the sign-in routes, the synthetic subagent record. */
 import { chmodSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { Readable } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { setClaudeCodeHost, CLAUDE_CODE_SECRET } from '../src/claude-code/host.ts'
-import { settleClaudeCodeCalls, type ClaudeCodeStep, type ExternalRun } from '../src/claude-code/runs.ts'
-import { agentUsesClaudeCode, ExternalRunRecorder } from '../src/claude-code/service.ts'
+import { setCodingHost } from '../src/coding/host.ts'
+import { settleCodingCalls, type CodingStep, type ExternalRun } from '../src/coding/runs.ts'
+import { ExternalRunRecorder } from '../src/coding/service.ts'
 import { cleanCode, ClaudeSignIn, findCliError, findSignInLink, findToken, redactedTail, SignInError } from '../src/claude-code/signin.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
@@ -89,7 +88,7 @@ function row(id: string): SessionIndexRow {
 
 const servers: Server[] = []
 afterEach(async () => {
-  setClaudeCodeHost(undefined)
+  setCodingHost(undefined)
   await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => { resolve() }) })))
 })
 
@@ -101,7 +100,7 @@ async function gateway(options: { claudeCode: boolean; secretsKey?: string }) {
   const api = new AgentsGateway(ctx, openAuthenticator, '/v1', store, new SessionRegistry(), {
     ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-claude-code-spec')), new FakeSessionQuery()),
     ...(options.secretsKey === undefined ? {} : { secretsKey: options.secretsKey }),
-    ...(options.claudeCode ? { claudeCode: { settings: { command: 'claude', version: '2.1.332', timeoutMs: 60_000 }, loginCli: fakeCli() } } : {}),
+    ...(options.claudeCode ? { coding: { tools: ['claude-code' as const], timeoutMs: 60_000, loginCli: fakeCli() } } : {}),
   })
   const server = createServer((req, res) => { void api.handle(req, res) })
   servers.push(server)
@@ -114,29 +113,12 @@ async function gateway(options: { claudeCode: boolean; secretsKey?: string }) {
   return { call, store }
 }
 
-describe('Claude Code routes', () => {
-  it('seals the token, never returns it, and signs out', async () => {
-    const { call, store } = await gateway({ claudeCode: true, secretsKey: 'k'.repeat(48) })
-    expect(JSON.parse((await call('GET', '/connectors/claude-code')).text)).toMatchObject({ enabled: true, configured: false })
-    const started = JSON.parse((await call('POST', '/connectors/claude-code/sign-in')).text) as { id: string; url: string }
-    expect(started.url).toContain('claude.com')
-    const done = await call('POST', '/connectors/claude-code/sign-in/complete', { id: started.id, code: 'GOODCODE#abc' })
-    expect(done.status).toBe(200)
-    expect(done.text).not.toContain(TOKEN)
-    expect(JSON.parse(done.text)).toMatchObject({ configured: true, updated_at: expect.any(Number) })
-    expect((await call('GET', '/connectors/claude-code')).text).not.toContain(TOKEN)
-    const row = await store.secrets.get(ownerId('test'), CLAUDE_CODE_SECRET)
-    expect(JSON.stringify(row)).not.toContain(TOKEN)
-    expect(JSON.parse((await call('DELETE', '/connectors/claude-code')).text)).toMatchObject({ configured: false })
-    expect(await store.secrets.get(ownerId('test'), CLAUDE_CODE_SECRET)).toBeUndefined()
-  }, 30_000)
-
-  it('is off without the deployment switch and needs the secrets key', async () => {
-    const off = await gateway({ claudeCode: false, secretsKey: 'k'.repeat(48) })
-    expect(JSON.parse((await off.call('GET', '/connectors/claude-code')).text)).toMatchObject({ enabled: false, configured: false })
-    expect((await off.call('POST', '/connectors/claude-code/sign-in')).status).toBe(404)
-    const noKey = await gateway({ claudeCode: true })
-    expect((await noKey.call('POST', '/connectors/claude-code/sign-in')).status).toBe(501)
+describe('the old Claude Code routes', () => {
+  it('are gone: sign-in lives under /coding-tools', async () => {
+    const { call } = await gateway({ claudeCode: true, secretsKey: 'k'.repeat(48) })
+    for (const [method, path] of [['GET', '/connectors/claude-code'], ['DELETE', '/connectors/claude-code'], ['POST', '/connectors/claude-code/sign-in'], ['POST', '/connectors/claude-code/sign-in/complete'], ['DELETE', '/connectors/claude-code/sign-in/x']] as const) {
+      expect((await call(method, path)).status, `${method} ${path}`).toBe(404)
+    }
   })
 })
 
@@ -170,7 +152,7 @@ describe('the helper as a synthetic subagent', () => {
     const events: OAISessionEvent[] = []
     registry.subscribe('sess_a', event => { events.push(event) })
     const recorder = new ExternalRunRecorder({ store: () => store, registry, agentId: () => 'agent_x' })
-    const steps: ClaudeCodeStep[] = [
+    const steps: CodingStep[] = [
       { id: 'item_run-1_step_1', kind: 'tool_call', call_id: 'item_run-1_step_1', name: 'Bash', arguments: '{"command":"ls"}', at: 101 },
       { id: 'item_run-1_step_2', kind: 'tool_output', call_id: 'item_run-1_step_1', output: 'a.txt\n', at: 102 },
       { id: 'item_run-1_step_3', kind: 'message', text: 'working', at: 103 },
@@ -197,172 +179,7 @@ describe('the helper as a synthetic subagent', () => {
       { type: 'function_call', name: 'bash', call_id: 'c2', status: 'in_progress' },
       { type: 'function_call', name: 'subagent_claude_code', call_id: 'c3', status: 'in_progress' },
     ]
-    expect(settleClaudeCodeCalls(items).map(i => (i as { status?: string }).status)).toEqual(['completed', undefined, 'in_progress', 'in_progress'])
-  })
-})
-
-describe('choosing it per agent', () => {
-  it('needs the subagents switch; then Any includes it, Choose only when picked, Off never', () => {
-    const on = { multi_agent: { enabled: true } }
-    expect(agentUsesClaudeCode({})).toBe(false)
-    expect(agentUsesClaudeCode({ delegation: { mode: 'any', agent_ids: [] } })).toBe(false)
-    expect(agentUsesClaudeCode(on)).toBe(true)
-    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'any', agent_ids: [] } })).toBe(true)
-    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'choose', agent_ids: ['a'] } })).toBe(false)
-    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'choose', agent_ids: ['claude-code'] } })).toBe(true)
-    expect(agentUsesClaudeCode({ ...on, delegation: { mode: 'off', agent_ids: [] } })).toBe(false)
-  })
-})
-
-describe('the sandbox wrapper', () => {
-  beforeEach(() => { vi.resetModules() })
-
-  /** A class instance like the SSH sandbox handle: prototype methods must survive the stdout tap. */
-  class FakeHandle {
-    terminate = vi.fn()
-    waitForExit = vi.fn(async () => true)
-    constructor(
-      readonly stdout: NodeJS.ReadableStream,
-      readonly stderr: NodeJS.ReadableStream,
-      readonly done: Promise<{ exitCode: number | null }>,
-    ) {}
-  }
-
-  const STEP_STDOUT = [
-    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } }] } }),
-    JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a.txt\n', is_error: false }] } }),
-    JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Final answer' }] } }),
-  ].join('\n') + '\n'
-
-  /** Loads the wrapper with DSH's provider replaced by one that spawns `claude` once and answers. */
-  async function wrapper(stopReason: string, diagnostic?: string, opts: { stdout?: string; answer?: string; preflightFail?: boolean; classHandle?: boolean } = {}) {
-    const spawns: Array<{ argv: readonly string[]; env?: NodeJS.ProcessEnv; cwd: string }> = []
-    const out: Array<NodeJS.ReadableStream | undefined> = []
-    const handles: unknown[] = []
-    const warn = vi.fn()
-    let provider: { start(request: unknown): Promise<{ id: string; result: Promise<unknown> }> } | undefined
-    vi.doMock('@deepseek-ai/dsh-subagent-claude-code', () => ({
-      apply: (shim: { subprocess: { spawn(spec: unknown): unknown }; subagents: { registerProvider(p: unknown): void } }) => {
-        shim.subagents.registerProvider({
-          name: 'p',
-          start: (request: { cwd: string }) => {
-            const child = shim.subprocess.spawn({ argv: ['/host/claude', '--no-session-persistence', '--print'], cwd: request.cwd, env: { CLAUDE_CODE_ENTRYPOINT: 'sdk-ts' } }) as { stdout?: NodeJS.ReadableStream } | undefined
-            handles.push(child)
-            out.push(child?.stdout)
-            return Promise.resolve({ id: 'run-9', result: Promise.resolve({ output: [{ type: 'text', text: opts.answer ?? 'All done' }], stopReason, ...(diagnostic === undefined ? {} : { diagnostic }) }) })
-          },
-        })
-      },
-    }))
-    const { apply } = await import('../src/sandbox/claude-code.ts')
-    const recorded: ExternalRun[] = []
-    setClaudeCodeHost({
-      settings: { command: 'claude', version: '2.1.332', timeoutMs: 60_000 },
-      token: o => Promise.resolve(o === 'o1' ? TOKEN : undefined),
-      record: (_owner, r) => { recorded.push(structuredClone(r)); return Promise.resolve() },
-    })
-    const ctx = {
-      logger: { warn },
-      subagents: { registerProvider: (p: typeof provider) => { provider = p; return () => undefined } },
-      subprocess: {
-        spawn: (spec: { argv: readonly string[]; env?: NodeJS.ProcessEnv; cwd: string }) => {
-          spawns.push(spec)
-          if (opts.preflightFail === true && spec.argv[0] === 'bash' && spec.argv[1] === '-lc') {
-            return { stdout: Readable.from([]), stderr: Readable.from([]), done: Promise.resolve({ exitCode: 1 }) }
-          }
-          const stdout = opts.stdout === undefined ? Readable.from([]) : Readable.from([Buffer.from(opts.stdout, 'utf8')])
-          const stderr = Readable.from([])
-          const done = Promise.resolve({ exitCode: 0 })
-          return opts.classHandle === true ? new FakeHandle(stdout, stderr, done) : { stdout, stderr, done }
-        },
-      },
-    }
-    return { apply: (owner: string) => { apply(ctx as unknown as Context, { providerName: 'p', owner }); return provider! }, spawns, recorded, out, handles, warn }
-  }
-
-  const request = { cwd: '/workspace', signal: new AbortController().signal, prompt: [{ type: 'text', text: 'make HELLO2.md' }], parent: { session: { id: 'sess_a' } } }
-
-  it('gives the token to the Claude process only, and records running then completed', async () => {
-    const w = await wrapper('completed')
-    const provider = w.apply('o1')
-    const handle = await provider.start(request)
-    await handle.result
-    await vi.waitFor(() => { expect(w.recorded.map(r => r.status)).toEqual(['running', 'completed']) })
-    const claude = w.spawns.find(s => s.argv.join(' ').includes('exec claude'))!
-    expect(claude.env?.['CLAUDE_CODE_OAUTH_TOKEN']).toBe(TOKEN)
-    expect(claude.cwd).toBe('/workspace')
-    // The preflight commands (CLI check) never carry it.
-    expect(w.spawns.filter(s => s !== claude).every(s => s.env?.['CLAUDE_CODE_OAUTH_TOKEN'] === undefined)).toBe(true)
-    expect(w.recorded[1]).toMatchObject({ id: 'run-9', session_id: 'sess_a', name: 'Claude Code', prompt: 'make HELLO2.md', answer: 'All done' })
-    expect(JSON.stringify(w.recorded)).not.toContain(TOKEN)
-  })
-
-  it('taps stdout steps, removes persistence suppression, and records a resumable session id', async () => {
-    const w = await wrapper('completed', undefined, { stdout: STEP_STDOUT, answer: 'Final answer' })
-    const handle = await w.apply('o1').start(request)
-    let forwarded = ''
-    for await (const chunk of w.out[0]!) forwarded += String(chunk)
-    expect(forwarded).toBe(STEP_STDOUT)
-    await handle.result
-    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('completed') })
-    const claude = w.spawns.find(s => s.argv.join(' ').includes('exec claude'))!
-    const sessionArgs = claude.argv.filter(a => String(a).startsWith('--session-id='))
-    expect(claude.argv).not.toContain('--no-session-persistence')
-    expect(sessionArgs).toHaveLength(1)
-    const sessionArg = sessionArgs[0]!
-    expect(sessionArg).toMatch(/^--session-id=[0-9a-f-]{36}$/u)
-    const transcriptId = String(sessionArg).slice('--session-id='.length)
-    expect(w.recorded[0]!.transcript_id).toBe(transcriptId)
-    expect(w.recorded.at(-1)).toMatchObject({ transcript_id: transcriptId, status: 'completed' })
-    expect(w.recorded.at(-1)?.answer).toBeUndefined()
-    expect(w.recorded.at(-1)?.steps?.map(step => step.kind)).toEqual(['tool_call', 'tool_output', 'message'])
-    expect(w.recorded.at(-1)?.steps?.at(-1)).toMatchObject({ text: 'Final answer' })
-    expect(JSON.stringify(w.recorded)).not.toContain(TOKEN)
-  })
-
-  it('keeps the subprocess handle and its teardown methods when tapping stdout', async () => {
-    const w = await wrapper('completed', undefined, { stdout: STEP_STDOUT, answer: 'All done', classHandle: true })
-    const handle = await w.apply('o1').start(request)
-    const spawned = w.handles[0] as FakeHandle
-    expect(spawned).toBeInstanceOf(FakeHandle)
-    expect(spawned.terminate).toBeTypeOf('function')
-    expect(spawned.waitForExit).toBeTypeOf('function')
-    await handle.result
-    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('completed') })
-  })
-
-  it('logs malformed stdout and still completes the run', async () => {
-    const w = await wrapper('completed', undefined, { stdout: `not json\n${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'ok' }] } })}\n`, answer: 'ok' })
-    const handle = await w.apply('o1').start(request)
-    await expect(handle.result).resolves.toMatchObject({ stopReason: 'completed' })
-    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('completed') })
-    expect(w.warn.mock.calls.some(call => String(call[0]).includes('malformed stdout'))).toBe(true)
-    expect(w.warn.mock.calls.some(call => String(call[0]).includes('not json'))).toBe(false)
-    expect(w.recorded.at(-1)?.steps?.map(step => step.kind)).toEqual(['message'])
-  })
-
-  it('records nothing and exposes no transcript id when preflight fails', async () => {
-    const w = await wrapper('completed', undefined, { preflightFail: true })
-    await expect(w.apply('o1').start(request)).rejects.toThrow(/installing it failed/u)
-    expect(w.recorded).toEqual([])
-    expect(w.spawns.some(s => s.argv.join(' ').includes('exec claude'))).toBe(false)
-  })
-
-  it('records a readable reason when the run fails', async () => {
-    const w = await wrapper('error', 'Product subagent failure (product: Claude Code; stage: process; category: process; exit code: 1)')
-    const handle = await w.apply('o2').start({ cwd: '/workspace', signal: new AbortController().signal, prompt: [{ type: 'text', text: 'x' }], parent: { session: { id: 'sess_a' } } })
-    await handle.result
-    await vi.waitFor(() => { expect(w.recorded.at(-1)?.status).toBe('failed') })
-    expect(w.recorded.at(-1)?.error).toContain('sign in under Settings')
-    expect(w.recorded.at(-1)?.answer).toBeUndefined()
-  })
-
-  it('explains the usual failures', async () => {
-    const { explainFailure } = await import('../src/sandbox/claude-code.ts')
-    const facts = { signedIn: true, timedOut: false, timeoutMs: 1_200_000 }
-    expect(explainFailure('aborted', undefined, { ...facts, timedOut: true })).toBe('Claude Code timed out after 20 min and was stopped.')
-    expect(explainFailure('error', 'x (exit code: 127)', facts)).toContain('not installed')
-    expect(explainFailure('error', 'x (exit code: 1)', facts)).toContain('may have expired')
+    expect(settleCodingCalls(items).map(i => (i as { status?: string }).status)).toEqual(['completed', undefined, 'in_progress', 'in_progress'])
   })
 })
 

@@ -64,8 +64,7 @@ export function mountComposio(agentCtx: Context, deps: ComposioMountDeps): void 
     name: COMPOSIO_GUIDANCE_SECTION,
     order: COMPOSIO_GUIDANCE_ORDER,
     text: (context) => {
-      const names = context.toolSet?.view(context.scope)?.keys() ?? []
-      for (const name of names) if (name.startsWith(prefix)) return COMPOSIO_GUIDANCE_TEXT
+      for (const { name } of context.toolStep?.declarations ?? []) if (name.startsWith(prefix)) return COMPOSIO_GUIDANCE_TEXT
       return ''
     },
   })

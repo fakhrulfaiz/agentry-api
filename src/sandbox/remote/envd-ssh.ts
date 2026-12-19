@@ -23,6 +23,13 @@ import { EnvdProcessStream } from './envd-stream.ts'
 
 export const DSH_RUNTIME_MANIFEST = '/opt/agentry/dsh/manifest.json'
 
+/**
+ * The DSH version the sandbox helper image (`agentry/dsh-runtime`, agentry-sandbox `images/dsh-runtime`) must be built
+ * at: this API's pin (`dsh.pin`, checked by tests/envd-ssh-version.spec.ts). An older helper passes `hello` (the wire
+ * version is unchanged) but lacks methods the pinned client calls, such as `fs.writeBytes`.
+ */
+export const EXPECTED_HELPER_VERSION = '0.3.0-rc.4'
+
 export interface EnvdSshConfig {
   /** Agentry Sandbox base URL and service key (server-side only); default: the API's configured credentials. */
   url?: string
@@ -276,6 +283,9 @@ export class EnvdSshConnection extends Service {
     }
     const manifest = manifestSchema.parse(JSON.parse(Buffer.from(raw).toString('utf8')))
     this.manifest = manifest
+    if (manifest.version !== EXPECTED_HELPER_VERSION) {
+      throw new Error(`the sandbox helper in sandbox ${this.config.sandboxId} is DSH ${manifest.version} but this API needs ${EXPECTED_HELPER_VERSION}: rebuild and roll out the agentry/dsh-runtime image at ${EXPECTED_HELPER_VERSION} (agentry-sandbox images/dsh-runtime), then start a new chat`)
+    }
     // Refresh what the API copies into the sandbox (skills) on every new helper: after a stop, reset or idle close too.
     const prepare = (globalThis as Record<symbol, unknown>)[Symbol.for('agentry.sandbox.prepare')] as ((owner: string, sandboxId: string) => Promise<void>) | undefined
     if (prepare) {

@@ -13,6 +13,10 @@ export class PublishedRoutes {
     json(res, 200, { object: 'list', data: (await this.service.list(owner)).map(row => this.service.wire(row)) })
   }
 
+  async destinations(res: ServerResponse, owner: OwnerId): Promise<void> {
+    json(res, 200, { object: 'list', data: (await this.service.destinations(owner)).map(id => ({ id, ready: true })) })
+  }
+
   async remove(res: ServerResponse, owner: OwnerId, id: string): Promise<void> {
     try {
       if (!(await this.service.remove(owner, id))) { notFound(res, `Published site "${id}" not found`); return }

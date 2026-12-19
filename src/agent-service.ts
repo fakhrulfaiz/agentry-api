@@ -4,7 +4,7 @@
  * both paths accept and reject the same input.
  */
 
-import { CLAUDE_CODE_DELEGATE_ID } from './claude-code/host.ts'
+import { CODING_TOOL_IDS } from './coding/adapter.ts'
 import { descriptionOf, DESCRIPTION_MAX } from './agent-description.ts'
 import { materializeAgent, updatedAgent } from './agent-records.ts'
 import { BOT_KIND, getSavedAgent, isBotAgent, isCrownedAgent, listSavedAgents } from './agent-kind.ts'
@@ -148,8 +148,8 @@ export async function validateAgentParams(params: CreateAgentParams | UpdateAgen
   const shapeError = validateDelegationShape(params.delegation)
   if (shapeError !== undefined) throw new AgentInputError(shapeError)
   for (const id of params.delegation.agent_ids) {
-    // Claude Code is not a saved agent: it stands in the list by its fixed id.
-    if (id === CLAUDE_CODE_DELEGATE_ID) continue
+    // A coding tool is not a saved agent: it stands in the list by its fixed id.
+    if ((CODING_TOOL_IDS as readonly string[]).includes(id)) continue
     if (await getSavedAgent(store, owner, id) === undefined) throw new AgentInputError(`delegation.agent_ids: agent "${id}" is not one of your saved agents`)
   }
 }

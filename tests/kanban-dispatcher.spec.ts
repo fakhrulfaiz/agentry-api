@@ -14,7 +14,7 @@ const ALICE = ownerId('alice')
 function card(id: string, over: Partial<KanbanCard> = {}): KanbanCard {
   return {
     id, title: id, body: `do ${id}`, priority: 0, status: 'ready', assignee: 'agent_a', parents: [], comments: [], runs: [],
-    blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
+    coding: null, waiting_for: null, blocked_reason: null, scheduled_at: null, failures: 0, revision: 1, created_at: 1, updated_at: 1, ...over,
   }
 }
 
@@ -100,6 +100,15 @@ describe('KanbanDispatcher', () => {
     const running = card('a', { status: 'running', runs: [{ id: 'r', session_id: 'sess_a', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })
     const { dispatcher, get, live } = await setup([running, card('b', { status: 'running', runs: [{ id: 'r2', session_id: 'sess_b', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })])
     live.add('sess_b')
+    await dispatcher.reclaim()
+    expect(await get('a')).toMatchObject({ status: 'ready', failures: 0, runs: [{ outcome: 'reclaimed' }] })
+    expect((await get('b')).status).toBe('running')
+  })
+
+  it('reclaim returns a card to ready when its chat came back with nothing going on', async () => {
+    const run = (session_id: string) => [{ id: `r_${session_id}`, session_id, started_at: 1, ended_at: null, outcome: 'running' as const, summary: null }]
+    const { store, get } = await setup([card('a', { status: 'running', runs: run('sess_a') }), card('b', { status: 'running', runs: run('sess_b') })])
+    const dispatcher = new KanbanDispatcher({ store, startCardSession: vi.fn(), isLive: () => true, isQuiet: id => id === 'sess_a', watchSession: () => new Promise(() => undefined), now: () => 100 })
     await dispatcher.reclaim()
     expect(await get('a')).toMatchObject({ status: 'ready', failures: 0, runs: [{ outcome: 'reclaimed' }] })
     expect((await get('b')).status).toBe('running')

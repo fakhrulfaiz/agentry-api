@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
+import { KanbanDispatcher } from '../src/kanban/dispatcher.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
@@ -20,6 +21,7 @@ const auth: Authenticator = {
 }
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => { resolve() }) })))
 })
 
@@ -31,17 +33,48 @@ async function listen(server: Server): Promise<string> {
 
 async function start() {
   const ctx = { llm: fakeLlm(), agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }, logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } } as unknown as Context
-  const api = new AgentsGateway(ctx, auth, '/v1', new MemoryStore(), new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), secretsKey: 'k'.repeat(48) })
+  const store = new MemoryStore()
+  const registry = new SessionRegistry()
+  const api = new AgentsGateway(ctx, auth, '/v1', store, registry, { ...testGatewayOptions(environments, new FakeSessionQuery()), secretsKey: 'k'.repeat(48) })
   const origin = await listen(createServer((req, res) => { void api.handle(req, res) }))
   const call = async (method: string, path: string, body?: unknown, owner = 'alice') => {
     const res = await fetch(`${origin}/v1${path}`, { method, headers: { 'x-owner': owner, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     return { status: res.status, body: await res.json() as any }
   }
   const agent = (await call('POST', '/agents', { model: 'm', name: 'Helper', description: 'Helps' })).body.id as string
-  return { call, agent }
+  return { call, agent, store, registry }
 }
 
 describe('kanban routes', () => {
+  it('starts a card as soon as it is made Ready, not at the next minute', async () => {
+    const tick = vi.spyOn(KanbanDispatcher.prototype, 'tick').mockResolvedValue([])
+    try {
+      const { call, agent } = await start()
+      const todo = (await call('POST', '/agents/kanban/cards', { title: 'A', assignee: agent })).body
+      expect(tick).not.toHaveBeenCalled()
+      await call('POST', `/agents/kanban/cards/${todo.id}/move`, { status: 'ready', revision: 1 })
+      expect(tick).toHaveBeenCalledTimes(1)
+      await call('POST', '/agents/kanban/cards', { title: 'B', assignee: agent, status: 'ready' })
+      expect(tick).toHaveBeenCalledTimes(2)
+    } finally {
+      tick.mockRestore()
+    }
+  })
+
+  it('a running card says needs_you while its chat waits for the owner', async () => {
+    const { call, agent, store, registry } = await start()
+    const made = (await call('POST', '/agents/kanban/cards', { title: 'Ask me', assignee: agent })).body
+    expect(made.needs_you).toBe(false)
+    const card = (await store.kanbanCards.get(ownerId('alice'), made.id))!
+    await store.kanbanCards.update(ownerId('alice'), card.id, { ...card, status: 'running', runs: [{ id: 'kr_1', session_id: 'sess_q', started_at: 1, ended_at: null, outcome: 'running', summary: null }] })
+    let status = 'requires_action'
+    vi.spyOn(registry, 'get').mockImplementation(id => (id === 'sess_q' ? { projector: { status } } : undefined) as never)
+    expect((await call('GET', '/agents/kanban/cards')).body.data[0].needs_you).toBe(true)
+    expect((await call('GET', `/agents/kanban/cards/${made.id}`)).body.needs_you).toBe(true)
+    status = 'in_progress'
+    expect((await call('GET', '/agents/kanban/cards')).body.data[0].needs_you).toBe(false)
+  })
+
   it('create then list returns the card, and another owner gets 404', async () => {
     const { call, agent } = await start()
     const made = await call('POST', '/agents/kanban/cards', { title: 'Write tests', assignee: agent })
@@ -88,6 +121,8 @@ describe('kanban routes', () => {
   })
 
   it('giving a ready card an open parent sends it back to todo', async () => {
+    // Stays Ready for the edit: a real pass would start it at once.
+    vi.spyOn(KanbanDispatcher.prototype, 'tick').mockResolvedValue([])
     const { call, agent } = await start()
     const parent = (await call('POST', '/agents/kanban/cards', { title: 'P', assignee: agent })).body
     const ready = (await call('POST', '/agents/kanban/cards', { title: 'R', assignee: agent, status: 'ready' })).body

@@ -7,6 +7,12 @@ export const DESKTOP_SANDBOX_IMAGE = 'ghcr.io/fakhrulfaiz/agentry-sandbox-deskto
 /** The display the desktop image's browser opens on. */
 export const DESKTOP_DISPLAY = ':99'
 
+/** Where the Desktop image keeps its MCP server (`desktop-mcp`). */
+export const DESKTOP_MCP_PATH = '/usr/local/lib/agentry/desktop-mcp.mjs'
+
+/** MCP server label of the desktop tools; tools are `mcp__desktop__screenshot` and so on. */
+export const DESKTOP_SERVER_LABEL = 'desktop'
+
 /** The DevTools port of the desktop's persistent Chromium (sandbox loopback). */
 export const DESKTOP_BROWSER_CDP_PORT = 9222
 

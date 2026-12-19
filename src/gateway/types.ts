@@ -1,5 +1,6 @@
 /** Public and shared types of the gateway. */
 
+import type { ChannelHealth } from '../channels/config.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
 import type { SkillSummary, SkillViewOptions } from '@deepseek-ai/dsh-skill'
@@ -67,6 +68,9 @@ export interface GatewayOptions {
   channels?: ResolvedChannelsConfig
   /** Rebuilds configured Chat SDK adapters after an admin updates channel credentials. */
   restartChannelRuntime?: () => Promise<void>
+  channelHealth?: () => ChannelHealth
+  /** Limits of workflow runs; the defaults apply when absent. */
+  workflow?: { maxConcurrentSteps: number; stepTimeoutMs: number; maxStepsPerRun: number }
   /** Sandbox providers for `/agents/environments`, by name, with a default. */
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */
@@ -109,8 +113,10 @@ export interface GatewayOptions {
   composio?: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string }
   /** `secrets.key`: seals owners' connector keys; absent means the key routes answer 501 and no owner key is mounted. */
   secretsKey?: string | undefined
-  /** The Claude Code helper (`AGENTRY_CLAUDE_CODE=1`); absent means it is off. */
-  claudeCode?: import('../claude-code/service.ts').ClaudeCodeConfig | undefined
+  /** The coding tools (`AGENTRY_CODING_TOOLS`); absent means none is on. */
+  coding?: import('../coding/service.ts').CodingConfig | undefined
+  /** Sign-in flows that replace the built-in ones, by tool (tests; a tool's own flow is registered in `coding/sign-in.ts`). */
+  codingSignIns?: ReadonlyMap<import('../coding/adapter.ts').CodingToolId, import('../coding/sign-in.ts').SignInFlow> | undefined
   /** Hosts agent-import links may point at (`agents.importHosts`; default GitHub and gists). */
   importHosts?: readonly string[]
   /** Fetch for Composio connection lookups (tests point it at a fake). */

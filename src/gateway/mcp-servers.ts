@@ -8,7 +8,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
-import { McpServerInputError, agentsUsing, allAgents, createServer, detachServer, listServers, serverWire, testServer, updateServer, usersOf } from '../mcp-servers.ts'
+import { McpServerInputError, agentsUsing, allAgents, callServer, createServer, detachServer, listServers, serverWire, testServer, updateServer, usersOf } from '../mcp-servers.ts'
 import type { McpServerRecord } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
@@ -116,5 +116,37 @@ export class McpServerRoutes {
     }
     const done = await testServer(this.host.store, this.host.vault, owner, record, typeof agentId === 'string' ? agentId : undefined)
     json(res, 200, { ...done.result, server: await this.wire(owner, done.record) })
+  }
+
+  /** `POST /agents/mcp_servers/{server_id}/call`: call one tool (dynamic MCP inspector). */
+  async call(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'server_id')
+    const record = await this.host.store.mcpServers.get(owner, id)
+    if (record === undefined) {
+      notFound(res, `MCP server "${id}" not found`)
+      return
+    }
+    const body = await readBody(req)
+    const tool = body['tool']
+    if (typeof tool !== 'string' || tool.trim() === '') {
+      badRequest(res, 'tool is required')
+      return
+    }
+    const args = body['arguments']
+    if (args !== undefined && (args === null || typeof args !== 'object' || Array.isArray(args))) {
+      badRequest(res, 'arguments must be an object')
+      return
+    }
+    const agentId = body['agent_id']
+    if (agentId !== undefined && agentId !== null && typeof agentId !== 'string') {
+      badRequest(res, 'agent_id must be a string')
+      return
+    }
+    if (typeof agentId === 'string' && await this.host.store.agents.get(owner, agentId) === undefined) {
+      notFound(res, `Agent "${agentId}" not found`)
+      return
+    }
+    const result = await callServer(this.host.vault, owner, record, tool, (args ?? {}) as Record<string, unknown>, typeof agentId === 'string' ? agentId : undefined)
+    json(res, 200, result)
   }
 }

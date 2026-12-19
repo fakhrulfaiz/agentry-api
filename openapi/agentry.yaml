@@ -15,6 +15,7 @@ servers:
 security:
   - bearerAuth: []
 tags:
+  - name: Workflows
   - name: Agents
   - name: Environments
   - name: Sessions
@@ -276,6 +277,303 @@ paths:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/BitwardenItem" } }
         "400": { description: "`bitwarden_not_connected` or a connection error code." }
+  /v1/agents/workflows/features:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: What workflows can do on this server
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowFeatures" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/mcp:
+    get:
+      tags: [Workflows]
+      summary: Not offered (there is no stream)
+      description: "Extension."
+      responses:
+        "405": { description: Send POST }
+    post:
+      tags: [Workflows]
+      operationId: workflowMcp
+      summary: Workflows as MCP tools (Streamable HTTP)
+      description: "Extension. One JSON-RPC message of the Model Context Protocol; see docs/workflows-mcp.md."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, additionalProperties: true }
+      responses:
+        '200': { description: The JSON-RPC answer, content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        '202': { description: A notification was received }
+  /v1/agents/workflows/actions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Find actions of a connected app
+      description: "Extension. For the workflow app step, with the owner's Composio key."
+      tags: [Workflows]
+      parameters:
+        - { name: app, in: query, required: true, schema: { type: string } }
+        - { name: q, in: query, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: The actions and their inputs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data: { type: array, items: { type: object } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: "No Composio key, or Composio could not be reached" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the owner's workflows
+      description: "Extension. `limit`, `after`, `order`."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowList" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    post:
+      summary: Create a workflow
+      description: "Extension. A graph problem answers 400 `bad_request` naming the first one."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowCreate" } } } }
+      responses:
+        "201": { description: The new workflow, content: { application/json: { schema: { $ref: "#/components/schemas/Workflow" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/hooks/{workflow_id}/{token}:
+    parameters:
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: token, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Start a workflow from its webhook address
+      description: "Extension. No bearer token and no `OpenAI-Beta`: the token in the path is the key. The body (up to 100000 bytes) is the run's input. An `Idempotency-Key` or `X-GitHub-Delivery` header starts one run."
+      tags: [Workflows]
+      security: []
+      requestBody: { required: false, content: { "*/*": { schema: { type: string } } } }
+      responses:
+        "202": { description: Started, content: { application/json: { schema: { type: object, required: [run_id], properties: { run_id: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`workflow_paused`" }
+        "413": { description: "`body_too_large`" }
+        "429": { description: "`too_many_runs`: 10 runs are unfinished" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/triggers/{node_id}/reset-hook:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: node_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Give a webhook trigger a new address
+      description: "Extension. The old address stops working."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read a workflow
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    put:
+      summary: Save a workflow
+      description: "Extension. `baseRevision` must be the revision being edited."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowSave" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/Workflow" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`revision_conflict`, with the current detail", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRevisionConflict" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    delete:
+      summary: Delete a workflow with its versions and runs
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDeleted" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/pause:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Pause or resume a workflow
+      description: "Extension. The revision does not change."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowPause" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/publish:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Publish a workflow or take it back to a draft
+      description: "Extension. Publishing makes the triggers run the draft as it is now; a draft is still run by hand. The revision does not change, and publishing also clears `paused`."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowPublish" } } } }
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/versions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: List saved versions, newest first
+      description: "Extension. The newest 50 are kept."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowVersionList" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/versions/{version_id}/restore:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: version_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Restore a saved version as a new revision
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: OK, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: List runs, newest first
+      description: "Extension. `limit`, `before` (a run id)."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunList" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+    post:
+      summary: Start a run
+      description: "Extension. The same `requestId` starts one run. `fromNodeId` starts there, ignoring what is wired into it."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunStart" } } } }
+      responses:
+        "202": { description: "The run", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRun" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`workflow_paused`", content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read a run and its steps
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}/cancel:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Stop a run
+      description: "Extension. A finished run is answered unchanged."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRun" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}/steps/{step_id}/retry:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+      - { name: step_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Run a failed or stopped step again
+      description: "Extension."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunDetail" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`step_not_retryable`", content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/runs/{run_id}/steps/{step_id}/decision:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: run_id, in: path, required: true, schema: { type: string } }
+      - { name: step_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Approve or decline a waiting step
+      description: "Extension. Declining fails the run."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowDecision" } } } }
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunDetail" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { description: "`step_not_waiting`", content: { application/json: { schema: { $ref: "#/components/schemas/ErrorResponse" } } } }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/steps/{step_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: step_id, in: path, required: true, schema: { type: string } }
+    get:
+      summary: Read one step
+      description: "Extension. For a step run on its own."
+      tags: [Workflows]
+      responses:
+        "200": { description: "OK", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStep" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/steps/{node_id}/run:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+      - { name: node_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Run one node on its own
+      description: "Extension. Takes what the latest run gave the steps before it (or a prompt node's text), or the sample `input`. Not for approval nodes."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStepRun" } } } }
+      responses:
+        "202": { description: "The step", content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowStep" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "503": { $ref: "#/components/responses/StoreUnavailable" }
   /v1/agents/kanban/cards:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -287,7 +585,7 @@ paths:
         "200": { description: The cards. }
     post:
       summary: Create a kanban card
-      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), parents? (card ids), status? (triage, todo or ready) }`. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`."
+      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), coding? ({ tool, environment_id }: a coding tool and one of the owner's sandboxes, or null), parents? (card ids), status? (triage, todo or ready) }`. A card made Ready starts at once. Every card answer carries `needs_you`: true while a running card's chat waits for the owner (an approval or a question). A card has an `assignee` or `coding`, not both. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`, `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`. Every card carries `coding` (`{ tool, environment_id }` or null) and `waiting_for` (the name of the sandbox a Ready coding card waits for while it is busy, else null); a run may carry `external_run_id`, `coding`, `changes` (`{ path, added, removed }[]`), `failure` (`limit`, `signed_out`, `lost_session`, `timeout`, `other`) and `sent_back`."
       tags: [Agents]
       responses:
         "201": { description: The new card. }
@@ -303,7 +601,7 @@ paths:
         "404": { description: Missing or another owner's. }
     post:
       summary: Edit a kanban card
-      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `parents`, plus the required `revision`. 409 `stale_revision` when the card changed."
+      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `coding`, `parents`, plus the required `revision`. Changing `coding` clears `waiting_for`, and a different tool or sandbox starts a new coding session. 400 `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`; 409 `stale_revision` when the card changed."
       tags: [Agents]
       responses:
         "200": { description: The card. }
@@ -333,12 +631,23 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The card. }
+  /v1/agents/kanban/cards/{card_id}/send-back:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Send a card in review or blocked back with a comment
+      description: "Extension. `{ text, revision }`: saves `text` as the owner's comment and moves the card to Ready in one step; the next run of a coding card continues its session with only the new comments, an agent's card starts a new chat. Answers `{ card, changed }` like `move`. 400 `revision_required` or an empty `text`; 409 `not_waiting` (the card is not in review or blocked), `stale_revision` (so it works once per revision) or `parent_not_done`."
+      tags: [Agents]
+      responses:
+        "200": { description: "`{ card, changed }`." }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "409": { description: "`not_waiting`, `stale_revision` or `parent_not_done`." }
   /v1/agents/kanban/dispatch:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
     post:
       summary: Run the kanban dispatcher once
-      description: "Extension. Starts a chat for each ready, assigned card whose agent is idle. `{ started: card ids }`."
+      description: "Extension. Starts a chat for each ready, assigned card whose agent is idle, and the coding tool of each Ready coding card whose sandbox is free (a busy sandbox keeps the card Ready with `waiting_for`). `{ started: card ids }`."
       tags: [Agents]
       responses:
         "200": { description: The ids started. }
@@ -441,6 +750,41 @@ paths:
                       server: { $ref: "#/components/schemas/McpServerEntry" }
                     required: [server]
         "404": { description: Unknown server or `agent_id`. }
+  /v1/agents/mcp_servers/{server_id}/call:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Call one tool of a registry MCP server
+      description: "Extension. Connects with the stored transport, runs `tools/call` for `tool` with `arguments` and disconnects (15 s limit). `{{vault.NAME}}` references resolve as for the server test. Always `200`: `{ ok: true, result }` or `{ ok: false, error: { code, message } }`."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tool:
+                  type: string
+                arguments:
+                  type: object
+                agent_id:
+                  type: string
+              required:
+                - tool
+      responses:
+        "200":
+          description: The tool's result, or why the call failed
+        "400":
+          description: Invalid body
+        "404":
+          description: Unknown server or agent
   /v1/agents/mcp_servers/test:
     post:
       summary: Try an MCP server before saving it
@@ -539,7 +883,7 @@ paths:
   /v1/agents/usage:
     get:
       summary: Usage and cost, grouped
-      description: "Extension. One ledger row per finished turn (chat, bot and scheduled turns of the caller; subagent and self-learning model calls are not recorded). Cost is tokens times the price at the time (owner override, then the DSH model catalog, else none: `cost_usd` null and the turn counted in `unpriced_turns`). `from` and `to` are unix seconds, `YYYY-MM-DD` (in `tz`; `to` is inclusive) or an ISO time; default range is this calendar month in `tz` (default UTC) until now. `group=day` returns every day of the range, oldest first (`key` is `YYYY-MM-DD` in `tz`); other groups are ordered by cost. Rows are kept 400 days."
+      description: "Extension. One ledger row per finished turn (chat, bot and scheduled turns of the caller) and per model step of a workflow; subagent and self-learning model calls are not recorded). Cost is tokens times the price at the time (owner override, then the DSH model catalog, else none: `cost_usd` null and the turn counted in `unpriced_turns`). `from` and `to` are unix seconds, `YYYY-MM-DD` (in `tz`; `to` is inclusive) or an ISO time; default range is this calendar month in `tz` (default UTC) until now. `group=day` returns every day of the range, oldest first (`key` is `YYYY-MM-DD` in `tz`); other groups are ordered by cost. Rows are kept 400 days."
       parameters:
         - { name: from, in: query, schema: { type: string } }
         - { name: to, in: query, schema: { type: string } }
@@ -660,6 +1004,7 @@ paths:
                     problems: { type: boolean }
                     schedule_done: { type: boolean }
                     usage: { type: boolean }
+                    workflow: { type: boolean }
                 quiet_hours:
                   oneOf:
                     - $ref: "#/components/schemas/QuietHours"
@@ -780,6 +1125,28 @@ paths:
                 properties:
                   object: { const: list }
                   data: { type: array, items: { $ref: "#/components/schemas/PublishedSite" } }
+  /v1/agents/published/destinations:
+    get:
+      summary: Where the caller can publish
+      description: "Extension. The destinations the canvas publish route (`POST /v1/agents/sessions/{id}/apps/{app_id}/publish`) accepts for the caller today: `netlify` or `vercel` when the Vault holds `NETLIFY_TOKEN` / `VERCEL_TOKEN`, `agentry` when the server has `AGENTRY_PUBLIC_URL`. Empty when there is nowhere to publish."
+      responses:
+        "200":
+          description: "`{ object: list, data: { id, ready }[] }`."
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, ready]
+                      properties:
+                        id: { enum: [netlify, vercel, agentry] }
+                        ready: { const: true }
   /v1/agents/published/{site_id}:
     parameters:
       - { name: site_id, in: path, required: true, schema: { type: string } }
@@ -875,6 +1242,8 @@ paths:
                         setup_url: { type: string, format: uri }
                         configured: { type: boolean }
                         enabled: { type: boolean }
+                        state: { type: string, enum: [off, starting, running, failed], description: "The channel runtime, for an enabled adapter; off otherwise. One runtime serves every adapter." }
+                        error: { type: string, description: "Why the runtime failed. Never carries credentials." }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Forbidden" }
   /v1/agents/channels/config:
@@ -1839,6 +2208,102 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Make an app tool
+      description: "Extension. Body `{ app, slug }`: saves a wrapper tool for that Composio action, named after it, with inputs read from the action's schema through the owner's connector key. `write` is decided by the server. 400 when the key is missing, the action is already saved, or a required argument is not a simple value."
+      tags:
+        - Apps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                app:
+                  type: string
+                slug:
+                  type: string
+              required:
+                - app
+                - slug
+      responses:
+        "200":
+          description: The saved app tool, in the list's shape
+        "400":
+          description: The tool could not be made
+  /v1/agents/app-tools/actions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List an app's actions
+      description: "Extension. Every action Composio lists for `app` (from its public docs, cached for a day), each with `write`: whether an app tool made for it asks before it runs. 502 when the list cannot be loaded."
+      tags:
+        - Apps
+      parameters:
+        - name: app
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  app:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        slug:
+                          type: string
+                        title:
+                          type: string
+                        description:
+                          type: string
+                        write:
+                          type: boolean
+        "400":
+          description: Invalid `app`
+        "502":
+          description: The list could not be loaded
+  /v1/agents/app-tools/{app_tool_id}/run:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: app_tool_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Run a saved app tool once
+      description: "Extension. Body `{ arguments }` (the tool's inputs). Runs the Composio action as the owner, without a chat or an approval prompt. `200` with `{ ok: true, result }` or `{ ok: false, error: { message } }`."
+      tags:
+        - Apps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                arguments:
+                  type: object
+      responses:
+        "200":
+          description: The action's result, or why it failed
+        "400":
+          description: Invalid body
+        "404":
+          description: Unknown app tool
   /v1/agents/app-tools/{app_tool_id}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -2094,9 +2559,12 @@ paths:
                   type: string
                 scope:
                   type: string
-                  enum: [library, agent]
+                  enum: [library, agent, project]
                 agent_id:
                   type: string
+                project_id:
+                  type: string
+                  description: Required for scope `project`; a project the caller does not have answers 404.
               required: [repo, path]
       responses:
         "201":
@@ -2170,7 +2638,7 @@ paths:
                     type: string
                   kind:
                     type: string
-                    enum: [builtin, library, private]
+                    enum: [builtin, library, private, project]
                   id:
                     type: string
                   files:
@@ -2239,7 +2707,7 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
       summary: List installed skills
-      description: The caller's library and agent-private skills, oldest first, including ones still in review.
+      description: The caller's library, agent-private and project skills, oldest first, including ones still in review.
       tags:
         - Agents
       parameters:
@@ -2248,8 +2716,13 @@ paths:
           required: false
           schema:
             type: string
-            enum: [library, agent]
+            enum: [library, agent, project]
         - name: agent_id
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: project_id
           in: query
           required: false
           schema:
@@ -2878,12 +3351,12 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "501":
           description: This server cannot configure providers
-  /v1/agents/connectors/claude-code:
+  /v1/agents/coding-tools:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
-      summary: The caller's Claude Code sign-in status
-      description: Agentry extension. Whether the helper is on for this deployment and whether the caller has signed in to Claude. Never returns the token.
+      summary: The coding tools and the caller's sign-in to each
+      description: "Agentry extension. One entry per coding tool the deployment offers (`AGENTRY_CODING_TOOLS`), in its order. `preferred` is the tool coding work goes to (\"Use for coding\"): the caller's choice while it is signed in, else the first tool signed in, else null. Never returns a credential."
       tags:
         - Agents
       responses:
@@ -2892,50 +3365,151 @@ paths:
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ClaudeCodeStatus"
+                $ref: "#/components/schemas/CodingToolList"
         "401":
           $ref: "#/components/responses/Unauthenticated"
-    delete:
-      summary: Sign out of Claude
-      description: Agentry extension. Deletes the caller's stored token. Claude Code runs started afterwards use a login the sandbox user made itself, if any.
+    post:
+      summary: Choose the tool coding work goes to
+      description: Agentry extension. Send `preferred`, `git` or both; the other stays. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
       tags:
         - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                preferred:
+                  type: [string, "null"]
+                  enum: [claude-code, codex, opencode, gemini, null]
+                git:
+                  description: The name and email coding runs commit as (`GIT_AUTHOR_*` and `GIT_COMMITTER_*` in the run's process; no git config is written). null clears it. Both fields are required and trimmed; `name` 1 to 100 characters without control characters, `<` or `>`; `email` a plain address of at most 254 characters (400 `bad_git_identity`). Fields left out stay as they are.
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/components/schemas/CodingGitIdentity"
+              minProperties: 1
       responses:
         "200":
-          description: Removed
+          description: The list, as `GET` answers it
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ClaudeCodeStatus"
+                $ref: "#/components/schemas/CodingToolList"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "404":
-          description: "`claude_code_disabled`."
+          description: "`coding_tool_unavailable`: the deployment does not offer that tool."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`not_signed_in`: sign in to the tool first."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
-  /v1/agents/connectors/claude-code/sign-in:
+  /v1/agents/coding-tools/{tool}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
     post:
-      summary: Start signing in to Claude
-      description: Agentry extension. Runs `claude setup-token` in a short-lived helper process (throwaway home, pseudo-terminal) and returns the sign-in link it prints. Starting again cancels the caller's unfinished sign-in.
+      summary: Set a coding tool's default model
+      description: Agentry extension. The model a run uses when the call names none; `null` returns to the tool's own default. A model name has no spaces and does not start with a dash.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                model:
+                  type: [string, "null"]
+              required: [model]
+      responses:
+        "200":
+          description: The tool
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+    delete:
+      summary: Sign out of a coding tool
+      description: Agentry extension. Deletes the stored sign-in. Clears "Use for coding" when it named this tool. The default model stays.
       tags:
         - Agents
       responses:
         "200":
-          description: The link to open
+          description: The tool, signed out
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ClaudeCodeSignIn"
+                $ref: "#/components/schemas/CodingTool"
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "404":
-          description: "`claude_code_disabled`."
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-tools/{tool}/sign-in:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+    post:
+      summary: Start signing in to a coding tool
+      description: Agentry extension. For a `code` tool (Claude Code) the answer holds the page to open, which shows a code to paste back. For a `device` tool it also holds `user_code`, to enter on the page. Starting again cancels the caller's unfinished sign-in. A `terminal` tool has no flow here.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The page to open
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingSignInStart"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`sign_in_in_terminal`: this tool signs in inside the sandbox's terminal."
           content:
             application/json:
               schema:
@@ -2943,17 +3517,23 @@ paths:
         "501":
           $ref: "#/components/responses/SecretsDisabled"
         "502":
-          description: "`claude_sign_in_no_link`: the CLI is missing or showed no link in time."
+          description: "`sign_in_no_link`, `sign_in_cli_missing` or `sign_in_failed`."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v1/agents/connectors/claude-code/sign-in/complete:
+  /v1/agents/coding-tools/{tool}/sign-in/complete:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
     post:
-      summary: Finish signing in to Claude
-      description: Agentry extension. Types the code Anthropic's page showed into the sign-in process and seals the token it prints (AES-256-GCM, bound to the owner).
+      summary: Finish signing in to a coding tool
+      description: "Agentry extension. A `code` tool takes the pasted `code`. A `device` tool takes only `id` and answers 202 `{ pending: true }` until the person has finished on the page; ask again about every 2 seconds. The credential is sealed (AES-256-GCM, bound to the owner) and never returned."
       tags:
         - Agents
       requestBody:
@@ -2967,16 +3547,26 @@ paths:
                   type: string
                 code:
                   type: string
-              required: [id, code]
+              required: [id]
       responses:
         "200":
           description: Signed in
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ClaudeCodeStatus"
+                $ref: "#/components/schemas/CodingTool"
+        "202":
+          description: A device sign-in still waits for the person
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pending:
+                    const: true
+                required: [pending]
         "400":
-          description: "`claude_sign_in_bad_code` or `claude_sign_in_rejected`."
+          description: "`bad_request` (no `id`), `sign_in_bad_code` or `sign_in_rejected`."
           content:
             application/json:
               schema:
@@ -2984,13 +3574,13 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "404":
-          description: "`claude_code_disabled`."
+          description: "`coding_tool_unavailable`."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`claude_sign_in_unknown_flow`: the sign-in is no longer running."
+          description: "`sign_in_unknown_flow` (no longer running) or `sign_in_in_terminal`."
           content:
             application/json:
               schema:
@@ -2998,14 +3588,20 @@ paths:
         "501":
           $ref: "#/components/responses/SecretsDisabled"
         "502":
-          description: "`claude_sign_in_timeout` or `claude_sign_in_failed`."
+          description: "`sign_in_timeout`, `sign_in_cancelled` or `sign_in_failed`."
           content:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
-  /v1/agents/connectors/claude-code/sign-in/{sign_in_id}:
+  /v1/agents/coding-tools/{tool}/sign-in/{sign_in_id}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
       - name: sign_in_id
         in: path
         required: true
@@ -3023,8 +3619,20 @@ paths:
             application/json:
               schema:
                 type: object
+                properties:
+                  id:
+                    type: string
+                  cancelled:
+                    const: true
+                required: [id, cancelled]
         "401":
           $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/agents/connectors/composio/connections:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -3037,7 +3645,7 @@ paths:
         - name: toolkits
           in: query
           required: true
-          description: Comma-separated toolkit slugs, for example `gmail,github` (at most 2000).
+          description: Comma-separated toolkit slugs, for example `gmail,github` (at most 5000).
           schema:
             type: string
       responses:
@@ -3065,7 +3673,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
     post:
       summary: The caller's connected Composio accounts (long toolkit lists)
-      description: Agentry extension. Same as the GET, with the toolkit slugs in the body (at most 2000), for the whole app catalog.
+      description: Agentry extension. Same as the GET, with the toolkit slugs in the body (at most 5000), for the whole app catalog.
       tags:
         - Agents
       requestBody:
@@ -3186,9 +3794,12 @@ paths:
                   format: binary
                 scope:
                   type: string
-                  enum: [library, agent]
+                  enum: [library, agent, project]
                 agent_id:
                   type: string
+                project_id:
+                  type: string
+                  description: Required for scope `project`; a project the caller does not have answers 404.
               required: [file]
           application/json:
             schema:
@@ -3202,9 +3813,12 @@ paths:
                   type: string
                 scope:
                   type: string
-                  enum: [library, agent]
+                  enum: [library, agent, project]
                 agent_id:
                   type: string
+                project_id:
+                  type: string
+                  description: Required for scope `project`; a project the caller does not have answers 404.
               required: [name, description, body]
       responses:
         "201":
@@ -5760,6 +6374,128 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/environments/{environment_id}/skills:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+    get:
+      summary: List the skills in a sandbox
+      description: "The folders of `.agents/skills` in the environment's workspace that hold a `SKILL.md` with a `name` and a `description`; others are skipped. Read as text through the file provider; a stopped or unreachable sandbox answers 200 with `data: []` and `unavailable: true` (it is not started)."
+      tags:
+        - Environments
+      responses:
+        "200":
+          description: The skills.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        description: { type: string }
+                        has_scripts: { type: boolean }
+                        files: { type: integer }
+                      required: [name, description, has_scripts, files]
+                  unavailable:
+                    type: boolean
+                required: [object, data]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /v1/agents/environments/{environment_id}/skills/{name}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: View one sandbox skill
+      description: "At most 200 files are read; `node_modules` and `.git` are ignored. An unreachable sandbox answers 503 `sandbox_unavailable`."
+      tags:
+        - Environments
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string }
+                  description: { type: string }
+                  kind:
+                    const: sandbox
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        path: { type: string }
+                        bytes: { type: integer }
+                      required: [path, bytes]
+                  skill_md: { type: string }
+                required: [name, description, kind, files, skill_md]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          description: "`sandbox_unavailable`."
+  /v1/agents/environments/{environment_id}/skills/{name}/files/{path}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/EnvironmentId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: path
+        in: path
+        required: true
+        description: File path inside the skill folder; may contain `/`.
+        schema:
+          type: string
+    get:
+      summary: Read one sandbox skill file as text
+      description: Text files up to 1 MB. A path leaving the folder answers 400, a larger file 413, a binary file 415.
+      tags:
+        - Environments
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path: { type: string }
+                  bytes: { type: integer }
+                  content: { type: string }
+                required: [path, bytes, content]
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: "`file_too_large`."
+        "415":
+          description: "`not_text`."
+        "503":
+          description: "`sandbox_unavailable`."
   /v1/agents/environments/{environment_id}/folders:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -6217,7 +6953,7 @@ paths:
 
         Ids. Every event derived from the Session log carries an `id:`. Session status, turn, assistant message and slash-command events are numbered `1, 2, 3, ...` (`agent.session.created` is always 1). Item frames for the rest of the item log (user messages, reasoning, tool calls and outputs; `agent.session.turn.item.added` for a call, `agent.session.turn.item.done` otherwise) are numbered after the frame before them: `<n>.1`, `<n>.2`, ... (a reasoning item comes before the assistant message it belongs to). So the item frames never moved an existing id, and an integer `Last-Event-ID` saved before they existed still resumes at the same place. Compare ids as (`n`, `sub`) pairs, not as decimals (`12.10` follows `12.9`). The sequence is a pure function of the Session log, so ids and the payload `event_id` (`evt_<session_id>_<id>`) survive server restarts. A user message item's attachments carry their file ids, as in `GET .../items`.
 
-        Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
+        Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: `agent.session.tool_call.delta` (the arguments of a `show_app` call while the model writes them), the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
 
         Resume. Send `Last-Event-ID: <n>` or `<n>.<sub>` to receive every event after it, derived from the Session log, then live events without gaps or duplicates. A value that is not an id replays the whole history. A `Last-Event-ID` connection to a session with pending approvals additionally receives one ephemeral `agent.session.requires_action` snapshot. Without the header the stream starts with one status snapshot (`idle`, `in_progress`, `requires_action`, or `failed`).
   /v1/agents/sessions/{session_id}/items:
@@ -6551,6 +7287,308 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/apps:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: "List the apps of the chat (mini apps, slides, web pages, docs)"
+      description: "The latest version of each app: the agent's last successful `show_app` or `edit_app` call, or the person's hand edit when it is newer (`edited: true`). Apps the person made by hand (`POST` below) follow the agent's, oldest first."
+      tags:
+        - Sessions
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/AppEntry"
+                required:
+                  - object
+                  - data
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: "Make an app by hand (a blank doc)"
+      description: "Extension. Stores a new app of the chat with no model turn: `app_<12 hex>`, kept as its first hand edit, so it shows in the listing with `edited: true` and can be saved (`PUT`), published and read by the agent (`read_app`, `edit_app`). `html` may be empty (a sheet then starts as a blank workbook); a sheet's `html` must be a JSON workbook (else 400 `invalid_sheet`); a sheet may carry up to 6 `charts` (`{type: bar|line|area|pie, title, range}`)."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title:
+                  type: string
+                  description: At most 120 characters.
+                kind:
+                  type: string
+                  enum: [app, slides, page, doc, sheet]
+                html:
+                  type: string
+                  description: At most 256 KB (else 413 `app_too_large`); defaults to empty.
+              required:
+                - title
+                - kind
+      responses:
+        "200":
+          description: The new app.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  app_id:
+                    type: string
+                  title:
+                    type: string
+                  kind:
+                    type: string
+                    enum: [app, slides, page, doc, sheet]
+                  updated_at:
+                    type: integer
+                    description: Epoch seconds; the `base_updated_at` of the first save.
+                required:
+                  - app_id
+                  - title
+                  - kind
+                  - updated_at
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: "`app_too_large`: html is over 256 KB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/apps/{app_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - name: app_id
+        in: path
+        required: true
+        schema: { type: string }
+    put:
+      summary: "Save a hand edit of an app (the person edited its text)"
+      description: "Stores `html` as the app's newest version: the listing, the canvas and the agent (`read_app`) see it. `base_updated_at` is the `updated_at` the client last saw; when the app has changed since (the agent showed it again, or another edit), the answer is 409 `app_changed`. The agent's `show_app` or `edit_app` on an app with an unread edit fails until it calls `read_app`. Works for an app made by hand too. A sheet's `html` must be a valid JSON workbook (else 400 `invalid_sheet`)."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                html:
+                  type: string
+                  description: The whole new HTML (at most 256 KB, else 413 `app_too_large`).
+                base_updated_at:
+                  type: integer
+                  description: The `updated_at` of the app as the client last saw it.
+              required:
+                - html
+                - base_updated_at
+      responses:
+        "200":
+          description: The app at its new version.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/AppEntry"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`app_changed`: the app is newer than `base_updated_at`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`app_too_large`: html is over 256 KB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/apps/{app_id}/data:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - name: app_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: "The file behind a sheet that shows only its first rows"
+      description: "`data` is the file's name and number of data rows, or null when the sheet holds everything it was made from."
+      tags:
+        - Sessions
+      responses:
+        "200":
+          description: The file's name and rows, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: [object, "null"]
+                    properties:
+                      name: { type: string }
+                      rows: { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      summary: "Keep the whole file behind a sheet"
+      description: "For a file with more rows than a sheet holds. The body is CSV (at most 64 MB, else 413 `file_too_large`). The agent reads it with `run_python` and gets a copy in the chat's workspace."
+      tags:
+        - Sessions
+      parameters:
+        - { name: name, in: query, required: true, schema: { type: string }, description: "The file's name." }
+        - { name: rows, in: query, required: true, schema: { type: integer }, description: "Data rows, without the header." }
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: { type: string }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      name: { type: string }
+                      rows: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: "`file_too_large`: the file is over 64 MB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/sessions/{session_id}/apps/{app_id}/publish:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - name: app_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      summary: "Publish an app's page (the canvas Publish button)"
+      description: "Puts `html` online as the site's `index.html` at Netlify, Vercel or an Agentry link, through the same service as `publish_site` (same limits, same name updates the same address). The page is the request body: nothing is read from the chat's workspace, so it works the same for a chat in a sandbox and a chat on the API's machine. The caller's confirmation is the approval. Deploy tokens are the owner's own Vault secrets. The record carries `session_id` and `app_id`. A sheet is not publishable: 400 `kind_not_publishable`."
+      tags:
+        - Sessions
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                destination: { enum: [netlify, vercel, agentry], description: "Where to publish; omit to use what is set up." }
+                name: { type: string, description: "Site name; made safe (lower case letters, digits, hyphens); empty falls back to the app's title." }
+                html: { type: string, description: "The whole page (at most 25 MB, else 413 `app_too_large`)." }
+              required: [html]
+      responses:
+        "200":
+          description: The site.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, url, destination, files, size_bytes, skipped, republished]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  url: { type: string }
+                  destination: { enum: [netlify, vercel, agentry] }
+                  files: { type: integer }
+                  size_bytes: { type: integer }
+                  skipped: { type: array, items: { type: string } }
+                  republished: { type: boolean, description: "True when the same name already had a site and it was updated." }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "The chat is not yours or does not exist, or `app_not_found`: the app was not shown in this chat."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`no_host`: the chosen destination (or any, when omitted) is not set up: no token in the Vault, or Agentry links are off."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`app_too_large`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: "`publish_failed`: the host refused (for example a token it does not accept)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/browser/live:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -6794,6 +7832,48 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
       - $ref: "#/components/parameters/SessionId"
       - $ref: "#/components/parameters/FilePath"
+    put:
+      summary: "Save a workspace file back"
+      description: "Extension. Replaces the bytes of a file that is in the chat's workspace (its sandbox when it has one). `base` is the version the client opened: `<size>-<FNV-1a 32 hex of the bytes>`. 409 `file_changed` when the file is no longer that version. `base=new` creates the file at the top of the workspace instead; 409 `file_exists` when the name is taken."
+      tags:
+        - Sessions
+      parameters:
+        - { name: base, in: query, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: The file's new version.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`file_changed` or `file_exists`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`file_too_large`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     get:
       summary: Download an artifact
       tags:
@@ -7087,6 +8167,99 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/delegations:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+    post:
+      summary: Send work straight to a coding tool
+      description: Agentry extension. Starts a run of the tool in the chat's sandbox without a model turn; it continues the tool's last run in this chat unless `new_session` is true or `continue` names another run of this chat and tool. The answer is the new run as a subagent (status `active`); follow it on the chat's event stream and under `/subagents`. The model is not woken; it hears the result once, with the user's next message. The chat's own helpers and runs count toward "one run per sandbox".
+      tags:
+        - Subagents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                to:
+                  type: string
+                  enum: [claude-code, codex, opencode, gemini]
+                task:
+                  type: string
+                  minLength: 1
+                  maxLength: 100000
+                new_session:
+                  type: boolean
+                continue:
+                  type: string
+                  description: The id of an earlier run of this chat and this tool to go on with (its session), instead of the tool's last run. Not together with `new_session`.
+              required: [to, task]
+      responses:
+        "200":
+          description: The run
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subagent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: "`resource_not_found` (no such chat), `coding_tool_unavailable`, or `run_not_found` (`continue` names no run of this chat and tool)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`needs_sandbox` (a chat on the server), `not_signed_in` or `sandbox_busy` (a run is still going in this sandbox)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "502":
+          description: "`coding_start_failed`: the tool could not be installed or started."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/subagents/{subagent_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - $ref: "#/components/parameters/SubagentId"
+    post:
+      summary: Stop a helper or a coding run
+      description: Agentry extension. Works for the chat's helpers and for coding runs, for the chat's owner only. The call waits up to 3 seconds for the child to close and answers it as it is then (a coding run closes as `cancelled`); a child that already ended is answered as it is.
+      tags:
+        - Subagents
+      responses:
+        "200":
+          description: The subagent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Subagent"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`cannot_stop`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/subagents/{subagent_id}/turns:
@@ -7461,6 +8634,259 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    WorkflowRun:
+      type: object
+      required: [id, workflow_id, number, trigger_node_id, source, status, error, started_at, ended_at]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        workflow_id: { type: string }
+        number: { type: integer }
+        trigger_node_id: { type: [string, "null"] }
+        source: { enum: [manual, schedule, webhook, message, workflow] }
+        status: { $ref: "#/components/schemas/WorkflowRunStatus" }
+        error: { type: [string, "null"] }
+        started_at: { type: integer }
+        ended_at: { type: [integer, "null"] }
+    WorkflowStep:
+      type: object
+      required: [id, workflow_id, run_id, node_id, attempt, agent_id, session_id, status, output, branch, error, started_at, ended_at, input]
+      additionalProperties: false
+      properties:
+        id: { type: string }
+        workflow_id: { type: string }
+        run_id: { type: [string, "null"] }
+        node_id: { type: string }
+        attempt: { type: integer }
+        agent_id: { type: [string, "null"] }
+        session_id: { type: [string, "null"], description: The chat of an agent step. }
+        status: { enum: [running, approval, done, failed, stopped, skipped] }
+        output: { type: [string, "null"] }
+        branch: { type: [string, "null"], description: "yes/no of a condition, the case of a switch or else." }
+        input: { type: [string, "null"], description: The text the steps wired into it gave it. }
+        error: { type: [string, "null"] }
+        started_at: { type: [integer, "null"] }
+        ended_at: { type: [integer, "null"] }
+    WorkflowRunDetail:
+      type: object
+      required: [run, steps]
+      properties:
+        run: { $ref: "#/components/schemas/WorkflowRun" }
+        steps: { type: array, items: { $ref: "#/components/schemas/WorkflowStep" } }
+    WorkflowRunList:
+      type: object
+      required: [object, data, first_id, last_id, has_more]
+      properties:
+        object: { const: list }
+        data: { type: array, items: { $ref: "#/components/schemas/WorkflowRun" } }
+        first_id: { type: [string, "null"] }
+        last_id: { type: [string, "null"] }
+        has_more: { type: boolean }
+    WorkflowRunStart:
+      type: object
+      required: [requestId]
+      properties:
+        requestId: { type: string, minLength: 1, maxLength: 200 }
+        fromNodeId: { type: string }
+        input: { type: string }
+    WorkflowDecision:
+      type: object
+      required: [approved]
+      properties:
+        approved: { type: boolean }
+    WorkflowStepRun:
+      type: object
+      required: [requestId]
+      properties:
+        requestId: { type: string, minLength: 1, maxLength: 200 }
+        input: { type: string, maxLength: 100000, description: Sample input; without it the latest run's results are used. }
+        results: { type: object, additionalProperties: { type: string }, description: "Results by node id of steps tested since the last run; they win over the run's." }
+    WorkflowNodeKind:
+      enum: [trigger, prompt, agent, llm, code, http, set, app, condition, switch, wait, approval, output, text, note, shape]
+    WorkflowPoint:
+      type: object
+      required: [x, y]
+      properties:
+        x: { type: number }
+        y: { type: number }
+    WorkflowSchedule:
+      oneOf:
+        - type: object
+          required: [kind, minutes]
+          properties:
+            kind: { const: every }
+            minutes: { type: integer, minimum: 1 }
+        - type: object
+          required: [kind, at]
+          properties:
+            kind: { const: at }
+            at: { type: number, description: Epoch seconds. }
+        - type: object
+          required: [kind, hour, minute]
+          properties:
+            kind: { const: daily }
+            hour: { type: integer, minimum: 0, maximum: 23 }
+            minute: { type: integer, minimum: 0, maximum: 59 }
+            tz: { type: string, description: IANA zone; UTC when absent. }
+    WorkflowNode:
+      type: object
+      required: [id, kind, at, fields]
+      properties:
+        id: { type: string }
+        kind: { $ref: "#/components/schemas/WorkflowNodeKind" }
+        at: { $ref: "#/components/schemas/WorkflowPoint" }
+        size: { type: object }
+        locked: { type: boolean }
+        fields:
+          type: object
+          additionalProperties: { type: [string, number, boolean] }
+        schedule: { $ref: "#/components/schemas/WorkflowSchedule" }
+    WorkflowEdge:
+      type: object
+      required: [id, from, to, type]
+      properties:
+        id: { type: string }
+        from: { type: string }
+        to: { type: string }
+        type: { const: text }
+        branch: { type: string, description: "yes/no of a condition, a switch case or else, or error (followed when the step failed)." }
+    WorkflowGraph:
+      type: object
+      required: [nodes, edges]
+      properties:
+        nodes: { type: array, maxItems: 200, items: { $ref: "#/components/schemas/WorkflowNode" } }
+        edges: { type: array, maxItems: 400, items: { $ref: "#/components/schemas/WorkflowEdge" } }
+        strokes: { type: array, items: { type: object } }
+    Workflow:
+      type: object
+      required: [id, title, graph, revision, format, created_at, updated_at]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        graph: { $ref: "#/components/schemas/WorkflowGraph" }
+        revision: { type: integer }
+        paused: { const: true }
+        published: { oneOf: [{ type: "null" }, { type: object, required: [revision, at], properties: { revision: { type: integer }, at: { type: integer } } }], description: "What the triggers run: `null` for a draft." }
+        changed: { type: boolean, description: "The draft differs from what is published." }
+        format: { type: integer }
+        created_at: { type: integer }
+        updated_at: { type: integer }
+    WorkflowCreate:
+      type: object
+      required: [title]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        graph: { $ref: "#/components/schemas/WorkflowGraph" }
+        paused: { type: boolean }
+        published: { type: boolean, description: "Default true. False makes a draft that no trigger runs until it is published." }
+    WorkflowSave:
+      type: object
+      required: [baseRevision]
+      properties:
+        title: { type: string, minLength: 1, maxLength: 200 }
+        graph: { $ref: "#/components/schemas/WorkflowGraph" }
+        paused: { type: boolean }
+        publish: { type: boolean, description: "Omitted: edits to a published workflow go live. False: only the draft changes. True: publish this save." }
+        baseRevision: { type: integer }
+    WorkflowPublish:
+      type: object
+      required: [published]
+      properties:
+        published: { type: boolean }
+    WorkflowPause:
+      type: object
+      required: [paused]
+      properties:
+        paused: { type: boolean }
+    WorkflowTriggerState:
+      type: object
+      required: [node_id, type, next_due_at]
+      properties:
+        node_id: { type: string }
+        type: { enum: [manual, schedule, webhook, message, workflow] }
+        next_due_at: { type: [integer, "null"] }
+        hook_url: { type: string, description: "Webhook triggers only: the address that starts the workflow. Keep it secret." }
+    WorkflowDetail:
+      type: object
+      required: [workflow, triggers]
+      properties:
+        workflow: { $ref: "#/components/schemas/Workflow" }
+        triggers: { type: array, items: { $ref: "#/components/schemas/WorkflowTriggerState" } }
+    WorkflowRevisionConflict:
+      type: object
+      required: [error, current]
+      properties:
+        error:
+          type: object
+          required: [type, message, code]
+          properties:
+            type: { type: string }
+            message: { type: string }
+            code: { const: revision_conflict }
+        current: { $ref: "#/components/schemas/WorkflowDetail" }
+    WorkflowRunStatus:
+      enum: [running, approval, stopping, done, failed, stopped]
+    WorkflowSummary:
+      type: object
+      required: [id, title, steps, updated_at, last_run]
+      properties:
+        id: { type: string }
+        title: { type: string }
+        steps: { type: integer, description: Runnable nodes. }
+        updated_at: { type: integer }
+        last_run:
+          oneOf:
+            - type: "null"
+            - type: object
+              required: [status, at]
+              properties:
+                status: { $ref: "#/components/schemas/WorkflowRunStatus" }
+                at: { type: integer }
+        paused: { const: true }
+        published: { oneOf: [{ type: "null" }, { type: object, required: [revision, at], properties: { revision: { type: integer }, at: { type: integer } } }] }
+        changed: { type: boolean }
+    WorkflowList:
+      type: object
+      required: [object, data, first_id, last_id, has_more]
+      properties:
+        object: { const: list }
+        data: { type: array, items: { $ref: "#/components/schemas/WorkflowSummary" } }
+        first_id: { type: [string, "null"] }
+        last_id: { type: [string, "null"] }
+        has_more: { type: boolean }
+    WorkflowVersionList:
+      type: object
+      required: [object, data, first_id, last_id, has_more]
+      properties:
+        object: { const: list }
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, at, kind, revision]
+            properties:
+              id: { type: string }
+              at: { type: integer }
+              kind: { enum: [auto, manual, restore, run] }
+              revision: { type: integer }
+        first_id: { type: [string, "null"] }
+        last_id: { type: [string, "null"] }
+        has_more: { type: boolean }
+    WorkflowFeatures:
+      type: object
+      required: [kinds, triggers, outputs, format]
+      properties:
+        kinds: { type: array, items: { $ref: "#/components/schemas/WorkflowNodeKind" } }
+        triggers: { type: array, items: { enum: [manual, schedule, webhook, message, workflow] } }
+        outputs: { type: array, items: { enum: [notify] } }
+        format: { type: integer }
+    WorkflowDeleted:
+      type: object
+      required: [id, object, deleted]
+      properties:
+        id: { type: string }
+        object: { const: workflow.deleted }
+        deleted: { const: true }
     UsagePriceList:
       type: object
       properties:
@@ -7517,7 +8943,7 @@ components:
         y: { type: number }
     PublishedSite:
       type: object
-      required: [id, name, destination, url, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id]
+      required: [id, name, destination, url, files, size_bytes, created_at, updated_at, session_id, agent_id, bot_id, app_id]
       properties:
         id: { type: string }
         name: { type: string }
@@ -7530,6 +8956,7 @@ components:
         session_id: { oneOf: [{ type: string }, { type: "null" }] }
         agent_id: { oneOf: [{ type: string }, { type: "null" }] }
         bot_id: { oneOf: [{ type: string }, { type: "null" }] }
+        app_id: { oneOf: [{ type: string }, { type: "null" }], description: "The app of the chat it was published from (canvas Publish); null for `publish_site`." }
     QuietHours:
       type: object
       required: [start, end, tz]
@@ -7543,12 +8970,13 @@ components:
       properties:
         kinds:
           type: object
-          required: [needs_you, problems, schedule_done, usage]
+          required: [needs_you, problems, schedule_done, usage, workflow]
           properties:
             needs_you: { type: boolean }
             problems: { type: boolean }
             schedule_done: { type: boolean }
             usage: { type: boolean }
+            workflow: { type: boolean }
         quiet_hours:
           oneOf:
             - $ref: "#/components/schemas/QuietHours"
@@ -7595,38 +9023,124 @@ components:
           type: [integer, "null"]
           description: Unix seconds of the last save; null when none.
       required: [object, configured, last4, updated_at]
-    ClaudeCodeStatus:
+    CodingTool:
+      type: object
+      properties:
+        id:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+        name:
+          type: string
+          description: Display name, for example `Claude Code`.
+        signed_in:
+          type: boolean
+        sign_in:
+          type: string
+          enum: [code, device, terminal]
+          description: "How the person signs in: `code` (paste a code back), `device` (enter a code on the tool's page; the API waits), `terminal` (in the sandbox's own terminal; no flow here)."
+        updated_at:
+          type: [integer, "null"]
+          description: Unix seconds of the stored sign-in; null when signed out.
+        model:
+          type: [string, "null"]
+          description: The default model; null for the tool's own.
+        plan:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanWindow"
+          description: The plan windows the tool last reported (5-hour, weekly), kept per tool. They change only when a run ends. A window whose reset time has passed has `used` null. Empty when the tool reported none.
+        plan_seen_at:
+          type: [integer, "null"]
+          description: Unix seconds when the newest window was seen ("as of the last run"); null with no windows.
+      required: [id, name, signed_in, sign_in, updated_at, model, plan, plan_seen_at]
+    PlanWindow:
+      type: object
+      description: One plan window a coding tool reported. Numbers are the tool's own; a field it did not give is null.
+      properties:
+        window:
+          type: string
+          enum: [five_hour, weekly, other]
+        label:
+          type: string
+          description: Words for a person, for example `5-hour`, `Weekly`, `Weekly Opus`.
+        used:
+          type: [number, "null"]
+          minimum: 0
+          maximum: 1
+          description: Share used, 0 to 1. Null when the tool gave none or the window has reset since.
+        resets_at:
+          type: [integer, "null"]
+          description: Unix seconds when the window resets; null when unknown.
+        status:
+          type: string
+          enum: [ok, warning, reached]
+      required: [window, label, used, resets_at, status]
+    RunUsage:
+      type: object
+      description: What a coding run used, from the tool's own report. Never counted toward Agentry's usage ledger or spending limits.
+      properties:
+        input_tokens:
+          type: integer
+        output_tokens:
+          type: integer
+        cached_tokens:
+          type: integer
+          description: Tokens read from the tool's prompt cache.
+        cost_estimate_usd:
+          type: [number, "null"]
+          description: The tool's own estimate in US dollars; null when it gave none.
+      required: [input_tokens, output_tokens, cached_tokens, cost_estimate_usd]
+    ChangedFile:
+      type: object
+      properties:
+        path:
+          type: string
+        added:
+          type: integer
+        removed:
+          type: integer
+      required: [path, added, removed]
+    CodingToolList:
       type: object
       properties:
         object:
-          const: connector.claude_code
-        enabled:
-          type: boolean
-          description: The deployment turned the Claude Code helper on (`AGENTRY_CLAUDE_CODE=1`).
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/CodingTool"
+        preferred:
+          type: [string, "null"]
+          description: The tool coding work goes to; null when none is signed in.
         secrets_enabled:
           type: boolean
           description: The server can store sign-in tokens (`AGENTRY_SECRETS_KEY`).
-        configured:
-          type: boolean
-          description: The caller has signed in to Claude; the token itself is never returned.
-        updated_at:
-          type: [integer, "null"]
-          description: Unix seconds of the sign-in; null when not signed in.
-        delegate_id:
-          type: string
-          description: The id that stands for Claude Code in an agent's `delegation.agent_ids`.
-      required: [object, enabled, secrets_enabled, configured, updated_at, delegate_id]
-    ClaudeCodeSignIn:
+        git:
+          description: The name and email coding runs commit as; null when not set.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/CodingGitIdentity"
+      required: [object, data, preferred, secrets_enabled, git]
+    CodingGitIdentity:
       type: object
       properties:
-        object:
-          const: connector.claude_code.sign_in
+        name:
+          type: string
+        email:
+          type: string
+      required: [name, email]
+    CodingSignInStart:
+      type: object
+      properties:
         id:
           type: string
         url:
           type: string
-          description: Anthropic's sign-in page to open; it shows a code to paste back.
-      required: [object, id]
+          description: The page to open.
+        user_code:
+          type: string
+          description: The code to enter on the page (`device` tools only).
+      required: [id, url]
     ConnectorConnections:
       type: object
       properties:
@@ -7666,8 +9180,8 @@ components:
           description: "`builtin`, an install source (`upload`, `github`, `editor`, `chat`), or a Host discovery source such as `bundled`."
         kind:
           type: string
-          enum: [builtin, library, private, bundled]
-          description: "`builtin` is Agentry's own; `library` the owner's; `private` this agent's; `bundled` is always on (such as `office-*`)."
+          enum: [builtin, library, private, project, sandbox, bundled]
+          description: "`builtin` is Agentry's own; `library` the owner's; `private` this agent's; `project` this chat's project's; `sandbox` one in this chat's sandbox; `bundled` is always on (such as `office-*`)."
         id:
           type: string
           description: Installed skill id (`library` and `private` only).
@@ -8099,7 +9613,7 @@ components:
         - $ref: "#/components/schemas/McpTool"
     InstalledSkill:
       type: object
-      description: A library or agent-private skill.
+      description: A library, agent-private or project skill.
       properties:
         id:
           type: string
@@ -8107,9 +9621,12 @@ components:
           const: agent.skill
         scope:
           type: string
-          enum: [library, agent]
+          enum: [library, agent, project]
         agent_id:
           type: [string, "null"]
+        project_id:
+          type: [string, "null"]
+          description: The project of a `project` skill; otherwise null. Archiving or deleting the project sets `lifecycle` to `archived`; unarchiving restores it.
         name:
           type: string
         description:
@@ -8425,6 +9942,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
@@ -8552,6 +10072,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         preset:
           description: "Agentry extension: the Agentry preset the bot follows (stored on its agent row); `null` follows the server default."
           oneOf:
@@ -8601,6 +10124,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         preset:
           description: "Agentry preset id for the bot; null returns to the server default."
           oneOf:
@@ -8654,6 +10180,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         name:
           type: string
         handle:
@@ -8691,7 +10220,7 @@ components:
             - type: "null"
     BotComputerKind:
       type: string
-      enum: [own, desktop, sandbox, server]
+      enum: [own, desktop, shared, sandbox, server]
     BotComputer:
       type: object
       description: How a bot gets its computer. `own` and `desktop` are made for the bot on its first turn and kept (`environment_id` is null until then).
@@ -8707,7 +10236,7 @@ components:
       properties:
         kind:
           type: string
-          enum: [sandbox, server]
+          enum: [shared, sandbox, server]
         environment_id:
           type: [string, "null"]
       required: [kind]
@@ -8986,6 +10515,9 @@ components:
           $ref: "#/components/schemas/ApprovalMode"
         always_allow:
           $ref: "#/components/schemas/AlwaysAllow"
+        hand_over_coding:
+          description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
+          type: boolean
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
@@ -9882,6 +11414,36 @@ components:
         - path
         - turn_id
         - created_at
+    AppEntry:
+      type: object
+      properties:
+        app_id:
+          type: string
+        title:
+          type: string
+        kind:
+          type: string
+          enum: [app, slides, page, doc, sheet]
+        updated_at:
+          type: integer
+          description: Epoch seconds of the latest version.
+        versions:
+          type: integer
+          description: How many times the app was shown.
+        html:
+          type: string
+          description: The HTML of the latest version.
+        edited:
+          type: boolean
+          description: True when the latest version is the person's hand edit.
+      required:
+        - app_id
+        - title
+        - kind
+        - updated_at
+        - versions
+        - html
+        - edited
     ArtifactEntry:
       type: object
       properties:
@@ -10747,7 +12309,39 @@ components:
           description: Agentry extension. Display name of an external helper such as `Claude Code`, which runs without a child Session.
         provider:
           type: string
-          description: Agentry extension. The external provider behind the helper (`claude-code`).
+          description: Agentry extension. The coding tool behind the helper (`claude-code`; `codex`, `opencode` and `gemini` are reserved ids).
+        transcript_id:
+          type: string
+          description: Agentry extension. The tool's own session id, once its CLI started.
+        task:
+          type: string
+          description: Agentry extension, coding runs only. The whole task the tool was given.
+        direct:
+          type: boolean
+          description: Agentry extension, coding runs only. True when the user sent the task straight to the tool (`POST /sessions/{id}/delegations`), so it is also their message in the chat.
+        run_status:
+          type: string
+          enum: [running, completed, failed, cancelled, interrupted]
+          description: Agentry extension, coding runs only. The run's own status word; `status` stays `active` or `closed`. `interrupted` means the API restarted while it ran (it can be continued).
+        failure:
+          type: [string, "null"]
+          enum: [limit, signed_out, lost_session, timeout, other, null]
+          description: Agentry extension, coding runs only. Why the run did not complete; null when it completed, was stopped (`cancelled`) or still runs.
+        usage:
+          oneOf:
+            - $ref: "#/components/schemas/RunUsage"
+            - type: "null"
+          description: Agentry extension, coding runs only. Null when the tool reported none.
+        plan:
+          type: array
+          items:
+            $ref: "#/components/schemas/PlanWindow"
+          description: Agentry extension, coding runs only. The plan windows the tool reported during the run; empty when none. A window that has reset since has `used` null.
+        changes:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChangedFile"
+          description: Agentry extension, coding runs only. Files the run changed with lines added and removed; empty when none.
       required:
         - id
         - object
@@ -11497,6 +13091,33 @@ components:
         - tool_name
         - prompt
         - decided_by
+    ToolCallDeltaEvent:
+      description: "Ephemeral (no `id:`, never replayed). A piece of the raw JSON argument text of a `show_app` call while the model writes it. `offset` is the string length already sent for this `call_id`; on a gap, wait for the finished item."
+      type: object
+      properties:
+        type:
+          const: agent.session.tool_call.delta
+        event_id:
+          type: string
+        session_id:
+          type: string
+        call_id:
+          type: string
+        name:
+          const: show_app
+        offset:
+          type: integer
+          minimum: 0
+        delta:
+          type: string
+      required:
+        - type
+        - event_id
+        - session_id
+        - call_id
+        - name
+        - offset
+        - delta
     SubagentCreatedEvent:
       description: Ephemeral (no `id:`, never replayed). A subagent of this session started.
       type: object
@@ -11625,6 +13246,7 @@ components:
         - $ref: "#/components/schemas/JobRemovedEvent"
         - $ref: "#/components/schemas/LearningProposedEvent"
         - $ref: "#/components/schemas/ApprovalAutoEvent"
+        - $ref: "#/components/schemas/ToolCallDeltaEvent"
       discriminator:
         propertyName: type
     ScheduleStatus:

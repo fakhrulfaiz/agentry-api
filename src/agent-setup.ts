@@ -6,7 +6,11 @@
  * `gateway.ts` also keeps the planned gateway split small.
  */
 import { mountSecretRequest } from './mount-secret-request.ts'
+import { createRunner, runImagesFromEnv } from './throwaway.ts'
+import { localWorkspace, mountConvertFile, sandboxWorkspace } from './mount-convert-file.ts'
 import { mountShowApp } from './mount-show-app.ts'
+import type { SheetDataStore } from './files/sheet-data.ts'
+import type { ShownApp } from './history/apps.ts'
 import { mountPublish, PUBLISH_TOOL } from './mount-publish.ts'
 import { localReader, sandboxReader } from './publish/reader.ts'
 import type { PublishService } from './publish/service.ts'
@@ -38,10 +42,10 @@ import { mountSessionSearchTool } from './self-learning-recall.ts'
 import { learningOf } from './learning-settings.ts'
 import type { OAILearningProposedEvent } from './types.ts'
 import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
-import { DELEGATE_TOOL_NAMES } from './mount-delegate-tools.ts'
+import { DELEGATION_TOOL_NAMES } from './delegation/tool.ts'
+import { OLD_DELEGATION_TOOLS, REPLACED_CONTROL_TOOLS, withoutDelegationNames } from './delegation/compat.ts'
 import { SANDBOX_TOOL_NAMES } from './mount-sandbox-tools.ts'
 import { AGENTRY_APP_TOOL_NAMES } from './mount-agentry-apps.ts'
-import { BOT_RELAY_TOOL_NAMES } from './mount-bot-relay.ts'
 import { AGENTRY_TOOL_NAMES, mountAgentryTools } from './mount-agentry-tools.ts'
 import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import type { AppToolRecord } from './app-tools.ts'
@@ -59,8 +63,7 @@ import { mountScheduleGuidance } from './mount-schedule-guidance.ts'
 import { mountSkillTools } from './skills/tools.ts'
 import type { InstallDeps } from './skills/install.ts'
 import type { GithubDeps } from './skills/github.ts'
-import { CLAUDE_CODE_TOOL, claudeCodeHost } from './claude-code/host.ts'
-import { agentUsesClaudeCode } from './claude-code/service.ts'
+import { HAND_OVER_HIDDEN_TOOLS } from './coding/hand-over.ts'
 import { mountSandboxTools } from './mount-sandbox-tools.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import type { SandboxRegistry } from './sandbox/registry.ts'
@@ -81,7 +84,7 @@ import type {
 } from './types.ts'
 
 /** Every tool name the API may register on a session's own scope (never DSH globals). */
-const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATE_TOOL_NAMES, ...BOT_RELAY_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
+const API_SCOPE_TOOL_NAMES: readonly string[] = [...AGENT_TOOL_NAMES, ...AGENTRY_TOOL_NAMES, ...AGENTRY_APP_TOOL_NAMES, PUBLISH_TOOL, ...DELEGATION_TOOL_NAMES, ...SANDBOX_TOOL_NAMES, ...BOT_TOOL_NAMES]
 
 /** Sandbox identity inherited by a delegated child, without a second lease. */
 export interface InheritedSandbox {
@@ -115,12 +118,12 @@ export interface AgentSetupHost {
   createRoomSchedule?: ((owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>) | undefined
   builtinSkills: () => readonly { name: string }[]
   builtinAgentIds: () => readonly string[]
-  mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId) => void
+  mountAgentrySkills: (agentCtx: Context, agentId: string, owner: OwnerId, chat?: { sessionId?: string | undefined; environmentId?: string }) => void
   onAgentChange: (agentId: string) => Promise<void>
   /** Announce a stored note or skill on a chat's live stream (ephemeral). */
   emitLearning: (sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>) => void
-  hostToolSchemas: () => Promise<Array<{ name: string; description: string }>>
-  schemasForAgent: (agent: unknown) => Array<{ name: string; description: string }>
+  hostToolSchemas: () => Promise<readonly { name: string; description: string }[]>
+  schemasForAgent: (agent: unknown) => readonly { name: string; description: string }[]
   checkModel: (model: string) => Promise<string | undefined>
   builtinLibraryItems: () => Promise<BuiltinLibraryItem[]>
   librarySourceAgents: (owner: OwnerId) => Promise<Array<{ source: LibrarySource; candidates: ImportCandidate[]; error?: string }>>
@@ -137,6 +140,10 @@ export interface AgentSetupHost {
   botComputerNote?: ((owner: OwnerId, botId: string, roomId: string | undefined, environmentId: string) => Promise<string | undefined>) | undefined
   /** The owner's stored app wrapper tools (`app_tool_create`). */
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
+  /** The apps a chat's log holds (`show_app`), for `read_app` and the edit check; absent where there is no log. */
+  appsOf?: ((sessionId: string) => Promise<ShownApp[]>) | undefined
+  /** The full files behind sheets that show only their first rows. */
+  sheetData?: SheetDataStore | undefined
   /** Whether running a Composio tool asks for approval by the configured rules. */
   isComposioWrite: (slug: string) => boolean
   /** Every Host tool name, so a wrapper cannot take one. */
@@ -163,7 +170,7 @@ export interface AgentSetupOptions {
   /** A delegated child uses its parent's sandbox; no preset lease is taken here. */
   inheritedSandbox?: InheritedSandbox | undefined
   /** Extra tools registered on the filtered scope, before `host_tools` restrictions. */
-  extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context) => void | Promise<void>) | undefined
+  extraTools?: ((scopeCtx: Context, sandbox: Omit<BrowserSandbox, 'sessionId'> | undefined, agentCtx: Context, info: { hiddenGroups: ReadonlySet<string> }) => void | Promise<void>) | undefined
 }
 
 /** What a `files` or `site` line handed over, in words. */
@@ -248,7 +255,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     const sandbox = inheritedSandbox === undefined
       ? await host.mountSessionPreset(agentCtx, owner, environment)
       : { ...inheritedSandbox }
-    host.mountAgentrySkills(agentCtx, agent.id, owner)
+    host.mountAgentrySkills(agentCtx, agent.id, owner, { sessionId, ...(environment?.type === 'sandbox' && environment.environment_id !== undefined ? { environmentId: environment.environment_id } : {}) })
     if (host.vault !== undefined) {
       await mountVaultSession(agentCtx, {
         vault: host.vault, owner, agentId: agent.id, sessionId,
@@ -285,7 +292,9 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // tools are registered in one fixed order (shared tools, then kind groups, then per-agent ones, by name) so the
     // model request's cached prefix is as long as it can be; nothing here depends on the turn.
     const plan = await planTools(host.store, owner, toolsConfig, agent)
-    const groupHidden = hiddenToolNames(plan.modes)
+    // The tools `delegate` replaced are never offered, whatever the groups say; the lenient list drops the ones a setup lacks.
+    // An agent that hands over its coding does not get the tools that write code (reading and searching stay, to check the work).
+    const groupHidden = [...hiddenToolNames(plan.modes), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS, ...(agent.hand_over_coding === true ? HAND_OVER_HIDDEN_TOOLS : [])]
     const scopeNames = new Set<string>()
     const denied = new Set([...(agent.host_tools?.deny ?? []), ...groupHidden])
     const allowed = agent.built_in === true && agent.host_tools?.allow != null ? new Set(agent.host_tools.allow) : undefined
@@ -338,8 +347,15 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       mountLearnTool(scopeCtx, { owner, agentId: agent.id, memory: learningOf(agent).memory, autoApprove: learningOf(agent).auto_approve, sessionId, service: () => { try { return (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get?.('selfLearning', false) as SelfLearningService | undefined } catch { return undefined } } })
     }
     // A small app shown right in the chat (every session; the web app renders it in a locked frame).
-    mountShowApp(scopeCtx)
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
+    // `run_sheet` and `run_doc` need the sandbox service and the runner image. Their containers count against their own owner, not the person's sandboxes.
+    const runImages = runImagesFromEnv(process.env)
+    const runner = runImages !== undefined && sessionId !== undefined && sandboxProvider?.api !== undefined ? createRunner(sandboxProvider.api(`${owner}--code-run`), `${owner}--code-run`, runImages, sessionId) : undefined
+    const workspace = sandbox !== undefined && sandboxProvider?.api !== undefined
+      ? sandboxWorkspace(sandboxProvider.api(owner).envd(sandbox.sandboxId), sandboxReader(sandboxProvider.api(owner).envd(sandbox.sandboxId), sandbox.workspace), sandbox.workspace)
+      : cwd !== undefined && sandbox === undefined ? localWorkspace(cwd) : undefined
+    mountShowApp(scopeCtx, sessionId !== undefined && host.appsOf !== undefined ? { store: host.store, owner, sessionId, apps: host.appsOf, ...(host.sheetData ? { data: host.sheetData } : {}), ...(workspace ? { workspace } : {}), ...(runner ? { runner } : {}) } : undefined)
+    if (runner?.convert !== undefined && workspace !== undefined) mountConvertFile(scopeCtx, { runner, workspace })
     // Put a folder of the workspace online (asks the person first).
     if (sessionId !== undefined && host.publish !== undefined) {
       const reader = sandbox !== undefined && sandboxProvider?.api !== undefined
@@ -406,7 +422,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       agentId: async () => (await host.store.agents.get(owner, agent.id))?.id,
       ...(host.skillsGithub === undefined ? {} : { github: host.skillsGithub }),
     })
-    if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx)
+    if (extraTools !== undefined) await extraTools(scopeCtx, sandbox, agentCtx, { hiddenGroups: new Set(Object.entries(plan.modes).filter(([, mode]) => mode === 'off').map(([id]) => id)) })
     // The owner's Composio tool and the app wrappers that ride on it (decided here so the wrappers join the ordered flush).
     const composioPrefix = `mcp__${host.composio.serverLabel}__`
     let mcpTools = mcpToolsFrom(agent.tools).filter(tool => plan.modes['apps'] !== 'off' || tool.server_label !== host.composio.serverLabel)
@@ -463,13 +479,16 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       })
     }
     flushRegistrations(agentCtx, sink, (a, b) => compareToolKeys(toolOrderKey(a, appToolNames), toolOrderKey(b, appToolNames)))
-    // Our scope tools are registered only when they apply (find_agent above 20 targets, sandbox tools with a sandbox
+    // Our scope tools are registered only when they apply (`delegate` with no targets, sandbox tools with a sandbox
     // provider, ...). A name from these families that was not registered this time must not reach DSH's mask,
     // which refuses names it does not know and fails the whole session.
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
-    // Claude Code is a preset tool of the sandbox's group: an agent that does not hand tasks to it has it masked.
-    const claudeMasked = claudeCodeHost() !== undefined && sandbox !== undefined && !(sessionId !== undefined && agentUsesClaudeCode(agent))
-    applyHostToolsRestrict(agentCtx, claudeMasked ? { ...agent.host_tools, deny: [...(agent.host_tools?.deny ?? []), CLAUDE_CODE_TOOL] } : agent.host_tools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
+    // No old delegation name (nor `delegate`, which this API registers itself) may reach DSH's mask: it refuses unknown names.
+    const maskTools = withoutDelegationNames(agent.host_tools)
+    // A sandbox's preset registers a coding `delegate` meant for helpers (src/sandbox/coding.ts); DSH no longer gates a
+    // tool per step, so a chat hides that inherited one here (its own `delegate`, when it has targets, stays).
+    const inheritedDelegate = sessionId !== undefined && sandbox !== undefined ? ['delegate'] : []
+    applyHostToolsRestrict(agentCtx, maskTools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden, inheritedDelegate)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
     await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)
@@ -483,6 +502,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
             name: parseMcpPublicName(schema.name)!.rawName,
             description: schema.description ?? null,
             tokens: schemaTokens({ name: schema.name, description: schema.description ?? '', parameters: schema.parameters ?? {} }),
+            ...(schema.parameters === undefined ? {} : { parameters: schema.parameters }),
           })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
           await recordMountedTools(host.store, owner, record, seen)
         }

@@ -17,6 +17,7 @@ import type { OwnerId } from './auth/authenticator.ts'
 
 import type { ConnectRequest } from './connect-request.ts'
 import type { ToolGroupModes, ToolMode } from './tool-groups.ts'
+import type { ToolCallDelta } from './history/tool-stream.ts'
 
 /** Conversation roles accepted on input messages. */
 export type Role = 'user' | 'assistant' | 'system'
@@ -196,8 +197,8 @@ export interface AgentSkill {
   description?: string
   /** Where the skill came from: `builtin`, an install source (`upload`, `github`, `editor`, `chat`), or a Host discovery source such as `bundled`. */
   source?: string
-  /** `builtin` (Agentry's own), `library` (the owner's), `private` (this agent's), or `bundled` (always on, such as `office-*`). */
-  kind: 'builtin' | 'library' | 'private' | 'bundled'
+  /** `builtin` (Agentry's own), `library` (the owner's), `private` (this agent's), `project` (this chat's project's), `sandbox` (in this chat's sandbox), or `bundled` (always on, such as `office-*`). */
+  kind: 'builtin' | 'library' | 'private' | 'project' | 'sandbox' | 'bundled'
   /** Installed skill id (`library` and `private` only). */
   id?: string
   /** Whether an installed skill includes executable files. */
@@ -252,6 +253,8 @@ export interface OAIAgent {
   approval_mode?: ApprovalMode
   /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
   always_allow?: string[]
+  /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
+  hand_over_coding?: boolean
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -313,6 +316,8 @@ export interface BotProfile {
   environment_id?: string | null
   /** How the bot gets its computer. Absent on bots made before computers: `sandbox` when `environment_id` is set, else `server`. */
   computer_kind?: BotComputerKind
+  /** Folder under `/workspace/bots/` the bot works in on the shared computer; set when first used, then never changed. */
+  computer_folder?: string
   /** Department folder; `null` or absent means the Bots section. */
   department_id?: string | null
   /** Record the screen of turns that use a desktop computer (Replay). Absent means on. */
@@ -337,8 +342,8 @@ export interface BotDepartment {
   updated_at: number
 }
 
-/** `own` and `desktop` are made for the bot on first use; `sandbox` is one the owner picked; `server` has no sandbox. */
-export type BotComputerKind = 'own' | 'desktop' | 'sandbox' | 'server'
+/** `own` and `desktop` are made for the bot on first use; `shared` is the one computer all of the owner's `shared` bots use; `sandbox` is one the owner picked; `server` has no sandbox. */
+export type BotComputerKind = 'own' | 'desktop' | 'shared' | 'sandbox' | 'server'
 
 /** A bot's computer on the wire. */
 export interface BotComputer {
@@ -346,9 +351,9 @@ export interface BotComputer {
   environment_id: string | null
 }
 
-/** A chat's computer override: a sandbox or the server. */
+/** A chat's computer override: the owner's shared computer, a sandbox or the server. */
 export interface RoomComputer {
-  kind: 'sandbox' | 'server'
+  kind: 'shared' | 'sandbox' | 'server'
   environment_id: string | null
 }
 
@@ -407,7 +412,7 @@ export interface RoomMessage {
   author: RoomMessageAuthor
   role: RoomMessageRole
   /**
-   * On an `app` line: JSON `{ app_id, title, html }` of a mini app the bot showed (`show_app`).
+   * On an `app` line: JSON `{ app_id, title, kind, html }` of a mini app the bot showed (`show_app`).
    * On a `files` line: JSON `{ files: [{ path, description? }] }` the bot delivered (`present`).
    * On a `site` line: the `publish_site` result.
    */
@@ -450,6 +455,8 @@ export interface CreateAgentParams {
   approval_mode?: ApprovalMode
   /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
   always_allow?: string[]
+  /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
+  hand_over_coding?: boolean
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -487,6 +494,8 @@ export interface UpdateAgentParams {
   approval_mode?: ApprovalMode
   /** Agentry extension: remembered approvals ("Always allow"), at most 50 keys such as `cmd:ls -la`, `composio:GMAIL_SEND_EMAIL`, `tool:agent_update`. */
   always_allow?: string[]
+  /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
+  hand_over_coding?: boolean
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -1004,6 +1013,13 @@ export type OAISessionEvent =
   | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }
   | OAIApprovalAutoEvent
+  | OAIToolCallDeltaEvent
+
+/**
+ * Ephemeral: a piece of the raw JSON arguments of a `show_app` call while the model writes it. `offset` is the string
+ * length already sent for this `call_id`.
+ */
+export type OAIToolCallDeltaEvent = ToolCallDelta & { event_id: string }
 
 /** Ephemeral: a tool call was allowed without asking, by the chat's approval level or an "Always allow" entry. */
 export interface OAIApprovalAutoEvent {
@@ -1068,6 +1084,20 @@ export interface OAISubagent {
   provider?: string
   /** Agentry extension: CLI session id used by `claude --resume`, when the CLI was spawned. */
   transcript_id?: string
+  /** Agentry extension, coding runs only: the whole task the tool was given. */
+  task?: string
+  /** Agentry extension, coding runs only: the user sent the task straight to the tool, so it is also their message. */
+  direct?: boolean
+  /** Agentry extension, coding runs only: the run's own status word (`status` stays `active` or `closed`). */
+  run_status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
+  /** Agentry extension, coding runs only: why it did not complete; `null` when it completed, was stopped or still runs. */
+  failure?: 'limit' | 'signed_out' | 'lost_session' | 'timeout' | 'other' | null
+  /** Agentry extension, coding runs only: tokens and the tool's own cost estimate; `null` when the tool reported none. */
+  usage?: { input_tokens: number; output_tokens: number; cached_tokens: number; cost_estimate_usd: number | null } | null
+  /** Agentry extension, coding runs only: plan windows the tool reported during the run; empty when none. */
+  plan?: Array<{ window: 'five_hour' | 'weekly' | 'other'; label: string; used: number | null; resets_at: number | null; status: 'ok' | 'warning' | 'reached' }>
+  /** Agentry extension, coding runs only: files the run changed, with lines added and removed. */
+  changes?: Array<{ path: string; added: number; removed: number }>
 }
 
 /** Local calendar time of an `at` timing. */
@@ -1188,6 +1218,8 @@ export interface McpServerTool {
   description: string | null
   /** Estimated tokens of the tool's schema, or `null` when unknown. */
   tokens: number | null
+  /** Input schema, when the last test or chat start saw one. */
+  parameters?: Record<string, unknown>
 }
 
 /** A registry MCP server as stored: the transport holds real header and env values, so it is redacted before it leaves the API. */

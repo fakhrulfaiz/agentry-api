@@ -240,7 +240,7 @@ export function scanProposal(proposal: SkillProposal | MemoryProposal | unknown)
 }
 
 /** Extract the first complete JSON object, tolerating prose and ```json fences. */
-function extractJsonObject(text: string): Record<string, unknown> | undefined {
+export function extractJsonObject(text: string): Record<string, unknown> | undefined {
   for (let start = text.indexOf('{'); start !== -1; start = text.indexOf('{', start + 1)) {
     let depth = 0
     let inString = false

@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { sheetDataOf } from '../files/sheet-data.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
 import type { SkillProvider, SkillProviderControl } from '@deepseek-ai/dsh-skill'
@@ -22,22 +23,32 @@ import { recordingsDirOf } from '../sandbox/browser-live.ts'
 import { mountBrowserRecordingTools } from '../mount-browser-recording.ts'
 import { isWriteSlug } from '../composio-grants.ts'
 import { resolveAgentSkills } from '../skills/resolve.ts'
+import { createSandboxSkillSource, listSandboxSkills } from '../skills/sandbox-skills.ts'
 import { mountMcpTools } from '../mount-mcp-tools.ts'
 import { COMPOSIO_SECRET, DEFAULT_COMPOSIO_MCP_URL } from '../mount-owner-composio.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import type { AppToolRecord } from '../app-tools.ts'
 import { listInventory } from '../connectors/composio-status.ts'
 import { isDesktopEnvironment } from '../environment/browser-image.ts'
-import { desktopMcpTool, mountDesktopGuidance, mountSignInRequest } from '../mount-desktop.ts'
+import { desktopMcpTool, mountDesktopGuidance, mountScreenGuard, mountSignInRequest } from '../mount-desktop.ts'
 import { BRIDGE_HOST_CWD, browserPorts, browserMcpTool, browserMode, mountBrowserGuidance, type BrowserSandbox } from '../mount-browser.ts'
 import { resolveComputerNote } from '../bot-computer.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { buildAgentSetup, type AgentSetupHost } from '../agent-setup.ts'
 import { resolveDelegateTargets } from '../delegate-catalog.ts'
+import { allowedKinds } from '../delegation/compat.ts'
+import { DelegationLedger } from '../delegation/ledger.ts'
+import { agentTargets, forkTarget, helperTarget } from '../delegation/sources.ts'
+import { DelegationRefusal, type TargetKind, type TargetSource } from '../delegation/targets.ts'
+import { mountDelegation } from '../delegation/tool.ts'
+import { codingHost } from '../coding/host.ts'
+import { handOverText, withoutCoders } from '../coding/hand-over.ts'
+import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
 import { isBotAgent } from '../agent-kind.ts'
+import { isCrownedBot } from '../bot-records.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
-import { mountBotRelay } from '../mount-bot-relay.ts'
-import { delegateActivation, liveDelegationDepth, mountDelegateTools } from '../mount-delegate-tools.ts'
+import { botTargets } from '../mount-bot-relay.ts'
+import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
@@ -63,9 +74,12 @@ async function mountDefaultPreset(agentCtx: Context, id: string = AGENTRY_PRESET
   await presets.mount(agentCtx, id)
 }
 
+/** The sandbox a delegated child inherits. */
+type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: string; environmentId?: string }
+
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -95,19 +109,41 @@ export class SessionSetup {
    * @param agentCtx - agent-scoped context.
    * @param agentId - session agent id.
    * @param owner - session owner.
+   * @param chat.sessionId - the chat, whose project's skills are added (read on every catalog read, so a moved chat follows its project).
+   * @param chat.environmentId - the sandbox the chat runs in: its `.agents/skills` are added, read when the catalog is first needed and again whenever the chat starts a turn.
    */
-  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId): void {
+  mountAgentrySkills(agentCtx: Context, agentId: string, owner: OwnerId, chat: { sessionId?: string | undefined; environmentId?: string } = {}): void {
+    const { sessionId, environmentId } = chat
     const registry = (agentCtx as { get?: (name: string) => unknown }).get?.call(agentCtx, 'skills') as
       { registerProvider?: (create: (control: SkillProviderControl) => SkillProvider) => () => void } | undefined
     if (typeof registry?.registerProvider !== 'function') return
+    const sandbox = environmentId === undefined ? undefined : createSandboxSkillSource(
+      async () => {
+        const record = await this.host.store.environments.get(owner, environmentId)
+        const provider = record === undefined || record.provider === 'local' ? undefined : this.host.sandboxes.get(record.provider)
+        return record === undefined || provider === undefined ? [] : listSandboxSkills(provider, record)
+      },
+      message => { this.host.ctx.logger.warn(message) },
+    )
     const create = createAgentrySkillProvider({
       root: this.host.skillsRoot,
-      resolve: async () => resolveAgentSkills({ agent: await this.host.store.agents.get(owner, agentId), owner, store: this.host.store, builtins: this.host.builtinSkills() }),
+      resolve: async () => resolveAgentSkills({
+        agent: await this.host.store.agents.get(owner, agentId),
+        owner,
+        store: this.host.store,
+        builtins: this.host.builtinSkills(),
+        sandboxSkills: await sandbox?.get() ?? [],
+        projectId: sessionId === undefined ? null : (await this.host.store.sessions.get(sessionId, owner))?.projectId ?? this.host.sessionRegistry.get(sessionId)?.projector.base.projectId ?? null,
+      }),
       onLoad: (row) => { void this.host.store.skills.countUse(row.id, owner).catch(() => undefined) },
     })
     const unregister = registry.registerProvider((control) => {
       const forget = this.host.skillInvalidations.add(owner, control.invalidate)
       control.signal.addEventListener('abort', forget, { once: true })
+      if (sandbox !== undefined && sessionId !== undefined) {
+        const forgetSession = this.host.skillInvalidations.addSession(sessionId, () => { sandbox.refresh(); control.invalidate() })
+        control.signal.addEventListener('abort', forgetSession, { once: true })
+      }
       return create(control)
     })
     ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => unregister)
@@ -189,7 +225,7 @@ export class SessionSetup {
   /** Record the browser and desktop tools this chat now has, for `GET /agents/tool_groups` (never fails a chat). */
   cacheSandboxTools(agentCtx: Context): void {
     try {
-      this.host.sandboxTools.fill(this.host.ctx.tools.schemas(agentCtx as Parameters<Context['tools']['schemas']>[0]) as unknown as Parameters<SandboxToolCache['fill']>[0])
+      this.host.sandboxTools.fill(this.host.ctx.tools.getAll(agentCtx as Parameters<Context['tools']['getAll']>[0]) as unknown as Parameters<SandboxToolCache['fill']>[0])
     } catch (error: unknown) {
       this.host.ctx.logger.warn(`agents-api: could not record the sandbox tools: ${errorMessage(error)}`)
     }
@@ -198,6 +234,7 @@ export class SessionSetup {
   /** `desktop-mcp` and its guidance for a chat on a Desktop sandbox. */
   async mountDesktop(agentCtx: Context, sandbox: BrowserSandbox, credentials: { url: string; key: string }, agentName: string, agentId?: string): Promise<void> {
     mountDesktopGuidance(agentCtx)
+    mountScreenGuard(agentCtx, sandbox.sandboxId)
     mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
     try {
       await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
@@ -242,73 +279,134 @@ export class SessionSetup {
       pending,
       ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
       functionTools: resolved.tools.filter((tool): tool is OAIFunctionTool => tool.type === 'function'),
-      extraTools: async (scopeCtx, sandbox, agentCtx) => {
+      extraTools: async (scopeCtx, sandbox, agentCtx, info) => {
         // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
         const cardId = metadata?.kanban_card
-        if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock })
+        if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock, coding: metadata?.kanban_coding === 'true' })
         const sandboxOf = sandbox === undefined ? undefined : {
           owner: sandbox.owner,
           sandboxId: sandbox.sandboxId,
           workspace: sandbox.workspace,
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
-        // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
-        if (this.host.delegatePresets !== undefined && isBotAgent(resolved)) {
-          const contacts = await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName())
-          mountBotRelay(scopeCtx, {
-            contacts,
-            depthOf: liveDelegationDepth,
-            start: async (target, task, exec) => {
-              const lease = await this.host.delegatePresets!.acquire(owner, target.id, sandboxOf)
-              try {
-                const started = await delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, lease.presetId, { delivery: 'caller' })
-                if (started.result !== undefined) {
-                  void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
-                } else await lease[Symbol.asyncDispose]()
-                return started
-              } catch (error) {
-                await lease[Symbol.asyncDispose]()
-                throw error
-              }
-            },
-          })
+        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata)
+      },
+    })
+  }
+
+  /**
+   * Register `delegate` and `delegations`: the helpers, the saved agents the chat may delegate to and, for a bot, the bots
+   * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
+   */
+  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>): Promise<void> {
+    const roomId = metadata?.room_id
+    const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
+    const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
+    const presets = this.host.delegatePresets
+    /** Hold a preset lease for as long as the child runs. */
+    const withLease = async (agentId: string, run: (presetId: string) => Promise<DelegateStart>): Promise<DelegateStart> => {
+      const lease = await presets!.acquire(owner, agentId, sandboxOf)
+      try {
+        const started = await run(lease.presetId)
+        // A coding run this agent makes uses its skills (`CodingHost.skills`) until the agent's run ends.
+        const callers = codingHost()?.callerAgents
+        callers?.set(started.childId, agentId)
+        if (started.result !== undefined) {
+          void started.result.catch(() => undefined).finally(() => { callers?.delete(started.childId); void lease[Symbol.asyncDispose]() })
+        } else {
+          callers?.delete(started.childId)
+          await lease[Symbol.asyncDispose]()
         }
-        if (this.host.delegatePresets === undefined || resolved.multi_agent?.enabled !== true) return
-        const targets = await resolveDelegateTargets({
-          owner,
-          selfId: resolved.id,
-          store: this.host.store,
-          defaultModel: this.host.defaultModelName(),
-          delegation: resolved.delegation,
-          multiAgentEnabled: resolved.multi_agent?.enabled === true,
-        })
-        if (targets.length === 0) return
-        mountDelegateTools(scopeCtx, {
-          targets,
-          depthOf: liveDelegationDepth,
-          start: async (target, task, exec) => {
-            const lease = await this.host.delegatePresets!.acquire(
-              owner,
-              target.id,
-              sandbox === undefined ? undefined : {
-                owner: sandbox.owner,
-                sandboxId: sandbox.sandboxId,
-                workspace: sandbox.workspace,
-                ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
-              },
-            )
-            try {
-              const started = await delegateActivation(agentCtx, target, task, exec, lease.presetId)
-              if (started.result !== undefined) {
-                void started.result.catch(() => undefined).finally(() => { void lease[Symbol.asyncDispose]() })
-              } else await lease[Symbol.asyncDispose]()
-              return started
-            } catch (error) {
-              await lease[Symbol.asyncDispose]()
-              throw error
-            }
-          },
-        })
+        return started
+      } catch (error) {
+        await lease[Symbol.asyncDispose]()
+        throw error
+      }
+    }
+    if (presets !== undefined) {
+      sources.push(async () => agentTargets(agentCtx, ledger, await resolveDelegateTargets({
+        owner,
+        selfId: resolved.id,
+        store: this.host.store,
+        defaultModel: this.host.defaultModelName(),
+        delegation: resolved.delegation,
+        multiAgentEnabled: resolved.multi_agent?.enabled,
+      }), (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, target, task, exec, presetId))))
+      // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
+      if (isBotAgent(resolved)) {
+        sources.push(async () => botTargets({
+          contacts: await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName()),
+          ledger,
+          // A bot's own chat goes on while the other bot works; schedules and kanban cards wait inside the call, as before.
+          background: roomId !== undefined && metadata?.schedule !== 'true' && metadata?.kanban_card === undefined,
+          start: (target, task, exec, delivery) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery })),
+        }))
+      }
+    }
+    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, withoutHelpers: isCrownedBot(resolved.id), hiddenGroups })
+    // Coding tools: only in a sandbox chat, signed-in tools the agent may use. Helpers under this chat read the same setting.
+    const coding = codingHost()
+    if (coding !== undefined) {
+      // What this agent knows about the owner's coding tools; a change is picked up at the next message with no turn and no open work.
+      coding.mounted.set(sessionId, { owner, revision: await coding.revision(owner) })
+      ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.mounted.delete(sessionId) })
+    }
+    if (coding !== undefined && sandboxOf !== undefined) {
+      const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
+      sources.push(async () => codingTargets({ owner, sandboxId: sandboxOf.sandboxId, delegation, signedIn: await coding.signedIn(owner), wait: false, agentCtx, ledger }))
+      coding.chats.set(sessionId, { owner, delegation })
+      ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
+    }
+    const handOver = resolved.hand_over_coding === true
+    const all = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
+    // "Hand over all coding": no plain helper or fork to write the code in the coding tool's place.
+    const targets = handOver ? withoutCoders(all) : all
+    const dshKinds = new Set<TargetKind>(['helper', 'fork', 'agent'])
+    // The tool the owner wants coding work to go to (their choice while signed in, else the first signed in).
+    const preferredCoding = coding === undefined || sandboxOf === undefined ? undefined : await coding.preferred(owner)
+    if (handOver) {
+      const codingLabels = targets.filter(target => target.kind === 'coding').map(target => target.label)
+      const section = (agentCtx as { get?: (name: string) => unknown }).get?.('systemPrompt') as { section(spec: { name: string; order: number; text: string }): void } | undefined
+      section?.section({ name: 'agents-api:hand-over-coding', order: 12, text: handOverText({ sandbox: sandboxOf !== undefined, tools: codingLabels, preferred: preferredCoding }) })
+    }
+    const unavailable = coding !== undefined && sandboxOf === undefined && kinds.has('coding') && resolved.multi_agent?.enabled !== false
+      ? codingNeedsSandbox(resolved.delegation, await coding.signedIn(owner))
+      : []
+    /** Why a child's last turn failed (a model without balance, a limit), as its own log says. */
+    const reasonOf = (id: string): string | undefined => {
+      const error = this.host.sessionRegistry.listSubagents(sessionId).find(child => child.id === id)?.turns.at(-1)?.error
+      return error?.message
+    }
+    mountDelegation(scopeCtx, {
+      targets,
+      unavailable,
+      ...(preferredCoding === undefined ? {} : { preferredCoding }),
+      list: async () => {
+        const live = new Set(this.host.sessionRegistry.listSubagents(sessionId).filter(child => child.status === 'active').map(child => child.id))
+        return ledger.rows().map(row => ({ id: row.id, label: row.label, state: dshKinds.has(row.kind) && live.has(row.id) ? 'running' as const : row.state === 'running' && dshKinds.has(row.kind) ? 'done' as const : row.state, ...(reasonOf(row.id) === undefined ? {} : { reason: reasonOf(row.id)! }) }))
+      },
+      continueRun: async (id, request) => {
+        const entry = ledger.get(id)
+        if (entry === undefined) {
+          // A coding run the user started directly, or one from before an API restart: the chat's stored runs know it.
+          const run = coding === undefined ? undefined : await coding.findRun(owner, sessionId, id)
+          const target = run === undefined ? undefined : targets.find(candidate => candidate.kind === 'coding' && candidate.id === run.provider)
+          return target === undefined ? undefined : await target.start({ ...request, continueId: id })
+        }
+        if (entry.continueWith === undefined) throw new DelegationRefusal(`${entry.label} cannot be continued; start a new delegation.`)
+        try {
+          return await entry.continueWith(request)
+        } catch (error: unknown) {
+          const reason = reasonOf(id)
+          if (reason === undefined || error instanceof DelegationRefusal) throw error
+          throw new DelegationRefusal(`${entry.label} failed and cannot be continued: ${reason}. Tell the user this reason.`)
+        }
+      },
+      stop: async (id) => {
+        const entry = ledger.get(id)
+        if (entry?.stop === undefined || entry.state !== 'running') return false
+        await entry.stop()
+        return true
       },
     })
   }
@@ -351,11 +449,11 @@ export class SessionSetup {
       createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
       builtinSkills: this.host.builtinSkills,
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
-      mountAgentrySkills: (agentCtx, agentId, owner) => this.mountAgentrySkills(agentCtx, agentId, owner),
+      mountAgentrySkills: (agentCtx, agentId, owner, chat) => this.mountAgentrySkills(agentCtx, agentId, owner, chat),
       onAgentChange: async (agentId) => { await this.host.delegatePresets?.evictAgent(agentId) },
       emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),
-      schemasForAgent: (agent) => this.host.ctx.tools.schemas(agent as Parameters<Context['tools']['schemas']>[0]),
+      schemasForAgent: (agent) => this.host.ctx.tools.getAll(agent as Parameters<Context['tools']['getAll']>[0]),
       checkModel: async (model) => {
         try {
           await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, model })) })
@@ -387,6 +485,8 @@ export class SessionSetup {
         }, owner, botId, roomId, environmentId)
       },
       storedAppTools: (owner) => this.storedAppTools(owner),
+      appsOf: (sessionId) => this.host.history.apps(sessionId),
+      sheetData: sheetDataOf(this.host.keptFiles),
       isComposioWrite: (slug) => this.isComposioWrite(slug),
       hostToolCatalog: () => this.host.hostToolCatalog(),
       publish: this.host.publish,
