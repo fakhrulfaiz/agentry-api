@@ -38,7 +38,7 @@ import { NO_STORED_CONFIG } from '../recovery.ts'
 import { baseOf, configOf } from '../session-resource.ts'
 import { resolveProjectDefaults } from '../session-project.ts'
 import { writeEvent, writeSSEHeaders } from '../sse.ts'
-import { directorySegment } from '../environment/local.ts'
+import { directorySegment, runsOnHost } from '../environment/local.ts'
 import { normalizeTemplateConfig, parseTemplateInput, unsupportedFields } from '../environment/template-compat.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { EnvironmentRecord, OAISandboxEnvironment } from '../environment-types.ts'
@@ -672,7 +672,7 @@ export class SessionCreate {
   async ensureFolder(owner: OwnerId, record: EnvironmentRecord, provider: SandboxProvider, cwd: string): Promise<void> {
     const unavailable = (detail: string) => new AgentsApiRequestError(`the folder "${cwd}" is not available: ${detail}`, 409, 'directory_unavailable')
     try {
-      if (provider.kind === 'local') {
+      if (runsOnHost(provider.kind)) {
         await mkdir(cwd, { recursive: true })
         return
       }

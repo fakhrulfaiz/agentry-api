@@ -224,5 +224,5 @@ export function paginate<T extends { id: string }>(
  * @param error - the error with its status and code.
  */
 export function writeRequestError(res: ServerResponse, error: AgentsApiRequestError): void {
-  json(res, error.status, { error: { type: 'invalid_request_error', message: error.message, code: error.code } })
+  json(res, error.status, { error: { type: 'invalid_request_error', message: error.message, code: error.code, ...error.details } })
 }

@@ -81,7 +81,7 @@ export function botComputerOf(bot: Pick<BotProfile, 'computer_kind' | 'environme
 /** @throws BotInputError unless `id` is one of the owner's sandbox environments. */
 export async function requireSandboxEnvironment(store: Store, owner: OwnerId, id: string): Promise<void> {
   const environment = await store.environments.get(owner, id)
-  if (environment === undefined || environment.provider !== 'sandbox') {
+  if (environment === undefined || (environment.provider !== 'sandbox' && environment.provider !== 'host')) {
     throw new BotInputError('environment_id must be one of your sandbox environments')
   }
 }

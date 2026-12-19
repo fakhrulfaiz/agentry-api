@@ -20,7 +20,9 @@
  */
 
 import { fileURLToPath } from 'node:url'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { createHostProvider, defaultThisComputerFolder } from './local/computer.ts'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
@@ -586,6 +588,15 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const coding = codingConfig(process.env, message => ctx.logger.warn(message))
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
+  // The local edition (a SQLite file) also offers "This computer": the machine itself, in a folder the person chose.
+  if ('file' in config.database) {
+    const appData = process.env['AGENTRY_APP_DATA_DIR']?.trim()
+    sandboxes.register(createHostProvider({
+      dataDir: [appData || dirname(config.database.file), ...(process.env['DSH_HOME']?.trim() ? [process.env['DSH_HOME'].trim()] : [])],
+      home: process.env['AGENTRY_HOST_HOME']?.trim() || homedir(),
+      defaultFolder: owner => defaultThisComputerFolder(runtime.workspacesRoot, owner),
+    }))
+  }
   const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
   const presetRows = agentryPresetRows(patch)
   const delegatePresets: DelegatePresets = createDelegatePresets({

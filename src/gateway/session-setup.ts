@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { runsOnHost } from '../environment/local.ts'
 import { sheetDataOf } from '../files/sheet-data.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
@@ -121,7 +122,7 @@ export class SessionSetup {
     const sandbox = environmentId === undefined ? undefined : createSandboxSkillSource(
       async () => {
         const record = await this.host.store.environments.get(owner, environmentId)
-        const provider = record === undefined || record.provider === 'local' ? undefined : this.host.sandboxes.get(record.provider)
+        const provider = record === undefined || runsOnHost(record.provider) ? undefined : this.host.sandboxes.get(record.provider)
         return record === undefined || provider === undefined ? [] : listSandboxSkills(provider, record)
       },
       message => { this.host.ctx.logger.warn(message) },
@@ -160,7 +161,7 @@ export class SessionSetup {
     const environmentId = environment?.type === 'sandbox' ? environment.environment_id : undefined
     const record = environmentId === undefined ? undefined : await this.host.store.environments.get(owner, environmentId)
     if (environmentId !== undefined && record === undefined) throw new Error(`environment ${environmentId} no longer exists; this session cannot run`)
-    if (record === undefined || record.provider === 'local') {
+    if (record === undefined || runsOnHost(record.provider)) {
       await mountDefaultPreset(agentCtx)
       return undefined
     }

@@ -335,12 +335,13 @@ export class AgentsGateway {
     const g = this
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
-    this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features)
+    this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined }))
     const host = this.makeHost()
     this.botComputers = new BotComputers({
       get store() { return g.store },
       provision: (owner, body, metadata) => g.provisionEnvironment(owner, body, undefined, { metadata }),
       sandboxes: () => g.sandboxes.get('sandbox') !== undefined,
+      thisComputer: owner => g.environmentRoutes.ensureDefaultComputer(owner),
       logger: g.ctx.logger,
     })
     this.roomTurns = options.roomTurns ?? new RoomTurns({

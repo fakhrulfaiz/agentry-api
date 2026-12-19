@@ -9,7 +9,11 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import { sanitizeRelativePath } from '../artifacts.ts'
 import type { EnvironmentRecord } from '../environment-types.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
+import type { EnvironmentProvider } from './provider.ts'
 import { normalizeTemplateConfig } from './template-compat.ts'
+
+/** Whether an environment of this provider is a folder on the machine the API runs on (`local`, or "This computer"). */
+export const runsOnHost = (provider: string): boolean => provider === 'local' || provider === 'host'
 
 /** One path segment: no separators, not `.` or `..`. */
 const SEGMENT = /^[A-Za-z0-9_@.-]+$/u
@@ -69,6 +73,53 @@ async function listRegularFiles(root: string): Promise<string[]> {
   return out.sort()
 }
 
+/** The file operations of a directory-backed provider; `workspaceOf` decides which directory a record may use. */
+export function directoryOperations(workspaceOf: (record: EnvironmentRecord) => string): Pick<EnvironmentProvider, 'status' | 'listFiles' | 'readFile' | 'writeFile'> {
+  /** Absolute path of a client file path inside `workspace`, before symbolic links are resolved. */
+  const fileIn = (workspace: string, path: string): string => {
+    const trimmed = path.trim()
+    const relativePath = trimmed.startsWith('/workspace') ? trimmed.slice('/workspace'.length) : trimmed
+    const safe = sanitizeRelativePath(relativePath)
+    if (safe === undefined) throw new Error('path escapes the environment workspace')
+    return resolve(workspace, ...safe.split('/'))
+  }
+
+  /** Reject a resolved path that a symbolic link carried out of the workspace. */
+  const assertResolvedWithin = async (workspace: string, target: string): Promise<void> => {
+    if (!within(await realpath(workspace), await realpath(target))) throw new Error('path escapes the environment workspace')
+  }
+
+  return {
+    async status(record) {
+      const workspace = workspaceOf(record)
+      try {
+        return (await stat(workspace)).isDirectory() ? 'connected' : 'failed'
+      } catch (error: unknown) {
+        // A missing workspace directory means the environment is gone; other errors propagate.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'failed'
+        throw error
+      }
+    },
+    async listFiles(record) {
+      return listRegularFiles(workspaceOf(record))
+    },
+    async readFile(record, path) {
+      const workspace = workspaceOf(record)
+      const target = fileIn(workspace, path)
+      await assertResolvedWithin(workspace, target)
+      return readFile(target)
+    },
+    async writeFile(record, path, content) {
+      const workspace = workspaceOf(record)
+      const target = fileIn(workspace, path)
+      await mkdir(dirname(target), { recursive: true })
+      await assertResolvedWithin(workspace, dirname(target))
+      if (await isSymbolicLink(target)) throw new Error('path escapes the environment workspace')
+      await writeFile(target, content)
+    },
+  }
+}
+
 /**
  * Create the local provider.
  * @param workspacesRoot - absolute directory holding `<owner>/<environmentId>/` workspaces.
@@ -84,20 +135,6 @@ export function createLocalProvider(workspacesRoot: string): SandboxProvider {
     const absolute = resolve(dir)
     if (!within(root, absolute) || absolute === root) throw new Error(`environment ${record.id} workspace lies outside ${root}`)
     return absolute
-  }
-
-  /** Absolute path of a client file path inside `workspace`, before symbolic links are resolved. */
-  const fileIn = (workspace: string, path: string): string => {
-    const trimmed = path.trim()
-    const relativePath = trimmed.startsWith('/workspace') ? trimmed.slice('/workspace'.length) : trimmed
-    const safe = sanitizeRelativePath(relativePath)
-    if (safe === undefined) throw new Error('path escapes the environment workspace')
-    return resolve(workspace, ...safe.split('/'))
-  }
-
-  /** Reject a resolved path that a symbolic link carried out of the workspace. */
-  const assertResolvedWithin = async (workspace: string, target: string): Promise<void> => {
-    if (!within(await realpath(workspace), await realpath(target))) throw new Error('path escapes the environment workspace')
   }
 
   return {
@@ -122,35 +159,9 @@ export function createLocalProvider(workspacesRoot: string): SandboxProvider {
       }
       return { status: 'connected', workspacePath }
     },
-    async status(record) {
-      const workspace = workspaceOf(record)
-      try {
-        return (await stat(workspace)).isDirectory() ? 'connected' : 'failed'
-      } catch (error: unknown) {
-        // A missing workspace directory means the environment is gone; other errors propagate.
-        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 'failed'
-        throw error
-      }
-    },
+    ...directoryOperations(workspaceOf),
     async destroy(record) {
       await rm(workspaceOf(record), { recursive: true, force: true })
-    },
-    async listFiles(record) {
-      return listRegularFiles(workspaceOf(record))
-    },
-    async readFile(record, path) {
-      const workspace = workspaceOf(record)
-      const target = fileIn(workspace, path)
-      await assertResolvedWithin(workspace, target)
-      return readFile(target)
-    },
-    async writeFile(record, path, content) {
-      const workspace = workspaceOf(record)
-      const target = fileIn(workspace, path)
-      await mkdir(dirname(target), { recursive: true })
-      await assertResolvedWithin(workspace, dirname(target))
-      if (await isSymbolicLink(target)) throw new Error('path escapes the environment workspace')
-      await writeFile(target, content)
     },
   }
 }

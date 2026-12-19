@@ -5,6 +5,7 @@
  */
 
 import { randomUUID } from 'node:crypto'
+import { mkdir } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -27,6 +28,8 @@ import type { EnvironmentRecord, EnvironmentStatus, EnvironmentTemplate, Environ
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 import { isDesktopEnvironment } from '../environment/browser-image.ts'
+import { ensureThisComputer, folderNeedsApproval, FolderRefusedError, HOST_PROVIDER, resolveTier, TierUnavailableError, type HostComputerProvider, type LocalTier } from '../local/computer.ts'
+import { FOLDER_MESSAGES } from '../local/folders.ts'
 
 /** Environment templates and environments: create, update, list, delete and provisioning. */
 export class EnvironmentRoutes {
@@ -159,7 +162,7 @@ export class EnvironmentRoutes {
    */
   async provisionEnvironment(owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts: { background?: boolean; metadata?: Record<string, string> } = {}): Promise<SdkEnvironment> {
     const fail = (message: string, code = 'bad_request'): never => { throw new AgentsApiRequestError(message, 400, code) }
-    const body = raw as { template_id?: string; session_id?: string; image?: string; provider?: string; name?: unknown; place?: unknown; snapshot_id?: unknown; profile_key?: unknown }
+    const body = raw as { template_id?: string; session_id?: string; image?: string; provider?: string; name?: unknown; place?: unknown; snapshot_id?: unknown; profile_key?: unknown; workspace_directory?: unknown; approved?: unknown; tier?: unknown }
     if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 80)) fail('Field "name" must be a string of at most 80 characters')
     if (body.place !== undefined && (typeof body.place !== 'string' || body.place.trim() === '')) fail('Field "place" must be a non-empty string')
     if (body.snapshot_id !== undefined && (typeof body.snapshot_id !== 'string' || !/^snap_[0-9a-f]{32}$/.test(body.snapshot_id))) fail('Field "snapshot_id" must be a snapshot id')
@@ -191,6 +194,8 @@ export class EnvironmentRoutes {
     } catch (error: unknown) {
       fail(errorMessage(error))
     }
+    if (provider.kind === HOST_PROVIDER) await this.prepareHostInput(owner, provider as HostComputerProvider, body, input, opts.metadata)
+    else if (body.workspace_directory !== undefined) fail('"workspace_directory" applies to the "host" provider (This computer) only')
     if (input.place !== undefined && provider.kind !== 'sandbox') fail(`sandbox provider "${provider.kind}" has no places; "place" applies to the sandbox provider only`)
     if (input.snapshot_id !== undefined) {
       if (provider.kind !== 'sandbox') fail('A snapshot starts a sandbox environment only')
@@ -237,7 +242,7 @@ export class EnvironmentRoutes {
     const record: EnvironmentRecord = {
       ...base,
       status: created.status,
-      provider_metadata: { ...(provider.kind === 'local' ? { workspace_directory: created.workspacePath } : { ...created.handle }), ...named },
+      provider_metadata: { ...(provider.kind === 'local' ? { workspace_directory: created.workspacePath } : { ...created.handle }), ...named, ...(provider.kind === HOST_PROVIDER ? { workspace_directory: created.workspacePath } : {}) },
       ...(created.error !== undefined ? { error: created.error } : {}),
     }
     try {
@@ -311,7 +316,54 @@ export class EnvironmentRoutes {
     return await this.host.store.environments.update(owner, record.id, next) ?? next
   }
 
+  /** The "This computer" provider, present only on the local edition. */
+  hostComputer(): HostComputerProvider | undefined {
+    return this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined
+  }
+
+  /** The owner's default "This computer" environment (made on first need); `undefined` when this is not the local edition. */
+  async ensureDefaultComputer(owner: OwnerId): Promise<string | undefined> {
+    const provider = this.hostComputer()
+    if (provider === undefined) return undefined
+    const folder = provider.defaultFolder(owner)
+    await mkdir(folder, { recursive: true })
+    return ensureThisComputer(this.host.store.environments, owner, folder)
+  }
+
+  /**
+   * Validate what a "This computer" environment needs before anything is created: the tier (t1 unless asked,
+   * never a weaker one in its place), the folder (the rules refuse a drive, the home folder, system folders and
+   * Agentry's data; 422 with its reason) and, for a folder none of the owner's environments used before, the
+   * person's approval (`approved: true`; the native folder dialog is that approval).
+   */
+  async prepareHostInput(owner: OwnerId, provider: HostComputerProvider, body: { workspace_directory?: unknown; approved?: unknown; tier?: unknown }, input: CreateEnvironmentInput, metadata: Record<string, string> | undefined): Promise<void> {
+    if (body.workspace_directory !== undefined && (typeof body.workspace_directory !== 'string' || body.workspace_directory.trim() === '')) throw new AgentsApiRequestError('Field "workspace_directory" must be a non-empty string', 400, 'bad_request')
+    if (body.tier !== undefined && body.tier !== 't0' && body.tier !== 't1') throw new AgentsApiRequestError('Field "tier" must be "t0" or "t1"', 400, 'bad_request')
+    let tier: LocalTier
+    try {
+      tier = resolveTier({ requested: body.tier as LocalTier | undefined, confinement: provider.confinement(), t0: false })
+    } catch (error: unknown) {
+      if (error instanceof TierUnavailableError) throw new AgentsApiRequestError(error.message, 409, 'tier_unavailable')
+      throw error
+    }
+    input.tier = tier
+    if (typeof body.workspace_directory !== 'string') return
+    let folder: string
+    try {
+      folder = provider.check(body.workspace_directory)
+    } catch (error: unknown) {
+      if (error instanceof FolderRefusedError) throw new AgentsApiRequestError(error.message || FOLDER_MESSAGES[error.reason], 422, 'folder_refused', { reason: error.reason })
+      throw error
+    }
+    const known = (await this.host.store.environments.list(owner, { limit: 100, order: 'asc' })).data
+    if (body.approved !== true && metadata?.['shared_bots'] !== '1' && folderNeedsApproval(known, folder, provider.platform)) {
+      throw new AgentsApiRequestError('This folder has not been used before: the person has to approve it.', 409, 'folder_needs_approval', { folder })
+    }
+    input.workspace_directory = folder
+  }
+
   async listEnvironments(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
+    await this.ensureDefaultComputer(owner)
     const page = await this.host.store.environments.list(owner, listQuery(url))
     json(res, 200, { ...page, data: await Promise.all(page.data.map(async record => this.environmentJson(owner, await this.settleInterrupted(owner, record)))) })
   }

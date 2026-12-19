@@ -9,7 +9,7 @@ import type { ServerIdentity } from '../server-identity.ts'
 export const DESCRIPTOR_VERSION = 1
 
 export class ServerDescriptorRoutes {
-  constructor(private readonly identity: ServerIdentity | undefined, private readonly features: Features) {}
+  constructor(private readonly identity: ServerIdentity | undefined, private readonly features: Features, private readonly extra: () => { hostFolders: boolean } = () => ({ hostFolders: false })) {}
 
   show(res: ServerResponse): void {
     const identity = this.identity
@@ -23,7 +23,7 @@ export class ServerDescriptorRoutes {
         id: identity.id,
         label: identity.label,
         version: identity.version,
-        capabilities: { descriptor: DESCRIPTOR_VERSION, auth: { apiKey: identity.apiKeys !== false }, features: Object.fromEntries(Object.entries(this.features.list()).map(([id, f]) => [id, f.enabled])) },
+        capabilities: { descriptor: DESCRIPTOR_VERSION, auth: { apiKey: identity.apiKeys !== false }, ...(this.extra().hostFolders ? { hostFolders: true } : {}), features: Object.fromEntries(Object.entries(this.features.list()).map(([id, f]) => [id, f.enabled])) },
       },
     })
   }

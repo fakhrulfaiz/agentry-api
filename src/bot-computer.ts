@@ -22,6 +22,8 @@ export interface BotComputerDeps {
   store: Store
   /** Creates a sandbox environment and waits for it; `metadata` is kept on the record. */
   provision: (owner: OwnerId, body: Record<string, unknown>, metadata: Record<string, string>) => Promise<{ id: string }>
+  /** The owner's "This computer" environment, on the local edition: a bot's default computer when there is no sandbox service. */
+  thisComputer?: ((owner: OwnerId) => Promise<string | undefined>) | undefined
   /** Whether this deployment has the sandbox provider; without it a bot works on the server (default yes). */
   sandboxes?: (() => boolean) | undefined
   logger?: { warn: (message: string) => void } | undefined
@@ -52,12 +54,12 @@ export class BotComputers {
    */
   async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
     const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
-    if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : undefined
+    if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : this.#deps.thisComputer?.(owner)
     if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : undefined
     const bot = await getBot(this.#deps.store, owner, botId)
     if (bot === undefined) return undefined
     const computer = botComputerOf(bot)
-    if (computer.kind !== 'sandbox' && computer.kind !== 'server' && !this.#available()) return undefined
+    if (computer.kind !== 'sandbox' && computer.kind !== 'server' && !this.#available()) return this.#deps.thisComputer?.(owner)
     if (computer.kind === 'own' || computer.kind === 'desktop') return this.ensure(owner, bot)
     if (computer.kind === 'shared') return this.#serial(owner, () => this.#ensureShared(owner, bot.id))
     return computer.environment_id ?? undefined

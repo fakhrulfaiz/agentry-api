@@ -86,7 +86,7 @@ export function toSdkEnvironment(record: EnvironmentRecord, template?: Environme
   return {
     id: record.id,
     object: 'agent.environment',
-    type: record.provider === 'local' ? 'self_hosted' : 'openai_hosted',
+    type: record.provider === 'local' || record.provider === 'host' ? 'self_hosted' : 'openai_hosted',
     status: sdkStatus(record.status),
     files: (config.files ?? []).map((file, index) => file.type === 'file_id'
       ? { type: 'file_id' as const, id: `file_${String(index + 1)}`, file_id: file.file_id, path: file.path, size_bytes: 0 }

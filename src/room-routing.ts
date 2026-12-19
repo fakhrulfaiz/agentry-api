@@ -109,7 +109,7 @@ export async function setRoomComputer(store: Store, owner: OwnerId, id: string, 
   if (value.kind === 'server' || value.kind === 'shared') return store.rooms.update(owner, id, { ...room, computer: { kind: value.kind, environment_id: null } })
   if (typeof value.environment_id !== 'string') throw new RoomInputError('a sandbox computer needs environment_id')
   const environment = await store.environments.get(owner, value.environment_id)
-  if (environment === undefined || environment.provider !== 'sandbox') throw new RoomInputError('environment_id must be one of your sandbox environments')
+  if (environment === undefined || (environment.provider !== 'sandbox' && environment.provider !== 'host')) throw new RoomInputError('environment_id must be one of your sandbox environments')
   return store.rooms.update(owner, id, { ...room, computer: { kind: 'sandbox', environment_id: value.environment_id } })
 }
 

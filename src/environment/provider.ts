@@ -19,6 +19,10 @@ export interface CreateEnvironmentInput {
   snapshot_id?: string
   /** Extension: keep the browser profiles of this desktop under this key, across resets and new sandboxes (a bot computer passes the bot id; sandbox provider only). */
   profile_key?: string
+  /** Extension (`host` provider): the folder on this computer the environment works in; absent means the default folder. */
+  workspace_directory?: string
+  /** Extension (`host` provider): `t1` confines writes to the folder (default). */
+  tier?: 't0' | 't1'
   /** Config of the template named by `template_id`, resolved by the caller within the owner's templates. */
   template?: EnvironmentTemplateConfig
 }
