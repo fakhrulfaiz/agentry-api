@@ -122,8 +122,8 @@ export interface AgentSetupHost {
   onAgentChange: (agentId: string) => Promise<void>
   /** Announce a stored note or skill on a chat's live stream (ephemeral). */
   emitLearning: (sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>) => void
-  hostToolSchemas: () => Promise<Array<{ name: string; description: string }>>
-  schemasForAgent: (agent: unknown) => Array<{ name: string; description: string }>
+  hostToolSchemas: () => Promise<readonly { name: string; description: string }[]>
+  schemasForAgent: (agent: unknown) => readonly { name: string; description: string }[]
   checkModel: (model: string) => Promise<string | undefined>
   builtinLibraryItems: () => Promise<BuiltinLibraryItem[]>
   librarySourceAgents: (owner: OwnerId) => Promise<Array<{ source: LibrarySource; candidates: ImportCandidate[]; error?: string }>>
@@ -485,7 +485,10 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     for (const name of API_SCOPE_TOOL_NAMES) scopeNames.add(name)
     // No old delegation name (nor `delegate`, which this API registers itself) may reach DSH's mask: it refuses unknown names.
     const maskTools = withoutDelegationNames(agent.host_tools)
-    applyHostToolsRestrict(agentCtx, maskTools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden)
+    // A sandbox's preset registers a coding `delegate` meant for helpers (src/sandbox/coding.ts); DSH no longer gates a
+    // tool per step, so a chat hides that inherited one here (its own `delegate`, when it has targets, stays).
+    const inheritedDelegate = sessionId !== undefined && sandbox !== undefined ? ['delegate'] : []
+    applyHostToolsRestrict(agentCtx, maskTools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden, inheritedDelegate)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
     await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)

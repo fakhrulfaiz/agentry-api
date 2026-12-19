@@ -21,7 +21,7 @@ const owner = ownerId('alice')
 /** The deny list the setup hands DSH's `tools.restrict`. */
 async function denyListOf(subject: Partial<OAIAgent>): Promise<string[]> {
   const restricted: Array<{ deny?: string[] }> = []
-  const tools = { register: () => () => {}, guard: () => () => {}, restrict: (mask: { deny?: string[] }) => { restricted.push(mask); return () => {} }, get: () => undefined, execute: () => Promise.resolve({ results: [] }), schemas: () => [] }
+  const tools = { register: () => () => {}, guard: () => () => {}, restrict: (mask: { deny?: string[] }) => { restricted.push(mask); return () => {} }, get: () => undefined, execute: () => Promise.resolve({ results: [] }), getAll: () => [] }
   const systemPrompt = { section: () => {}, remove: () => {}, getSectionOrder: () => 0 }
   const agentCtx = { tools, systemPrompt, on: () => () => {}, get: (key: string) => key === 'systemPrompt' ? systemPrompt : undefined, plugin: () => Promise.resolve() } as unknown as Context
   const store = new MemoryStore()

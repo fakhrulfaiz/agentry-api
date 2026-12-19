@@ -37,6 +37,9 @@ services:
       # The bundled Postgres (the entrypoint builds the URL from POSTGRES_PASSWORD) unless .env
       # sets AGENTRY_DATABASE_URL.
       POSTGRES_HOST: postgres
+      # Host names DSH accepts besides the container's own and AGENTRY_PUBLIC_URL's (others get 403):
+      # Agentry Web on this machine calls host.docker.internal; add a proxy or service name here.
+      AGENTRY_TRUSTED_HOSTS: ${AGENTRY_TRUSTED_HOSTS:-host.docker.internal}
     # Plain HTTP: published on this machine only. Put a TLS reverse proxy in front for other machines.
     ports:
       - "127.0.0.1:${AGENTRY_API_PORT:-3080}:3080"

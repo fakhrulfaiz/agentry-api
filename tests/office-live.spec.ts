@@ -1,7 +1,7 @@
-/** Live spike: DSH's Office-to-PDF provider converts a real deck on this machine (AGENTRY_LIVE_OFFICE=1). */
+/** Live spike: DSH's Office Kit provider converts a real deck on this machine (AGENTRY_LIVE_OFFICE=1). */
 import { readFile } from 'node:fs/promises'
 import { Context } from '@deepseek-ai/cordis'
-import OfficeToPdf, { OfficeSourceKey } from '@deepseek-ai/dsh-office-to-pdf'
+import OfficeKit, { OfficeSourceKey } from '@deepseek-ai/dsh-office-kit'
 import { afterAll, expect, it } from 'vitest'
 
 const live = process.env['AGENTRY_LIVE_OFFICE'] === '1'
@@ -10,9 +10,9 @@ afterAll(async () => { await ctx.fiber.dispose() })
 
 it.skipIf(!live)('converts a pptx to PDF with the profile provider', async () => {
   const bytes = new Uint8Array(await readFile(new URL('./fixtures/office/color-blocks.pptx', import.meta.url)))
-  await ctx.plugin(OfficeToPdf, {})
+  await ctx.plugin(OfficeKit, {})
   const started = Date.now()
-  const result = await ctx.officeToPdf.convert({ extension: 'pptx', priority: 'foreground', source: {
+  const result = await ctx.officeKit.convert({ extension: 'pptx', priority: 'foreground', source: {
     key: OfficeSourceKey('spike:color-blocks.pptx'), version: `${String(bytes.length)}:0`, bytes: bytes.length,
     read: async () => ({ bytes, version: `${String(bytes.length)}:0` }),
   } })

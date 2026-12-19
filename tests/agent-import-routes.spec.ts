@@ -17,7 +17,7 @@ afterEach(() => { for (const s of servers.splice(0)) s.close() })
 
 async function start(github: (url: string) => Response) {
   const store = new MemoryStore()
-  const ctx = { logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, tools: { schemas: () => [{ name: 'read' }, { name: 'grep' }] } } as unknown as Context
+  const ctx = { logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, tools: { getAll: () => [{ name: 'read' }, { name: 'grep' }] } } as unknown as Context
   const api = new AgentsGateway(ctx, openAuthenticator, '/v1', store, new SessionRegistry(), {
     ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-import-routes')), new FakeSessionQuery()),
     skillsGithub: { apiBase: 'https://api.github.test', codeloadBase: '', fetch: async url => github(String(url)) },

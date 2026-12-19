@@ -23,7 +23,7 @@ describe('dsh-agents-api bundle', () => {
     expect(patch).toContain('mode: development')
     expect(patch).toContain('!!js process.env.AGENTRY_DEV_KEY')
     expect(patch).toContain('url: !!js process.env.AGENTRY_DATABASE_URL')
-    expect(patch).toMatch(/- id: skill-office\n\s+name: '@deepseek-ai\/dsh-skill-office'/u)
+    expect(patch).toMatch(/^- id: skill-office\n\s+config:/mu)
     // The base working-directory row is replaced by ours, which checks a sandbox session's folder in its sandbox.
     expect(patch).toMatch(/^- id: working-directory\n\s+disabled: true$/mu)
     expect(patch).toMatch(/- id: agentry-working-directory\n\s+name: '@agentry\/api\/working-directory'/u)

@@ -23,7 +23,7 @@ interface Def { name: string; description?: string; parameters?: Record<string, 
 
 async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: Def[] = []): Promise<{ registered: string }> {
   const registered: Def[] = []
-  const tools = { register: (def: Def) => { registered.push(def); return () => {} }, guard: () => () => {}, restrict: () => () => {}, get: () => undefined, schemas: () => [...registered, ...defs] }
+  const tools = { register: (def: Def) => { registered.push(def); return () => {} }, guard: () => () => {}, restrict: () => () => {}, get: () => undefined, getAll: () => [...registered, ...defs] }
   const systemPrompt = { section: () => {}, remove: () => {}, getSectionOrder: () => 0 }
   const agentCtx = { tools, systemPrompt, on: () => () => {}, get: (key: string) => key === 'systemPrompt' ? systemPrompt : undefined, plugin: () => Promise.resolve() } as unknown as Context
   const host = {
@@ -34,7 +34,7 @@ async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: 
     schedule: () => undefined,
     builtinSkills: () => [], builtinAgentIds: () => [], mountAgentrySkills: () => {}, onAgentChange: () => Promise.resolve(), emitLearning: () => {},
     hostToolSchemas: () => Promise.resolve([]),
-    schemasForAgent: () => tools.schemas().map(def => ({ name: def.name, description: def.description ?? '', parameters: def.parameters })),
+    schemasForAgent: () => tools.getAll().map(def => ({ name: def.name, description: def.description ?? '', parameters: def.parameters })),
     checkModel: () => Promise.resolve(undefined),
     builtinLibraryItems: () => Promise.resolve([]), librarySourceAgents: () => Promise.resolve([]),
     libraryDraft: () => Promise.reject(new Error('unused')), environmentJson: () => Promise.reject(new Error('unused')),

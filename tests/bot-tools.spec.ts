@@ -28,7 +28,7 @@ async function harness(who = 'alice', overrides: Partial<BotToolsDeps> = {}) {
   const ctx = {
     tools: {
       register(def: RegisteredTool) { registered.set(def.name, def); return () => undefined },
-      schemas: () => [] as { name: string }[],
+      getAll: () => [] as { name: string }[],
     },
     on(_event: string, fn: ApprovalHandler) { handler = fn; return () => undefined },
   }

@@ -60,7 +60,7 @@ async function start(options: { schedule?: boolean; failCreate?: boolean } = {})
     sessions: { get: () => undefined },
     llm: fakeLlm(),
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
-    tools: { schemas: () => [] },
+    tools: { getAll: () => [] },
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) },
   } as unknown as Context
   const store = new MemoryStore()

@@ -69,7 +69,7 @@ function fakeContext(sandbox?: { create: ReturnType<typeof vi.fn> }): Context {
     },
     sessions: { get: (id: string) => sessions.get(id) },
     tools: {
-      schemas: () => [
+      getAll: () => [
         { name: 'web_search', description: 'Search', parameters: { type: 'object' } },
         { name: 'web_fetch', description: 'Fetch', parameters: { type: 'object' } },
       ],

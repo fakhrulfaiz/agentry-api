@@ -361,7 +361,7 @@ describe('standalone Hermes parity', () => {
     await settle()
 
     const provider = new FileSystemSkillProvider(
-      { logger: { warn: vi.fn() }, get: () => undefined } as never,
+      { logger: { warn: vi.fn() }, get: () => undefined, inject: () => {} } as never,
       { signal: new AbortController().signal, invalidate: vi.fn() },
       { includeDefaultRoots: false, customSkillDirs: [join(root, 'dsh', 'skills')], watch: false },
     )

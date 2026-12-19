@@ -26,7 +26,7 @@ export function apply(ctx: Context, config: Config): void {
   subagents.registerProvider(codingProvider({ name: config.providerName, owner: config.owner, sandboxId: config.sandboxId, subprocess, logger: ctx.logger }))
   const tool = childDelegate(ctx, config.sandboxId)
   try {
-    ctx.tools.register(tool.definition, { when: tool.when as never })
+    ctx.tools.register(tool.definition)
   } catch (error: unknown) {
     // A chat that registers its own `delegate` in this scope keeps it.
     ctx.logger.debug(`coding: child delegate not registered: ${error instanceof Error ? error.message : 'error'}`)

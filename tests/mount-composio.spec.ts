@@ -42,7 +42,7 @@ describe('mountComposio', () => {
   it('guidance appears only when composio tools are in the step', () => {
     const f = fake()
     mountComposio(f.ctx, deps())
-    const view = (names: string[]) => ({ scope: {}, toolSet: { view: () => new Map(names.map(n => [n, {}])) } })
+    const view = (names: string[]) => ({ scope: {}, toolStep: { declarations: names.map(name => ({ name })) } })
     expect(f.section().text(view(['bash']))).toBe('')
     expect(f.section().text(view(['mcp__composio__COMPOSIO_SEARCH_TOOLS']))).toBe(COMPOSIO_GUIDANCE_TEXT)
   })

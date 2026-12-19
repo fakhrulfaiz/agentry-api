@@ -1,7 +1,7 @@
 /**
  * `GET /agents/sessions/:session_id/renders/pdf/*path`: an Office file in the
  * session's workspace (local folder, sandbox or artifact store), converted to
- * PDF by DSH's `officeToPdf` service in this process. The service is optional
+ * PDF by DSH's `officeKit` service (`ctx.officeKit`, formerly `officeToPdf`) in this process. The service is optional
  * and read at call time; DSH caches PDFs by content, so there is no cache here.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'

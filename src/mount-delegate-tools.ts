@@ -65,7 +65,7 @@ export function subagentsOf(agentCtx: Context): SubagentsService {
   const lookup = (agentCtx as { get?: (name: string) => unknown }).get
   let subagents = (typeof lookup === 'function' ? lookup.call(agentCtx, 'subagents') : undefined) as SubagentsService | undefined
   if (subagents === undefined) {
-    try { subagents = (agentCtx as { subagents?: SubagentsService }).subagents } catch { subagents = undefined }
+    try { subagents = (agentCtx as unknown as { subagents?: SubagentsService }).subagents } catch { subagents = undefined }
   }
   if (subagents === undefined) throw new Error('this deployment cannot start subagents')
   return subagents

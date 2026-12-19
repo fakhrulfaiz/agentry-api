@@ -1235,17 +1235,17 @@ export class AgentsGateway {
    * the global `schemas()` view is empty. The default preset's scope (leased
    * through `acquireScope`) is that list. Profiles without a preset roster keep the global registry.
    */
-  private async hostToolSchemas(): Promise<ReturnType<Context['tools']['schemas']>> {
+  private async hostToolSchemas(): Promise<ReturnType<Context['tools']['getAll']>> {
     const get = (this.ctx as { get?: (name: string) => unknown }).get
     if (typeof get === 'function') {
       try {
         const presets = get.call(this.ctx, 'agentPresets') as {
-          acquireScope?: (id?: string) => Promise<{ key: Parameters<Context['tools']['schemas']>[0] } & AsyncDisposable>
+          acquireScope?: (id?: string) => Promise<{ key: Parameters<Context['tools']['getAll']>[0] } & AsyncDisposable>
         } | undefined
         if (presets !== undefined && typeof presets.acquireScope === 'function') {
           const lease = await presets.acquireScope(AGENTRY_PRESET_ID)
           try {
-            return this.ctx.tools.schemas(lease.key)
+            return this.ctx.tools.getAll(lease.key)
           } finally {
             await lease[Symbol.asyncDispose]()
           }
@@ -1254,7 +1254,13 @@ export class AgentsGateway {
         // No preset roster, or the default preset did not mount.
       }
     }
-    return this.ctx.tools.schemas()
+    try {
+      return this.ctx.tools.getAll()
+    } catch (error: unknown) {
+      // A name with two definitions in the deciding scope throws (ToolCompositionError); the catalog route must still answer.
+      this.ctx.logger.warn(`agents-api: tool catalog unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      return []
+    }
   }
 
   /**

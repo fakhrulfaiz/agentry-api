@@ -189,7 +189,7 @@ function fakeContext(options?: {
     llm: fakeLlm(),
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
     tools: {
-      schemas: () => [
+      getAll: () => [
         { name: 'web_search', description: 'Search the web', parameters: { type: 'object', properties: {} } },
         { name: 'web_fetch', description: 'Fetch a URL', parameters: { type: 'object', properties: { url: { type: 'string' } } } },
       ],

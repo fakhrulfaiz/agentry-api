@@ -38,7 +38,7 @@ async function start(presets: unknown) {
   const ctx = {
     logger: { warn: vi.fn() },
     get: (name: string) => name === 'agentPresets' ? presets : undefined,
-    tools: { schemas },
+    tools: { getAll: schemas },
   } as unknown as Context
   const api = new AgentsGateway(ctx, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(environments, new FakeSessionQuery()))
   const server = createServer((req, res) => {
