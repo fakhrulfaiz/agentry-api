@@ -65,6 +65,7 @@ import { DEFAULT_ALLOWED_MEDIA_TYPES, stagingDirectory, validateUploads, type Up
 import { createFilesystemFileStore, type FileStore } from './files/file-store.ts'
 import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
+import { packageVersion, resolveServerIdentity } from './server-identity.ts'
 import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
@@ -632,8 +633,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const features = resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] })
   // Platforms post to a public address; the local edition has none, so only polling channels run there (`AGENTRY_PUBLIC_WEBHOOKS=1` overrides).
   const publicWebhooks = process.env['AGENTRY_PUBLIC_WEBHOOKS'] === undefined || process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '' ? 'url' in config.database : process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '1'
+  const identityDir = 'file' in config.database
+    ? dirname(config.database.file)
+    : (config.uploads.dir?.trim() || join(process.env['DSH_HOME']?.trim() || join(process.env['HOME'] ?? '', '.dsh'), 'agentry'))
+  const server = resolveServerIdentity({ env: { id: process.env['AGENTRY_SERVER_ID'], label: process.env['AGENTRY_SERVER_LABEL'] }, dir: identityDir, version: packageVersion() })
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     features,
+    server,
     channels: config.channels,
     publicWebhooks,
     workflow: config.workflow,

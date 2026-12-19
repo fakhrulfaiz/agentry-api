@@ -1,5 +1,6 @@
 /** Public and shared types of the gateway. */
 
+import type { ServerIdentity } from '../server-identity.ts'
 import type { ChannelHealth } from '../channels/config.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
@@ -53,6 +54,8 @@ export interface Route {
 export interface GatewayOptions {
   /** Which optional features are on (default: all). */
   features?: Features
+  /** This server's identity for the public `GET /agents/server` (without it the route answers 404). */
+  server?: ServerIdentity
   /** Whether platforms can post to this API (default true). Off in the local edition: channels other than polling ones are unavailable. */
   publicWebhooks?: boolean
   /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */

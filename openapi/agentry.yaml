@@ -32,6 +32,35 @@ tags:
   - name: Machines
   - name: Health
 paths:
+  /v1/agents/server:
+    get:
+      summary: Who this server is
+      tags: [Agents]
+      security: []
+      description: "Extension. No key and no `OpenAI-Beta`, so a client can check an address before it sends a key. `id` is a UUID made once per install (`AGENTRY_SERVER_ID` sets it; otherwise `server-id` beside the SQLite file, in `uploads.dir`, or under the DSH home) and never changes; a client saves it and refuses an address that later answers with another. `label` is `AGENTRY_SERVER_LABEL` (default the host name). `capabilities.features` says which optional features run; a client uses a feature only when it is listed."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.server }
+                  data:
+                    type: object
+                    properties:
+                      id: { type: string, format: uuid }
+                      label: { type: string }
+                      version: { type: string }
+                      capabilities:
+                        type: object
+                        properties:
+                          descriptor: { type: integer }
+                          features: { type: object, additionalProperties: { type: boolean } }
+                        required: [descriptor, features]
+                    required: [id, label, version, capabilities]
+                required: [object, data]
   /v1/agents/features:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

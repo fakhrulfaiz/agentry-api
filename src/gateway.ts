@@ -109,6 +109,7 @@ import { VaultRoutes, VaultSourceRoutes } from './gateway/vault.ts'
 import { Bitwarden } from './secrets/bitwarden.ts'
 import { UsageRoutes } from './gateway/usage.ts'
 import { FeatureRoutes } from './gateway/features.ts'
+import { ServerDescriptorRoutes } from './gateway/server-descriptor.ts'
 import { ALL_FEATURES, type Features } from './features.ts'
 import { ProblemsService } from './usage/problems.ts'
 import { AgentsApiRequestError } from './errors.ts'
@@ -243,6 +244,7 @@ export class AgentsGateway {
   private readonly usageRoutes: UsageRoutes
   private readonly features: Features
   private readonly featureRoutes: FeatureRoutes
+  private readonly serverRoutes: ServerDescriptorRoutes
   private readonly machineRoutes: MachineRoutes
   /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
   private readonly connectWatcher = new ConnectWatcher()
@@ -333,6 +335,7 @@ export class AgentsGateway {
     const g = this
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
+    this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features)
     const host = this.makeHost()
     this.botComputers = new BotComputers({
       get store() { return g.store },
@@ -799,6 +802,7 @@ export class AgentsGateway {
     })
     const table: Route[] = [
       // Before `/agents/:agent_id`, so `features` is never read as an agent id.
+      { method: 'GET', pattern: '/agents/server', handler: (_req, res) => Promise.resolve(this.serverRoutes.show(res)) },
       { method: 'GET', pattern: '/agents/features', handler: (_req, res) => Promise.resolve(this.featureRoutes.list(res)) },
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
@@ -1158,6 +1162,11 @@ export class AgentsGateway {
     if (hook !== null) {
       if (this.#store === undefined) storeUnavailable(res, this.#storeError ?? 'agents store is opening')
       else await this.workflowRoutes.hook(req, res, hook[1]!, hook[2]!)
+      return
+    }
+    // The other route without a key: the server descriptor, so a client can check an address before sending a key.
+    if (req.method === 'GET' && new URL(req.url ?? '/', 'http://localhost').pathname.replace(/\/+$/, '') === `${this.prefix}/agents/server`) {
+      this.serverRoutes.show(res)
       return
     }
     const auth = requireAnyRole(await this.authenticator.authenticate(req), ['agentry-user', 'agentry-admin'])
