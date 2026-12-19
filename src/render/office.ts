@@ -1,10 +1,10 @@
 /**
  * Office previews: which files convert, the input cap, and how DSH's
- * `officeToPdf` failure codes become HTTP answers. Messages are plain and
+ * `officeKit` failure codes become HTTP answers. Messages are plain and
  * never carry engine diagnostics.
  */
 
-/** Office formats DSH's `officeToPdf` converts. */
+/** Office formats DSH's `officeKit` converts. */
 export type OfficeExtension = 'doc' | 'docx' | 'xls' | 'xlsx' | 'ppt' | 'pptx'
 
 const OFFICE = new Set<string>(['doc', 'docx', 'xls', 'xlsx', 'ppt', 'pptx'])

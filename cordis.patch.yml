@@ -37,17 +37,16 @@
 # the host-level skill layer, so every preset's tool-skill lists them by name.
 # workspace-dependencies mounts the prebuilt Python (python-docx, openpyxl, ...)
 # built by `pnpm run prepare:primary-runtime` in the DSH checkout.
-- insert:
-    - id: workspace-dependencies
-      name: '@deepseek-ai/dsh-tool-workspace-dependencies'
-      config:
-        source: !!js process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`
+# rc.4's web bundle already has both rows (desktop-only); these override them for every profile.
+- id: workspace-dependencies
+  disabled: false
+  config:
+    source: !!js process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`
 
-    - id: skill-office
-      name: '@deepseek-ai/dsh-skill-office'
-      config:
-        assetRoot: !!js (process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`) + '/../office-skills'
-        node: !!js (process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`) + '/dependencies/node/bin/node'
+- id: skill-office
+  config:
+    assetRoot: !!js (process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`) + '/../office-skills'
+    pythonEnvironment: workspace-dependencies
 
 # Composio Connect, profile-wide fallback for single-user setups: one MCP server,
 # tools appear as mcp__composio__*. The consumer key stays in the harness

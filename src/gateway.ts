@@ -1246,7 +1246,13 @@ export class AgentsGateway {
         // No preset roster, or the default preset did not mount.
       }
     }
-    return this.ctx.tools.getAll()
+    try {
+      return this.ctx.tools.getAll()
+    } catch (error: unknown) {
+      // A name with two definitions in the deciding scope throws (ToolCompositionError); the catalog route must still answer.
+      this.ctx.logger.warn(`agents-api: tool catalog unavailable: ${error instanceof Error ? error.message : String(error)}`)
+      return []
+    }
   }
 
   /**

@@ -254,7 +254,7 @@ function registerRunnable(agentCtx: Context, multi: string, app: RunnableTool): 
       schema: { type: 'string' },
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: typeof value === 'string' ? value : JSON.stringify(value) }],
     },
-    async execute(rawArgs: unknown, exec: { callId: string; signal: AbortSignal; agent?: unknown; toolSet?: unknown }) {
+    async execute(rawArgs: unknown, exec: { callId: string; signal: AbortSignal; agent?: unknown; toolStep?: unknown }) {
       const input = (rawArgs ?? {}) as Args
       const account = str(input['account'])
       let toolArgs: Record<string, unknown>
@@ -271,7 +271,7 @@ function registerRunnable(agentCtx: Context, multi: string, app: RunnableTool): 
         arguments: { tools: [{ tool_slug: app.slug, arguments: toolArgs, ...(account ? { account } : {}) }] },
       }
       const tools = agentCtx.tools as unknown as { execute(input: Record<string, unknown>): Promise<{ results: Array<{ result: { isError: boolean; content?: Array<{ type?: string; text?: string }> } }> }> }
-      const batch = await tools.execute({ calls: [call], signal: exec.signal, agent: exec.agent, toolSet: exec.toolSet, maxParallelToolCalls: 1 })
+      const batch = await tools.execute({ calls: [call], signal: exec.signal, agent: exec.agent, toolStep: exec.toolStep, maxParallelToolCalls: 1 })
       const result = batch.results[0]?.result
       if (!result) return JSON.stringify({ error: `${app.name}: no answer` })
       const text = textOf(result)

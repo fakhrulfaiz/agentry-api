@@ -2,8 +2,8 @@
  * `@agentry/api/working-directory`: DeepSeek Harness's host-level working-directory service
  * (`@deepseek-ai/dsh-working-directory`), which this bundle mounts in place of the base row.
  *
- * DSH's service registers an unscoped `system-prompt/assemble` hook that calls `ensure()` for every
- * Agent, so it stats a sandbox session's directory (`/workspace`) through the host filesystem and fails
+ * DSH's working-directory context plugin (`@deepseek-ai/dsh-working-directory-context`) registers an
+ * unscoped `system-prompt/assemble` hook that calls `ensure()` on this service for every Agent, so it stats a sandbox session's directory (`/workspace`) through the host filesystem and fails
  * the turn when the API host has no such folder. A sandbox session's preset (`agentry-sbx-*`) mounts its
  * own `dsh-working-directory` inside its isolated group, on the sandbox's filesystem. This service hands
  * `ensure()` for such an Agent to that service, so the folder is checked (and recovered) where the

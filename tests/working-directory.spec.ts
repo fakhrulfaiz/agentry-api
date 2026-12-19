@@ -15,8 +15,9 @@ import { MemorySessionDataService, createLiveSession } from './support/live-sess
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
-import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SystemPrompt, { renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
 import WorkingDirectoryService from '@deepseek-ai/dsh-working-directory'
+import * as WorkingDirectoryContext from '@deepseek-ai/dsh-working-directory-context'
 import AgentryWorkingDirectory from '../src/working-directory.ts'
 
 // DSH's services load `@deepseek-ai/dsh-scope` from its built entry; use that same copy (its scope tag is a module-private symbol).
@@ -39,6 +40,8 @@ async function composed() {
   await ctx.plugin(LocalFileSystem, { cwd: hostDir })
   // The host-level row, mounted at startup before any sandbox preset is registered.
   await ctx.plugin(AgentryWorkingDirectory)
+  // rc.4: the context plugin (not the service) calls `ensure` while the prompt assembles.
+  await ctx.plugin(WorkingDirectoryContext)
   // The sandbox preset: a scope whose isolated realm has its own fs (the sandbox's) and its own dsh-working-directory.
   const presetKey = {}
   const sandbox = createScope(ctx, presetKey).ctx.isolate('fs').isolate('workingDirectory')
@@ -75,11 +78,13 @@ async function composed() {
 }
 
 describe('Agentry working-directory service', () => {
-  it('ensures a sandbox session whose workspace exists only in the sandbox', async () => {
+  it('assembles a sandbox session whose workspace exists only in the sandbox', async () => {
     const { ctx, open, stats } = await composed()
     const agent = await open('sbx-session', SANDBOX_WORKSPACE, true)
-    await expect(ctx.workingDirectory.ensure(agent)).resolves.toBe(SANDBOX_WORKSPACE)
+    const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent })
+    expect(renderContextSnapshot(assembly)).toContain(`Current working directory: ${JSON.stringify(SANDBOX_WORKSPACE)}.`)
     expect(stats).toContain(SANDBOX_WORKSPACE)
+    await expect(ctx.workingDirectory.ensure(agent)).resolves.toBe(SANDBOX_WORKSPACE)
   })
 
   it('sets a new helper\'s folder where its parent chat runs, before the helper has joined the preset', async () => {
