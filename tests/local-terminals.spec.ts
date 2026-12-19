@@ -84,7 +84,8 @@ describe('terminals on This computer', () => {
   })
 
   it('picks PowerShell on Windows and the person\'s shell elsewhere', () => {
-    expect(hostShell('win32', {})).toEqual({ file: 'powershell.exe', args: ['-NoLogo'] })
+    expect(hostShell('win32', { SystemRoot: 'D:\\Win' })).toEqual({ file: 'D:\\Win\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'] })
+    expect(hostShell('win32', {}).file).toBe('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
     expect(hostShell('linux', { SHELL: '/usr/bin/fish' })).toEqual({ file: '/usr/bin/fish', args: ['-l'] })
     expect(hostShell('darwin', {})).toEqual({ file: '/bin/zsh', args: ['-l'] })
     void vi

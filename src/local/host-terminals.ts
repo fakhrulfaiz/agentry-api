@@ -7,7 +7,7 @@
  */
 import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
-import { dirname } from 'node:path'
+import { dirname, win32 } from 'node:path'
 import { TerminalError, type TerminalEvent } from '../sandbox/terminals.ts'
 import { hostProcessEnv } from './host-env.ts'
 
@@ -32,7 +32,8 @@ const MODULE = 'node-pty'
 
 /** The shell to start: PowerShell on Windows, else the person's shell. */
 export function hostShell(platform: NodeJS.Platform, source: Record<string, string | undefined>): { file: string; args: string[] } {
-  if (platform === 'win32') return { file: source['ComSpec'] !== undefined && /powershell/iu.test(source['ComSpec']) ? source['ComSpec'] : 'powershell.exe', args: ['-NoLogo'] }
+  // The full path: a PATH without System32 (a shell started with a trimmed environment) must not hide it.
+  if (platform === 'win32') return { file: win32.join(source['SystemRoot'] ?? source['windir'] ?? 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'), args: ['-NoLogo'] }
   return { file: source['SHELL'] ?? (platform === 'darwin' ? '/bin/zsh' : '/bin/bash'), args: ['-l'] }
 }
 
