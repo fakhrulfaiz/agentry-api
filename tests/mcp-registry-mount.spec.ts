@@ -66,7 +66,7 @@ describe('registry MCP servers at chat start', () => {
     expect((mountedGh.transport as { headers: Record<string, string> }).headers['Authorization']).toBe('Bearer fake-token-value')
     expect(mountedGh).toMatchObject({ required: false })
     // What the chat saw is kept on the entry, sorted, with sizes.
-    expect((await store.mcpServers.get(owner, gh.id))!.tools).toEqual([{ name: 'read', description: 'Read', tokens: expect.any(Number) }, { name: 'search', description: 'Search', tokens: expect.any(Number) }])
+    expect((await store.mcpServers.get(owner, gh.id))!.tools).toMatchObject([{ name: 'read', description: 'Read', tokens: expect.any(Number) }, { name: 'search', description: 'Search', tokens: expect.any(Number), parameters: { type: 'object' } }])
     // The stored entry keeps the reference, not the secret.
     expect(JSON.stringify(await store.mcpServers.get(owner, gh.id))).not.toContain('fake-token-value')
 

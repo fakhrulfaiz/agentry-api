@@ -9,7 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { isBotAgent } from './agent-kind.ts'
-import { testMcpServer, type McpTestResult } from './mcp-test.ts'
+import { callMcpTool, testMcpServer, type McpCallResult, type McpTestResult } from './mcp-test.ts'
 import { missingMessage, resolveTool } from './mcp-vault-refs.ts'
 import { AgentsApiMcpConfigError, normalizeServerName, validateMcpTool } from './mount-mcp-tools.ts'
 import { MASKED_SECRET, redactTool } from './redact.ts'
@@ -254,9 +254,25 @@ export async function testTransport(vault: Vault, owner: OwnerId, agentId: strin
   return await testMcpServer(resolvedTransport, hidden)
 }
 
+/** Resolve vault refs and call one tool on a transport. */
+export async function callTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown, tool: string, args: Record<string, unknown>): Promise<McpCallResult> {
+  const granted = vault.enabled ? agentId === undefined ? await vault.all(owner) : await vault.granted(owner, agentId) : []
+  const probe: OAIMcpTool = { type: 'mcp', server_label: 'test', transport: transport as OAIMcpTool['transport'] }
+  const resolved = typeof probe.transport === 'object' && probe.transport !== null ? resolveTool(probe, new Map(granted.map(secret => [secret.name, secret.value]))) : { tool: probe }
+  if ('missing' in resolved) return { ok: false, error: { code: 'invalid', message: missingMessage('test', resolved.missing).replace('MCP server test: ', '') } }
+  const resolvedTransport = resolved.tool.transport
+  const hidden = [...granted.map(secret => secret.value), ...Object.values((resolvedTransport.type === 'http' ? resolvedTransport.headers : resolvedTransport.env) ?? {})]
+  return await callMcpTool(resolvedTransport, tool, args, hidden)
+}
+
+/** Call one tool on a registry server. */
+export async function callServer(vault: Vault, owner: OwnerId, record: McpServerRecord, tool: string, args: Record<string, unknown>, agentId?: string): Promise<McpCallResult> {
+  return await callTransport(vault, owner, agentId, record.transport, tool, args)
+}
+
 /** The tools of a test result in the stored form. */
 export function toolsOfTest(result: McpTestResult & { ok: true }): McpServerTool[] {
-  return result.tools.map(tool => ({ name: tool.name, description: tool.description ?? null, tokens: tool.tokens })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  return result.tools.map(tool => ({ name: tool.name, description: tool.description ?? null, tokens: tool.tokens, ...(tool.parameters === undefined ? {} : { parameters: tool.parameters }) })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
 }
 
 /** Test a registry server and store what the test found on it. */

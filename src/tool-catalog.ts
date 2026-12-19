@@ -21,6 +21,7 @@ import { mountRememberTool } from './mount-remember-tool.ts'
 import { mountSandboxTools } from './mount-sandbox-tools.ts'
 import { mountScheduleTools } from './mount-schedule-tools.ts'
 import { mountSecretRequest } from './mount-secret-request.ts'
+import { mountConvertFile } from './mount-convert-file.ts'
 import { mountShowApp } from './mount-show-app.ts'
 import { mountSessionSearchTool } from './self-learning-recall.ts'
 import { mountSkillTools } from './skills/tools.ts'
@@ -79,7 +80,8 @@ export function ownToolCatalog(): ReadonlyMap<string, CatalogTool> {
   mountAgentryAppTools(ctx, { owner, store: stub, sessionId: 'catalog', key: async () => undefined, url: '', watch: () => {}, reserved: async () => new Set(), isWrite: () => false, scope: 'bot' })
   mountSandboxTools(ctx, { owner, store: stub, provider: stub, provision: stub, destroy: stub, describe: stub })
   mountSkillTools(ctx, { owner, deps: stub, agentId: async () => undefined })
-  mountShowApp(ctx, { store: stub, owner, sessionId: 'catalog', apps: async () => [] })
+  mountShowApp(ctx, { store: stub, owner, sessionId: 'catalog', apps: async () => [], runner: stub })
+  mountConvertFile(ctx, { runner: stub, workspace: stub })
   mountSecretRequest(ctx, { vault: stub, owner, agentId: 'catalog', sandbox: true })
   mountPublish(ctx, { service: stub, context: stub, reader: stub })
   mountRememberTool(ctx, { owner, store: stub, agentId: 'catalog' })
@@ -103,6 +105,8 @@ export interface GroupToolRow {
   description: string | null
   /** Estimated tokens, or `null` when this API has no schema for the tool (a DSH tool the Host did not list). */
   tokens: number | null
+  /** The tool's input schema (JSON Schema), or `null` when this API has none. */
+  parameters: Record<string, unknown> | null
 }
 
 /**
@@ -116,9 +120,9 @@ export function groupToolRows(groupId: string, host: ReadonlyMap<string, Catalog
   const own = ownToolCatalog()
   return group.tools.map((name) => {
     const tool = own.get(name) ?? host.get(name)
-    if (tool !== undefined) return { name, description: tool.description, tokens: toolTokens(tool) }
+    if (tool !== undefined) return { name, description: tool.description, tokens: toolTokens(tool), parameters: tool.parameters }
     const composio = name.startsWith('mcp__composio__') ? COMPOSIO_TOKENS[name.slice('mcp__composio__'.length)] : undefined
-    return { name, description: composio === undefined ? null : 'Composio search-and-run tool (schema from Composio).', tokens: composio ?? null }
+    return { name, description: composio === undefined ? null : 'Composio search-and-run tool (schema from Composio).', tokens: composio ?? null, parameters: null }
   })
 }
 
@@ -143,7 +147,7 @@ export function sizeToolList(modes: Readonly<Record<string, ToolMode>>, host: Re
     if (modes[group.id] === 'off') continue
     const rows = groupToolRows(group.id, host).filter(row => !hidden.has(row.name))
     rows.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
-    for (const row of rows) tools.push({ ...row, group: groupOfTool(row.name) ?? group.id })
+    for (const { name, description, tokens } of rows) tools.push({ name, description, tokens, group: groupOfTool(name) ?? group.id })
   }
   return { tools, tokens: tools.reduce((sum, row) => sum + (row.tokens ?? 0), 0) }
 }

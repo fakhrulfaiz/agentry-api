@@ -11,7 +11,7 @@
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import type { Store } from './store/store.ts'
-import { shippedDefaults, TOOL_GROUP_IDS, TOOL_KINDS, validateToolGroups, type ToolGroupModes, type ToolKind, type ToolMode } from './tool-groups.ts'
+import { BUILTIN_TOOL_GROUPS, registerExternalToolGroups, shippedDefaults, TOOL_GROUP_IDS, TOOL_KINDS, validateToolGroups, type ToolGroup, type ToolGroupModes, type ToolKind, type ToolMode } from './tool-groups.ts'
 import type { AgentryPreset } from './types.ts'
 
 /** The preset an agent or bot with no `preset` follows: exactly the tools agents had before presets existed. */
@@ -90,12 +90,31 @@ export interface ToolsConfig {
   defaultPreset: string
 }
 
+/** An external MCP/gateway tool source declared in config. Becomes a tool group. */
+export interface ExternalToolGroupConfig {
+  id: string
+  /** `mcp` or `gateway` (labeling only; behavior is the same: match by tool names/prefixes). */
+  kind?: 'mcp' | 'gateway'
+  label: string
+  summary: string
+  /** Exact tool names. */
+  tools?: string[]
+  /** Tool name prefixes (e.g. `mcp__myserver__`). */
+  prefixes?: string[]
+  /** Where in the tool list it sits. Defaults to `agent`. */
+  block?: ToolGroup['block']
+  /** Default mode per kind when config gives none. Defaults to `off`. */
+  defaults?: Partial<Record<ToolKind, ToolMode>>
+}
+
 /** What `tools:` may hold in the plugin config. */
 export interface ToolsConfigInput {
   defaults?: Partial<Record<ToolKind, ToolGroupModes>>
   /** Added to the shipped presets; one with a shipped id replaces it. */
   presets?: ShippedPresetConfig[]
   defaultPreset?: string
+  /** External MCP/gateway tool groups (each becomes a manageable group). */
+  external?: ExternalToolGroupConfig[]
 }
 
 /** A config problem; startup fails with it. */
@@ -115,8 +134,43 @@ function shipped(entry: ShippedPresetConfig): AgentryPreset {
  * @param input - the raw config, or absent.
  * @throws ToolsConfigError for unknown groups, kinds or modes, and a default preset that does not exist.
  */
+function parseExternalGroups(input: ExternalToolGroupConfig[] | undefined): ToolGroup[] {
+  const out: ToolGroup[] = []
+  const seen = new Set<string>(BUILTIN_TOOL_GROUPS.map((g) => g.id))
+  for (const entry of input ?? []) {
+    if (typeof entry.id !== 'string' || !/^[a-z][a-z0-9_-]{0,31}$/u.test(entry.id)) throw new ToolsConfigError(`external: id "${String(entry.id)}" must be 1 to 32 lowercase letters, digits, _ or -`)
+    if (seen.has(entry.id)) throw new ToolsConfigError(`external: duplicate group id "${entry.id}"`)
+    if (entry.kind !== undefined && entry.kind !== 'mcp' && entry.kind !== 'gateway') throw new ToolsConfigError(`external.${entry.id}: kind must be "mcp" or "gateway"`)
+    if (typeof entry.label !== 'string' || entry.label.trim() === '') throw new ToolsConfigError(`external.${entry.id}: label is required`)
+    if (typeof entry.summary !== 'string' || entry.summary.trim() === '') throw new ToolsConfigError(`external.${entry.id}: summary is required`)
+    const tools = Array.isArray(entry.tools) ? entry.tools.filter((t): t is string => typeof t === 'string' && t.length > 0) : []
+    const prefixes = Array.isArray(entry.prefixes) ? entry.prefixes.filter((p): p is string => typeof p === 'string' && p.length > 0) : []
+    if (tools.length === 0 && prefixes.length === 0) throw new ToolsConfigError(`external.${entry.id}: provide tools and/or prefixes`)
+    const block = entry.block ?? 'agent'
+    if (block !== 'shared' && block !== 'kind' && block !== 'agent') throw new ToolsConfigError(`external.${entry.id}: block must be shared, kind or agent`)
+    for (const kind of Object.keys(entry.defaults ?? {})) {
+      if (!(TOOL_KINDS as readonly string[]).includes(kind)) throw new ToolsConfigError(`external.${entry.id}.defaults: unknown kind "${kind}"`)
+      const mode = (entry.defaults as Record<string, unknown>)[kind]
+      if (mode !== 'loaded' && mode !== 'off') throw new ToolsConfigError(`external.${entry.id}.defaults.${kind}: use loaded or off`)
+    }
+    seen.add(entry.id)
+    out.push({ id: entry.id, label: entry.label.trim(), summary: entry.summary.trim(), tools, ...(prefixes.length > 0 ? { prefixes } : {}), block })
+  }
+  return out
+}
+
 export function resolveToolsConfig(input?: ToolsConfigInput | null): ToolsConfig {
+  const external = parseExternalGroups(input?.external)
+  registerExternalToolGroups(external)
+
   const defaults = shippedDefaults()
+  // External groups default to off unless configured.
+  for (const group of external) {
+    for (const kind of TOOL_KINDS) {
+      const configured = (input?.external ?? []).find((e) => e.id === group.id)?.defaults?.[kind]
+      defaults[kind][group.id] = configured ?? 'off'
+    }
+  }
   for (const [kind, groups] of Object.entries(input?.defaults ?? {})) {
     if (!(TOOL_KINDS as readonly string[]).includes(kind)) throw new ToolsConfigError(`defaults.${kind}: unknown kind; use ${TOOL_KINDS.join(', ')}`)
     const problem = validateToolGroups(groups, `defaults.${kind}`)

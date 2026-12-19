@@ -30,7 +30,7 @@ Kinds and their fields (${NODE_KINDS.join(', ')}):
 - prompt: text (fixed text or JSON to start from; takes no input).
 - llm: prompt, system, provider, model (empty = default). One model call.
 - agent: agentId (see list_agents), prompt. A whole agent chat with its tools.
-- code: language = ${CODE_LANGUAGES.join(' | ')}, code, sandboxId (see list_sandboxes). Input is on stdin, earlier results are in steps.json, printed text is the output (print JSON for fields).
+- code: language = ${CODE_LANGUAGES.join(' | ')}, code, sandboxId (see list_sandboxes, or "throwaway" for a fresh offline container with Python and pandas). Input is on stdin, earlier results are in steps.json, printed text is the output (print JSON for fields).
 - http: method = ${HTTP_METHODS.join(' | ')}, url (host written out, public addresses only, redirects not followed), headers ("Name: value" per line), body. {{secret:NAME}} uses a Vault value.
 - set: values ("name: value" per line), output is a JSON object.
 - app: tool (action slug, see find_app_actions), args (a JSON object as text).

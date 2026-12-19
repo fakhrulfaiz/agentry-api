@@ -750,6 +750,41 @@ paths:
                       server: { $ref: "#/components/schemas/McpServerEntry" }
                     required: [server]
         "404": { description: Unknown server or `agent_id`. }
+  /v1/agents/mcp_servers/{server_id}/call:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: server_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Call one tool of a registry MCP server
+      description: "Extension. Connects with the stored transport, runs `tools/call` for `tool` with `arguments` and disconnects (15 s limit). `{{vault.NAME}}` references resolve as for the server test. Always `200`: `{ ok: true, result }` or `{ ok: false, error: { code, message } }`."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                tool:
+                  type: string
+                arguments:
+                  type: object
+                agent_id:
+                  type: string
+              required:
+                - tool
+      responses:
+        "200":
+          description: The tool's result, or why the call failed
+        "400":
+          description: Invalid body
+        "404":
+          description: Unknown server or agent
   /v1/agents/mcp_servers/test:
     post:
       summary: Try an MCP server before saving it
@@ -2173,6 +2208,102 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Make an app tool
+      description: "Extension. Body `{ app, slug }`: saves a wrapper tool for that Composio action, named after it, with inputs read from the action's schema through the owner's connector key. `write` is decided by the server. 400 when the key is missing, the action is already saved, or a required argument is not a simple value."
+      tags:
+        - Apps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                app:
+                  type: string
+                slug:
+                  type: string
+              required:
+                - app
+                - slug
+      responses:
+        "200":
+          description: The saved app tool, in the list's shape
+        "400":
+          description: The tool could not be made
+  /v1/agents/app-tools/actions:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List an app's actions
+      description: "Extension. Every action Composio lists for `app` (from its public docs, cached for a day), each with `write`: whether an app tool made for it asks before it runs. 502 when the list cannot be loaded."
+      tags:
+        - Apps
+      parameters:
+        - name: app
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  app:
+                    type: string
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        slug:
+                          type: string
+                        title:
+                          type: string
+                        description:
+                          type: string
+                        write:
+                          type: boolean
+        "400":
+          description: Invalid `app`
+        "502":
+          description: The list could not be loaded
+  /v1/agents/app-tools/{app_tool_id}/run:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: app_tool_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Run a saved app tool once
+      description: "Extension. Body `{ arguments }` (the tool's inputs). Runs the Composio action as the owner, without a chat or an approval prompt. `200` with `{ ok: true, result }` or `{ ok: false, error: { message } }`."
+      tags:
+        - Apps
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                arguments:
+                  type: object
+      responses:
+        "200":
+          description: The action's result, or why it failed
+        "400":
+          description: Invalid body
+        "404":
+          description: Unknown app tool
   /v1/agents/app-tools/{app_tool_id}:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

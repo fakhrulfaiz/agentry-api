@@ -1218,6 +1218,8 @@ export interface McpServerTool {
   description: string | null
   /** Estimated tokens of the tool's schema, or `null` when unknown. */
   tokens: number | null
+  /** Input schema, when the last test or chat start saw one. */
+  parameters?: Record<string, unknown>
 }
 
 /** A registry MCP server as stored: the transport holds real header and env values, so it is redacted before it leaves the API. */
