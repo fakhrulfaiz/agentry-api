@@ -23,4 +23,22 @@ fi
 host=${AGENTRY_BIND_HOST:-$(hostname -i | awk '{print $1}')}
 set -- --profile agents --no-open --host "$host" --port "$PORT"
 [ -n "${AGENTRY_PUBLIC_URL:-}" ] && set -- "$@" --public-url "$AGENTRY_PUBLIC_URL"
+
+# DSH's Host fence answers 403 to any Host that is not loopback, the bind address or a --trusted-host
+# (an advertised --public-url does not count). Trust: this container's hostname and address (the
+# HEALTHCHECK and peers on the Docker network), the host of AGENTRY_PUBLIC_URL, and everything in
+# AGENTRY_TRUSTED_HOSTS (comma-separated: reverse proxy name, host.docker.internal, Agentry Web's
+# name for the API). An entry without a port matches any port.
+trust_list="$(hostname),$host"
+if [ -n "${AGENTRY_PUBLIC_URL:-}" ]; then
+  pub=${AGENTRY_PUBLIC_URL#*://}; pub=${pub%%/*}
+  trust_list="$trust_list,$pub"
+fi
+trust_list="$trust_list,${AGENTRY_TRUSTED_HOSTS:-}"
+old_ifs=$IFS; IFS=,
+for t in $trust_list; do
+  t=$(printf '%s' "$t" | tr -d ' ')
+  [ -n "$t" ] && set -- "$@" --trusted-host "$t"
+done
+IFS=$old_ifs
 exec dsh "$@"

@@ -29,6 +29,7 @@ pinned to that version) and live in this folder. Compose reads `.env` for both s
 | `COMPOSIO_API_KEY` | optional; without it the Composio entry does not start (a startup warning) |
 | `AGENTRY_SANDBOX_URL` / `AGENTRY_SANDBOX_KEY` | optional, both or neither: Agentry Sandbox |
 | `AGENTRY_PUBLIC_URL` | optional: the public address behind a proxy |
+| `AGENTRY_TRUSTED_HOSTS` | optional, comma-separated names the API is reached by: the reverse proxy's name, `host.docker.internal`, Agentry Web's service name for the API. DSH answers 403 to any other `Host` (the entrypoint already trusts the container's hostname and address and the host of `AGENTRY_PUBLIC_URL`; an entry without a port matches any port) |
 | `AGENTRY_API_TAG`, `AGENTRY_API_PORT` | image tag (default `latest`), host port (default 3080) |
 
 The data volume (`/data`) holds the DSH home (`/data/dsh`: profile, settings, Session logs),
@@ -38,9 +39,9 @@ image refreshes the other profile files on every start and never touches that on
 
 The server binds the container's own address (DSH rejects wildcard binds); the port is published on
 `127.0.0.1` only because it serves plain HTTP. For other machines, put a TLS reverse proxy in front
-and set `AGENTRY_PUBLIC_URL`.
+and set `AGENTRY_PUBLIC_URL`; the proxy must send the public name as `Host`, which the entrypoint trusts for you (list any other name in `AGENTRY_TRUSTED_HOSTS`).
 
-**Agentry Web** on the same machine reaches it at `http://host.docker.internal:3080`.
+**Agentry Web** on the same machine reaches it at `http://host.docker.internal:3080`; add `host.docker.internal` to `AGENTRY_TRUSTED_HOSTS`, or every call answers 403.
 
 **Agentry Sandbox** works from the container too: set `AGENTRY_SANDBOX_URL` (e.g.
 `http://host.docker.internal:3090` for the service on this machine) and `AGENTRY_SANDBOX_KEY`.
