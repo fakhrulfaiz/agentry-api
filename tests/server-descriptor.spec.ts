@@ -53,7 +53,7 @@ describe('GET /agents/server', () => {
     const call = await start(true)
     expect(await call('/agents/server')).toEqual({
       status: 200,
-      body: { object: 'agentry.server', data: { id: ID, label: 'Office', version: '1.2.3', capabilities: { descriptor: 1, features: { bots: false } } } },
+      body: { object: 'agentry.server', data: { id: ID, label: 'Office', version: '1.2.3', capabilities: { descriptor: 1, auth: { apiKey: true }, features: { bots: false } } } },
     })
   })
 

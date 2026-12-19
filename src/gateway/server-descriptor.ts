@@ -23,7 +23,7 @@ export class ServerDescriptorRoutes {
         id: identity.id,
         label: identity.label,
         version: identity.version,
-        capabilities: { descriptor: DESCRIPTOR_VERSION, features: Object.fromEntries(Object.entries(this.features.list()).map(([id, f]) => [id, f.enabled])) },
+        capabilities: { descriptor: DESCRIPTOR_VERSION, auth: { apiKey: identity.apiKeys !== false }, features: Object.fromEntries(Object.entries(this.features.list()).map(([id, f]) => [id, f.enabled])) },
       },
     })
   }

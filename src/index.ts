@@ -637,6 +637,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ? dirname(config.database.file)
     : (config.uploads.dir?.trim() || join(process.env['DSH_HOME']?.trim() || join(process.env['HOME'] ?? '', '.dsh'), 'agentry'))
   const server = resolveServerIdentity({ env: { id: process.env['AGENTRY_SERVER_ID'], label: process.env['AGENTRY_SERVER_LABEL'] }, dir: identityDir, version: packageVersion() })
+  server.apiKeys = config.auth.mode !== 'production'
   const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
     features,
     server,

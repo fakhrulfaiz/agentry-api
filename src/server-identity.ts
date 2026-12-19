@@ -15,6 +15,8 @@ export interface ServerIdentity {
   label: string
   /** The `@agentry/api` version. */
   version: string
+  /** Whether this server accepts an API key (false when only Keycloak sign-in works). Default true. */
+  apiKeys?: boolean
 }
 
 /**

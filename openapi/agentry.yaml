@@ -57,8 +57,13 @@ paths:
                         type: object
                         properties:
                           descriptor: { type: integer }
+                          auth:
+                            type: object
+                            properties:
+                              apiKey: { type: boolean, description: "false when only Keycloak sign-in works (production mode)" }
+                            required: [apiKey]
                           features: { type: object, additionalProperties: { type: boolean } }
-                        required: [descriptor, features]
+                        required: [descriptor, auth, features]
                     required: [id, label, version, capabilities]
                 required: [object, data]
   /v1/agents/features:
