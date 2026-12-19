@@ -120,7 +120,7 @@ describe('deleting an environment', () => {
     const run = await startRun()
     const evict = vi.fn(async () => { order.push('evict'); dead = true })
     const routes = new EnvironmentRoutes({
-      terminals: { closeEnvironment: vi.fn() }, browserLive: { closeEnvironment: vi.fn() }, browserProbes: new Map(),
+      terminals: { closeEnvironment: vi.fn() }, hostTerminals: { closeEnvironment: vi.fn() }, browserLive: { closeEnvironment: vi.fn() }, browserProbes: new Map(),
       sandboxes: new Map([['sandbox', { destroy: vi.fn(async () => { order.push('destroy') }) }]]),
       sandboxPresets: { evict },
       ctx: { logger: { warn: vi.fn() } },
