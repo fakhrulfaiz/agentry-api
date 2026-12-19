@@ -12,6 +12,8 @@ import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { createSessionHistory } from '../src/history/session-history.ts'
+import { storedDoc } from '../src/doc-model.ts'
+import { DOC_STORED_MAX } from '../src/mount-show-app.ts'
 import { mountShowApp, runShowApp, SHOW_APP_HTML_MAX } from '../src/mount-show-app.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
@@ -57,7 +59,9 @@ async function start() {
     const res = await fetch(`${origin}/v1${path}`, { method, headers: { 'x-owner': owner }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
     return { status: res.status, body: await res.json() as any }
   }
-  return { call, store, query, show, history: createSessionHistory(query) }
+  /** The saved sheet of one app, as the listing gives it. */
+  const saved = async (appId: string): Promise<string> => (await call('alice', 'GET', '/agents/sessions/s1/apps')).body.data.find((app: any) => app.app_id === appId).html
+  return { call, saved, store, query, show, history: createSessionHistory(query) }
 }
 
 describe('app edits', () => {
@@ -98,9 +102,9 @@ describe('apps made by hand (POST) and edit_app', () => {
     expect(made.body.app_id).toMatch(/^app_[0-9a-f]{12}$/u)
     const list = await t.call('alice', 'GET', '/agents/sessions/s1/apps')
     expect(list.body.data.map((app: any) => app.app_id)).toEqual(['app_a', made.body.app_id])
-    expect(list.body.data[1]).toMatchObject({ kind: 'doc', edited: true, html: '<p></p>', updated_at: made.body.updated_at, versions: 1 })
+    expect(list.body.data[1]).toMatchObject({ kind: 'doc', edited: true, html: storedDoc('<p></p>'), updated_at: made.body.updated_at, versions: 1 })
     const saved = await t.call('alice', 'PUT', `/agents/sessions/s1/apps/${String(made.body.app_id)}`, { html: '<p>hi</p>', base_updated_at: made.body.updated_at })
-    expect(saved).toMatchObject({ status: 200, body: { kind: 'doc', html: '<p>hi</p>', edited: true } })
+    expect(saved).toMatchObject({ status: 200, body: { kind: 'doc', html: storedDoc('<p>hi</p>'), edited: true } })
     expect((await t.call('alice', 'PUT', `/agents/sessions/s1/apps/${String(made.body.app_id)}`, { html: '<p>x</p>', base_updated_at: made.body.updated_at - 5 })).status).toBe(409)
     const post = (owner: string, session: string, body: object) => t.call(owner, 'POST', `/agents/sessions/${session}/apps`, body)
     expect((await post('alice', 's1', { title: '', kind: 'doc' })).status).toBe(400)
@@ -108,7 +112,7 @@ describe('apps made by hand (POST) and edit_app', () => {
     expect((await post('alice', 's1', { title: 'x'.repeat(121), kind: 'doc' })).status).toBe(400)
     expect((await post('bob', 's1', { title: 'x', kind: 'doc' })).status).toBe(404)
     expect((await post('alice', 'nope', { title: 'x', kind: 'doc' })).status).toBe(404)
-    expect(await post('alice', 's1', { title: 'x', kind: 'doc', html: 'a'.repeat(SHOW_APP_HTML_MAX + 1) })).toMatchObject({ status: 413, body: { error: { code: 'app_too_large' } } })
+    expect(await post('alice', 's1', { title: 'x', kind: 'doc', html: 'a'.repeat(DOC_STORED_MAX + 1) })).toMatchObject({ status: 413, body: { error: { code: 'app_too_large' } } })
   })
 
   function tools(t: Awaited<ReturnType<typeof start>>) {
@@ -116,21 +120,22 @@ describe('apps made by hand (POST) and edit_app', () => {
     mountShowApp({ tools: { register: (d: { name: string; execute: (a: unknown) => Promise<unknown> }) => { registered.set(d.name, d.execute) } } } as unknown as Context, {
       store: t.store, owner: ownerId('alice'), sessionId: 's1', apps: id => t.history.apps(id),
     })
-    return { show: registered.get('show_app')!, read: registered.get('read_app')!, edit: registered.get('edit_app')! }
+    return { show: registered.get('show_app')!, read: registered.get('read_app')!, edit: registered.get('edit_app')!, editDoc: registered.get('edit_doc')! }
   }
 
   it('edit_app replaces text, refuses a missing or repeated find, and guards an unread hand edit', async () => {
     const t = await start()
-    const { read, edit, show } = tools(t)
+    const { read, edit, editDoc, show } = tools(t)
     expect(await edit({ app_id: 'app_a', find: 'one', replace: 'uno' })).toEqual({ app_id: 'app_a', title: 'Deck', kind: 'slides', html: '<p>uno</p>' })
     await expect(edit({ app_id: 'app_a', find: 'zzz', replace: 'x' })).rejects.toThrow(/not found/u)
     await expect(edit({ app_id: 'nope', find: 'a', replace: 'b' })).rejects.toThrow(/No app/u)
     // The person made a doc by hand with a repeated word.
     const made = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Doc', kind: 'doc', html: '<p>a b a</p>' })).body
-    await expect(edit({ app_id: made.app_id, find: 'a', replace: 'c' })).rejects.toThrow(/Call read_app first/u)
-    expect((await read({ app_id: made.app_id })).html).toBe('<p>a b a</p>')
-    await expect(edit({ app_id: made.app_id, find: 'a', replace: 'c' })).rejects.toThrow(/2 times/u)
-    expect(await edit({ app_id: made.app_id, find: 'a', replace: 'c', replace_all: true })).toMatchObject({ kind: 'doc', html: '<p>c b c</p>' })
+    await expect(edit({ app_id: made.app_id, find: 'a', replace: 'c' })).rejects.toThrow(/change it with edit_doc/u)
+    const ops = [{ op: 'replace', from: 1, markdown: 'c b c' }]
+    await expect(editDoc({ app_id: made.app_id, ops })).rejects.toThrow(/Call read_app first/u)
+    expect((await read({ app_id: made.app_id })).blocks).toBe('[1] a b a')
+    expect(await editDoc({ app_id: made.app_id, ops })).toMatchObject({ kind: 'doc', saved: true, blocks: '[1] c b c' })
     // show_app on a hand-made app keeps its kind.
     expect(await show({ title: 'Doc', app_id: made.app_id, html: '<p>new</p>' })).toMatchObject({ kind: 'doc' })
   })
@@ -145,7 +150,7 @@ describe('apps made by hand (POST) and edit_app', () => {
 })
 
 describe('the per-turn canvas note', () => {
-  it('names a hand-made doc until the agent reads or rewrites it, and stays empty for other chats', async () => {
+  it('lists the chat\'s canvas items, asking for a read only while a hand edit is unread', async () => {
     const t = await start()
     let text: () => string = () => ''
     let order = 0
@@ -159,7 +164,10 @@ describe('the per-turn canvas note', () => {
     expect(text()).toBe('')
     expect(order).toBeGreaterThan(0)
     const made = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Plan', kind: 'doc', html: '<p>x</p>' })).body
-    expect(text()).toBe(`This chat has an open canvas item the person made or edited by hand and you have not read:\n- "Plan" (app_id ${String(made.app_id)}, kind doc)\n"This document", "this page" or "it" means this one. Call read_app first. Then change a passage with edit_app, or rewrite it with show_app and this app_id. Never create files for it.`)
+    expect(text().split('\n')[1]).toBe(`- "Plan" (app_id ${String(made.app_id)}, kind doc, edited by hand: call read_app first)`)
+    expect(text()).toContain('never draft in files or the shell')
+    const blank = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Empty', kind: 'doc', html: '<p></p>' })).body
+    expect(text()).toContain(`- "Empty" (app_id ${String(blank.app_id)}, kind doc, blank: write it now)`)
     // Once the agent rewrites it, the note goes and a rewrite lists as the newest version.
     const registered = new Map<string, (args: unknown) => Promise<any>>()
     const full = { ...(ctx as object), tools: { register: (d: { name: string; execute: (a: unknown) => Promise<unknown> }) => { registered.set(d.name, d.execute) } } } as unknown as Context
@@ -167,9 +175,9 @@ describe('the per-turn canvas note', () => {
     await registered.get('read_app')!({ app_id: made.app_id })
     const shown = await registered.get('show_app')!({ title: 'Plan', app_id: made.app_id, html: '<h1>Proposal</h1>' })
     expect(shown).toMatchObject({ app_id: made.app_id, kind: 'doc' })
-    t.show('c9', { title: 'Plan', app_id: made.app_id, html: '<h1>Proposal</h1>' }, shown, Date.now() + 1000)
+    t.show('c9', { title: 'Plan', app_id: made.app_id, html: '# Proposal' }, shown, Date.now() + 1000)
     const list = await t.call('alice', 'GET', '/agents/sessions/s1/apps')
-    expect(list.body.data.find((app: any) => app.app_id === made.app_id)).toMatchObject({ kind: 'doc', html: '<h1>Proposal</h1>', edited: false })
+    expect(list.body.data.find((app: any) => app.app_id === made.app_id)).toMatchObject({ kind: 'doc', html: storedDoc('# Proposal'), edited: false })
   })
 })
 
@@ -246,19 +254,21 @@ describe('sheets', () => {
     expect(published).toMatchObject({ status: 400, body: { error: { code: 'kind_not_publishable' } } })
   })
 
-  it('edit_cells sets, clears and reports errors; the log counts it as a version', async () => {
+  it('edit_cells sets, clears and reports errors; the result does not carry the sheet', async () => {
     const t = await start()
     const made = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Budget', kind: 'sheet' })).body
     const tools = mount(t)
     const cells = tools.get('edit_cells')!
-    await expect(cells({ app_id: made.app_id, cells: { A1: 'x' } })).rejects.toThrow(/Call read_app first/u)
-    await tools.get('read_app')!({ app_id: made.app_id })
+    // A sheet with the person's cells in it is read before it is changed; a blank one is written at once.
+    const typed = (await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Typed', kind: 'sheet', html: '{"sheets":[{"name":"Sheet1","cells":{"A1":"mine"}}]}' })).body
+    await expect(cells({ app_id: typed.app_id, cells: { A1: 'x' } })).rejects.toThrow(/Call read_app first/u)
     const first = await cells({ app_id: made.app_id, cells: { A1: 'Item', B1: 3.5, B2: '=B1*2', C1: false } })
-    expect(first).toEqual({ app_id: made.app_id, title: 'Budget', kind: 'sheet', html: '{"sheets":[{"name":"Sheet1","cells":{"A1":"Item","B1":3.5,"B2":"=B1*2","C1":false}}]}' })
+    expect(first).toEqual({ app_id: made.app_id, title: 'Budget', kind: 'sheet', saved: true })
+    const written = '{"sheets":[{"name":"Sheet1","cells":{"A1":"Item","B1":3.5,"B2":"=B1*2","C1":false}}]}'
     t.query.append('s1', logEvent('tool/call', { callId: 'k1', name: 'edit_cells', arguments: JSON.stringify({ app_id: made.app_id, cells: {} }) }, 200, Date.now() + 1000))
     t.query.append('s1', logEvent('tool/result', { message: { source: { kind: 'tool', callId: 'k1' }, content: [{ toolCallId: 'k1', content: [{ type: 'text', text: JSON.stringify(first) }], isError: false }] } }, 201, Date.now() + 1000))
     const list = await t.call('alice', 'GET', '/agents/sessions/s1/apps')
-    expect(list.body.data.find((app: any) => app.app_id === made.app_id)).toMatchObject({ kind: 'sheet', versions: 1, edited: false, html: first.html })
+    expect(list.body.data.find((app: any) => app.app_id === made.app_id)).toMatchObject({ kind: 'sheet', versions: 1, edited: true, html: written })
     await expect(cells({ app_id: made.app_id, sheet: 'Nope', cells: { A1: 1 } })).rejects.toThrow(/No sheet "Nope" in this app \(sheets: Sheet1\)/u)
     await expect(cells({ app_id: made.app_id, cells: { ZZ9: 1 } })).rejects.toThrow(/"ZZ9" is not an A1 cell/u)
     await expect(cells({ app_id: made.app_id, cells: { A1: [1] } })).rejects.toThrow(/Cell A1: the value must be a text/u)
@@ -268,7 +278,8 @@ describe('sheets', () => {
     await expect(cells({ cells: { A1: 1 } })).rejects.toThrow(/app_id is required/u)
     await expect(cells({ app_id: made.app_id, cells: { A1: 'x'.repeat(SHOW_APP_HTML_MAX) } })).rejects.toThrow(/too long|too large/u)
     // The hand-made sheet's later edit_app result must stay a valid workbook.
-    expect(JSON.parse((await cells({ app_id: made.app_id, cells: { A1: null, C1: null } })).html).sheets[0].cells).toEqual({ B1: 3.5, B2: '=B1*2' })
+    await cells({ app_id: made.app_id, cells: { A1: null, C1: null } })
+    expect(JSON.parse(await t.saved(made.app_id)).sheets[0].cells).toEqual({ B1: 3.5, B2: '=B1*2' })
   })
 
   it('validates charts on a sheet and says what is wrong', () => {
@@ -295,12 +306,13 @@ describe('sheets', () => {
     const cells = tools.get('edit_cells')!
     await tools.get('read_app')!({ app_id: made.app_id })
     const chart = { type: 'line', title: 'Trend', range: 'A1:B3' }
-    const both = await cells({ app_id: made.app_id, cells: { A1: 'Day', B1: 'Sales', A2: 'Mon', B2: 3 }, charts: [chart] })
-    expect(JSON.parse(both.html).sheets[0]).toEqual({ name: 'Sheet1', cells: { A1: 'Day', B1: 'Sales', A2: 'Mon', B2: 3 }, charts: [chart] })
-    const alone = await cells({ app_id: made.app_id, charts: [chart, { ...chart, type: 'area' }] })
-    expect(JSON.parse(alone.html).sheets[0].charts).toHaveLength(2)
-    expect(JSON.parse(alone.html).sheets[0].cells).toEqual({})
-    expect(JSON.parse((await cells({ app_id: made.app_id, cells: {}, charts: [] })).html).sheets[0]).not.toHaveProperty('charts')
+    const sheet = async () => JSON.parse(await t.saved(made.app_id)).sheets[0]
+    await cells({ app_id: made.app_id, cells: { A1: 'Day', B1: 'Sales', A2: 'Mon', B2: 3 }, charts: [chart] })
+    expect(await sheet()).toEqual({ name: 'Sheet1', cells: { A1: 'Day', B1: 'Sales', A2: 'Mon', B2: 3 }, charts: [chart] })
+    await cells({ app_id: made.app_id, charts: [chart, { ...chart, type: 'area' }] })
+    expect((await sheet()).charts).toHaveLength(2)
+    await cells({ app_id: made.app_id, cells: {}, charts: [] })
+    expect(await sheet()).not.toHaveProperty('charts')
     await expect(cells({ app_id: made.app_id })).rejects.toThrow(/cells or charts is required/u)
     await expect(cells({ app_id: made.app_id, charts: [{ ...chart, range: 'B2' }] })).rejects.toThrow(/Sheet "Sheet1": charts\[0\]: range must be a range/u)
     await expect(cells({ app_id: made.app_id, charts: 'x' })).rejects.toThrow(/charts must be a list/u)
@@ -312,7 +324,7 @@ describe('sheets', () => {
     const ctx = { tools: { register: () => {} }, get: () => ({}), systemPrompt: { context: (c: { text: () => string }) => { text = c.text } } } as unknown as Context
     mountShowApp(ctx, { store: t.store, owner: ownerId('alice'), sessionId: 's1', apps: id => t.history.apps(id) })
     await t.call('alice', 'POST', '/agents/sessions/s1/apps', { title: 'Budget', kind: 'sheet' })
-    expect(text()).toContain('kind sheet)')
+    expect(text()).toContain('kind sheet, blank: write it now)')
     expect(text()).toContain('For a sheet, change cells with edit_cells.')
   })
 })

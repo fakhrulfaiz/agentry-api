@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { refreshCanvasNote } from '../mount-show-app.ts'
 import { settleCodingCalls } from '../coding/runs.ts'
 import { NOTE_FLAG } from '../coding/note-block.ts'
 import { codingHost } from '../coding/host.ts'
@@ -473,6 +474,10 @@ export class SessionEvents {
       this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)
       return undefined
     })
+    // The model is told what is on the canvas before each new turn of a chat that already has some.
+    if ((this.host.sessionRegistry.get(sessionId)?.projector.turns.length ?? 0) > 0) {
+      await refreshCanvasNote(sessionId).catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not read the canvas of ${sessionId}: ${errorMessage(error)}`) })
+    }
     return new Promise((resolve, reject) => {
       try {
         const agent = this.host.ctx.agents.get(SessionId(sessionId))

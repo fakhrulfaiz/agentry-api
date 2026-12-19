@@ -3,6 +3,8 @@
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { itemsFromEvent } from '../items.ts'
 import { EDIT_APP_TOOL, EDIT_CELLS_TOOL, SHOW_APP_TOOL, type ShowAppKind } from '../mount-show-app.ts'
+import { storedDeck } from '../deck-model.ts'
+import { storedDoc } from '../doc-model.ts'
 import type { AppEditRow } from '../store/store.ts'
 
 /** The latest version of one app, as returned by `GET /v1/agents/sessions/{id}/apps` and `PUT .../apps/{app_id}`. */
@@ -77,9 +79,12 @@ function handMade(edit: AppEditRow): AppEntry {
  * @returns `undefined` when neither exists.
  */
 export function appOf(shown: ShownApp | undefined, edit: AppEditRow | undefined): AppEntry | undefined {
-  if (shown !== undefined) return currentApp(shown, edit)
-  return edit === undefined ? undefined : handMade(edit)
+  if (shown !== undefined) return asStored(currentApp(shown, edit))
+  return edit === undefined ? undefined : asStored(handMade(edit))
 }
+
+/** A document is always given out as a document: the agent's Markdown, and HTML stored before, are converted here. */
+const asStored = (app: AppEntry): AppEntry => (app.kind === 'doc' ? { ...app, html: storedDoc(app.html) } : app.kind === 'deck' ? { ...app, html: storedDeck(app.html) } : app)
 
 /**
  * The version of one app that counts: the person's edit when it is newer than the agent's last `show_app`.
@@ -102,5 +107,5 @@ export function currentApps(shown: readonly ShownApp[], edits: readonly AppEditR
   const seen = new Set(shown.map(app => app.app_id))
   // Apps made by hand have no log line: they follow the logged ones, oldest first.
   const made = edits.filter(edit => !seen.has(edit.appId)).sort((a, b) => a.createdAtMs - b.createdAtMs).map(handMade)
-  return [...shown.map(app => currentApp(app, byApp.get(app.app_id))), ...made]
+  return [...shown.map(app => currentApp(app, byApp.get(app.app_id))), ...made].map(asStored)
 }

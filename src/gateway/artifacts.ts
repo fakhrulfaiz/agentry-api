@@ -4,15 +4,19 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath, writeFile } from 'node:fs/promises'
+import { join, sep } from 'node:path'
 import { createHash, randomBytes } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam } from '../http.ts'
+import { storedDeck } from '../deck-model.ts'
+import { storedDoc } from '../doc-model.ts'
 import { appOf, currentApps } from '../history/apps.ts'
-import { refreshCanvasNote, SHOW_APP_HTML_MAX, SHOW_APP_KINDS, SHOW_APP_TITLE_MAX } from '../mount-show-app.ts'
+import { sheetDataOf } from '../files/sheet-data.ts'
+import { DOC_STORED_MAX, refreshCanvasNote, SHOW_APP_HTML_MAX, SHOW_APP_KINDS, SHOW_APP_TITLE_MAX } from '../mount-show-app.ts'
 import { parseWorkbook, SheetError } from '../sheet-workbook.ts'
 import { MAX_FILE_BYTES, PublishError, siteName } from '../publish/files.ts'
 import type { PublishDestination } from '../publish/types.ts'
@@ -25,6 +29,9 @@ import { type SandboxTarget } from '../history/sandbox-changes.ts'
 import { WorkspaceUnavailableError, type SessionFile } from '../render/office-api.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+
+/** Largest full file kept behind a sheet. */
+const SHEET_DATA_MAX_BYTES = 64 * 1024 * 1024
 
 const BLANK_WORKBOOK = '{"sheets":[{"name":"Sheet1","cells":{}}]}'
 
@@ -178,6 +185,106 @@ export class ArtifactRoutes {
     json(res, 200, { object: 'list', data: currentApps(shown, await this.host.store.appEdits.list(owner, sessionId)) })
   }
 
+  /** `{ data: { name, rows } }` for a sheet that shows only the first rows of a file, `{ data: null }` otherwise. */
+  async getAppData(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    json(res, 200, { data: await sheetDataOf(this.host.keptFiles).info(sessionId, routeParam(params, 'app_id')) ?? null })
+  }
+
+  /** Keeps the whole file behind a sheet: the body is CSV, `?name=` the file's name and `?rows=` its data rows. */
+  async putAppData(req: IncomingMessage, res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const appId = routeParam(params, 'app_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    if (!/^[A-Za-z0-9_-]{1,64}$/u.test(appId)) { badRequest(res, 'app_id is not an app id'); return }
+    const name = url.searchParams.get('name')?.trim().slice(0, 200) ?? ''
+    const rows = Number(url.searchParams.get('rows'))
+    if (name === '' || !Number.isSafeInteger(rows) || rows < 0) { badRequest(res, 'name and rows are required'); return }
+    const chunks: Buffer[] = []
+    let size = 0
+    for await (const chunk of req) {
+      size += (chunk as Buffer).byteLength
+      if (size <= SHEET_DATA_MAX_BYTES) chunks.push(chunk as Buffer)
+    }
+    if (size > SHEET_DATA_MAX_BYTES) {
+      json(res, 413, { error: { type: 'invalid_request_error', code: 'file_too_large', message: 'The file is too large (at most 64 MB).' } })
+      return
+    }
+    await sheetDataOf(this.host.keptFiles).put(sessionId, appId, { name, rows }, Buffer.concat(chunks))
+    json(res, 200, { data: { name, rows } })
+  }
+
+  /**
+   * The person edited a workspace file by hand: replace its bytes. `base` is the version they opened (`fileVersion`);
+   * 409 `file_changed` when the file is no longer that, so an edit never lands on top of the agent's.
+   * `base=new` makes a file instead (an import): 409 `file_exists` when there is one of that name. Otherwise 404 for a missing file.
+   */
+  async putArtifact(req: IncomingMessage, res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    if (!await this.host.requireSession(res, owner, sessionId)) return
+    const rawPath = params['path'] ?? ''
+    if (sanitizeRelativePath(rawPath) === undefined) { badRequest(res, 'artifact path escapes the session workspace'); return }
+    const base = url.searchParams.get('base') ?? ''
+    if (base === '') { badRequest(res, 'base is required: the version of the file you opened'); return }
+    const chunks: Buffer[] = []
+    let size = 0
+    for await (const chunk of req) {
+      size += (chunk as Buffer).byteLength
+      if (size <= MAX_ARTIFACT_BYTES) chunks.push(chunk as Buffer)
+    }
+    if (size > MAX_ARTIFACT_BYTES) {
+      json(res, 413, { error: { type: 'invalid_request_error', code: 'file_too_large', message: `The file is too large (at most ${String(MAX_ARTIFACT_BYTES / 1024 / 1024)} MB).` } })
+      return
+    }
+    const bytes = Buffer.concat(chunks)
+    let current: Uint8Array | undefined
+    let write: () => Promise<void>
+    const sandbox = await this.host.sandboxOfSession(owner, sessionId)
+    if (sandbox !== undefined) {
+      try {
+        if (await sandbox.provider.fileSize(sandbox.record, rawPath) !== undefined) current = await sandbox.provider.readFile(sandbox.record, rawPath)
+        else if (base !== 'new') { notFound(res, 'artifact not found'); return }
+      } catch (e: unknown) {
+        json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: errorMessage(e) } })
+        return
+      }
+      write = () => sandbox.provider.writeFile(sandbox.record, rawPath, bytes)
+    } else {
+      const workspace = await this.localWorkspace(sessionId)
+      const stat = workspace === undefined ? undefined : await statWorkspaceArtifact(workspace, rawPath)
+      if (workspace === undefined || (stat === undefined && base !== 'new')) { notFound(res, 'artifact not found'); return }
+      if (stat === undefined) {
+        // A new file goes at the top of the workspace; `wx` refuses a name that is taken, links included.
+        if (rawPath.includes('/')) { badRequest(res, 'a new file goes at the top of the workspace'); return }
+        write = () => writeFile(join(workspace, rawPath), bytes, { flag: 'wx' })
+      } else {
+        // A link in the workspace must not lead the write outside it.
+        const target = await realpath(stat.absolute)
+        if (!target.startsWith(await realpath(workspace) + sep)) { badRequest(res, 'artifact path escapes the session workspace'); return }
+        current = await readFile(target)
+        write = () => writeFile(target, bytes)
+      }
+    }
+    if (base === 'new') {
+      if (current !== undefined) {
+        json(res, 409, { error: { type: 'invalid_request_error', code: 'file_exists', message: 'There is already a file with that name' } })
+        return
+      }
+    } else if (current === undefined || fileVersion(current) !== base) {
+      json(res, 409, { error: { type: 'invalid_request_error', code: 'file_changed', message: 'The file changed since you opened it' } })
+      return
+    }
+    try {
+      await write()
+    } catch (error: unknown) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+      json(res, 409, { error: { type: 'invalid_request_error', code: 'file_exists', message: 'There is already a file with that name' } })
+      return
+    }
+    json(res, 200, { version: fileVersion(bytes) })
+  }
+
   /**
    * The person edited an app by hand: store the new HTML as its latest version.
    * 400 `invalid_sheet` (a sheet's html is not a valid workbook), 404 `app_not_found`, 409 `app_changed` (the app is newer than `base_updated_at`), 413 `app_too_large`.
@@ -189,7 +296,7 @@ export class ArtifactRoutes {
     const body = await readBody(req)
     if (typeof body['html'] !== 'string' || body['html'].trim() === '') { badRequest(res, 'html is required'); return }
     if (typeof body['base_updated_at'] !== 'number' || !Number.isInteger(body['base_updated_at'])) { badRequest(res, 'base_updated_at is required: the updated_at of the app you last saw'); return }
-    if (Buffer.byteLength(body['html'], 'utf8') > SHOW_APP_HTML_MAX) {
+    if (Buffer.byteLength(body['html'], 'utf8') > DOC_STORED_MAX) {
       json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)` } })
       return
     }
@@ -201,6 +308,10 @@ export class ArtifactRoutes {
       json(res, 404, { error: { type: 'invalid_request_error', code: 'app_not_found', message: `App "${appId}" was not shown in this chat` } })
       return
     }
+    if (current.kind !== 'doc' && current.kind !== 'deck' && Buffer.byteLength(body['html'], 'utf8') > SHOW_APP_HTML_MAX) {
+      json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)` } })
+      return
+    }
     if (current.kind === 'sheet' && !validSheet(res, body['html'])) return
     if (current.updated_at !== body['base_updated_at']) {
       json(res, 409, { error: { type: 'invalid_request_error', code: 'app_changed', message: 'The app changed since you opened it' } })
@@ -208,7 +319,7 @@ export class ArtifactRoutes {
     }
     // Strictly after the agent's version and any earlier edit, so the edit always counts as the newest.
     const createdAtMs = Math.max(Date.now(), (shown?.shown_ms ?? 0) + 1, (before?.createdAtMs ?? 0) + 1)
-    const edit = { owner, sessionId, appId, title: current.title, kind: current.kind, html: body['html'], createdAtMs }
+    const edit = { owner, sessionId, appId, title: current.title, kind: current.kind, html: current.kind === 'doc' ? storedDoc(body['html']) : current.kind === 'deck' ? storedDeck(body['html']) : body['html'], createdAtMs }
     await this.host.store.appEdits.put(edit)
     await refreshCanvasNote(sessionId)
     json(res, 200, appOf(shown, edit))
@@ -232,11 +343,13 @@ export class ArtifactRoutes {
     let html: string = given
     // A blank sheet is an empty workbook, not an empty text.
     if (kind === 'sheet' && html.trim() === '') html = BLANK_WORKBOOK
-    if (Buffer.byteLength(html, 'utf8') > SHOW_APP_HTML_MAX) {
+    if (Buffer.byteLength(html, 'utf8') > (kind === 'doc' || kind === 'deck' ? DOC_STORED_MAX : SHOW_APP_HTML_MAX)) {
       json(res, 413, { error: { type: 'invalid_request_error', code: 'app_too_large', message: `html is too large (at most ${String(SHOW_APP_HTML_MAX / 1024)} KB)` } })
       return
     }
     if (kind === 'sheet' && !validSheet(res, html)) return
+    if (kind === 'doc') html = storedDoc(html)
+    if (kind === 'deck') html = storedDeck(html)
     const edit = { owner, sessionId, appId: `app_${randomBytes(6).toString('hex')}`, title: title.trim(), kind, html, createdAtMs: Date.now() }
     await this.host.store.appEdits.put(edit)
     await refreshCanvasNote(sessionId)
@@ -419,4 +532,11 @@ export class ArtifactRoutes {
     if (workspace === undefined) notFound(res, `Session "${sessionId}" has no workspace`)
     return workspace
   }
+}
+
+/** A file's version for save-back: its size and FNV-1a hash. The web app computes the same. */
+export function fileVersion(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5
+  for (const byte of bytes) hash = Math.imul(hash ^ byte, 0x01000193)
+  return `${String(bytes.byteLength)}-${(hash >>> 0).toString(16)}`
 }

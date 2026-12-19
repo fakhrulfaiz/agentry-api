@@ -7442,6 +7442,80 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/apps/{app_id}/data:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - name: app_id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: "The file behind a sheet that shows only its first rows"
+      description: "`data` is the file's name and number of data rows, or null when the sheet holds everything it was made from."
+      tags:
+        - Sessions
+      responses:
+        "200":
+          description: The file's name and rows, or null.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: [object, "null"]
+                    properties:
+                      name: { type: string }
+                      rows: { type: integer }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      summary: "Keep the whole file behind a sheet"
+      description: "For a file with more rows than a sheet holds. The body is CSV (at most 64 MB, else 413 `file_too_large`). The agent reads it with `run_python` and gets a copy in the chat's workspace."
+      tags:
+        - Sessions
+      parameters:
+        - { name: name, in: query, required: true, schema: { type: string }, description: "The file's name." }
+        - { name: rows, in: query, required: true, schema: { type: integer }, description: "Data rows, without the header." }
+      requestBody:
+        required: true
+        content:
+          text/csv:
+            schema: { type: string }
+      responses:
+        "200":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      name: { type: string }
+                      rows: { type: integer }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "413":
+          description: "`file_too_large`: the file is over 64 MB."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/agents/sessions/{session_id}/apps/{app_id}/publish:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -7758,6 +7832,48 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
       - $ref: "#/components/parameters/SessionId"
       - $ref: "#/components/parameters/FilePath"
+    put:
+      summary: "Save a workspace file back"
+      description: "Extension. Replaces the bytes of a file that is in the chat's workspace (its sandbox when it has one). `base` is the version the client opened: `<size>-<FNV-1a 32 hex of the bytes>`. 409 `file_changed` when the file is no longer that version. `base=new` creates the file at the top of the workspace instead; 409 `file_exists` when the name is taken."
+      tags:
+        - Sessions
+      parameters:
+        - { name: base, in: query, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "200":
+          description: The file's new version.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [version]
+                properties:
+                  version: { type: string }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`file_changed` or `file_exists`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "413":
+          description: "`file_too_large`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
     get:
       summary: Download an artifact
       tags:

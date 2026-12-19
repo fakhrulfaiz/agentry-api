@@ -139,6 +139,7 @@ import { WorkflowRoutes } from './gateway/workflows.ts'
 import { runDecision } from './workflows/decisions.ts'
 import { runAgentStep, runLlmStep, type AgentStepDeps } from './workflows/executors.ts'
 import { runCodeStep, type CodeStepDeps } from './workflows/code.ts'
+import { createRunner, runImagesFromEnv } from './throwaway.ts'
 import { runAppStep } from './workflows/app.ts'
 import { composioActions, type AppActions } from './workflows/app-actions.ts'
 import { runHttpStep } from './workflows/http.ts'
@@ -855,10 +856,10 @@ export class AgentsGateway {
       { method: 'DELETE', pattern: '/agents/presets/:preset_id', handler: (_req, res, _url, params, p) => this.toolRoutes.deletePreset(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/tools', handler: (_req, res, url, _params, p) => this.agentRoutes.listHostTools(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/app-tools', handler: (_req, res, _url, _params, p) => this.appToolRoutes.listAppTools(res, p.owner) },
-      { method: 'DELETE', pattern: '/agents/app-tools/:app_tool_id', handler: (_req, res, _url, params, p) => this.appToolRoutes.deleteAppTool(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/app-tools', handler: (req, res, _url, _params, p) => this.appToolRoutes.create(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/app-tools/actions', handler: (_req, res, url) => this.appToolRoutes.actions(res, url) },
       { method: 'POST', pattern: '/agents/app-tools/:app_tool_id/run', handler: (req, res, _url, params, p) => this.appToolRoutes.run(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/app-tools/:app_tool_id', handler: (_req, res, _url, params, p) => this.appToolRoutes.deleteAppTool(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/projects', handler: (req, res, _url, _params, p) => this.projectRoutes.createProject(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/projects', handler: (_req, res, url, _params, p) => this.projectRoutes.listProjects(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/projects/:project_id/archive', handler: (_req, res, _url, params, p) => this.projectRoutes.setProjectStatus(res, params, p.owner, true) },
@@ -912,11 +913,14 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/sessions', handler: (_req, res, url, _params, p) => this.sessionRoutes.listSessions(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/artifacts/watch', handler: (req, res, _url, params, p) => this.artifactRoutes.streamArtifactWatch(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/artifacts/*path', handler: (_req, res, url, params, p) => this.artifactRoutes.getArtifact(res, params, p.owner, url.searchParams.get('download') === '1') },
+      { method: 'PUT', pattern: '/agents/sessions/:session_id/artifacts/*path', handler: (req, res, url, params, p) => this.artifactRoutes.putArtifact(req, res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/renders/pdf/*path', handler: (req, res, _url, params, p) => renderOfficePdf(this.officeRender, req, res, p.owner, routeParam(params, 'session_id'), params['path'] ?? '') },
       { method: 'GET', pattern: '/agents/sessions/:session_id/deliverables', handler: (_req, res, _url, params, p) => this.artifactRoutes.listDeliverables(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/apps', handler: (req, res, _url, params, p) => this.artifactRoutes.createApp(req, res, params, p.owner) },
       { method: 'PUT', pattern: '/agents/sessions/:session_id/apps/:app_id', handler: (req, res, _url, params, p) => this.artifactRoutes.saveApp(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/apps/:app_id/publish', handler: (req, res, _url, params, p) => this.artifactRoutes.publishApp(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/sessions/:session_id/apps/:app_id/data', handler: (_req, res, _url, params, p) => this.artifactRoutes.getAppData(res, params, p.owner) },
+      { method: 'PUT', pattern: '/agents/sessions/:session_id/apps/:app_id/data', handler: (req, res, url, params, p) => this.artifactRoutes.putAppData(req, res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/apps', handler: (_req, res, _url, params, p) => this.artifactRoutes.listApps(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/browser/live', handler: (req, res, _url, params, p) => this.browserRoutes.streamBrowserLive(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/control', handler: (req, res, _url, params, p) => this.browserRoutes.browserControl(req, res, params, p.owner) },
@@ -961,11 +965,11 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/:server_id/test', handler: (req, res, _url, params, p) => this.mcpServerRoutes.test(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/mcp_servers/:server_id/call', handler: (req, res, _url, params, p) => this.mcpServerRoutes.call(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/mcp_servers/:server_id', handler: (_req, res, _url, params, p) => this.mcpServerRoutes.get(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/:server_id', handler: (req, res, _url, params, p) => this.mcpServerRoutes.update(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/mcp_servers/:server_id', handler: (_req, res, _url, params, p) => this.mcpServerRoutes.remove(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/:agent_id/mcp_servers', handler: (req, res, _url, params, p) => this.agentRoutes.addMcpServer(req, res, params, p.owner) },
-      { method: 'POST', pattern: '/agents/mcp_servers/:server_id/call', handler: (req, res, _url, params, p) => this.mcpServerRoutes.call(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/:agent_id/mcp_servers/:server_label', handler: (_req, res, _url, params, p) => this.agentRoutes.removeMcpServer(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id/tools', handler: (_req, res, url, params, p) => this.toolRoutes.agentTools(res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/:agent_id', handler: (_req, res, _url, params, p) => this.agentRoutes.getAgent(res, params, p.owner) },
@@ -1458,6 +1462,13 @@ export class AgentsGateway {
 
   /** A workflow's `code` step: its files in a fresh directory of one of the owner's sandboxes, removed afterwards. */
   private async runWorkflowCode(...[owner, sandboxId, files, command, opts]: Parameters<CodeStepDeps['run']>): ReturnType<CodeStepDeps['run']> {
+    if (sandboxId === 'throwaway') {
+      const images = runImagesFromEnv(process.env)
+      const sandboxes = this.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
+      if (images === undefined || sandboxes?.api === undefined) throw new Error('throwaway containers are not set up on this server; choose a sandbox')
+      const runner = createRunner(sandboxes.api(`${owner}--code-run`), `${owner}--code-run`, images, `workflow-step-${opts.stepId}`, 1000)
+      return await runner.command(files, command, opts.timeoutMs)
+    }
     const record = await this.store.environments.get(owner, sandboxId)
     // `local` environments run on this server: code only ever runs in an isolated sandbox.
     if (record === undefined || record.provider !== 'sandbox') throw new Error('that sandbox does not exist')

@@ -15,8 +15,18 @@ export const SHEET_MAX_CHARTS = 6
 export const CHART_TITLE_MAX = 80
 export const CHART_TYPES = ['bar', 'line', 'area', 'pie'] as const
 
-export interface Chart { type: (typeof CHART_TYPES)[number]; title: string; range: string }
-export interface Sheet { name: string; cells: Record<string, CellValue>; colWidths?: Record<string, number>; frozenRows?: number; bold?: string[]; charts?: Chart[] }
+export interface Chart { type: (typeof CHART_TYPES)[number]; title: string; range: string; pos?: { x: number; y: number; w: number; h: number } }
+export interface Sheet { name: string; cells: Record<string, CellValue>; colWidths?: Record<string, number>; frozenRows?: number; bold?: string[]; styles?: StyleEntry[]; merged?: string[]; charts?: Chart[]; conditional?: object[]; validation?: object[]; filter?: { range: string; columns?: unknown[] }; notes?: Record<string, string>; links?: Record<string, string>; rowHeights?: Record<string, number>; hiddenRows?: number[]; hiddenCols?: string[]; frozenCols?: number }
+/** Cell formatting: later entries win key by key, `null` clears a key. Colours are `#rgb` or `#rrggbb`. */
+export type StyleEntry = { range: string } & Record<string, unknown>
+
+export const SHEET_MAX_STYLES = 4000
+const COLOR_KEYS = ['bg', 'color', 'border', 'bt', 'bb', 'bl', 'br']
+const FLAG_KEYS = ['italic', 'underline', 'strike', 'wrap']
+/** Sheet fields from Univer's plugins and grid settings; the web app maps them to Univer. */
+const EXTRA_KEYS = ['conditional', 'validation', 'filter', 'notes', 'links', 'rowHeights', 'hiddenRows', 'hiddenCols', 'frozenCols']
+const WHEN = ['>', '>=', '<', '<=', '=', '!=', 'between', 'contains']
+const STYLE_KEYS = ['range', ...COLOR_KEYS, ...FLAG_KEYS, 'size', 'align', 'valign', 'numFmt']
 export interface Workbook { sheets: Sheet[] }
 
 /** Thrown for a workbook or cell edit that is not valid; the message is what the model (or the caller) reads. */
@@ -61,9 +71,10 @@ function checkSheet(sheet: unknown, at: number): Sheet {
   const label = `sheets[${String(at)}]`
   if (!plain(sheet)) throw new SheetError(`${label} must be an object with a name and cells`)
   for (const key of Object.keys(sheet)) {
-    if (!['name', 'cells', 'colWidths', 'frozenRows', 'bold', 'charts'].includes(key)) throw new SheetError(`${label}: unknown field "${key}" (allowed: name, cells, colWidths, frozenRows, bold, charts)`)
+    const allowed = ['name', 'cells', 'colWidths', 'frozenRows', 'bold', 'styles', 'merged', 'charts', ...EXTRA_KEYS]
+    if (!allowed.includes(key)) throw new SheetError(`${label}: unknown field "${key}" (allowed: ${allowed.join(', ')})`)
   }
-  const { name, cells, colWidths, frozenRows, bold, charts } = sheet
+  const { name, cells, colWidths, frozenRows, bold, styles, merged, charts } = sheet
   if (typeof name !== 'string' || name.trim() === '' || name.length > SHEET_NAME_MAX || BAD_NAME.test(name)) {
     throw new SheetError(`${label}: name must be 1-${String(SHEET_NAME_MAX)} characters without any of [ ] : * ? / \\`)
   }
@@ -93,8 +104,56 @@ function checkSheet(sheet: unknown, at: number): Sheet {
     }
     out.bold = bold as string[]
   }
+  if (styles !== undefined) out.styles = checkStyles(label, styles)
+  if (merged !== undefined) {
+    if (!Array.isArray(merged) || merged.some(range => !isRange(range) || !(range as string).includes(':'))) throw new SheetError(`${label}: merged must be a list of ranges such as ["A1:C1"]`)
+    out.merged = merged as string[]
+  }
   if (charts !== undefined) out.charts = checkCharts(label, charts)
+  checkExtras(label, sheet)
+  for (const key of EXTRA_KEYS) if (sheet[key] !== undefined) (out as unknown as Record<string, unknown>)[key] = sheet[key]
   return out
+}
+
+function checkExtras(label: string, sheet: Record<string, unknown>): void {
+  const bad = (what: string): never => { throw new SheetError(`${label}: ${what}`) }
+  const { conditional, validation, filter, notes, links, rowHeights, hiddenRows, hiddenCols, frozenCols } = sheet
+  if (conditional !== undefined && (!Array.isArray(conditional) || !conditional.every((r: unknown) => plain(r) && isRange(r['range']) && (plain(r['rule']) || (WHEN.includes(r['when'] as string) && (typeof r['value'] === 'number' || typeof r['value'] === 'string')))))) bad(`conditional must be a list such as [{"range":"B2:B9","when":">","value":500,"bg":"#ffcccc"}]; when is one of ${WHEN.join(' ')}`)
+  if (validation !== undefined && (!Array.isArray(validation) || !validation.every((r: unknown) => plain(r) && isRange(r['range']) && (plain(r['rule']) || (Array.isArray(r['list']) && r['list'].length > 0))))) bad('validation must be a list such as [{"range":"C2:C9","list":["yes","no"]}]')
+  if (filter !== undefined && (!plain(filter) || !isRange(filter['range']))) bad('filter must be {"range":"A1:C9"}, header row included')
+  for (const [key, value] of [['notes', notes], ['links', links]] as const) {
+    if (value === undefined) continue
+    if (!plain(value) || !Object.entries(value).every(([ref, text]) => parseRef(ref) !== undefined && typeof text === 'string' && text !== '')) bad(`${key} must be an object of cell reference to text, such as {"A2":"..."}`)
+    if (key === 'links' && !Object.values(value as Record<string, string>).every(url => /^(?:https?:\/\/|mailto:)/iu.test(url))) bad('a link must start with https://, http:// or mailto:')
+  }
+  if (rowHeights !== undefined && (!plain(rowHeights) || !Object.entries(rowHeights).every(([row, h]) => /^[1-9][0-9]*$/u.test(row) && typeof h === 'number' && h > 0))) bad('rowHeights must be an object of row number to height in pixels, such as {"1":40}')
+  if (hiddenRows !== undefined && (!Array.isArray(hiddenRows) || !hiddenRows.every((n: unknown) => Number.isInteger(n) && (n as number) >= 1))) bad('hiddenRows must be a list of row numbers, such as [4,5]')
+  if (hiddenCols !== undefined && (!Array.isArray(hiddenCols) || !hiddenCols.every((c: unknown) => typeof c === 'string' && COLUMN.test(c)))) bad('hiddenCols must be a list of column letters, such as ["D"]')
+  if (frozenCols !== undefined && (!Number.isInteger(frozenCols) || (frozenCols as number) < 0)) bad('frozenCols must be a whole number')
+}
+
+function isRange(range: unknown): boolean {
+  const ends = typeof range === 'string' ? range.split(':') : []
+  return ends.length >= 1 && ends.length <= 2 && ends.every(end => parseRef(end) !== undefined)
+}
+
+function checkStyles(label: string, styles: unknown): StyleEntry[] {
+  if (!Array.isArray(styles) || styles.length > SHEET_MAX_STYLES) throw new SheetError(`${label}: styles must be a list such as [{"range":"A1:B2","bg":"#ffff00"}]`)
+  for (const entry of styles as unknown[]) {
+    if (!plain(entry) || !isRange(entry['range'])) throw new SheetError(`${label}: every style needs a range such as A1:B2, got ${JSON.stringify(entry)}`)
+    for (const [key, value] of Object.entries(entry)) {
+      if (!STYLE_KEYS.includes(key)) throw new SheetError(`${label}: unknown style "${key}" (allowed: ${STYLE_KEYS.join(', ')})`)
+      if (key === 'range' || value === null) continue
+      const ok = COLOR_KEYS.includes(key) ? typeof value === 'string' && /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/iu.test(value)
+        : FLAG_KEYS.includes(key) ? typeof value === 'boolean'
+        : key === 'size' ? typeof value === 'number' && value > 0 && value <= 400
+        : key === 'align' ? ['left', 'center', 'right'].includes(value as string)
+        : key === 'valign' ? ['top', 'middle', 'bottom'].includes(value as string)
+        : typeof value === 'string' && value !== '' && value.length <= 120
+      if (!ok) throw new SheetError(`${label}: style ${key} cannot be ${JSON.stringify(value)} (colours are hex such as #ffff00; align left, center or right; valign top, middle or bottom)`)
+    }
+  }
+  return styles as StyleEntry[]
 }
 
 /** A chart list: at most 6; each has a type, a title and a range of at least 2 rows and 2 columns (first row = series names, first column = labels). */
@@ -104,7 +163,7 @@ function checkCharts(label: string, charts: unknown): Chart[] {
   return charts.map((chart: unknown, at) => {
     const where = `${label}: charts[${String(at)}]`
     if (!plain(chart)) throw new SheetError(`${where} must be an object with type, title and range`)
-    for (const key of Object.keys(chart)) if (!['type', 'title', 'range'].includes(key)) throw new SheetError(`${where}: unknown field "${key}" (allowed: type, title, range)`)
+    for (const key of Object.keys(chart)) if (!['type', 'title', 'range', 'pos'].includes(key)) throw new SheetError(`${where}: unknown field "${key}" (allowed: type, title, range)`)
     const { type, title, range } = chart
     if (typeof type !== 'string' || !(CHART_TYPES as readonly string[]).includes(type)) throw new SheetError(`${where}: type must be one of ${CHART_TYPES.join(', ')}`)
     if (typeof title !== 'string' || title.trim() === '' || title.length > CHART_TITLE_MAX) throw new SheetError(`${where}: title must be 1-${String(CHART_TITLE_MAX)} characters`)
@@ -113,7 +172,9 @@ function checkCharts(label: string, charts: unknown): Chart[] {
     const b = ends.length === 2 ? parseRef(ends[1]!) : undefined
     if (a === undefined || b === undefined) throw new SheetError(`${where}: range must be a range such as A1:C6 (${refRule})`)
     if (b.row <= a.row || b.col <= a.col) throw new SheetError(`${where}: range ${String(range)} must run from its top-left cell to its bottom-right one and cover at least 2 rows and 2 columns (first row series names, first column labels)`)
-    return { type, title, range } as Chart
+    const { pos } = chart
+    if (pos !== undefined && (!plain(pos) || !['x', 'y', 'w', 'h'].every(k => typeof pos[k] === 'number' && Number.isFinite(pos[k]) && (pos[k] as number) >= 0))) throw new SheetError(`${where}: leave pos out, or give {x, y, w, h} in pixels`)
+    return { type, title, range, ...(pos === undefined ? {} : { pos }) } as Chart
   })
 }
 
@@ -173,7 +234,8 @@ export function editCells(workbook: Workbook, sheet: unknown, cells: unknown, ch
   if (hasCharts) {
     const list = checkCharts(`Sheet "${target.name}"`, charts)
     if (list.length === 0) delete edited.charts
-    else edited.charts = list
+    // A chart the person placed stays where it is when the list is sent again.
+    else edited.charts = list.map(chart => chart.pos !== undefined ? chart : { ...chart, ...(target.charts?.find(old => old.title === chart.title && old.range === chart.range)?.pos === undefined ? {} : { pos: target.charts.find(old => old.title === chart.title && old.range === chart.range)!.pos }) })
   }
   return { sheets: workbook.sheets.map(candidate => candidate === target ? edited : candidate) }
 }

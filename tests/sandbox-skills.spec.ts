@@ -28,7 +28,7 @@ function fakeProvider(files: Record<string, Uint8Array>, state = { broken: false
     kind: 'fake',
     capabilities: { templateFields: [], files: true, exec: false },
     create: () => Promise.reject(new Error('unused')),
-    status: () => Promise.resolve('ready'),
+    status: () => Promise.resolve('connected' as const),
     destroy: () => Promise.resolve(),
     listFiles: () => { guard(); return Promise.resolve(Object.keys(files).sort()) },
     readFile: (_record, path) => { guard(); const bytes = files[path.replace(/^\/workspace\//u, '')]; return bytes === undefined ? Promise.reject(new Error(`no ${path}`)) : Promise.resolve(bytes) },
@@ -47,7 +47,7 @@ const WORKSPACE: Record<string, Uint8Array> = {
   '.agents/skills/d/SKILL.md': enc('---\nname: [oops\n---\n'),
 }
 
-const record = (id = 'env_1'): EnvironmentRecord => ({ id, object: 'environment', status: 'ready', provider: 'fake', provider_metadata: {}, created_at: 1 })
+const record = (id = 'env_1'): EnvironmentRecord => ({ id, object: 'environment', status: 'connected', provider: 'fake', provider_metadata: {}, created_at: 1 })
 
 describe('listSandboxSkills', () => {
   it('lists only valid skills and reads their files and SKILL.md', async () => {

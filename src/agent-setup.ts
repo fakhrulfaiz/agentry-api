@@ -6,7 +6,10 @@
  * `gateway.ts` also keeps the planned gateway split small.
  */
 import { mountSecretRequest } from './mount-secret-request.ts'
+import { createRunner, runImagesFromEnv } from './throwaway.ts'
+import { localWorkspace, mountConvertFile, sandboxWorkspace } from './mount-convert-file.ts'
 import { mountShowApp } from './mount-show-app.ts'
+import type { SheetDataStore } from './files/sheet-data.ts'
 import type { ShownApp } from './history/apps.ts'
 import { mountPublish, PUBLISH_TOOL } from './mount-publish.ts'
 import { localReader, sandboxReader } from './publish/reader.ts'
@@ -139,6 +142,8 @@ export interface AgentSetupHost {
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
   /** The apps a chat's log holds (`show_app`), for `read_app` and the edit check; absent where there is no log. */
   appsOf?: ((sessionId: string) => Promise<ShownApp[]>) | undefined
+  /** The full files behind sheets that show only their first rows. */
+  sheetData?: SheetDataStore | undefined
   /** Whether running a Composio tool asks for approval by the configured rules. */
   isComposioWrite: (slug: string) => boolean
   /** Every Host tool name, so a wrapper cannot take one. */
@@ -342,8 +347,15 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       mountLearnTool(scopeCtx, { owner, agentId: agent.id, memory: learningOf(agent).memory, autoApprove: learningOf(agent).auto_approve, sessionId, service: () => { try { return (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get?.('selfLearning', false) as SelfLearningService | undefined } catch { return undefined } } })
     }
     // A small app shown right in the chat (every session; the web app renders it in a locked frame).
-    mountShowApp(scopeCtx, sessionId !== undefined && host.appsOf !== undefined ? { store: host.store, owner, sessionId, apps: host.appsOf } : undefined)
     const sandboxProvider = host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined
+    // `run_sheet` and `run_doc` need the sandbox service and the runner image. Their containers count against their own owner, not the person's sandboxes.
+    const runImages = runImagesFromEnv(process.env)
+    const runner = runImages !== undefined && sessionId !== undefined && sandboxProvider?.api !== undefined ? createRunner(sandboxProvider.api(`${owner}--code-run`), `${owner}--code-run`, runImages, sessionId) : undefined
+    const workspace = sandbox !== undefined && sandboxProvider?.api !== undefined
+      ? sandboxWorkspace(sandboxProvider.api(owner).envd(sandbox.sandboxId), sandboxReader(sandboxProvider.api(owner).envd(sandbox.sandboxId), sandbox.workspace), sandbox.workspace)
+      : cwd !== undefined && sandbox === undefined ? localWorkspace(cwd) : undefined
+    mountShowApp(scopeCtx, sessionId !== undefined && host.appsOf !== undefined ? { store: host.store, owner, sessionId, apps: host.appsOf, ...(host.sheetData ? { data: host.sheetData } : {}), ...(workspace ? { workspace } : {}), ...(runner ? { runner } : {}) } : undefined)
+    if (runner?.convert !== undefined && workspace !== undefined) mountConvertFile(scopeCtx, { runner, workspace })
     // Put a folder of the workspace online (asks the person first).
     if (sessionId !== undefined && host.publish !== undefined) {
       const reader = sandbox !== undefined && sandboxProvider?.api !== undefined
@@ -487,6 +499,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
             name: parseMcpPublicName(schema.name)!.rawName,
             description: schema.description ?? null,
             tokens: schemaTokens({ name: schema.name, description: schema.description ?? '', parameters: schema.parameters ?? {} }),
+            ...(schema.parameters === undefined ? {} : { parameters: schema.parameters }),
           })).sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
           await recordMountedTools(host.store, owner, record, seen)
         }

@@ -1,0 +1,29 @@
+{
+  "name": "agentry-run",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "esbuild src/run.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/run.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\""
+  },
+  "dependencies": {
+    "@univerjs/core": "1.6.3",
+    "@univerjs/data-validation": "1.6.3",
+    "@univerjs/docs": "1.6.3",
+    "@univerjs/engine-formula": "1.6.3",
+    "@univerjs/engine-render": "1.6.3",
+    "@univerjs/sheets": "1.6.3",
+    "@univerjs/sheets-conditional-formatting": "1.6.3",
+    "@univerjs/sheets-data-validation": "1.6.3",
+    "@univerjs/sheets-filter": "1.6.3",
+    "@univerjs/sheets-formula": "1.6.3",
+    "@univerjs/sheets-hyper-link": "1.6.3",
+    "@univerjs/sheets-note": "1.6.3",
+    "@univerjs/sheets-numfmt": "1.6.3",
+    "@univerjs/sheets-sort": "1.6.3",
+    "react": "18.3.1",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "esbuild": "0.25.12"
+  }
+}
