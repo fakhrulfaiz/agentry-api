@@ -32,6 +32,16 @@
 
 ---
 
+### Task 0: Release gate (before any other task; the user's condition 2026-12-19)
+
+Nothing in this plan starts until everything already built is on `develop`, pushed, and released as a new version on GitHub. Ask the user before each push and each merge; none is pre-approved.
+
+- [ ] **Step 1: The DSH pin bump is merged into `develop`** (branch `chore/dsh-0.3.0-rc.4`, review fixes included) and `agentry-sandbox`'s `images/dsh-runtime` has been rebuilt at `0.3.0-rc.4` (release order: the helper image first, then this API).
+- [ ] **Step 2: `develop` is clean and green:** `git status --short` empty, `pnpm typecheck && pnpm test` pass (known flake: `tests/coding-git.spec.ts` under load).
+- [ ] **Step 3: Version and notes:** set `package.json` `version` to `0.7.0` (minor: new feature work and a DSH pin bump since 0.6.0), turn the CHANGELOG `## Unreleased` content into `## 0.7.0 - <date>` with a new empty `## Unreleased` above it (the release workflow needs a `## <version>` section for its notes and fails the PR on an unchanged version).
+- [ ] **Step 4: Push `develop`, open the `develop` → `main` pull request,** wait for CI, and hand the merge to the user. After the merge, confirm the tag `v0.7.0` and the GitHub Release exist (`gh release view v0.7.0`).
+- [ ] **Step 5: Branch the feature work** from the updated `develop`.
+
 ### Task 1: Measure what removing bots breaks (throwaway)
 
 **Files:**
