@@ -23,6 +23,7 @@ import { SkillInvalidations } from './skills/provider.ts'
 import { type InstallDeps } from './skills/install.ts'
 import { SkillInstallApi } from './skills/routes.ts'
 import { TerminalHub } from './sandbox/terminals.ts'
+import { HostTerminalHub } from './local/host-terminals.ts'
 import { BrowserLiveHub, startRelay, type RelayProcess } from './sandbox/browser-live.ts'
 import { BrowserRecorder } from './sandbox/browser-recording.ts'
 import type { BrowserGateDecision } from './sandbox/browser-control.ts'
@@ -212,6 +213,7 @@ export class AgentsGateway {
   private readonly skillInstallApi: SkillInstallApi
   /** Deliverables per session, reused until the session changes. */
   private readonly terminals = new TerminalHub()
+  private readonly hostTerminals = new HostTerminalHub()
   private readonly browserLive: BrowserLiveHub
   private readonly startBrowserRelay: (envd: EnvdClient, port: number, intervalMs: number, recordingsDir?: string) => RelayProcess
   /** Browser recordings (`browser_recording_*` tools), stopped at turn end. */
@@ -1098,6 +1100,7 @@ export class AgentsGateway {
       get store() { return g.store },
       templateFor: ((...args: unknown[]) => Reflect.apply(g.templateFor, g, args)) as GatewayHost['templateFor'],
       get terminals() { return g.terminals },
+      get hostTerminals() { return g.hostTerminals },
       triggerTurn: ((...args: unknown[]) => Reflect.apply(g.triggerTurn, g, args)) as GatewayHost['triggerTurn'],
       get watchHub() { return g.watchHub },
       get workspacesRoot() { return g.workspacesRoot },

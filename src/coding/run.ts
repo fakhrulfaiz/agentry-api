@@ -237,7 +237,7 @@ export function resultText(outcome: RunOutcome, changes: readonly ChangedFile[],
 }
 
 /** stdout as bounded lines: a line over the limit is dropped whole. */
-async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<string> {
+export async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   let skipping = false

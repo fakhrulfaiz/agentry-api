@@ -1,0 +1,319 @@
+/**
+ * Coding tools on "This computer": the person's own installed `claude` and `codex`, signed in as they are, run in the
+ * chat's folder. A standalone runner over the same adapters as the sandbox runner (`run.ts`): the adapter says how to
+ * start the tool and read its output; this module starts the process on the host, with an allow-list environment (no
+ * Agentry key, vault secret or DSH setting), and keeps the tool inside the folder. The tool runs under its own
+ * restrictions, never with its permission checks bypassed (the sandbox runner bypasses them because the sandbox is the boundary).
+ */
+import { spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
+import { delimiter, posix, win32 } from 'node:path'
+import type { Context } from '@deepseek-ai/cordis'
+import type { OwnerId } from '../auth/authenticator.ts'
+import type { DelegationLedger } from '../delegation/ledger.ts'
+import { DelegationRefusal, type StartedDelegation, type StartRequest, type Target, type UnavailableTarget } from '../delegation/targets.ts'
+import { hostProcessEnv } from '../local/host-env.ts'
+import type { AgentDelegation } from '../types.ts'
+import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
+import { MODEL_RUN_LIMIT } from './budget.ts'
+import { gitEnv } from './git-identity.ts'
+import { codingHost } from './host.ts'
+import { boundedLines, CodingError, explainFailure, resultText } from './run.ts'
+import { finalizeRun, type CodingStep, type ExternalRun } from './runs.ts'
+import { allowedCoding } from './targets.ts'
+import { settleWindows, windowKey } from './usage.ts'
+
+/** What the host knows about one coding tool on this computer. */
+export interface HostTool {
+  tool: CodingToolId
+  name: string
+  /** The program found on the person's PATH; absent when it is not installed. */
+  path?: string
+  /** Signed in with the person's own login (`<tool> auth status` / `login status` exits 0). */
+  signedIn: boolean
+}
+
+/** How the tool answers "am I signed in", on the host (the person's own store, not Agentry's file store). */
+const AUTH_ARGS: Record<string, readonly string[]> = { 'claude-code': ['auth', 'status'], codex: ['login', 'status'] }
+
+/**
+ * @returns the full path of `command` on `pathValue`, trying the Windows executable extensions there; `undefined` when absent.
+ */
+export function findOnPath(command: string, pathValue: string, platform: NodeJS.Platform, exists: (path: string) => boolean, pathExt = '.EXE;.CMD;.BAT;.COM'): string | undefined {
+  const api = platform === 'win32' ? win32 : posix
+  const names = platform === 'win32' && !/\.[A-Za-z]+$/u.test(command) ? pathExt.split(';').filter(ext => ext !== '').map(ext => `${command}${ext.toLowerCase()}`) : [command]
+  for (const dir of pathValue.split(platform === 'win32' ? ';' : delimiter)) {
+    if (dir === '') continue
+    for (const name of names) {
+      const candidate = api.join(dir, name)
+      if (exists(candidate)) return candidate
+    }
+  }
+  return undefined
+}
+
+export interface DetectDeps {
+  platform: NodeJS.Platform
+  env: Record<string, string | undefined>
+  exists(path: string): boolean
+  /** Runs a program with these arguments and the allow-list environment; resolves to its exit code (`null` when it could not run). */
+  probe(path: string, args: readonly string[], env: Record<string, string>): Promise<number | null>
+}
+
+/** Which of the build's coding tools are installed here, and signed in. Read-only: nothing is installed or changed. */
+export async function detectHostTools(deps: DetectDeps, only?: readonly CodingToolId[]): Promise<HostTool[]> {
+  const env = hostProcessEnv(deps.platform, deps.env)
+  const out: HostTool[] = []
+  for (const [tool, adapter] of ADAPTERS) {
+    if (only !== undefined && !only.includes(tool)) continue
+    const path = findOnPath(adapter.command, env['PATH'] ?? '', deps.platform, deps.exists, deps.env['PATHEXT'])
+    if (path === undefined) { out.push({ tool, name: adapter.name, signedIn: false }); continue }
+    const code = await deps.probe(path, AUTH_ARGS[tool] ?? ['--version'], env).catch(() => null)
+    out.push({ tool, name: adapter.name, path, signedIn: code === 0 })
+  }
+  return out
+}
+
+/**
+ * The arguments for a run on the host: the adapter's own, with the sandbox runner's "bypass every permission and every
+ * sandbox" flags replaced by the tool's own restricted mode, and the sandbox-only credential store setting left out so
+ * the tool uses the person's own login.
+ * @throws CodingError for a tool this runner has no safe mode for.
+ */
+export function hostArguments(tool: CodingToolId, args: readonly string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!
+    if (tool === 'claude-code' && arg === '--permission-mode') { out.push(arg, 'acceptEdits'); i += 1; continue }
+    if (tool === 'codex' && arg === '-c' && args[i + 1] === 'cli_auth_credentials_store="file"') { i += 1; continue }
+    if (tool === 'codex' && arg === '--dangerously-bypass-approvals-and-sandbox') { out.push('--sandbox', 'workspace-write'); continue }
+    out.push(arg)
+  }
+  if (tool !== 'claude-code' && tool !== 'codex') throw new CodingError(`${tool} has no restricted mode for This computer.`)
+  if (out.some(arg => arg === 'bypassPermissions' || arg === '--dangerously-bypass-approvals-and-sandbox' || arg === '--dangerously-skip-permissions')) throw new CodingError('a run on This computer may not bypass the tool\'s permission checks.')
+  return out
+}
+
+/** Whether `cwd` is the workspace or below it (the platform's rules: Windows ignores case). */
+export function insideFolder(cwd: string, workspace: string, platform: NodeJS.Platform): boolean {
+  const api = platform === 'win32' ? win32 : posix
+  const fold = (p: string): string => (platform === 'win32' || platform === 'darwin' ? p.toLowerCase() : p)
+  if (!api.isAbsolute(cwd) || !api.isAbsolute(workspace)) return false
+  const rel = api.relative(fold(api.resolve(workspace)), fold(api.resolve(cwd)))
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${api.sep}`) && !api.isAbsolute(rel))
+}
+
+export interface HostSpawn {
+  (path: string, args: readonly string[], options: { cwd: string; env: Record<string, string>; shell: boolean }): Pick<ChildProcess, 'stdin' | 'stdout' | 'stderr' | 'kill' | 'once'> & { pid?: number | undefined }
+}
+
+const realSpawn: HostSpawn = (path, args, options) => spawn(path, [...args], { ...options, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+
+export interface HostRunInput {
+  adapter: CodingAdapter
+  /** The tool's program (from {@link detectHostTools}). */
+  path: string
+  task: string
+  /** Where the tool runs; refused when it is not the workspace or below it. */
+  cwd: string
+  workspace: string
+  model?: string | undefined
+  resume?: string | undefined
+  platform: NodeJS.Platform
+  /** The API's environment, the source of the allow-list. */
+  source: Record<string, string | undefined>
+  signal: AbortSignal
+  sink: { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
+  spawn?: HostSpawn
+  git?: Record<string, string>
+}
+
+/** Run the tool once on the host and let the adapter drive it. @throws CodingError when the folder rule or the safe mode refuses. */
+export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
+  const { adapter } = input
+  if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${adapter.name} may only work inside the chosen folder.`)
+  const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }) }
+  const args = hostArguments(adapter.id, adapter.argv(runInput))
+  // The person's own login is used: nothing is passed in to sign the tool in.
+  const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}) })
+  const child = (input.spawn ?? realSpawn)(input.path, args, { cwd: input.cwd, env, shell: input.platform === 'win32' && /\.(cmd|bat)$/iu.test(input.path) })
+  let exited = false
+  const exit = new Promise<number | null>((resolve) => {
+    child.once('exit', (code) => { exited = true; resolve(code) })
+    child.once('error', () => { exited = true; resolve(null) })
+  })
+  const kill = (): void => { if (!exited) try { child.kill() } catch { /* already gone */ } }
+  const onAbort = (): void => { kill() }
+  if (input.signal.aborted) kill()
+  input.signal.addEventListener('abort', onAbort, { once: true })
+  let tail = ''
+  const stderrEnded = new Promise<void>((resolve) => {
+    if (child.stderr === null || child.stderr === undefined) { resolve(); return }
+    child.stderr.on('data', (chunk: Buffer | string) => { tail = (tail + chunk.toString()).slice(-8 * 1024) })
+    child.stderr.on('end', resolve)
+    child.stderr.on('close', resolve)
+    child.stderr.on('error', resolve)
+  })
+  child.stdin?.on('error', () => undefined)
+  const io: RunIo = {
+    write: (text) => { child.stdin?.write(text) },
+    endInput: () => { child.stdin?.end() },
+    lines: (async function* () {
+      if (child.stdout !== null && child.stdout !== undefined) yield* boundedLines(child.stdout)
+      await stderrEnded
+    })(),
+    step: input.sink.step,
+    session: input.sink.session,
+    usage: input.sink.usage,
+    plan: input.sink.plan,
+    stderr: () => tail,
+  }
+  try {
+    const outcome = await adapter.drive(io, runInput)
+    return { outcome, exitCode: await exit }
+  } finally {
+    input.signal.removeEventListener('abort', onAbort)
+    kill()
+    await exit
+  }
+}
+
+/** The real machine for {@link detectHostTools}: the file system and the tool's own `auth status` with a short time limit. */
+export function systemDetectDeps(source: Record<string, string | undefined> = process.env): DetectDeps {
+  return {
+    platform: process.platform,
+    env: source,
+    exists: path => { try { return statSync(path).isFile() } catch { return false } },
+    probe: (path, args, env) => new Promise((resolve) => {
+      try {
+        const child = spawn(path, [...args], { env, stdio: 'ignore', windowsHide: true, shell: process.platform === 'win32' && /\.(cmd|bat)$/iu.test(path), timeout: 15_000 })
+        child.once('error', () => resolve(null))
+        child.once('exit', code => resolve(code))
+      } catch {
+        resolve(null)
+      }
+    }),
+  }
+}
+
+/** One run per folder at a time. */
+const busy = new Set<string>()
+
+export interface HostCodingTargetsInput {
+  owner: OwnerId
+  /** The chat's folder on this computer. */
+  workspace: string
+  delegation: AgentDelegation | undefined
+  /** What {@link detectHostTools} found. */
+  tools: readonly HostTool[]
+  wait: boolean
+  agentCtx: Context
+  ledger: DelegationLedger
+  platform?: NodeJS.Platform
+  source?: Record<string, string | undefined>
+  spawn?: HostSpawn
+}
+
+const answerText = (outcome: RunOutcome): string => outcome.answer
+
+/** @returns one target per installed, signed-in tool the agent may use. None without a coding host. */
+export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
+  const host = codingHost()
+  if (host === undefined) return []
+  const usable = input.tools.filter(tool => tool.path !== undefined && tool.signedIn)
+  return allowedCoding(input.delegation, usable.map(tool => tool.tool)).flatMap((toolId): Target[] => {
+    const adapter = ADAPTERS.get(toolId)
+    const found = usable.find(tool => tool.tool === toolId)
+    if (adapter === undefined || found?.path === undefined) return []
+    const platform = input.platform ?? process.platform
+    const begin = async (request: StartRequest): Promise<StartedDelegation> => {
+      const parent = String((request.exec.agent as { session?: { id?: unknown } } | undefined)?.session?.id ?? '')
+      const root = host.rootSession(parent)
+      let continueRun: ExternalRun | undefined
+      if (request.continueId !== undefined) {
+        continueRun = await host.findRun(input.owner, root, request.continueId)
+        if (continueRun === undefined) throw new DelegationRefusal(`No ${adapter.name} run with id "${request.continueId}" in this chat.`)
+        if (continueRun.provider !== toolId) throw new DelegationRefusal(`That run was ${continueRun.name}; continue it with ${continueRun.provider}.`)
+      }
+      if (!host.budget.canStart(root)) throw new DelegationRefusal(`${String(MODEL_RUN_LIMIT)} coding runs were started in this chat since the user last wrote. Do not start another: tell the user what is done and ask whether to go on.`)
+      if (busy.has(input.workspace)) throw new DelegationRefusal(`A coding tool is still running in this folder. Wait for it to finish or stop it first.`)
+      busy.add(input.workspace)
+      const id = randomUUID()
+      const now = (): number => Math.floor(Date.now() / 1000)
+      const abort = new AbortController()
+      const timer = setTimeout(() => { timedOut = true; abort.abort() }, host.timeoutMs)
+      let timedOut = false
+      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: adapter.name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }) }
+      let steps: CodingStep[] = []
+      let usage: RunUsage | undefined
+      const windows = new Map<string, PlanWindow>()
+      let chain: Promise<void> = Promise.resolve()
+      const record = (next: ExternalRun): void => {
+        run = next
+        chain = chain.then(async () => { try { await host.record(input.owner, next) } catch { /* the run goes on */ } })
+      }
+      record(run)
+      const execute = async (): Promise<{ output: Array<{ type: 'text'; text: string }>; stopReason: string }> => {
+        let outcome: RunOutcome = { ok: false, answer: '', failure: 'other' }
+        let exitCode: number | null = null
+        try {
+          const model = request.model ?? await host.defaultModel(input.owner, toolId)
+          const result = await runOnHost({
+            adapter, path: found.path!, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
+            source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }),
+            git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
+            sink: {
+              step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
+              session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },
+              usage: (value) => { usage = value },
+              plan: (window) => { windows.set(windowKey(window), window); if (run.status === 'running') record({ ...run, plan: [...windows.values()], steps: [...steps] }) },
+            },
+          })
+          outcome = result.outcome
+          exitCode = result.exitCode
+        } catch (error: unknown) {
+          outcome = { ok: false, answer: '', failure: 'other', detail: error instanceof CodingError ? error.message : `${adapter.name} could not start on this computer.` }
+        }
+        clearTimeout(timer)
+        busy.delete(input.workspace)
+        const aborted = abort.signal.aborted && !timedOut
+        const reason = outcome.ok ? undefined : explainFailure(adapter.name, { signedIn: true, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) })
+        const closed: ExternalRun = { ...run, status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed', closed_at: now(), steps: [...steps], ...(reason === undefined ? {} : { error: reason }), ...(usage === undefined ? {} : { usage }), ...(windows.size === 0 ? {} : { plan: [...windows.values()] }) }
+        await chain
+        record(outcome.ok ? finalizeRun(closed, answerText(outcome), undefined) : closed)
+        await chain
+        const forParent: RunOutcome = outcome.ok ? outcome : timedOut || aborted ? { ok: false, answer: '', detail: reason! } : outcome.failure === 'limit' || outcome.failure === 'signed_out' ? outcome : { ...outcome, detail: reason! }
+        return { output: [{ type: 'text', text: resultText(forParent, [], id, settleWindows([...windows.values()], now())) }], stopReason: outcome.ok ? 'completed' : aborted ? 'aborted' : 'error' }
+      }
+      const result = execute()
+      host.budget.started(root)
+      host.open.opened(root, id)
+      void result.then(() => { host.open.closed(root, id) }, () => { host.open.closed(root, id) })
+      input.ledger.add({
+        id, label: adapter.name, kind: 'coding',
+        continueWith: (next: StartRequest) => begin({ ...next, continueId: id }),
+        stop: async (): Promise<void> => { abort.abort() },
+      }, result)
+      if (!input.wait) return { id }
+      const done = await result
+      return { id, answer: done.output.map(block => block.text).join(''), ...(done.stopReason === 'completed' ? {} : { stopReason: done.stopReason }) }
+    }
+    return [{
+      kind: 'coding', id: toolId, label: toolId, aliases: [adapter.name],
+      description: `${adapter.name} writes and changes code in this chat's folder on the user's computer, signed in as the user. Give it the whole task; it reports back what it did.`,
+      acceptsModel: true, start: begin,
+    }]
+  })
+}
+
+/** @returns the tools the agent may use that are not installed or not signed in here, with the reason (so the model can say why). */
+export function hostCodingUnavailable(delegation: AgentDelegation | undefined, tools: readonly HostTool[]): UnavailableTarget[] {
+  const known = tools.map(tool => tool.tool)
+  return allowedCoding(delegation, known).flatMap((toolId) => {
+    const found = tools.find(tool => tool.tool === toolId)
+    if (found === undefined || (found.path !== undefined && found.signedIn)) return []
+    return [{ label: toolId, aliases: [found.name], reason: found.path === undefined ? `${found.name} is not installed on this computer.` : `${found.name} is installed on this computer but not signed in. Ask the user to sign in to it in a terminal.` }]
+  })
+}
+

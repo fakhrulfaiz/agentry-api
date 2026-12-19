@@ -33,7 +33,7 @@ import { FOLDER_MESSAGES } from '../local/folders.ts'
 
 /** Environment templates and environments: create, update, list, delete and provisioning. */
 export class EnvironmentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'browserLive' | 'browserProbes' | 'ctx' | 'environmentAdoption' | 'fileSources' | 'provisioning' | 'sandboxFailure' | 'sandboxPresets' | 'sandboxes' | 'snapshotProvider' | 'store' | 'terminals'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'browserLive' | 'browserProbes' | 'ctx' | 'environmentAdoption' | 'fileSources' | 'hostTerminals' | 'provisioning' | 'sandboxFailure' | 'sandboxPresets' | 'sandboxes' | 'snapshotProvider' | 'store' | 'terminals'>) {}
 
   async createTemplate(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const parsed = parseTemplateInput(await readBody(req))
@@ -560,6 +560,7 @@ export class EnvironmentRoutes {
    */
   async destroyEnvironment(record: EnvironmentRecord): Promise<void> {
     this.host.terminals.closeEnvironment(record.id)
+    this.host.hostTerminals.closeEnvironment(record.id)
     this.host.browserLive.closeEnvironment(record.id)
     browserPorts.releaseSandbox(record.provider_metadata['sandbox_id'] ?? '')
     forgetWorkspaceAlias(record.provider_metadata['sandbox_id'] ?? '')

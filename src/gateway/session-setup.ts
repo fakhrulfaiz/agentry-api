@@ -48,6 +48,7 @@ import { mountDelegation } from '../delegation/tool.ts'
 import { codingHost } from '../coding/host.ts'
 import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
+import { detectHostTools, hostCodingTargets, hostCodingUnavailable, systemDetectDeps, type HostTool } from '../coding/host-target.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { isCrownedBot } from '../bot-records.ts'
 import { createBotMounters } from '../bots-mounters.ts'
@@ -325,16 +326,29 @@ export class SessionSetup {
           workspace: sandbox.workspace,
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
-        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata)
+        const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd) : undefined
+        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata, hostChat)
       },
     })
   }
+
+  /** The coding tools installed on this computer and whether each is signed in, looked up at most every 30 seconds. */
+  hostCodingTools(): Promise<readonly HostTool[]> {
+    const now = Date.now()
+    if (this.hostToolsCache === undefined || now - this.hostToolsCache.at > 30_000) {
+      const tools = codingHost()?.tools
+      this.hostToolsCache = { at: now, tools: detectHostTools(systemDetectDeps(), tools) }
+    }
+    return this.hostToolsCache.tools
+  }
+
+  private hostToolsCache: { at: number; tools: Promise<readonly HostTool[]> } | undefined
 
   /**
    * Register `delegate` and `delegations`: the helpers, the saved agents the chat may delegate to and, for a bot, the bots
    * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
    */
-  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>): Promise<void> {
+  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>, hostChat?: HostChat): Promise<void> {
     const roomId = metadata?.room_id
     const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
     const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
@@ -393,6 +407,15 @@ export class SessionSetup {
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }
+    // On "This computer": the person's own installed tools, signed in as they are, in the chat's folder.
+    let hostTools: readonly HostTool[] = []
+    if (coding !== undefined && sandboxOf === undefined && hostChat !== undefined) {
+      hostTools = await this.hostCodingTools()
+      const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
+      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(), wait: false, agentCtx, ledger }))
+      coding.chats.set(sessionId, { owner, delegation })
+      ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
+    }
     const handOver = resolved.hand_over_coding === true
     const all = (await Promise.all(sources.map(source => source()))).flat().filter(target => kinds.has(target.kind))
     // "Hand over all coding": no plain helper or fork to write the code in the coding tool's place.
@@ -406,7 +429,7 @@ export class SessionSetup {
       section?.section({ name: 'agents-api:hand-over-coding', order: 12, text: handOverText({ sandbox: sandboxOf !== undefined, tools: codingLabels, preferred: preferredCoding }) })
     }
     const unavailable = coding !== undefined && sandboxOf === undefined && kinds.has('coding') && resolved.multi_agent?.enabled !== false
-      ? codingNeedsSandbox(resolved.delegation, await coding.signedIn(owner))
+      ? (hostChat === undefined ? codingNeedsSandbox(resolved.delegation, await coding.signedIn(owner)) : hostCodingUnavailable(resolved.delegation, hostTools))
       : []
     /** Why a child's last turn failed (a model without balance, a limit), as its own log says. */
     const reasonOf = (id: string): string | undefined => {

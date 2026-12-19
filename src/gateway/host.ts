@@ -14,6 +14,7 @@ import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider
 import { type EnvdClient } from '@agentry/sandbox/client'
 import { SkillInvalidations } from '../skills/provider.ts'
 import { TerminalHub } from '../sandbox/terminals.ts'
+import type { HostTerminalHub } from '../local/host-terminals.ts'
 import { BrowserLiveHub, type RelayProcess } from '../sandbox/browser-live.ts'
 import { BrowserRecorder } from '../sandbox/browser-recording.ts'
 import { DeliverablesCache } from '../history/deliverables-cache.ts'
@@ -161,6 +162,8 @@ export interface GatewayHost {
   readonly store: Store
   readonly templateFor: (owner: OwnerId, id: string) => Promise<EnvironmentTemplate | undefined>
   readonly terminals: TerminalHub
+  /** Shells on "This computer" (local edition). */
+  readonly hostTerminals: HostTerminalHub
   readonly triggerTurn: (sessionId: string, userText: string, attached?: AttachedFiles) => Promise<void>
   readonly watchHub: WatchHub
   readonly workspacesRoot: string
