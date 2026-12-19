@@ -1,0 +1,36 @@
+# Profile patch for the local edition: one machine, one person, no Postgres, no public address.
+# The launcher copies this to the profile's own `cordis.patch.yml`, which layers over this package's patch. A patch
+# entry that targets `agents-api` replaces its whole `config`, so it repeats the base `config` (cordis.patch.yml);
+# `tests/local-bootstrap.spec.ts` checks the two have the same top-level keys. Environment:
+#   AGENTRY_DATABASE_FILE      SQLite file (relative paths are under DSH_HOME)
+#   AGENTRY_LOCAL_KEY_HASH     `sha256:` hash of the sign-in key (`node scripts/local-key.ts <data-dir>`)
+#   AGENTRY_SECRETS_KEY        seals saved keys
+#   AGENTRY_WORKSPACES, AGENTRY_UPLOADS_DIR
+# Telegram runs by polling only; other channels are unavailable without a public address (src/channels/config.ts).
+
+- id: agents-api
+  config:
+    prefix: '/v1'
+    workspaces: !!js process.env.AGENTRY_WORKSPACES
+    database:
+      file: !!js process.env.AGENTRY_DATABASE_FILE
+    uploads:
+      dir: !!js process.env.AGENTRY_UPLOADS_DIR ?? `${process.env.HOME}/.dsh/agentry-uploads`
+    secrets:
+      key: !!js process.env.AGENTRY_SECRETS_KEY
+    # One key, one owner. Admin so the person can set up channels and other settings.
+    auth:
+      mode: apiKeys
+      apiKeys:
+        - name: local
+          owner: local
+          roles: [agentry-user, agentry-admin]
+          hash: !!js process.env.AGENTRY_LOCAL_KEY_HASH
+    # Chat SDK channels are configured from the app (saved, sealed); the API starts them when one is saved.
+    channels:
+      enabled: false
+      adapters: {}
+
+# The Composio MCP row needs COMPOSIO_API_KEY and fails validation without it; the local edition has no profile-wide key.
+- id: mcp-composio
+  disabled: true
