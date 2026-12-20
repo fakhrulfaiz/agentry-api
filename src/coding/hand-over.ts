@@ -20,6 +20,13 @@ export function validateHandOverField(value: unknown): string | undefined {
   return value === undefined || typeof value === 'boolean' ? undefined : 'hand_over_coding must be true or false'
 }
 
+/** @returns an error message for a bad `brain` (`{ tool: string }` or null), else `undefined`. */
+export function validateBrainField(value: unknown): string | undefined {
+  if (value === undefined || value === null) return undefined
+  const tool = typeof value === 'object' ? (value as { tool?: unknown }).tool : undefined
+  return typeof tool === 'string' && tool.trim() !== '' && tool.length <= 80 ? undefined : 'brain must be { "tool": "<coding tool id>" } or null'
+}
+
 /**
  * With the switch on a plain helper or fork would write the code in the coding tool's place: they are not offered. Saved
  * agents, bots and coding tools stay.

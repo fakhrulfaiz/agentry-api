@@ -20,6 +20,8 @@ export interface RoomDirectDeps {
   signedIn(owner: OwnerId): Promise<CodingToolId[]>
   /** The room's current chat for the bot (made when there is none). */
   sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string>
+  /** The coding tool the bot uses as its brain, when it has one. */
+  brainOf(owner: OwnerId, botId: string): Promise<string | undefined>
   start(input: DirectInput): Promise<ExternalRun>
   /** @returns the run as stored now. */
   reread(owner: OwnerId, sessionId: string, runId: string): Promise<ExternalRun | undefined>
@@ -49,6 +51,9 @@ export class RoomDirect {
   async handle(owner: OwnerId, room: Room, message: RoomMessage): Promise<{ done: Promise<void> } | undefined> {
     const botId = room.member_bot_ids[0]
     if (botId === undefined) return undefined
+    const brain = await this.#deps.brainOf(owner, botId)
+    // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
+    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain as CodingToolId, task: message.text.trim() }) }
     const tools = await this.#deps.signedIn(owner)
     if (tools.length === 0) return undefined
     const handles = (await listBots(this.#deps.store(), owner)).map(bot => bot.handle)

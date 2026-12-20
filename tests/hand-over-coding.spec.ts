@@ -103,7 +103,7 @@ describe('leadingCodingMention', () => {
 const doneRun = (over: Partial<ExternalRun> = {}): ExternalRun => ({ id: 'run-1', object: 'external_run', session_id: 'sess_a', name: 'Codex', provider: 'codex', prompt: 'fix login', status: 'completed', created_at: 1, closed_at: 2, answer: 'Fixed the login test', changes: [{ path: 'src/login.ts', added: 3, removed: 1 }], ...over }) as ExternalRun
 
 describe('a coding mention in a bot chat', () => {
-  async function setup(signedIn: Array<'codex'>) {
+  async function setup(signedIn: Array<'codex'>, brain?: string) {
     const store = new MemoryStore()
     await store.ensureOwner(owner)
     const bot = await createBlankBot(store, owner, { model: 'm', name: 'Ada' })
@@ -112,6 +112,7 @@ describe('a coding mention in a bot chat', () => {
     const direct = new RoomDirect({
       store: () => store,
       signedIn: async () => signedIn,
+      brainOf: async () => brain,
       sessionOf: async () => 'sess_room',
       start: async (input) => { started.push(input); return doneRun({ status: 'running' }) },
       reread: async () => doneRun(),
@@ -131,6 +132,14 @@ describe('a coding mention in a bot chat', () => {
     expect(lines).toEqual([expect.objectContaining({ author: { kind: 'bot', bot_id: t.bot.id }, reply_to: 'msg_1', session_id: 'sess_room', text: 'Fixed the login test\n\nChanged files:\n- src/login.ts +3 -1' })])
   })
 
+  it('a bot whose brain is a coding tool sends every plain message to it, but not a slash command', async () => {
+    const t = await setup([], 'codex')
+    const pending = await t.direct.handle(owner, t.room, t.message('fix login'))
+    await pending!.done
+    expect(t.started).toEqual([{ owner, sessionId: 'sess_room', to: 'codex', task: 'fix login', newSession: false }])
+    expect(await t.direct.handle(owner, t.room, t.message('/compact'))).toBeUndefined()
+  })
+
   it('leaves other messages, a bot with that handle and a signed-out tool to the bot', async () => {
     const t = await setup(['codex'])
     expect(await t.direct.handle(owner, t.room, t.message('ask @codex later'))).toBeUndefined()
@@ -144,7 +153,7 @@ describe('a coding mention in a bot chat', () => {
   it('stores why it could not start, and what a failed run says', async () => {
     expect(runLine(doneRun({ status: 'failed', error: 'plan limit reached' }))).toBe('Codex did not finish: plan limit reached')
     const t = await setup(['codex'])
-    const failing = new RoomDirect({ store: () => t.store, signedIn: async () => ['codex'], sessionOf: async () => 'sess_room', start: async () => { throw new Error('boom') }, reread: async () => undefined, warn: vi.fn() })
+    const failing = new RoomDirect({ store: () => t.store, signedIn: async () => ['codex'], brainOf: async () => undefined, sessionOf: async () => 'sess_room', start: async () => { throw new Error('boom') }, reread: async () => undefined, warn: vi.fn() })
     await (await failing.handle(owner, t.room, t.message('@codex fix login')))!.done
     const lines = await t.store.roomMessages.forRoom(owner, t.room.id, 20)
     expect(lines.map(line => line.text)).toEqual(['The coding tool could not be started.'])
