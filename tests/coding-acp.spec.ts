@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { ACP_AGENTS, acpAgent, type AcpAgent } from '../src/coding/acp-agents.ts'
-import { callShape, pickOption, realAcpSpawn, runAcp, stopDetail, type AcpRunInput, type AcpSpawn } from '../src/coding/acp.ts'
+import { acpMcpServers, callShape, pickModelOption, pickOption, realAcpSpawn, runAcp, stopDetail, type AcpRunInput, type AcpSpawn } from '../src/coding/acp.ts'
 import { codingConfig } from '../src/coding/service.ts'
 import { CODING_TOOL_IDS } from '../src/coding/adapter.ts'
 import { setCodingHost } from '../src/coding/host.ts'
@@ -234,5 +234,39 @@ describe('the approval bridge asking for a process of ours', () => {
     abort.abort()
     await expect(pending).resolves.toBe('cancelled')
     expect(h.bridge.pending('sess_1')).toEqual([])
+  })
+})
+
+describe('MCP servers, model choice, thoughts and sign-in', () => {
+  const stdio = { name: 'files', command: 'node', args: ['s.js'], env: { SCOPE: 'x' } }
+  const http = { name: 'apps', url: 'https://relay.test/mcp', headers: { Authorization: 'Bearer scoped' } }
+
+  it('passes stdio servers always and HTTP ones only to an agent that advertises HTTP', async () => {
+    expect(acpMcpServers([stdio, http], { http: false })).toEqual([{ name: 'files', command: 'node', args: ['s.js'], env: [{ name: 'SCOPE', value: 'x' }] }])
+    expect(acpMcpServers([stdio, http], { http: true })).toHaveLength(2)
+    expect(acpMcpServers(undefined, undefined)).toEqual([])
+    const without = await run('config', { mcpServers: [stdio, http] }).done
+    expect(without.outcome.answer).toBe('mcp=[files] model=default')
+    const withHttp = await run('mcp', { mcpServers: [stdio, http] }).done
+    expect(withHttp.outcome.answer).toBe('mcp=[files,apps] model=default')
+  })
+
+  it('sets the model through the agent\'s model option by value or name, and ignores one it does not offer', async () => {
+    expect((await run('config', { model: 'smart' }).done).outcome.answer).toBe('mcp=[] model=smart')
+    expect((await run('config', { model: 'Smart One' }).done).outcome.answer).toBe('mcp=[] model=smart')
+    expect((await run('config', { model: 'gpt-9' }).done).outcome.answer).toBe('mcp=[] model=default')
+    expect((await run('ok', { model: 'smart' }).done).outcome).toMatchObject({ ok: true })
+  })
+
+  it('keeps thought chunks out of the steps', async () => {
+    const { steps, done } = run('config')
+    await done
+    expect(steps.map(step => step.kind === 'message' ? step.text : '')).toEqual(['mcp=[] model=default'])
+  })
+
+  it('says to sign in, with the command, when the agent answers auth required', async () => {
+    const result = await run('auth').done
+    expect(result.outcome).toMatchObject({ ok: false, detail: expect.stringContaining('Gemini CLI needs you to sign in: run `' + process.execPath + '` in a terminal.') })
+    expect(pickModelOption(undefined, 'x')).toBeUndefined()
   })
 })

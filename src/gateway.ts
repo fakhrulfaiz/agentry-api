@@ -639,6 +639,15 @@ export class AgentsGateway {
         const id = sandbox?.record.provider_metadata['sandbox_id']
         return typeof id === 'string' ? id : undefined
       },
+      host: {
+        chatOf: async (owner, row) => {
+          const environment = configOf(row).environment
+          const cwd = this.sessionRegistry.get(row.id)?.workspace ?? await this.history.workspace(row.id)
+          const chat = await this.sessionSetup.hostChat(owner, environment, row.id, cwd)
+          return chat === undefined ? undefined : { workspace: chat.workspace }
+        },
+        tools: () => this.sessionSetup.hostCodingTools(),
+      },
     }
     // Kanban cards given to a coding tool run in a chat of their own in the card's sandbox.
     this.kanbanCoding = coding === undefined ? undefined : kanbanCodingDeps({

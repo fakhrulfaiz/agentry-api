@@ -11,7 +11,7 @@
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { Readable, Writable } from 'node:stream'
-import { client, methods, ndJsonStream, PROTOCOL_VERSION, type ContentBlock, type PermissionOption, type StopReason, type ToolCallContent, type ToolKind } from '@agentclientprotocol/sdk'
+import { client, methods, ndJsonStream, PROTOCOL_VERSION, type ContentBlock, type McpServer, type PermissionOption, type SessionConfigOption, type StopReason, type ToolCallContent, type ToolKind } from '@agentclientprotocol/sdk'
 import { hostProcessEnv } from '../local/host-env.ts'
 import type { AcpAgent } from './acp-agents.ts'
 import type { PlanWindow, RunOutcome, RunUsage } from './adapter.ts'
@@ -38,6 +38,16 @@ export interface AcpPermissionAsk {
   signal: AbortSignal
 }
 
+/**
+ * An MCP server to give the agent for one run (`mcpServers` of `session/new`). `url` is an HTTP server (sent only when the
+ * agent advertises `mcpCapabilities.http`), `command` a stdio one. Whatever is in `env` and `headers` is handed to the
+ * agent as it is, so the caller must give scoped, short-lived values only (like the Composio relay's tokens), never the
+ * API's own secrets.
+ */
+export type AcpMcpSpec =
+  | { name: string; command: string; args?: readonly string[]; env?: Readonly<Record<string, string>> }
+  | { name: string; url: string; headers?: Readonly<Record<string, string>> }
+
 export interface AcpRunInput {
   agent: AcpAgent
   /** The program found on the person's PATH. */
@@ -47,6 +57,10 @@ export interface AcpRunInput {
   task: string
   /** Where the agent runs and its session's folder; the caller has checked it is inside the chat's folder. */
   cwd: string
+  /** A model id or name to select when the agent offers a model choice in its session config options; otherwise ignored. */
+  model?: string | undefined
+  /** MCP servers for the agent; the ones its advertised capabilities cannot use are left out. None are passed today. */
+  mcpServers?: readonly AcpMcpSpec[] | undefined
   /** The agent's own session id from an earlier run to continue (`session/resume`, else `session/load`). */
   resume?: string | undefined
   platform: NodeJS.Platform
@@ -131,6 +145,37 @@ export function callShape(kind: ToolKind | null | undefined, title: string | nul
     case 'fetch': return { name: 'WebFetch', args: { url: text(input['url']) || (title ?? '') } }
     default: return { name: title ?? 'tool', args: input }
   }
+}
+
+/** @returns the specs the agent can use, in the protocol's shape: stdio always, HTTP only when it advertises it. */
+export function acpMcpServers(specs: readonly AcpMcpSpec[] | undefined, caps: { http?: boolean | undefined } | null | undefined): McpServer[] {
+  const out: McpServer[] = []
+  for (const spec of specs ?? []) {
+    if ('url' in spec) {
+      if (caps?.http === true) out.push({ type: 'http', name: spec.name, url: spec.url, headers: Object.entries(spec.headers ?? {}).map(([name, value]) => ({ name, value })) })
+    } else {
+      out.push({ name: spec.name, command: spec.command, args: [...(spec.args ?? [])], env: Object.entries(spec.env ?? {}).map(([name, value]) => ({ name, value })) })
+    }
+  }
+  return out
+}
+
+/** @returns the id and value of the model option to set for `model` (its value id or its name, any case), or `undefined`. */
+export function pickModelOption(options: readonly SessionConfigOption[] | null | undefined, model: string): { configId: string; value: string } | undefined {
+  const wanted = model.trim().toLowerCase()
+  if (wanted === '') return undefined
+  for (const option of options ?? []) {
+    if (option.type !== 'select' || (option.category !== 'model' && option.id !== 'model')) continue
+    const flat = option.options.flatMap(entry => 'options' in entry ? entry.options : [entry])
+    const hit = flat.find(entry => entry.value.toLowerCase() === wanted) ?? flat.find(entry => entry.name.toLowerCase() === wanted)
+    if (hit !== undefined) return hit.value === option.currentValue ? undefined : { configId: option.id, value: hit.value }
+  }
+  return undefined
+}
+
+/** @returns whether an error from the agent is the protocol's "authentication required" (code -32000). */
+export function isAuthRequired(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && (error as { code?: unknown }).code === -32000
 }
 
 /** @returns the words for a stop reason that is not a clean end, or `undefined` for `end_turn`. */
@@ -312,17 +357,22 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
   try {
     const hello = await Promise.race([remote.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} }), failed, dropped])
     const caps = hello.agentCapabilities
-    const mcpServers: never[] = []
+    const mcpServers = acpMcpServers(input.mcpServers, caps?.mcpCapabilities)
+    let options: readonly SessionConfigOption[] | null | undefined
     const open = async (): Promise<string> => {
       if (input.resume !== undefined) {
         try {
           if (caps?.sessionCapabilities?.resume !== undefined && caps.sessionCapabilities.resume !== null) {
-            await Promise.race([remote.request(methods.agent.session.resume, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped])
+            const resumed = await Promise.race([remote.request(methods.agent.session.resume, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped])
+            options = resumed.configOptions
             return input.resume
           }
           if (caps?.loadSession === true) {
             loading = true
-            try { await Promise.race([remote.request(methods.agent.session.load, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped]) } finally { loading = false }
+            try {
+              const loaded = await Promise.race([remote.request(methods.agent.session.load, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped])
+              options = loaded.configOptions
+            } finally { loading = false }
             return input.resume
           }
         } catch (error: unknown) {
@@ -331,10 +381,16 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
         note = `${name} could not continue its earlier session, so this one started fresh.`
       }
       const created = await Promise.race([remote.request(methods.agent.session.new, { cwd: input.cwd, mcpServers }), failed, dropped])
+      options = created.configOptions
       return created.sessionId
     }
     sessionId = await open()
     input.sink.session(sessionId)
+    const modelOption = input.model === undefined ? undefined : pickModelOption(options, input.model)
+    if (modelOption !== undefined) {
+      // A model the agent refuses is not a reason to fail the task: it runs on its own default.
+      await Promise.race([remote.request(methods.agent.session.setConfigOption, { sessionId, configId: modelOption.configId, value: modelOption.value }), failed, dropped]).catch((error: unknown) => { if (exited) throw error })
+    }
     if (cancelled) throw new Error('cancelled before the prompt')
     const done = await Promise.race([remote.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: input.task }] }), failed, dropped])
     materializeAll()
@@ -348,7 +404,7 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
     flushMessage()
     if (cancelled || input.signal.aborted) return { outcome: { ok: false, answer: lastAnswer, failure: 'other', detail: `${name} was stopped.` }, exitCode: await finish(), stopReason: 'cancelled' }
     await Promise.race([exit, new Promise<void>(resolve => setTimeout(resolve, 500).unref())])
-    const why = spawnError !== undefined
+    const why = isAuthRequired(error) ? `${name} needs you to sign in: run \`${agent.command}\` in a terminal.` : spawnError !== undefined
       ? (spawnError as NodeJS.ErrnoException).code === 'ENOENT' ? `${name} is not installed on this computer (${agent.command} was not found).` : `${name} could not be started: ${spawnError.message}.`
       : exited ? `${name} stopped unexpectedly${exitCode === null ? '' : ` (exit code ${String(exitCode)})`}.${lastLine(tail)}`
         : `${name} could not be reached over ACP: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}.`

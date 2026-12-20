@@ -3,6 +3,9 @@
 //   wait     says it started, then waits for session/cancel and answers `cancelled`
 //   stubborn like `wait` but ignores session/cancel (only a kill ends it)
 //   crash    says something, writes to stderr and exits with code 3 during the prompt
+//   auth     fails session/new with the protocol's auth-required error
+//   config   offers a model select option, answers `mcp=<names> model=<value> thought` in the prompt, sends a thought chunk
+//   mcp      like config but advertises http MCP support
 //   env      reports the names of the environment variables that look like secrets, and its folder
 import { Readable, Writable } from 'node:stream'
 import * as acp from '@agentclientprotocol/sdk'
@@ -10,13 +13,24 @@ import * as acp from '@agentclientprotocol/sdk'
 const mode = process.argv[2] ?? 'ok'
 const known = new Set()
 const waiting = new Map()
+const mcp = new Map()
+const models = new Map()
 let counter = 0
 
 const say = (client, sessionId, text) => client.notify(acp.methods.client.session.update, { sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } })
 
 acp.agent({ name: 'fake-acp-agent' })
-  .onRequest('initialize', () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: { loadSession: mode !== 'noload' } }))
-  .onRequest('session/new', () => { counter += 1; const id = `fake-session-${counter}`; known.add(id); return { sessionId: id } })
+  .onRequest('initialize', () => ({ protocolVersion: acp.PROTOCOL_VERSION, authMethods: mode === 'auth' ? [{ id: 'login', name: 'Sign in' }] : [], agentCapabilities: { loadSession: mode !== 'noload', mcpCapabilities: { http: mode === 'mcp' } } }))
+  .onRequest('session/new', ({ params }) => {
+    if (mode === 'auth') throw acp.RequestError.authRequired()
+    counter += 1; const id = `fake-session-${counter}`; known.add(id)
+    mcp.set(id, (params.mcpServers ?? []).map(server => server.name).join(','))
+    const configOptions = mode === 'config' || mode === 'mcp'
+      ? [{ id: 'model', name: 'Model', type: 'select', category: 'model', currentValue: 'fast', options: [{ value: 'fast', name: 'Fast' }, { value: 'smart', name: 'Smart One' }] }]
+      : undefined
+    return { sessionId: id, ...(configOptions === undefined ? {} : { configOptions }) }
+  })
+  .onRequest('session/set_config_option', ({ params }) => { models.set(params.sessionId, params.value); return { configOptions: [] } })
   .onRequest('session/load', async ({ params, client }) => {
     if (!params.sessionId.startsWith('fake-session-')) throw new acp.RequestError(-32602, 'unknown session')
     known.add(params.sessionId)
@@ -36,6 +50,11 @@ acp.agent({ name: 'fake-acp-agent' })
       await say(client, sessionId, 'about to fail')
       process.stderr.write('boom: the agent fell over\n')
       process.exit(3)
+    }
+    if (mode === 'config' || mode === 'mcp') {
+      await client.notify(acp.methods.client.session.update, { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hmm' } } })
+      await say(client, sessionId, `mcp=[${mcp.get(sessionId)}] model=${models.get(sessionId) ?? 'default'}`)
+      return { stopReason: 'end_turn' }
     }
     if (mode === 'env') {
       const secrets = Object.keys(process.env).filter(name => /KEY|TOKEN|SECRET|PASSWORD|AGENTRY|DSH_|VAULT/iu.test(name))

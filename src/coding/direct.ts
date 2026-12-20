@@ -6,11 +6,15 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { DelegationLedger } from '../delegation/ledger.ts'
+import { DelegationRefusal } from '../delegation/targets.ts'
 import { subagentsOf } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { SessionIndexRow, Store } from '../store/store.ts'
+import { acpAgent } from './acp-agents.ts'
 import { ADAPTERS, type CodingToolId } from './adapter.ts'
 import { codingHost } from './host.ts'
+import { hostCodingTargets, type HostTool } from './host-target.ts'
 import { CodingError, release, reserve, SandboxBusyError } from './run.ts'
 import type { ExternalRun } from './runs.ts'
 
@@ -33,6 +37,15 @@ export interface DirectDeps {
   liveAgent(sessionId: string): unknown
   /** The Agentry Sandbox the session runs in; `undefined` for a chat on the server. */
   sandboxIdOf(owner: OwnerId, sessionId: string): Promise<string | undefined>
+  /** "This computer": the folder a chat without a sandbox works in, and the tools installed there. Absent: such a chat cannot run a coding tool. */
+  host?: {
+    chatOf(owner: OwnerId, row: SessionIndexRow): Promise<{ workspace: string } | undefined>
+    tools(): Promise<readonly HostTool[]>
+    /** Starts an ACP agent's process (tests). */
+    acpSpawn?: Parameters<typeof hostCodingTargets>[0]['acpSpawn']
+    spawn?: Parameters<typeof hostCodingTargets>[0]['spawn']
+    source?: Record<string, string | undefined>
+  }
 }
 
 /** Runs started here that have not ended, so a caller (a bot room) can wait for the end. */
@@ -67,13 +80,20 @@ export interface DirectInput {
 export async function startDirect(deps: DirectDeps, input: DirectInput): Promise<ExternalRun> {
   const host = codingHost()
   const adapter = ADAPTERS.get(input.to)
-  if (host === undefined || adapter === undefined || !host.tools.includes(input.to)) throw new DirectError(404, 'coding_tool_unavailable', `${input.to} is not available on this server.`)
+  const acp = acpAgent(input.to)
+  const name = adapter?.name ?? acp?.name ?? input.to
+  if (host === undefined || (adapter === undefined && acp === undefined) || !host.tools.includes(input.to)) throw new DirectError(404, 'coding_tool_unavailable', `${input.to} is not available on this server.`)
   const store = deps.store()
   const row = await store.sessions.get(input.sessionId, input.owner)
   if (row === undefined) throw new DirectError(404, 'session_not_found', `Session "${input.sessionId}" not found`)
   const sandboxId = await deps.sandboxIdOf(input.owner, input.sessionId)
-  if (sandboxId === undefined) throw new DirectError(409, 'needs_sandbox', `${adapter.name} runs in a sandbox. This chat has none.`)
-  if (!(await host.signedIn(input.owner)).includes(input.to)) throw new DirectError(409, 'not_signed_in', `${adapter.name} is not signed in. Sign in under Plugins, then Connect agents.`)
+  if (sandboxId === undefined) {
+    const chat = await deps.host?.chatOf(input.owner, row)
+    if (chat === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs in a sandbox or in a folder on This computer. This chat has neither.`)
+    return startOnHost(deps, input, row, chat.workspace, name)
+  }
+  if (adapter === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs on This computer only.`)
+  if (!(await host.signedIn(input.owner)).includes(input.to)) throw new DirectError(409, 'not_signed_in', `${name} is not signed in. Sign in under Plugins, then Connect agents.`)
   const root = host.rootSession(input.sessionId)
   const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
   const last = input.continueRunId === undefined ? runs.at(-1) : runs.find(run => run.id === input.continueRunId)
@@ -91,7 +111,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
     if (agent === undefined) throw new DirectError(404, 'session_not_found', `Session "${input.sessionId}" is not running`)
     const activation = await subagentsOf(deps.ctx).startActivation({
       provider: codingProviderName(sandboxId),
-      label: adapter.name,
+      label: adapter!.name,
       // No depth or options: the provider takes tool, model and continuation from the reservation.
       request: { parent: agent, prompt: [{ type: 'text', text: input.task }] },
       signal: new AbortController().signal,
@@ -103,13 +123,57 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
       void result.then(() => { RUNNING.delete(activation.childId) })
     }
     const run = await host.findRun(input.owner, root, activation.childId)
-    if (run === undefined) throw new DirectError(502, 'coding_start_failed', `${adapter.name} started but its run was not recorded.`)
+    if (run === undefined) throw new DirectError(502, 'coding_start_failed', `${adapter!.name} started but its run was not recorded.`)
     return run
   } catch (error: unknown) {
     // Frees the reservation only while the provider has not taken it; a run in progress frees itself.
     release(sandboxId)
     if (error instanceof DirectError) throw error
     if (error instanceof CodingError) throw new DirectError(502, 'coding_start_failed', error.message)
+    throw error
+  }
+}
+
+/**
+ * The same direct run on "This computer": through the host runner, in the chat's folder, under the folder rules of
+ * delegation (`host-target.ts`), signed in as the person is, with no model turn. One run per folder.
+ */
+async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionIndexRow, workspace: string, name: string): Promise<ExternalRun> {
+  const host = codingHost()!
+  const tools = (await deps.host!.tools()).filter(tool => tool.tool === input.to)
+  const found = tools[0]
+  if (found?.path === undefined) throw new DirectError(409, 'not_installed', `${name} is not installed on this computer.`)
+  if (!found.signedIn) throw new DirectError(409, 'not_signed_in', `${name} is installed on this computer but not signed in. Sign in to it in a terminal.`)
+  const store = deps.store()
+  const root = host.rootSession(input.sessionId)
+  const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
+  const last = input.continueRunId === undefined ? runs.at(-1) : runs.find(run => run.id === input.continueRunId)
+  const model = await host.defaultModel(input.owner, input.to)
+  let finished: (() => void) | undefined
+  const ledger = new DelegationLedger({
+    opened: (id) => { RUNNING.set(id, new Promise<void>((resolve) => { finished = resolve })) },
+    closed: (id) => { finished?.(); RUNNING.delete(id) },
+  })
+  const target = hostCodingTargets({
+    owner: input.owner, workspace, delegation: undefined, tools, wait: false, direct: true, ledger,
+    agentCtx: deps.ctx, ...(deps.host?.source === undefined ? {} : { source: deps.host.source }),
+    ...(deps.host?.acpSpawn === undefined ? {} : { acpSpawn: deps.host.acpSpawn }), ...(deps.host?.spawn === undefined ? {} : { spawn: deps.host.spawn }),
+  })[0]
+  if (target === undefined) throw new DirectError(404, 'coding_tool_unavailable', `${input.to} is not available on this server.`)
+  // A tool with no session to resume gets the whole task.
+  const task = last !== undefined && last.transcript_id === undefined && input.freshTask !== undefined ? input.freshTask : input.task
+  try {
+    const started = await target.start({ task, ...(last === undefined ? {} : { continueId: last.id }), ...(model === undefined ? {} : { model }), exec: { agent: { session: { id: row.id } }, signal: new AbortController().signal } as never })
+    // The run is saved a moment after it starts.
+    for (let tries = 0; tries < 20; tries += 1) {
+      const run = await host.findRun(input.owner, root, started.id)
+      if (run !== undefined) return run
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
+    throw new DirectError(502, 'coding_start_failed', `${name} started but its run was not recorded.`)
+  } catch (error: unknown) {
+    if (error instanceof DirectError) throw error
+    if (error instanceof DelegationRefusal) throw new DirectError(409, 'folder_busy', error.message)
     throw error
   }
 }

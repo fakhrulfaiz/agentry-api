@@ -231,6 +231,7 @@ export interface HostAcpInput {
   task: string
   cwd: string
   workspace: string
+  model?: string | undefined
   resume?: string | undefined
   platform: NodeJS.Platform
   source: Record<string, string | undefined>
@@ -245,7 +246,7 @@ export interface HostAcpInput {
 export async function runAcpOnHost(input: HostAcpInput): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${input.agent.name} may only work inside the chosen folder.`)
   const result = await runAcp({
-    agent: input.agent, path: input.path, runId: input.runId, task: input.task, cwd: input.cwd, resume: input.resume, platform: input.platform, source: input.source,
+    agent: input.agent, path: input.path, runId: input.runId, task: input.task, cwd: input.cwd, model: input.model, resume: input.resume, platform: input.platform, source: input.source,
     extraEnv: input.git, signal: input.signal, sink: input.sink, approve: input.approve, spawn: input.spawn,
   })
   return { outcome: result.outcome, exitCode: result.exitCode }
@@ -285,6 +286,11 @@ export interface HostCodingTargetsInput {
   spawn?: HostSpawn
   /** Starts an ACP agent's process (tests). */
   acpSpawn?: AcpSpawn
+  /**
+   * The person sent the task straight to the tool (`direct.ts`): the run is stored `unreported` so the model hears the
+   * result with the next message, and it does not count against the model's run budget or hold a turn open.
+   */
+  direct?: boolean
 }
 
 const answerText = (outcome: RunOutcome): string => outcome.answer
@@ -310,7 +316,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         if (continueRun === undefined) throw new DelegationRefusal(`No ${name} run with id "${request.continueId}" in this chat.`)
         if (continueRun.provider !== toolId) throw new DelegationRefusal(`That run was ${continueRun.name}; continue it with ${continueRun.provider}.`)
       }
-      if (!host.budget.canStart(root)) throw new DelegationRefusal(`${String(MODEL_RUN_LIMIT)} coding runs were started in this chat since the user last wrote. Do not start another: tell the user what is done and ask whether to go on.`)
+      if (input.direct !== true && !host.budget.canStart(root)) throw new DelegationRefusal(`${String(MODEL_RUN_LIMIT)} coding runs were started in this chat since the user last wrote. Do not start another: tell the user what is done and ask whether to go on.`)
       if (busy.has(input.workspace)) throw new DelegationRefusal(`A coding tool is still running in this folder. Wait for it to finish or stop it first.`)
       busy.add(input.workspace)
       const id = randomUUID()
@@ -318,7 +324,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       const abort = new AbortController()
       const timer = setTimeout(() => { timedOut = true; abort.abort() }, host.timeoutMs)
       let timedOut = false
-      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }) }
+      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }), ...(input.direct === true ? { unreported: true, direct: true } : {}) }
       let steps: CodingStep[] = []
       let usage: RunUsage | undefined
       const windows = new Map<string, PlanWindow>()
@@ -334,7 +340,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
           const result = acp !== undefined ? await runAcpOnHost({
-            agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, resume: continueRun?.transcript_id, platform,
+            agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
             source: input.source ?? process.env, signal: abort.signal, ...(input.acpSpawn === undefined ? {} : { spawn: input.acpSpawn }),
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             approve: host.approve === undefined ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
@@ -370,9 +376,11 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         return { output: [{ type: 'text', text: resultText(forParent, [], id, settleWindows([...windows.values()], now())) }], stopReason: outcome.ok ? 'completed' : aborted ? 'aborted' : 'error' }
       }
       const result = execute()
-      host.budget.started(root)
-      host.open.opened(root, id)
-      void result.then(() => { host.open.closed(root, id) }, () => { host.open.closed(root, id) })
+      if (input.direct !== true) {
+        host.budget.started(root)
+        host.open.opened(root, id)
+        void result.then(() => { host.open.closed(root, id) }, () => { host.open.closed(root, id) })
+      }
       input.ledger.add({
         id, label: name, kind: 'coding',
         continueWith: (next: StartRequest) => begin({ ...next, continueId: id }),
