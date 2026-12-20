@@ -58,9 +58,10 @@ export const codingHarness = (toolId: string): Harness => `coding:${toolId}`
  * @param api - the models Agentry's own loop can use (empty when providers cannot be read).
  * @param tools - the coding tools the deployment offers, as `GET /agents/coding-tools` lists them.
  * @param custom - the owner's own ACP agents.
+ * @param discovered - the models found for preset ACP tools (by tool id), when known.
  * @returns the entries: `api` first, then each tool in the tools' order, then the custom agents.
  */
-export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; available: boolean; reason?: string }>, tools: readonly CodingTool[], custom: readonly CustomHarness[]): HarnessEntry[] {
+export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; available: boolean; reason?: string }>, tools: readonly CodingTool[], custom: readonly CustomHarness[], discovered: ReadonlyMap<string, { models: HarnessModel[]; models_state: ModelsState }> = new Map()): HarnessEntry[] {
   const out: HarnessEntry[] = []
   const usable = api.some(model => model.available)
   out.push({
@@ -76,6 +77,7 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
   for (const tool of tools) {
     const acp = tool.protocol === 'acp'
     const available = tool.signed_in
+    const found = discovered.get(tool.id)
     out.push({
       id: codingHarness(tool.id),
       name: tool.name,
@@ -84,6 +86,7 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
       ...(available ? {} : { reason: acp ? `${tool.name} is not installed on this computer` : `${tool.name} is not signed in` }),
       where: acp ? ['desktop'] : ['desktop', 'sandbox'],
       ...(acp && tool.install_command !== undefined ? { install: { command: tool.install_command } } : {}),
+      ...(found === undefined ? {} : { models: found.models, models_state: found.models_state }),
       source: 'preset',
     })
   }

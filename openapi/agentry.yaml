@@ -8719,6 +8719,41 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/coding-tools/{tool}/models:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [opencode, gemini]
+      - name: refresh
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: ["1"]
+    post:
+      summary: Find the models of an installed ACP coding tool
+      description: "Agentry extension. Starts the tool like a Check (initialize and one promptless session in a temporary folder, under the write fence) and reads its model option. A successful answer is kept in memory per tool for the process (`refresh=1` looks again) and feeds `models` and `models_state` of the preset in `GET /agents/harnesses`. A tool that is not installed answers `ok: false`."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The models
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingAgentCheck"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Not an ACP tool.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerAuth:

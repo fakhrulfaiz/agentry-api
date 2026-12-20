@@ -7,6 +7,7 @@
  * - `POST /agents/coding-agents/{id}` `{ name?, command?, args?, env? }`: change one (`env` replaces all variables, a `null` value keeps the stored one).
  * - `DELETE /agents/coding-agents/{id}`.
  * - `POST /agents/coding-agents/{id}/check`: start it on This computer, `initialize`, open one promptless session, answer `{ ok, name?, version?, models?, models_state?, needs_sign_in?, error? }` and keep the answer with the agent.
+ * - `POST /agents/coding-tools/{tool}/models` (`?refresh=1`): the models of an installed preset ACP tool (Gemini CLI, OpenCode), found like a Check (initialize + promptless session, under the write fence) and kept in memory per tool for the process; answers `{ ok, models, models_state, needs_sign_in?, error? }` (404 for another tool; a tool not installed answers `ok: false`). A successful answer also feeds `models`/`models_state` of that preset in `GET /agents/harnesses`.
  * - `POST /agents/coding-agents/check` `{ command, args?, env?, id? }`: the same for an agent not saved yet (`id` lets a `null` value take the stored one).
  *
  * Custom agents are offered on This computer only. Each is in `GET /agents/coding-tools` for its owner (`source: 'custom'`, `protocol: 'acp'`, id `custom:<id>`) and runs from a chat like Gemini CLI or OpenCode, under the same write fence; the Check runs under it too.
@@ -18,8 +19,9 @@ import { badRequest, json, notFound, readBody, routeParam } from '../http.ts'
 import { SecretsDisabledError } from '../secrets/owner-secrets.ts'
 import type { AcpConfiner } from './acp-confine.ts'
 import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from './acp-check.ts'
+import { acpAgent } from './acp-agents.ts'
 import { CustomAgents, TooManyAgents, validateCustomAgent } from './custom-agents.ts'
-import { buildHarnesses, type CustomHarness } from './harness.ts'
+import { buildHarnesses, type CustomHarness, type HarnessModel, type ModelsState } from './harness.ts'
 import type { CodingTool } from './routes.ts'
 
 export interface HarnessDeps {
@@ -39,10 +41,15 @@ export interface HarnessDeps {
 export class HarnessApi {
   constructor(private readonly deps: HarnessDeps) {}
 
+  /** Models found for preset ACP tools, kept for the process (only a successful look is kept). */
+  readonly #presetModels = new Map<string, { models: HarnessModel[]; models_state: ModelsState }>()
+  readonly #presetLooking = new Map<string, Promise<AcpCheckResult>>()
+
   routes(): Route[] {
     return [
       { method: 'GET', pattern: '/agents/harnesses', handler: (_req, res, _url, _params, p) => this.harnesses(res, p.owner) },
       { method: 'GET', pattern: '/agents/coding-agents', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-tools/:tool/models', handler: (_req, res, url, params, p) => this.presetModels(res, routeParam(params, 'tool'), url.searchParams.get('refresh') === '1', p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents/check', handler: (req, res, _url, _params, p) => this.checkDraft(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents', handler: (req, res, _url, _params, p) => this.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents/:agent_id/check', handler: (_req, res, _url, params, p) => this.checkSaved(res, routeParam(params, 'agent_id'), p.owner) },
@@ -60,7 +67,27 @@ export class HarnessApi {
       models_state: agent.check?.models_state,
       found: agent.check === null ? undefined : !(agent.check.error ?? '').includes('was not found'),
     }))
-    json(res, 200, { object: 'list', data: buildHarnesses(models, tools, custom) })
+    json(res, 200, { object: 'list', data: buildHarnesses(models, tools, custom, this.#presetModels) })
+  }
+
+  async presetModels(res: ServerResponse, toolId: string, refresh: boolean, owner: OwnerId): Promise<void> {
+    const agent = acpAgent(toolId)
+    if (agent === undefined) { notFound(res, `Tool "${toolId}" not found`); return }
+    const cached = this.#presetModels.get(toolId)
+    if (cached !== undefined && !refresh) { json(res, 200, { ok: true, ...cached }); return }
+    const tool = (await this.deps.tools(owner)).find(entry => entry.id === toolId)
+    if (tool === undefined) { notFound(res, `Tool "${toolId}" not found`); return }
+    if (tool.installed !== true) { json(res, 200, { ok: false, models: [], models_state: 'failed', error: `${agent.name} is not installed on this computer.` }); return }
+    let looking = this.#presetLooking.get(toolId)
+    if (looking === undefined) {
+      looking = this.#run(agent.command, [...agent.args], {})
+      this.#presetLooking.set(toolId, looking)
+      void looking.then(() => undefined, () => undefined).finally(() => { this.#presetLooking.delete(toolId) })
+    }
+    const result = await looking
+    const models = result.models ?? []
+    if (result.ok) this.#presetModels.set(toolId, { models, models_state: result.models_state ?? 'confirmed' })
+    json(res, 200, { ...result, models, models_state: result.models_state ?? (result.ok ? 'confirmed' : 'failed') })
   }
 
   async list(res: ServerResponse, owner: OwnerId): Promise<void> {

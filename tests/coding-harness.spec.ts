@@ -7,6 +7,7 @@ import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
+import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from '../src/coding/acp-check.ts'
 import { CustomAgents } from '../src/coding/custom-agents.ts'
 import { HarnessApi } from '../src/coding/harness-routes.ts'
 import type { CodingTool } from '../src/coding/routes.ts'
@@ -34,13 +35,14 @@ const tools: CodingTool[] = [
   { id: 'gemini', name: 'Gemini CLI', signed_in: false, sign_in: 'terminal', updated_at: null, model: null, plan: [], plan_seen_at: null, protocol: 'acp', installed: false, command: 'gemini', install_command: 'npm install -g @google/gemini-cli' },
 ]
 
-async function harness(store: Store, options: { key?: string | undefined; checkOptions?: object; noSandbox?: boolean } = {}) {
+async function harness(store: Store, options: { key?: string | undefined; checkOptions?: object; noSandbox?: boolean; tools?: CodingTool[]; check?: (input: AcpCheckInput) => Promise<AcpCheckResult> } = {}) {
   for (const who of ['test', 'other']) await store.ensureOwner(ownerId(who))
   const secrets = new OwnerSecrets({ key: 'key' in options ? options.key : 'k'.repeat(32), store: () => store, warn: () => undefined })
   const customAgents = new CustomAgents(secrets)
   const api = new HarnessApi({
     customAgents,
-    tools: async () => tools,
+    tools: async () => options.tools ?? tools,
+    ...(options.check === undefined ? {} : { check: options.check }),
     models: async () => [{ id: 'deepseek-chat', label: 'deepseek-chat', available: true }, { id: 'gpt-x', label: 'gpt-x', available: false, reason: 'No API key for OpenAI' }],
     confine: () => options.noSandbox === true ? undefined : passthrough,
     checkOptions: { timeoutMs: 5000, ...options.checkOptions },
@@ -190,5 +192,33 @@ describe('check', () => {
     expect((await h.call('POST', '/agents/coding-agents', { name: 'a', command: 'agent' })).status).toBe(501)
     expect((await h.call('GET', '/agents/coding-agents')).body).toMatchObject({ data: [], secrets_enabled: false })
     expect((await h.call('POST', '/agents/coding-agents/check', { command: process.execPath, args: [FAKE, 'ok'] })).body.ok).toBe(true)
+  })
+})
+
+describe('models of a preset ACP tool', () => {
+  const opencode = (installed: boolean): CodingTool => ({ id: 'opencode', name: 'OpenCode', signed_in: installed, sign_in: 'terminal', updated_at: null, model: null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: 'opencode' })
+
+  it('finds, keeps and refreshes the models, and feeds the harness list', async () => {
+    let starts = 0
+    const check = async (input: AcpCheckInput): Promise<AcpCheckResult> => { starts += 1; expect(input.command).toBe('opencode'); return await checkAcpCommand({ ...input, command: process.execPath, args: [FAKE, 'config'] }) }
+    const h = await harness(new MemoryStore(), { tools: [opencode(true)], check })
+    const first = await h.call('POST', '/agents/coding-tools/opencode/models')
+    expect(first).toMatchObject({ status: 200, body: { ok: true, models_state: 'confirmed', models: [{ id: 'fast', label: 'Fast' }, { id: 'smart', label: 'Smart One' }] } })
+    matches('POST', '/v1/agents/coding-tools/{tool}/models', first)
+    await h.call('POST', '/agents/coding-tools/opencode/models')
+    expect(starts).toBe(1)
+    await h.call('POST', '/agents/coding-tools/opencode/models?refresh=1')
+    expect(starts).toBe(2)
+    const listed = await h.call('GET', '/agents/harnesses')
+    expect(listed.body.data.find((entry: { id: string }) => entry.id === 'coding:opencode')).toMatchObject({ models_state: 'confirmed', models: [{ id: 'fast' }, { id: 'smart' }] })
+  })
+
+  it('answers ok false when not installed or signed out, and 404 for another tool', async () => {
+    const missing = await (await harness(new MemoryStore(), { tools: [opencode(false)] })).call('POST', '/agents/coding-tools/opencode/models')
+    expect(missing).toMatchObject({ status: 200, body: { ok: false, models: [], error: expect.stringContaining('not installed') } })
+    const check = async (input: AcpCheckInput): Promise<AcpCheckResult> => await checkAcpCommand({ ...input, command: process.execPath, args: [FAKE, 'auth'] })
+    const h = await harness(new MemoryStore(), { tools: [opencode(true)], check })
+    expect((await h.call('POST', '/agents/coding-tools/opencode/models')).body).toMatchObject({ ok: false, needs_sign_in: true, models_state: 'signedOut', models: [] })
+    expect((await h.call('POST', '/agents/coding-tools/codex/models')).status).toBe(404)
   })
 })
