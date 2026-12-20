@@ -13,6 +13,8 @@ import { BrowserLiveError, recordingsDirOf, type LiveEvent } from '../sandbox/br
 import { parseInputEvents } from '../sandbox/browser-input.ts'
 import { browserLookNote, browserToolGate, type BrowserGateDecision } from '../sandbox/browser-control.ts'
 import { browserPorts, browserMode } from '../mount-browser.ts'
+import { startHostLive } from '../browser/host-live.ts'
+import { isBotAgent } from '../agent-kind.ts'
 import { configOf } from '../session-resource.ts'
 import { writeEvent, writeSSEHeaders } from '../sse.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -61,6 +63,12 @@ export class BrowserRoutes {
         }
         throw error
       }
+    } else if (sandbox === undefined && process.env['AGENTRY_BROWSER_URL'] && process.env['AGENTRY_BROWSER_TOKEN'] && browserMode(configOf(row).agent, this.host.browserDefault) !== 'off') {
+      // A chat on This computer in the desktop app: the app's own browser, shown as pictures.
+      const agent = configOf(row).agent as { id?: string; metadata?: Record<string, string> | null } | undefined
+      const keys = [...(agent?.id !== undefined && isBotAgent(agent) ? [agent.id] : []), sessionId]
+      writeSSEHeaders(res)
+      detach = startHostLive({ url: process.env['AGENTRY_BROWSER_URL'], token: process.env['AGENTRY_BROWSER_TOKEN'], keys, send })
     } else {
       writeSSEHeaders(res)
       send({ kind: 'idle', reason: sandbox === undefined ? 'not_sandbox' : 'browser_off' })
@@ -94,7 +102,7 @@ export class BrowserRoutes {
       return
     }
     if (await this.host.sandboxOfSession(owner, sessionId) === undefined || browserMode(configOf(row).agent, this.host.browserDefault) === 'off') {
-      json(res, 409, { error: { type: 'invalid_request_error', code: 'browser_unavailable', message: 'This chat has no browser to control.' } })
+      json(res, 409, { error: { type: 'invalid_request_error', code: 'browser_unavailable', message: process.env['AGENTRY_BROWSER_URL'] ? 'You can watch the app\'s browser, but taking control of it is not built yet.' : 'This chat has no browser to control.' } })
       return
     }
     try {
