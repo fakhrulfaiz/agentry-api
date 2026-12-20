@@ -281,10 +281,12 @@ export class AgentsGateway {
   /** Only built when the `bots` feature is on; routes that use it are left out otherwise. */
   private readonly roomRoutes: RoomRoutes | undefined
   private readonly channelRoutes: ChannelRoutes
-  private readonly roomTurns: RoomTurnsLike
+  /** Only built when the `bots` feature is on. */
+  private readonly roomTurns: RoomTurnsLike | undefined
   /** Runs of kanban cards given to a coding tool; none without coding tools. */
   private kanbanCoding: CodingCardDeps | undefined
-  private readonly botComputers: BotComputers
+  /** Only built when the `bots` feature is on. */
+  private readonly botComputers: BotComputers | undefined
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly mcpServerRoutes: McpServerRoutes
@@ -339,14 +341,15 @@ export class AgentsGateway {
     this.featureRoutes = new FeatureRoutes(this.features)
     this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined }))
     const host = this.makeHost()
-    this.botComputers = new BotComputers({
+    const botsEnabled = this.features.enabled('bots')
+    this.botComputers = !botsEnabled ? undefined : new BotComputers({
       get store() { return g.store },
       provision: (owner, body, metadata) => g.provisionEnvironment(owner, body, undefined, { metadata }),
       sandboxes: () => g.sandboxes.get('sandbox') !== undefined,
       thisComputer: owner => g.environmentRoutes.ensureDefaultComputer(owner),
       logger: g.ctx.logger,
     })
-    this.roomTurns = options.roomTurns ?? new RoomTurns({
+    this.roomTurns = !botsEnabled ? undefined : options.roomTurns ?? new RoomTurns({
       get store() { return g.store },
       createSession: (owner, params) => g.createIdleSession(owner, params),
       ensureLive: async (sessionId) => {
@@ -356,8 +359,8 @@ export class AgentsGateway {
       },
       triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
-      botEnvironment: (owner, botId, roomId) => g.botComputers.environmentFor(owner, botId, roomId),
-      botDirectory: (owner, botId, environmentId) => g.botComputers.directoryFor(owner, botId, environmentId),
+      botEnvironment: (owner, botId, roomId) => g.botComputers?.environmentFor(owner, botId, roomId) ?? Promise.resolve(undefined),
+      botDirectory: (owner, botId, environmentId) => g.botComputers?.directoryFor(owner, botId, environmentId) ?? Promise.resolve(undefined),
       workspaceOf: async (sessionId) => g.sessionRegistry.get(sessionId)?.workspace ?? await g.history.workspace(sessionId),
       cancelTurn: (sessionId) => { g.handles.get(sessionId)?.agent.cancel({ kind: 'user' }, { keepInbox: true }) },
       retargetSession: async (owner, sessionId, model) => {
@@ -383,9 +386,9 @@ export class AgentsGateway {
     this.agentRoutes = new AgentRoutes(host)
     this.toolRoutes = new ToolRoutes(host)
     const botsOn = this.features.enabled('bots')
-    this.botRoutes = botsOn ? new BotRoutes(host, (owner, botId) => this.roomTurns.forgetBot?.(owner, botId) ?? Promise.resolve()) : undefined
+    this.botRoutes = botsOn ? new BotRoutes(host, (owner, botId) => this.roomTurns?.forgetBot?.(owner, botId) ?? Promise.resolve()) : undefined
     this.botDepartmentRoutes = botsOn ? new BotDepartmentRoutes(host) : undefined
-    this.roomRoutes = botsOn ? new RoomRoutes(host, this.roomTurns, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId)) : undefined
+    this.roomRoutes = botsOn ? new RoomRoutes(host, this.roomTurns!, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId)) : undefined
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)
     this.channelRoutes = new ChannelRoutes(host, options.channels ?? { enabled: false, adapters: {} }, channelVault, options.restartChannelRuntime ?? (async () => undefined), options.channelHealth, options.publicWebhooks ?? true)
     this.projectRoutes = new ProjectRoutes(host)
@@ -648,7 +651,7 @@ export class AgentsGateway {
       store: () => this.store,
       signedIn: owner => signedInTools(owner),
       sessionOf: async (owner, roomId, botId) => {
-        if (this.roomTurns.sessionOf === undefined) throw new Error('rooms cannot name a chat')
+        if (this.roomTurns?.sessionOf === undefined) throw new Error('rooms cannot name a chat')
         return this.roomTurns.sessionOf(owner, roomId, botId)
       },
       start: input => startDirect(directDeps, input),
@@ -1412,8 +1415,8 @@ export class AgentsGateway {
   async createRoomSchedule(owner: OwnerId, input: RoomScheduleInput): Promise<{ id: string }> {
     const service = this.schedule()
     if (service === undefined) throw new Error('The scheduled-task service is not available in this profile')
-    const environmentId = await this.botComputers.environmentFor(owner, input.delivery.bot_id, input.delivery.room_id)
-    const directory = environmentId ? await this.botComputers.directoryFor(owner, input.delivery.bot_id, environmentId) : undefined
+    const environmentId = await this.botComputers?.environmentFor(owner, input.delivery.bot_id, input.delivery.room_id)
+    const directory = environmentId ? await this.botComputers?.directoryFor(owner, input.delivery.bot_id, environmentId) : undefined
     const session = await this.createIdleSession(owner, {
       agent_id: input.delivery.bot_id,
       ...(environmentId ? { environment: { type: 'sandbox' as const, environment_id: environmentId, ...(directory === undefined ? {} : { directory }) } } : {}),
@@ -1582,6 +1585,14 @@ export class AgentsGateway {
    * problem) or when the session cannot resume (a `schedule_failed` problem), so the run is not silently skipped.
    */
   async agentForSchedule(sessionId: string): Promise<Agent | undefined> {
+    if (!this.features.enabled('bots')) {
+      const row = await this.store.sessions.get(sessionId, 'any')
+      if (row?.body?.metadata['room_id'] !== undefined || row?.body?.metadata['bot_id'] !== undefined) {
+        // The feature is off: no problem for the Inbox. The delivery is skipped; DSH records it as failed.
+        this.ctx.logger.info(`agents-api: scheduled delivery to session ${sessionId} skipped, bots are off`)
+        throw new Error('Bots are turned off on this server')
+      }
+    }
     try {
       await this.usage.checkSession(sessionId, { problem: true })
       const row = await this.store.sessions.get(sessionId, 'any')

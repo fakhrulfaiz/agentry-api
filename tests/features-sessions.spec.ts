@@ -151,4 +151,19 @@ describe('old data with bots off', () => {
     expect((await fetch(`${origin}/agents`)).status).toBe(200)
     expect(await store.agents.get(owner, 'agentry_bot')).toBeUndefined()
   })
+  it('a scheduled delivery to a bot chat is skipped with a log line and raises no problem', async () => {
+    const warn = vi.fn()
+    const info = vi.fn()
+    const ctx = { llm: fakeLlm(), logger: { warn, info, error: vi.fn() }, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) } } as unknown as Context
+    const store = new MemoryStore()
+    await store.ensureOwner(owner)
+    const at = 1_700_000_000
+    const body = { agent: { model: 'm' }, environment: { type: 'none' }, metadata: { room_id: 'room_1', bot_id: 'bot_1', kind: 'room_schedule', schedule: 'true' }, vault_ids: [] }
+    await store.sessions.insert({ id: 'sess_sched', ownerId: owner, agentId: 'bot_1', environmentId: null, projectId: null, status: 'idle', lastError: null, model: 'm', reasoningEffort: null, createdAt: new Date(at * 1000), updatedAt: new Date(at * 1000), dshSessionId: 'sess_sched', body } as never)
+    const api = new AgentsGateway(ctx, header, '/v1', store, new SessionRegistry(), { ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-features-sessions')), new FakeSessionQuery()), features: off })
+    await expect(api.agentForSchedule('sess_sched')).rejects.toThrow('Bots are turned off')
+    await (api as unknown as { problems: { settled(): Promise<void> } }).problems.settled()
+    expect(info).toHaveBeenCalledWith(expect.stringContaining('skipped, bots are off'))
+    expect((await store.problems.list(owner, 'all')).filter(row => row.kind === 'schedule_failed')).toEqual([])
+  })
 })
