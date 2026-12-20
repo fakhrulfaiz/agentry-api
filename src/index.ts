@@ -591,9 +591,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
   // The local edition (a SQLite file) also offers "This computer": the machine itself, in a folder the person chose.
-  if ('file' in config.database) {
+  // A Postgres server can offer it too for one person's own machine: AGENTRY_HOST_PROVIDER=1 (off by default; on a shared
+  // server every user would reach the server's own disk).
+  const hostOnServer = process.env['AGENTRY_HOST_PROVIDER'] === '1'
+  if ('file' in config.database || hostOnServer) {
     const appData = process.env['AGENTRY_APP_DATA_DIR']?.trim()
-    const appDataDir = appData || dirname(config.database.file)
+    const appDataDir = appData || ('file' in config.database ? dirname(config.database.file) : dirname(runtime.workspacesRoot))
     sandboxes.register(createHostProvider({
       dataDir: [appDataDir, ...(process.env['DSH_HOME']?.trim() ? [process.env['DSH_HOME'].trim()] : [])],
       home: process.env['AGENTRY_HOST_HOME']?.trim() || homedir(),
