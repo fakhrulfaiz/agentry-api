@@ -48,6 +48,7 @@ import { isDesktopEnvironment } from './environment/browser-image.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
+import { refreshSessionAgent } from './gateway/session-agent.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
@@ -376,9 +377,10 @@ export class AgentsGateway {
         if (row !== undefined) await g.sessionRoutes.changeSettings(row, owner, { agent: { model } })
       },
       direct: (owner, room, message) => g.roomDirect?.handle(owner, room, message) ?? Promise.resolve(undefined),
-      refreshSession: async (_owner, sessionId) => {
+      refreshSession: async (owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
         g.sessionRegistry.delete(sessionId)
+        await refreshSessionAgent(g.store, owner, sessionId)
       },
       subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
       openDelegations: g.openDelegations,
