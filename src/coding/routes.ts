@@ -2,7 +2,7 @@
  * Coding tools over HTTP (Agentry extension, owner scoped): sign-in, settings, direct runs and stopping a delegation.
  *
  * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential. A tool run through ACP (`acp-agents.ts`, on `AGENTRY_CODING_TOOLS`) is an entry with `protocol: 'acp'` and `installed` (found on the host's PATH); its `signed_in` means installed, as it uses the person's own login.
- * - `POST /agents/coding-tools` `{ preferred?, git? }`: "Use for coding" and the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`); answers like the GET.
+ * - `POST /agents/coding-tools` `{ preferred?, git?, default_brain? }`: "Use for coding", the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`) and the owner's default brain (`{ tool, model? }`, or null for Agentry's own loop: where a new chat or a bot with no brain of its own thinks); answers like the GET, which also carries `default_brain`.
  * - `POST /agents/coding-tools/{tool}` `{ model }`: the tool's default model (`null` clears); answers the `CodingTool`.
  * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
  * - `POST /agents/coding-tools/{tool}/sign-in/complete` `{ id, code? }`: the `CodingTool`, or 202 `{ pending: true }` while a device sign-in waits.
@@ -31,7 +31,7 @@ import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
 import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
 import { runResource } from './runs.ts'
-import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
+import { effectivePreferred, MODEL_NAME, planOf, readDefaultBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
 
 /** A coding tool as the web app sees it. */
@@ -156,7 +156,7 @@ export class CodingToolsApi {
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
     const data = [...await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs))), ...await this.#customTools(owner, prefs)]
-    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
+    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git, default_brain: prefs.default_brain }
   }
 
   /** The tool named in the path, or an answered 404. */
@@ -186,9 +186,18 @@ export class CodingToolsApi {
     const wanted = body['preferred']
     const hasPreferred = wanted !== undefined
     const hasGit = body['git'] !== undefined
-    if (!hasPreferred && !hasGit) {
-      badRequest(res, 'Send preferred, git, or both')
+    const hasBrain = body['default_brain'] !== undefined
+    if (!hasPreferred && !hasGit && !hasBrain) {
+      badRequest(res, 'Send preferred, git, default_brain, or more than one')
       return
+    }
+    let brain: DefaultBrain | null | undefined
+    if (hasBrain) {
+      brain = body['default_brain'] === null ? null : readDefaultBrain(body['default_brain'])
+      if (brain === null && body['default_brain'] !== null) {
+        badRequest(res, 'default_brain must be null or { "tool": "<agent id>", "model": "<model id>" or null }')
+        return
+      }
     }
     if (hasPreferred && wanted !== null && (typeof wanted !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(wanted))) {
       badRequest(res, `preferred must be null or one of: ${this.deps.tools.join(', ')}`)
@@ -217,7 +226,7 @@ export class CodingToolsApi {
         return
       }
     }
-    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }) })
+    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }), ...(brain === undefined ? {} : { default_brain: brain }) })
     json(res, 200, await this.#listBody(owner))
   }
 

@@ -23,6 +23,21 @@ export interface CodingPrefs {
   plan: Partial<Record<CodingToolId, StoredWindow[]>>
   /** The name and email coding runs commit as; `null` leaves git's own. */
   git: GitIdentity | null
+  /** Where a new chat or bot thinks unless it chose otherwise: an agent (`{ tool, model? }`, a null model is the agent's own), or `null` for Agentry's own loop. */
+  default_brain: DefaultBrain | null
+}
+
+export interface DefaultBrain {
+  tool: string
+  model?: string | null
+}
+
+/** @returns the brain stored in a settings row, or `null` when absent or malformed. */
+export function readDefaultBrain(value: unknown): DefaultBrain | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { tool, model } = value as { tool?: unknown; model?: unknown }
+  if (typeof tool !== 'string' || tool.trim() === '' || tool.length > 80) return null
+  return typeof model === 'string' && MODEL_NAME.test(model) ? { tool, model } : { tool }
 }
 
 /**
@@ -69,7 +84,7 @@ export class CodingSettings {
       if (windows.length > 0) plan[tool] = windows
     }
     const checked = meta['git'] === undefined || meta['git'] === null ? undefined : checkGitIdentity(meta['git'])
-    return { preferred, models, plan, git: checked?.ok === true ? checked.identity : null }
+    return { preferred, models, plan, git: checked?.ok === true ? checked.identity : null, default_brain: readDefaultBrain(meta['default_brain']) }
   }
 
   /** Run `change` after every earlier change has finished. */
@@ -80,7 +95,7 @@ export class CodingSettings {
   }
 
   async #save(owner: OwnerId, next: CodingPrefs): Promise<void> {
-    const meta = { preferred: next.preferred, models: next.models, plan: next.plan, git: next.git }
+    const meta = { preferred: next.preferred, models: next.models, plan: next.plan, git: next.git, default_brain: next.default_brain }
     if (!await this.secrets.setMeta(owner, ROW, meta)) await this.secrets.set(owner, ROW, PLACEHOLDER, meta)
   }
 
@@ -88,10 +103,10 @@ export class CodingSettings {
    * Change one setting; the others stay.
    * @throws SecretsDisabledError without `secrets.key`.
    */
-  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null }; git?: GitIdentity | null }): Promise<CodingPrefs> {
+  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null }; git?: GitIdentity | null; default_brain?: DefaultBrain | null }): Promise<CodingPrefs> {
     return this.#serial(async () => {
       const current = await this.read(owner)
-      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models }, git: change.git === undefined ? current.git : change.git }
+      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models }, git: change.git === undefined ? current.git : change.git, default_brain: change.default_brain === undefined ? current.default_brain : change.default_brain }
       if (change.model !== undefined) {
         if (change.model.model === null) delete next.models[change.model.tool]
         else next.models[change.model.tool] = change.model.model

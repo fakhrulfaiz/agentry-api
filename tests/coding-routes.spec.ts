@@ -236,6 +236,21 @@ const signInClaude = async (h: Awaited<ReturnType<typeof harness>>): Promise<voi
   expect((await h.call('POST', '/agents/coding-tools/claude-code/sign-in/complete', { id: started.body.id, code: 'GOODCODE#abc' })).status).toBe(200)
 }
 
+describe('default brain setting', () => {
+  it('is null at first, set to an agent and a model, kept by other changes, and cleared with null', async () => {
+    const h = await harness()
+    const first = await h.call('GET', '/agents/coding-tools')
+    expect(first.body.default_brain).toBeNull()
+    matches('GET', '/v1/agents/coding-tools', first)
+    const set = await h.call('POST', '/agents/coding-tools', { default_brain: { tool: 'opencode', model: 'opencode/deepseek-v4.1-flash-free' } })
+    expect(set).toMatchObject({ status: 200, body: { default_brain: { tool: 'opencode', model: 'opencode/deepseek-v4.1-flash-free' } } })
+    matches('POST', '/v1/agents/coding-tools', set)
+    expect((await h.call('POST', '/agents/coding-tools', { git: null })).body.default_brain).toEqual({ tool: 'opencode', model: 'opencode/deepseek-v4.1-flash-free' })
+    expect(await h.call('POST', '/agents/coding-tools', { default_brain: { tool: '' } })).toMatchObject({ status: 400 })
+    expect((await h.call('POST', '/agents/coding-tools', { default_brain: null })).body.default_brain).toBeNull()
+  })
+})
+
 describe('git identity setting', () => {
   it('is null at first, set with both fields trimmed, kept by a later preferred change, and cleared with null', async () => {
     const h = await harness()

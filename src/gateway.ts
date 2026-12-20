@@ -663,7 +663,12 @@ export class AgentsGateway {
     this.roomDirect = new RoomDirect({
       store: () => this.store,
       signedIn: owner => signedInTools(owner),
-      brainOf: async (owner, botId) => (await this.store.agents.get(owner, botId))?.brain ?? undefined,
+      // A bot's own brain wins (null: Agentry's loop on purpose); a bot with none follows the owner's default.
+      brainOf: async (owner, botId) => {
+        const agent = await this.store.agents.get(owner, botId)
+        if (agent?.brain !== undefined) return agent.brain ?? undefined
+        return (await codingSettings.read(owner as OwnerId).catch(() => undefined))?.default_brain ?? undefined
+      },
       sessionOf: async (owner, roomId, botId) => {
         if (this.roomTurns?.sessionOf === undefined) throw new Error('rooms cannot name a chat')
         return this.roomTurns.sessionOf(owner, roomId, botId)

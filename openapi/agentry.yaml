@@ -3436,7 +3436,7 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
     post:
       summary: Choose the tool coding work goes to
-      description: Agentry extension. Send `preferred`, `git` or both; the other stays. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
+      description: Agentry extension. Send `preferred`, `git`, `default_brain` or several; the others stay. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
       tags:
         - Agents
       requestBody:
@@ -3454,6 +3454,11 @@ paths:
                   oneOf:
                     - type: "null"
                     - $ref: "#/components/schemas/CodingGitIdentity"
+                default_brain:
+                  description: Where a new chat or a bot with no brain of its own thinks. An agent (`tool`, with an optional `model`; null model is the agent's own) or null for Agentry's own loop.
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/components/schemas/DefaultBrain"
               minProperties: 1
       responses:
         "200":
@@ -9460,7 +9465,21 @@ components:
           oneOf:
             - type: "null"
             - $ref: "#/components/schemas/CodingGitIdentity"
-      required: [object, data, preferred, secrets_enabled, git]
+        default_brain:
+          description: The owner's default brain; null is Agentry's own loop.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
+      required: [object, data, preferred, secrets_enabled, git, default_brain]
+    DefaultBrain:
+      type: object
+      properties:
+        tool:
+          type: string
+          description: An agent id (`claude-code`, `codex`, `opencode`, `gemini`, `custom:<id>`).
+        model:
+          type: [string, "null"]
+      required: [tool]
     HarnessModel:
       type: object
       properties:
