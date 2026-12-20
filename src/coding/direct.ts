@@ -51,6 +51,20 @@ export interface DirectDeps {
 /** Runs started here that have not ended, so a caller (a bot room) can wait for the end. */
 const RUNNING = new Map<string, Promise<unknown>>()
 
+/** Stops of runs on "This computer" (they are not in the subagent service, so `interrupt` cannot reach them). */
+const HOST_STOPS = new Map<string, () => Promise<void>>()
+
+/**
+ * Stop a direct run that runs on "This computer".
+ * @returns whether this was such a run and it was still going (false: not one of these).
+ */
+export function stopHostRun(runId: string): boolean {
+  const stop = HOST_STOPS.get(runId)
+  if (stop === undefined) return false
+  void stop().catch(() => undefined)
+  return true
+}
+
 /**
  * Wait for a run started by {@link startDirect} to end.
  * @returns when it has ended (at once for an unknown or finished run).
@@ -164,6 +178,11 @@ async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionInd
   const task = last !== undefined && last.transcript_id === undefined && input.freshTask !== undefined ? input.freshTask : input.task
   try {
     const started = await target.start({ task, ...(last === undefined ? {} : { continueId: last.id }), ...(model === undefined ? {} : { model }), exec: { agent: { session: { id: row.id } }, signal: new AbortController().signal } as never })
+    const stop = ledger.get(started.id)?.stop
+    if (stop !== undefined) {
+      HOST_STOPS.set(started.id, stop)
+      void RUNNING.get(started.id)?.then(() => { HOST_STOPS.delete(started.id) }, () => { HOST_STOPS.delete(started.id) })
+    }
     // The run is saved a moment after it starts.
     for (let tries = 0; tries < 20; tries += 1) {
       const run = await host.findRun(input.owner, root, started.id)
@@ -183,6 +202,7 @@ async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionInd
  * @returns whether the run could be interrupted (false when the chat is not live or the run is already over).
  */
 export function stopDirect(deps: DirectDeps, sessionId: string, runId: string): boolean {
+  if (stopHostRun(runId)) return true
   const agent = deps.liveAgent(sessionId)
   if (agent === undefined) return false
   try {

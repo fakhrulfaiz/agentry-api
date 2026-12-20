@@ -3,7 +3,7 @@ import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { DirectError, startDirect, untilDirectEnds, type DirectDeps } from '../src/coding/direct.ts'
+import { DirectError, startDirect, stopDirect, untilDirectEnds, type DirectDeps } from '../src/coding/direct.ts'
 import { setCodingHost } from '../src/coding/host.ts'
 import type { HostSpawn, HostTool } from '../src/coding/host-target.ts'
 import type { ExternalRun } from '../src/coding/runs.ts'
@@ -88,5 +88,22 @@ describe('a direct coding send on a chat on This computer', () => {
     const first = await startDirect(deps, input)
     await expect(startDirect(deps, input)).rejects.toMatchObject({ status: 409, code: 'folder_busy' })
     await untilDirectEnds(first.id)
+  })
+
+  it('Stop ends a run on This computer, which the subagent service does not know', async () => {
+    const { deps, input, runs } = setup({ workspace: '/home/u/stoppable' })
+    // A tool that never answers: only its kill ends it.
+    deps.host!.spawn = (_path, _args, _options) => {
+      const child = new EventEmitter() as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill(): void; pid: number }
+      const stdout = new PassThrough()
+      const stderr = new PassThrough()
+      Object.assign(child, { stdin: new PassThrough(), stdout, stderr, pid: 4243, kill: () => { stdout.end(); stderr.end(); child.emit('exit', null) } })
+      return child as never
+    }
+    const run = await startDirect(deps, input)
+    expect(stopDirect(deps, 'sess_a', run.id)).toBe(true)
+    await untilDirectEnds(run.id)
+    expect(runs.get(run.id)?.status).toBe('cancelled')
+    expect(stopDirect(deps, 'sess_a', run.id)).toBe(false)
   })
 })

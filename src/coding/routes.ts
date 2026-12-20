@@ -25,7 +25,7 @@ import type { SessionIndexRow } from '../store/store.ts'
 import { acpAgent } from './acp-agents.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
 import type { GitIdentity } from './git-identity.ts'
-import { DirectError, startDirect, type DirectDeps } from './direct.ts'
+import { DirectError, startDirect, stopHostRun, type DirectDeps } from './direct.ts'
 import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
 import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
@@ -346,13 +346,17 @@ export class CodingToolsApi {
       return
     }
     const agent = this.deps.direct.liveAgent(row.id)
+    // A run on This computer is not a subagent of a live chat: it has its own stop.
+    const onHost = child.resource.status !== 'closed' && stopHostRun(id)
     // A closed child, or a chat that is not live (nothing of ours can be running), has nothing to stop.
-    if (child.resource.status !== 'closed' && agent !== undefined) {
-      try {
-        subagentsOf(this.deps.direct.ctx).interrupt(id, { kind: 'ancestor', agent })
-      } catch (error: unknown) {
-        fail(res, 409, 'cannot_stop', errorMessage(error))
-        return
+    if (onHost || (child.resource.status !== 'closed' && agent !== undefined)) {
+      if (!onHost) {
+        try {
+          subagentsOf(this.deps.direct.ctx).interrupt(id, { kind: 'ancestor', agent })
+        } catch (error: unknown) {
+          fail(res, 409, 'cannot_stop', errorMessage(error))
+          return
+        }
       }
       const until = Date.now() + (this.deps.stopWaitMs ?? 3000)
       while (Date.now() < until) {
