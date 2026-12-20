@@ -1,5 +1,5 @@
 /**
- * The browser of a chat on "This computer": Playwright MCP started directly as a stdio MCP server (no bridge) with the
+ * The browser of a chat on "This computer": the desktop app's own browser when it offers one (`AGENTRY_BROWSER_URL`), else Playwright MCP started directly as a stdio MCP server (no bridge) with the
  * person's installed Edge or Chrome, headless, with one profile folder per bot or chat inside Agentry's data folder.
  */
 import { createRequire } from 'node:module'
@@ -48,6 +48,13 @@ export function createHostBrowserProvider(deps: HostBrowserDeps): BrowserProvide
   return {
     find,
     async start(input) {
+      // The desktop app's own browser (its address and token reach the API on its start-up line): nothing to install, one page set per bot or chat.
+      const url = deps.env['AGENTRY_BROWSER_URL']
+      const token = deps.env['AGENTRY_BROWSER_TOKEN']
+      if (url !== undefined && url !== '' && token !== undefined && token !== '') {
+        const mcp: OAIMcpTool = { type: 'mcp', server_label: BROWSER_SERVER_LABEL, required: false, transport: { type: 'http', server_url: `${url.replace(/\/$/, '')}/${directorySegment(input.botOrChatId, 'browser id')}`, headers: { authorization: `Bearer ${token}` } } }
+        return { mcp, stop: async () => { /* the app keeps the pages for the next turn */ } }
+      }
       const browser = find()
       if (browser === undefined) throw new NoBrowserError(NO_BROWSER_MESSAGE)
       const program = deps.playwrightMcp()
