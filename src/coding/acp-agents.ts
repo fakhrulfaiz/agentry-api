@@ -14,12 +14,14 @@ export interface AcpAgent {
   command: string
   /** Its arguments for ACP mode. */
   args: readonly string[]
+  /** The command that installs it, shown to the person when it is not found. */
+  install?: string
 }
 
 /** The ACP agents this build can run, in the order listed. */
 export const ACP_AGENTS = [
-  { id: 'gemini', name: 'Gemini CLI', command: 'gemini', args: ['--acp'] },
-  { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'] },
+  { id: 'gemini', name: 'Gemini CLI', command: 'gemini', args: ['--acp'], install: 'npm install -g @google/gemini-cli' },
+  { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'], install: 'npm install -g opencode-ai' },
 ] as const satisfies readonly AcpAgent[]
 
 export type AcpToolId = (typeof ACP_AGENTS)[number]['id']

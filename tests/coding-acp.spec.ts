@@ -211,6 +211,7 @@ describe('listing ACP tools', () => {
     })
     let body: { data: Array<Record<string, unknown>>; preferred: unknown } | undefined
     await api.list({ writeHead: () => undefined, end: (text: string) => { body = JSON.parse(text) as never }, setHeader: () => undefined } as never, owner)
+    expect(body!.data.filter(tool => tool['protocol'] === 'acp').map(tool => [tool['id'], tool['install_command'], tool['command']])).toEqual([['gemini', 'npm install -g @google/gemini-cli', 'gemini'], ['opencode', 'npm install -g opencode-ai', 'opencode']])
     expect(body!.data.map(tool => [tool['id'], tool['protocol'], tool['installed'], tool['signed_in']])).toEqual([['claude-code', undefined, undefined, false], ['gemini', 'acp', true, true], ['opencode', 'acp', false, false]])
     expect(body!.preferred).toBeNull()
   })
@@ -266,7 +267,7 @@ describe('MCP servers, model choice, thoughts and sign-in', () => {
 
   it('says to sign in, with the command, when the agent answers auth required', async () => {
     const result = await run('auth').done
-    expect(result.outcome).toMatchObject({ ok: false, detail: expect.stringContaining('Gemini CLI needs you to sign in: run `' + process.execPath + '` in a terminal.') })
+    expect(result.outcome).toMatchObject({ ok: false, failure: 'signed_out', detail: expect.stringContaining('Gemini CLI needs you to sign in: run `' + process.execPath + '` in a terminal.') })
     expect(pickModelOption(undefined, 'x')).toBeUndefined()
   })
 })

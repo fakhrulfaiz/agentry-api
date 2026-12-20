@@ -8284,7 +8284,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`needs_sandbox` (a chat on the server), `not_signed_in` or `sandbox_busy` (a run is still going in this sandbox)."
+          description: "`needs_sandbox` (a chat on the server, or an ACP tool in a sandbox chat: it runs on This computer only), `not_installed` (an ACP tool is not on this computer's PATH), `not_signed_in` (for an ACP tool: installed but not signed in; sign in in a terminal), `folder_busy` (a run is still going in this folder on This computer) or `sandbox_busy` (a run is still going in this sandbox)."
           content:
             application/json:
               schema:
@@ -9125,6 +9125,12 @@ components:
         installed:
           type: boolean
           description: With `protocol` `acp`, the tool's command was found on the host's PATH.
+        install_command:
+          type: string
+          description: With `protocol` `acp`, the command that installs the tool.
+        command:
+          type: string
+          description: With `protocol` `acp`, the program to run in a terminal to sign in to the tool.
       required: [id, name, signed_in, sign_in, updated_at, model, plan, plan_seen_at]
     PlanWindow:
       type: object

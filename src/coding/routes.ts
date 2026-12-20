@@ -50,6 +50,10 @@ export interface CodingTool {
   plan_seen_at: number | null
   /** `acp` for a tool run through the Agent Client Protocol on This computer; absent for the others. */
   protocol?: 'acp'
+  /** ACP tools only: the command that installs the tool. */
+  install_command?: string
+  /** ACP tools only: the program to run in a terminal to sign in. */
+  command?: string
   /** ACP tools only: the command was found on the host's PATH. */
   installed?: boolean
 }
@@ -114,7 +118,7 @@ export class CodingToolsApi {
     const acp = acpAgent(tool)
     if (acp !== undefined) {
       const installed = (await this.#acpTools()).find(found => found.tool === tool)?.path !== undefined
-      return { id: tool, name: acp.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[tool] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed }
+      return { id: tool, name: acp.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[tool] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: acp.command, ...(acp.install === undefined ? {} : { install_command: acp.install }) }
     }
     const status = await this.deps.secrets.status(owner, codingSecret(tool))
     return {

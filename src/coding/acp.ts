@@ -408,7 +408,7 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
       ? (spawnError as NodeJS.ErrnoException).code === 'ENOENT' ? `${name} is not installed on this computer (${agent.command} was not found).` : `${name} could not be started: ${spawnError.message}.`
       : exited ? `${name} stopped unexpectedly${exitCode === null ? '' : ` (exit code ${String(exitCode)})`}.${lastLine(tail)}`
         : `${name} could not be reached over ACP: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}.`
-    return { outcome: { ok: false, answer: lastAnswer, failure: 'other', detail: why }, exitCode: await finish() }
+    return { outcome: { ok: false, answer: lastAnswer, failure: isAuthRequired(error) ? 'signed_out' : 'other', detail: why }, exitCode: await finish() }
   }
 
   /** End the connection and the process (and its group); @returns the exit code. */
