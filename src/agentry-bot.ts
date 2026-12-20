@@ -11,7 +11,7 @@ import type { Store } from './store/store.ts'
 import type { BotProfile, OAIAgent } from './types.ts'
 
 /** Bump whenever `AGENTRY_BOT_INSTRUCTIONS`, `crownedAgentry` or `AGENTRY_AGENT_TOOLS` changes. */
-export const AGENTRY_BOT_REVISION = 3
+export const AGENTRY_BOT_REVISION = 4
 
 const DESCRIPTION = 'Your main bot: does the work itself, sets things up, and can ask any other bot for help.'
 
@@ -37,7 +37,7 @@ export function crownedAgentry(model: string, createdAt = Math.floor(Date.now() 
     multi_agent: { enabled: true, max_concurrent_subagents: 3 },
     delegation: { mode: 'any', agent_ids: [] },
     apps: {},
-    browser: false,
+    // The server's default: a browser wherever its computer has one.
     built_in: true,
     created_at: createdAt,
     updated_at: Math.floor(Date.now() / 1000),

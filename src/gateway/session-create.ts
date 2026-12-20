@@ -465,11 +465,21 @@ export class SessionCreate {
     const pending = new PendingFunctionCalls()
     this.host.sessionRegistry.register(projector, cwd)
     try {
+      const options = await this.agentOptionsFor(config.agent)
       const handle = await this.host.ctx.agents.resume({
         resumeSessionId: SessionId(row.id),
-        agentOptions: await this.agentOptionsFor(config.agent),
+        agentOptions: options,
         setup: this.host.buildAgentSetup(row.id, config.agent, pending, cwd, row.ownerId, config.environment, config.metadata),
       })
+      // The log brings back the model the chat ran on before. When that is the default and it has no key, the one standing in for it is chosen.
+      if (options.model !== config.agent.model) {
+        try {
+          const live = this.host.ctx.agents.get(SessionId(row.id)) as { model?: { select(route: { provider: string; model: string }): void } } | undefined
+          live?.model?.select({ provider: options.provider, model: options.model })
+        } catch (error: unknown) {
+          this.host.ctx.logger.warn(`agents-api: could not move chat ${row.id} to ${options.model}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       if (await this.host.store.sessions.get(row.id, 'any') === undefined) {
         // Deleted while the resume was in flight: undo it.
         this.host.sessionRegistry.delete(row.id)

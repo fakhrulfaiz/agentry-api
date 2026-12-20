@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-20: The main Agentry bot has a browser wherever its computer has one (it was switched off). A chat reopened after a restart whose default model has no key moves to the model standing in for it.
 - 2026-12-20: Where the API runs on the person's own machine, a bot "on the server" (the main bot is) works on This computer, and `GET /agents/bots/computers` says so (`This computer`, `ready`); a chosen folder there is `ready` too.
 - 2026-12-20: `claude-code` and `codex` count as available in `GET /agents/harnesses` when signed in with the person's own login on this computer (`signed_in_here`, `installed` in `GET /agents/coding-tools`); `?refresh=1` on the harness list looks for the programs again. An agent or bot on the default model uses another provider's first model while DeepSeek has no key. Version 0.8.0.
 - 2026-12-20: The desktop app's own browser goes through the live-view hub (`src/browser/host-relay.ts`): `POST /agents/sessions/{id}/browser/control` and `/browser/input` work on a "This computer" chat, with the same idle hand-back and waiting agent as a sandbox chat. Each chat has its own page (`<address>/mcp/<bot or chat>/<chat>`); a bot's chats share its sign-ins.
