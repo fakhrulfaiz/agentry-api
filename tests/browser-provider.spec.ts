@@ -20,8 +20,8 @@ const deps = (over: Partial<Parameters<typeof createHostBrowserProvider>[0]> = {
 describe('host browser provider', () => {
   it('uses the desktop app\'s own browser when it offers one, with no browser installed', async () => {
     const provider = createHostBrowserProvider(deps({ exists: () => false, playwrightMcp: () => undefined, env: { AGENTRY_BROWSER_URL: 'http://127.0.0.1:5000/mcp', AGENTRY_BROWSER_TOKEN: 'tok' } }))
-    const started = await provider.start({ owner: 'local', botOrChatId: 'bot_wren', profileDir: browserProfileDir(DATA, 'bot_wren') })
-    expect(started.mcp.transport).toEqual({ type: 'http', server_url: 'http://127.0.0.1:5000/mcp/bot_wren', headers: { authorization: 'Bearer tok' } })
+    const started = await provider.start({ owner: 'local', botOrChatId: 'bot_wren', chatId: 'sess_1', profileDir: browserProfileDir(DATA, 'bot_wren') })
+    expect(started.mcp.transport).toEqual({ type: 'http', server_url: 'http://127.0.0.1:5000/mcp/bot_wren/sess_1', headers: { authorization: 'Bearer tok' } })
   })
 
   it('uses a per-bot profile folder inside the data folder and never the user\'s profile', async () => {

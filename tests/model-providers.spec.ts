@@ -16,7 +16,7 @@ async function start(roles: Role[]) {
     llm: {
       listConfigurableProviders: () => [{ provider: 'openrouter', displayName: 'openrouter', settingsNs: 'llm-pi-ai', declared: false, defaultBaseURL: 'https://openrouter.ai/api/v1' }],
       listProviders: () => [{ id: 'deepseek-official' }],
-      listModels: () => Promise.resolve([]),
+      listModels: provider => Promise.resolve(provider === 'deepseek-official' ? [{ id: 'deepseek-flash' }] : []),
       discoverModels: () => Promise.resolve([]),
     },
     settings: {
@@ -67,6 +67,13 @@ async function start(roles: Role[]) {
 }
 
 describe('model providers', () => {
+  it('says whether the server\'s own DeepSeek models have a key', async () => {
+    const { call, keys } = await start([])
+    expect((await (await call('GET')).json()).built_in_models).toEqual([{ id: 'deepseek-flash', available: false, reason: 'No API key for DeepSeek' }])
+    keys.set('DEEPSEEK_API_KEY', 'k')
+    expect((await (await call('GET')).json()).built_in_models).toEqual([{ id: 'deepseek-flash', available: true }])
+  })
+
   it('saves, lists and removes a provider without ever returning its key', async () => {
     const { call, keys } = await start(['agentry-admin'])
     expect((await call('POST', '/openrouter', { api_key: 'sk-secret', models: ['a/b'] })).status).toBe(200)

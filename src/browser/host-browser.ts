@@ -8,6 +8,7 @@ import { directorySegment } from '../environment/local.ts'
 import { hostProcessEnv } from '../local/host-env.ts'
 import { BROWSER_SERVER_LABEL, PLAYWRIGHT_MCP_VERSION } from '../mount-browser.ts'
 import type { OAIMcpTool } from '../types.ts'
+import { appBrowser } from './host-relay.ts'
 import { findBrowser, type FoundBrowser } from './find-browser.ts'
 import { NoBrowserError, type BrowserProvider } from './provider.ts'
 
@@ -48,11 +49,10 @@ export function createHostBrowserProvider(deps: HostBrowserDeps): BrowserProvide
   return {
     find,
     async start(input) {
-      // The desktop app's own browser (its address and token reach the API on its start-up line): nothing to install, one page set per bot or chat.
-      const url = deps.env['AGENTRY_BROWSER_URL']
-      const token = deps.env['AGENTRY_BROWSER_TOKEN']
-      if (url !== undefined && url !== '' && token !== undefined && token !== '') {
-        const mcp: OAIMcpTool = { type: 'mcp', server_label: BROWSER_SERVER_LABEL, required: false, transport: { type: 'http', server_url: `${url.replace(/\/$/, '')}/${directorySegment(input.botOrChatId, 'browser id')}`, headers: { authorization: `Bearer ${token}` } } }
+      // The desktop app's own browser (its address and token reach the API on its start-up line): nothing to install, one profile per bot and one page per chat.
+      const app = appBrowser(deps.env)
+      if (app !== undefined) {
+        const mcp: OAIMcpTool = { type: 'mcp', server_label: BROWSER_SERVER_LABEL, required: false, transport: { type: 'http', server_url: `${app.url}/${directorySegment(input.botOrChatId, 'browser id')}/${directorySegment(input.chatId ?? input.botOrChatId, 'browser id')}`, headers: { authorization: `Bearer ${app.token}` } } }
         return { mcp, stop: async () => { /* the app keeps the pages for the next turn */ } }
       }
       const browser = find()

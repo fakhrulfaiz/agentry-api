@@ -133,7 +133,7 @@ export interface AgentSetupHost {
   mountSessionPreset: (agentCtx: Context, owner: OwnerId, environment?: OAIEnvironmentConfig) => Promise<Omit<BrowserSandbox, 'sessionId'> | undefined>
   mountBrowser: (agentCtx: Context, agent: OAIAgent, sandbox: BrowserSandbox | undefined, hostChat?: HostChat) => Promise<void>
   /** The chat's "This computer" folder, when its environment is one (local edition). */
-  hostChat?: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined) => Promise<HostChat | undefined>
+  hostChat?: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined, chatId?: string) => Promise<HostChat | undefined>
   /** The owner's stored app wrapper tools (`app_tool_create`). */
   storedAppTools: (owner: OwnerId) => Promise<AppToolRecord[]>
   /** The apps a chat's log holds (`show_app`), for `read_app` and the edit check; absent where there is no log. */
@@ -423,7 +423,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     if (sessionId === undefined) {
       if (sandbox === undefined) await host.mountBrowser(agentCtx, agent, undefined)
     } else {
-      const hostChat = sandbox === undefined ? await host.hostChat?.(owner, environment, isBotAgent(agent) ? agent.id : sessionId, cwd) : undefined
+      const hostChat = sandbox === undefined ? await host.hostChat?.(owner, environment, isBotAgent(agent) ? agent.id : sessionId, cwd, sessionId) : undefined
       await host.mountBrowser(agentCtx, agent, sandbox === undefined ? undefined : { ...sandbox, sessionId }, hostChat)
     }
     mountComposio(agentCtx, {

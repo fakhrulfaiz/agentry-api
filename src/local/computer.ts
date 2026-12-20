@@ -28,8 +28,8 @@ const SHARED_MARKER = 'shared_bots'
 /** `t1`: the OS sandbox (`dsh-sandbox-local`) confines writes to the folder (default). `t0`: the host with an approval per command. */
 export type LocalTier = 't0' | 't1'
 
-/** A chat that runs on "This computer": the folder it works in and the key its browser profile is kept under (the bot, else the chat). */
-export interface HostChat { owner: string; environmentId: string; workspace: string; key: string }
+/** A chat that runs on "This computer": the folder it works in and the key its browser profile is kept under (the bot, else the chat); `chatId` is the chat itself. */
+export interface HostChat { owner: string; environmentId: string; workspace: string; key: string; chatId?: string }
 
 /** A folder that was refused, with the rule that refused it. */
 export class FolderRefusedError extends Error {

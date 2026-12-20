@@ -233,16 +233,16 @@ export class SessionSetup {
    * The chat's "This computer" environment, when it runs on one: the folder it works in and the key its browser
    * profile is kept under (the bot, else the chat).
    */
-  async hostChat(owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined): Promise<HostChat | undefined> {
+  async hostChat(owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined, chatId?: string): Promise<HostChat | undefined> {
     if (environment?.type !== 'sandbox' || environment.environment_id === undefined || key === undefined) return undefined
     const record = await this.host.store.environments.get(owner, environment.environment_id)
     if (record?.provider !== HOST_PROVIDER) return undefined
     const workspace = cwd ?? record.provider_metadata['workspace_directory']
-    return workspace === undefined ? undefined : { owner, environmentId: record.id, workspace, key }
+    return workspace === undefined ? undefined : { owner, environmentId: record.id, workspace, key, ...(chatId === undefined ? {} : { chatId }) }
   }
 
   /**
-   * The browser of a chat on "This computer": the person's installed Edge or Chrome through Playwright MCP, headless,
+   * The browser of a chat on "This computer": the desktop app's own, else the person's installed Edge or Chrome through Playwright MCP, headless,
    * with the bot's or chat's own profile. With none installed the chat gets a notice that there is no browser and goes on.
    */
   async mountHostBrowser(agentCtx: Context, resolved: OAIAgent, chat: HostChat): Promise<void> {
@@ -250,8 +250,8 @@ export class SessionSetup {
     const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
     if (provider?.browser === undefined || provider.profilesDir === undefined) return
     try {
-      const started = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, profileDir: browserProfileDir(provider.profilesDir, chat.key) })
-      mountBrowserGuidance(agentCtx, 'host')
+      const started = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+      mountBrowserGuidance(agentCtx, 'host', false, undefined, started.mcp.transport.type === 'http')
       await mountMcpTools(agentCtx, [started.mcp], chat.workspace)
     } catch (error: unknown) {
       mountBrowserGuidance(agentCtx, 'none', false, error instanceof NoBrowserError ? error.message : 'a browser that could not start,')
@@ -550,7 +550,7 @@ export class SessionSetup {
       ownerComposioKey: (owner) => this.ownerComposioKey(owner),
       mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
       mountBrowser: (agentCtx, agent, sandbox, hostChat) => this.mountBrowser(agentCtx, agent, sandbox, hostChat),
-      hostChat: (owner, environment, key, cwd) => this.hostChat(owner, environment, key, cwd),
+      hostChat: (owner, environment, key, cwd, chatId) => this.hostChat(owner, environment, key, cwd, chatId),
       storedAppTools: (owner) => this.storedAppTools(owner),
       appsOf: (sessionId) => this.host.history.apps(sessionId),
       sheetData: sheetDataOf(this.host.keptFiles),
