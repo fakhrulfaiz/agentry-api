@@ -56,6 +56,8 @@ export interface GatewayOptions {
   features?: Features
   /** This server's identity for the public `GET /agents/server` (without it the route answers 404). */
   server?: ServerIdentity
+  /** Other computers paired with a one-time code (the local edition); absent: not offered. */
+  devices?: import('../devices/devices.ts').DeviceKeys
   /** Whether platforms can post to this API (default true). Off in the local edition: channels other than polling ones are unavailable. */
   publicWebhooks?: boolean
   /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */

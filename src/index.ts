@@ -48,6 +48,8 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { firstThen, type Authenticator, type OwnerId } from './auth/authenticator.ts'
 import { API_KEY_HASH_PATTERN, createApiKeyAuthenticator, type ApiKeyEntry } from './auth/api-keys.ts'
 import { createKeycloakAuthenticator } from './auth/keycloak.ts'
+import { DeviceKeys } from './devices/devices.ts'
+import { LOCAL_OWNER } from './local/bootstrap.ts'
 import { createStaticKeyAuthenticator } from './auth/static-key.ts'
 import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.ts'
 import { CallTracker } from './approvals/levels.ts'
@@ -657,9 +659,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     : (config.uploads.dir?.trim() || join(process.env['DSH_HOME']?.trim() || join(process.env['HOME'] ?? '', '.dsh'), 'agentry'))
   const server = resolveServerIdentity({ env: { id: process.env['AGENTRY_SERVER_ID'], label: process.env['AGENTRY_SERVER_LABEL'] }, dir: identityDir, version: packageVersion() })
   server.apiKeys = config.auth.mode !== 'production'
-  const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
+  // The local edition lets other computers pair with a one-time code; each gets its own key (see devices/devices.ts).
+  const devices = 'file' in config.database ? new DeviceKeys({ dir: identityDir, owner: LOCAL_OWNER }) : undefined
+  const baseAuth = createAuthenticator(config.auth, message => ctx.logger.warn(message))
+  const gateway = new AgentsGateway(ctx, devices === undefined ? baseAuth : firstThen(baseAuth, devices.authenticator()), prefix, undefined, sessionRegistry, {
     features,
     server,
+    ...(devices === undefined ? {} : { devices }),
     channels: config.channels,
     publicWebhooks,
     workflow: config.workflow,

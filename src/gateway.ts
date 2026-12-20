@@ -115,6 +115,7 @@ import { Bitwarden } from './secrets/bitwarden.ts'
 import { UsageRoutes } from './gateway/usage.ts'
 import { FeatureRoutes } from './gateway/features.ts'
 import { ServerDescriptorRoutes } from './gateway/server-descriptor.ts'
+import { DeviceRoutes } from './devices/devices.ts'
 import { ALL_FEATURES, type Features } from './features.ts'
 import { ProblemsService } from './usage/problems.ts'
 import { AgentsApiRequestError } from './errors.ts'
@@ -251,6 +252,7 @@ export class AgentsGateway {
   private readonly features: Features
   private readonly featureRoutes: FeatureRoutes
   private readonly serverRoutes: ServerDescriptorRoutes
+  private readonly deviceRoutes: DeviceRoutes | undefined
   private readonly machineRoutes: MachineRoutes
   /** Waits for an app connection the user was asked to finish, then tells the chat (`apps_connect`). */
   private readonly connectWatcher = new ConnectWatcher()
@@ -344,7 +346,8 @@ export class AgentsGateway {
     const g = this
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
-    this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined }))
+    this.deviceRoutes = options.devices === undefined ? undefined : new DeviceRoutes(options.devices)
+    this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined, devices: this.deviceRoutes !== undefined }))
     const host = this.makeHost()
     const botsEnabled = this.features.enabled('bots')
     this.botComputers = !botsEnabled ? undefined : new BotComputers({
@@ -844,6 +847,9 @@ export class AgentsGateway {
     const table: Route[] = [
       // Before `/agents/:agent_id`, so `features` is never read as an agent id.
       { method: 'GET', pattern: '/agents/server', handler: (_req, res) => Promise.resolve(this.serverRoutes.show(res)) },
+      { method: 'GET', pattern: '/agents/devices', handler: (_req, res, _url, _params, p) => Promise.resolve(this.deviceAdmin(res, p, d => d.list(res))) },
+      { method: 'POST', pattern: '/agents/devices/pairing', handler: (_req, res, _url, _params, p) => Promise.resolve(this.deviceAdmin(res, p, d => d.pairing(res))) },
+      { method: 'DELETE', pattern: '/agents/devices/:device_id', handler: (_req, res, _url, params, p) => Promise.resolve(this.deviceAdmin(res, p, d => d.revoke(res, routeParam(params, 'device_id')))) },
       { method: 'GET', pattern: '/agents/features', handler: (_req, res) => Promise.resolve(this.featureRoutes.list(res)) },
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
@@ -1149,6 +1155,13 @@ export class AgentsGateway {
   /**
    * @returns the method and prefix-relative pattern of every route, with `:name` and `*name` captures.
    */
+  /** Runs a device route for an admin; answers 404 when this server has no paired computers and 403 for anyone else. */
+  private deviceAdmin(res: ServerResponse, principal: { roles: ReadonlySet<string> }, run: (devices: DeviceRoutes) => void): void {
+    if (this.deviceRoutes === undefined) { notFound(res, 'Paired computers are not offered here.'); return }
+    if (!principal.roles.has('agentry-admin')) { json(res, 403, { error: { type: 'invalid_request_error', code: 'forbidden', message: 'An admin is needed.' } }); return }
+    run(this.deviceRoutes)
+  }
+
   routeTable(): ReadonlyArray<{ method: string; pattern: string }> {
     return this.routes.map(({ method, pattern }) => ({ method, pattern }))
   }
@@ -1205,6 +1218,11 @@ export class AgentsGateway {
     if (hook !== null) {
       if (this.#store === undefined) storeUnavailable(res, this.#storeError ?? 'agents store is opening')
       else await this.workflowRoutes.hook(req, res, hook[1]!, hook[2]!)
+      return
+    }
+    // Redeeming a pairing code needs no key (the code is the credential); the other device routes do.
+    if (this.deviceRoutes !== undefined && req.method === 'POST' && new URL(req.url ?? '/', 'http://localhost').pathname.replace(/\/+$/, '') === `${this.prefix}/agents/devices/redeem`) {
+      await this.deviceRoutes.redeem(req, res)
       return
     }
     // The other route without a key: the server descriptor, so a client can check an address before sending a key.
