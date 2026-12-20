@@ -51,6 +51,7 @@ import { watchCardTurn } from './kanban/watch.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
+import { agentNotesText } from './mount-agent-notes.ts'
 import { RoomDirect } from './room-direct.ts'
 import { CodingToolsApi } from './coding/routes.ts'
 import { CustomAgents } from './coding/custom-agents.ts'
@@ -668,6 +669,10 @@ export class AgentsGateway {
         const agent = await this.store.agents.get(owner, botId)
         if (agent?.brain !== undefined) return agent.brain ?? undefined
         return (await codingSettings.read(owner as OwnerId).catch(() => undefined))?.default_brain ?? undefined
+      },
+      notesOf: async (owner, botId) => {
+        const agent = await this.store.agents.get(owner, botId)
+        return agent === undefined ? undefined : agentNotesText(this.store, owner, agent)
       },
       sessionOf: async (owner, roomId, botId) => {
         if (this.roomTurns?.sessionOf === undefined) throw new Error('rooms cannot name a chat')

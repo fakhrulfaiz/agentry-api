@@ -501,7 +501,8 @@ export interface UpdateAgentParams {
   /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
   hand_over_coding?: boolean
   /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
-  brain?: { tool: string; model?: string | null } | null
+  /** On update, the string `default` removes the agent's own choice, so it follows the owner's default brain again. */
+  brain?: { tool: string; model?: string | null } | 'default' | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */

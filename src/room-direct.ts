@@ -22,6 +22,8 @@ export interface RoomDirectDeps {
   sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string>
   /** The coding tool the bot uses as its brain, when it has one. */
   brainOf(owner: OwnerId, botId: string): Promise<{ tool: string; model?: string | null } | undefined>
+  /** What the bot remembers, to hand to an agent that starts a new session as its brain; undefined when it keeps no notes. */
+  notesOf(owner: OwnerId, botId: string): Promise<string | undefined>
   start(input: DirectInput): Promise<ExternalRun>
   /** @returns the run as stored now. */
   reread(owner: OwnerId, sessionId: string, runId: string): Promise<ExternalRun | undefined>
@@ -53,21 +55,24 @@ export class RoomDirect {
     if (botId === undefined) return undefined
     const brain = await this.#deps.brainOf(owner, botId)
     // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
-    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: message.text.trim(), ...(brain.model == null ? {} : { model: brain.model }) }) }
+    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: message.text.trim(), ...(brain.model == null ? {} : { model: brain.model }) }, true) }
     const tools = await this.#deps.signedIn(owner)
     if (tools.length === 0) return undefined
     const handles = (await listBots(this.#deps.store(), owner)).map(bot => bot.handle)
     const mention = leadingCodingMention(message.text, tools, handles)
     if (mention === undefined) return undefined
-    return { done: this.#run(owner, room.id, botId, message.id, mention) }
+    return { done: this.#run(owner, room.id, botId, message.id, mention, false) }
   }
 
-  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string; model?: string }): Promise<void> {
+  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string; model?: string }, viaBrain: boolean): Promise<void> {
     let sessionId: string | undefined
     let text: string
     try {
       sessionId = await this.#deps.sessionOf(owner, roomId, botId)
-      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: mention.task, newSession: false, ...(mention.model === undefined ? {} : { model: mention.model }) })
+      // The bot's notes go with the first task of an agent's session in this chat, as background facts.
+      const first = (await this.#deps.store().externalRuns.list(owner, sessionId)).every(run => run.provider !== mention.tool)
+      const notes = first && viaBrain ? await this.#deps.notesOf(owner, botId).catch(() => undefined) : undefined
+      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: notes === undefined ? mention.task : `${notes}\n\n${mention.task}`, newSession: false, ...(mention.model === undefined ? {} : { model: mention.model }) })
       await untilDirectEnds(started.id)
       const run = await this.#deps.reread(owner, sessionId, started.id)
       text = run === undefined ? `${started.name} finished.` : runLine(run)

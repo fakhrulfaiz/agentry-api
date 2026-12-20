@@ -22,7 +22,7 @@ export function validateHandOverField(value: unknown): string | undefined {
 
 /** @returns an error message for a bad `brain` (`{ tool: string }` or null), else `undefined`. */
 export function validateBrainField(value: unknown): string | undefined {
-  if (value === undefined || value === null) return undefined
+  if (value === undefined || value === null || value === 'default') return undefined
   const { tool, model } = typeof value === 'object' ? value as { tool?: unknown; model?: unknown } : {} as { tool?: unknown; model?: unknown }
   if (model !== undefined && model !== null && (typeof model !== 'string' || model.length > 200 || /\s|^-/u.test(model))) return 'brain.model must be a model id or null'
   return typeof tool === 'string' && tool.trim() !== '' && tool.length <= 80 ? undefined : 'brain must be { "tool": "<coding tool id>", "model": "<model id>" or null } or null'

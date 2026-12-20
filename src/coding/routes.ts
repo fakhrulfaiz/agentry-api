@@ -334,6 +334,11 @@ export class CodingToolsApi {
       badRequest(res, 'Field "new_session" must be true or false')
       return
     }
+    const model = body['model']
+    if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL_NAME.test(model))) {
+      badRequest(res, 'Field "model" must be a model id or null')
+      return
+    }
     const continued = body['continue']
     if (continued !== undefined && (typeof continued !== 'string' || continued === '')) {
       badRequest(res, 'Field "continue" must be the id of a run')
@@ -354,7 +359,7 @@ export class CodingToolsApi {
       }
     }
     try {
-      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(continued === undefined ? {} : { continueRunId: continued }) })
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(typeof model === 'string' ? { model } : {}), ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))
     } catch (error: unknown) {
       if (error instanceof DirectError) fail(res, error.status, error.code, error.message)

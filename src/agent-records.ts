@@ -32,7 +32,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.approval_mode !== undefined ? { approval_mode: params.approval_mode } : {}),
     ...(params.always_allow !== undefined ? { always_allow: cleanAlwaysAllow(params.always_allow) } : {}),
     ...(params.hand_over_coding !== undefined ? { hand_over_coding: params.hand_over_coding } : {}),
-    ...(params.brain !== undefined ? { brain: params.brain } : {}),
+    ...(params.brain !== undefined && params.brain !== 'default' ? { brain: params.brain } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
     ...(params.learning !== undefined ? { learning: params.learning } : {}),
   }
@@ -82,8 +82,10 @@ export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAI
   const preset = params.preset === undefined ? oldPreset : params.preset
   // A sent `mcp_servers` replaces the stored list (`[]` or `null` clears it); omitted keeps it.
   const servers = params.mcp_servers === undefined ? oldServers : params.mcp_servers === null ? undefined : [...params.mcp_servers]
+  // `brain: 'default'` drops the agent's own choice (see `UpdateAgentParams`); `rest` carries the old one.
+  const { brain: _oldBrain, ...restNoBrain } = rest
   return {
-    ...rest,
+    ...(params.brain === 'default' ? restNoBrain : rest),
     ...(servers != null && servers.length > 0 ? { mcp_servers: servers } : {}),
     ...(groups !== undefined && Object.keys(groups).length > 0 ? { tool_groups: groups } : {}),
     ...(preset != null ? { preset } : {}),

@@ -8268,6 +8268,9 @@ paths:
                   maxLength: 100000
                 new_session:
                   type: boolean
+                model:
+                  type: [string, "null"]
+                  description: The model to run with instead of the tool's saved default (an agent used as a brain picks one).
                 continue:
                   type: string
                   description: The id of an earlier run of this chat and this tool to go on with (its session), instead of the tool's last run. Not together with `new_session`.
@@ -10433,6 +10436,11 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
@@ -10563,6 +10571,11 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
         preset:
           description: "Agentry extension: the Agentry preset the bot follows (stored on its agent row); `null` follows the server default."
           oneOf:
@@ -10615,6 +10628,12 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain (`{ tool, model? }`); every plain message goes to it. null is Agentry's own loop on purpose; absent follows the owner's default brain. On update, the string `default` removes the choice."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
+            - const: default
         preset:
           description: "Agentry preset id for the bot; null returns to the server default."
           oneOf:
@@ -10671,6 +10690,12 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain (`{ tool, model? }`); every plain message goes to it. null is Agentry's own loop on purpose; absent follows the owner's default brain. On update, the string `default` removes the choice."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
+            - const: default
         name:
           type: string
         handle:
@@ -11006,6 +11031,11 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
