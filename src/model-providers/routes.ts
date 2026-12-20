@@ -178,15 +178,20 @@ export class ModelProvidersApi {
       const entry = directory.find(row => row.provider === id)
       // A profile that names no models (added on DSH's page) serves the provider's whole catalog.
       const models = (profile.models?.length ? profile.models : await services.llm.listModels(id).catch(() => [])).map(model => model.id)
+      const name = profile.displayName ?? entry?.displayName ?? id
+      const custom = entry?.declared === true
+      const hasKey = profile.apiKeyEnv !== undefined && (await services.credentials.describe(profile.apiKeyEnv)).configured
+      // Why a model cannot be used: the adapter failed, or a built-in provider has no key (a declared endpoint may need none).
+      const reason = entry?.error ? `${name} is not working` : !custom && !hasKey ? `No API key for ${name}` : undefined
       return {
         object: 'model_provider',
         id,
-        name: profile.displayName ?? entry?.displayName ?? id,
-        custom: entry?.declared === true,
-        has_key: profile.apiKeyEnv !== undefined && (await services.credentials.describe(profile.apiKeyEnv)).configured,
+        name,
+        custom,
+        has_key: hasKey,
         base_url: profile.baseURL ?? null,
         api: profile.api ?? null,
-        models,
+        models: models.map(model => (reason === undefined ? { id: model, available: true } : { id: model, available: false, reason })),
         model_kinds: Object.fromEntries(models.flatMap(model => (kinds[model] === undefined ? [] : [[model, kinds[model]]]))),
         error: entry?.error ?? null,
       }

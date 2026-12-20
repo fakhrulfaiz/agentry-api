@@ -72,16 +72,24 @@ describe('model providers', () => {
     expect((await call('POST', '/openrouter', { api_key: 'sk-secret', models: ['a/b'] })).status).toBe(200)
     const listed = await (await call('GET')).text()
     expect(listed).not.toContain('sk-secret')
-    expect(JSON.parse(listed).data[0]).toMatchObject({ id: 'openrouter', has_key: true, models: ['a/b'] })
+    expect(JSON.parse(listed).data[0]).toMatchObject({ id: 'openrouter', has_key: true, models: [{ id: 'a/b', available: true }] })
     expect((await call('DELETE', '/openrouter')).status).toBe(200)
     expect(keys.size).toBe(0)
+  })
+
+  it('marks the models of a provider without a key as unavailable, with the reason', async () => {
+    const { call, keys } = await start(['agentry-admin'])
+    await call('POST', '/openrouter', { api_key: 'sk-secret', models: ['a/b'] })
+    keys.clear()
+    const row = JSON.parse(await (await call('GET')).text()).data[0]
+    expect(row.models).toEqual([{ id: 'a/b', available: false, reason: 'No API key for openrouter' }])
   })
 
   it('adds a model newer than the built-in catalog by naming the protocol and endpoint', async () => {
     const { call, providers } = await start(['agentry-admin'])
     expect((await call('POST', '/openrouter', { api_key: 'k', models: ['new/model'] })).status).toBe(200)
     const listed = await (await call('GET')).json() as { data: unknown[] }
-    expect(listed.data[0]).toMatchObject({ api: 'openai-completions', base_url: 'https://openrouter.ai/api/v1', models: ['new/model'] })
+    expect(listed.data[0]).toMatchObject({ api: 'openai-completions', base_url: 'https://openrouter.ai/api/v1', models: [{ id: 'new/model', available: true }] })
     // Abilities come from the live list; no output limit, which DSH would send with every request.
     expect((providers['openrouter'] as { models: unknown[] }).models).toEqual([
       { id: 'new/model', contextWindow: 5000, input: ['text', 'image'], reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' } },
