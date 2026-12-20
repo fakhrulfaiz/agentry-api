@@ -169,9 +169,31 @@ export class ModelProvidersApi {
     return value?.providers ?? {}
   }
 
+  /** The models the server's providers offer, each with whether it can be used now and why not; empty when providers cannot be read. */
+  async modelOptions(): Promise<Array<{ id: string; label: string; available: boolean; reason?: string }>> {
+    const services = this.services()
+    if (services === undefined || !services.settings.describe().some(row => row.ns === NS)) return []
+    const rows = await this.rows(services)
+    return rows.flatMap(row => row.models
+      .filter(model => (row.model_kinds as Record<string, string>)[model.id] === undefined || (row.model_kinds as Record<string, string>)[model.id] === 'chat')
+      .map(model => ({ id: model.id, label: model.id, available: model.available, ...('reason' in model ? { reason: model.reason } : {}) })))
+  }
+
   private async list(res: ServerResponse, principal: Principal): Promise<void> {
     const services = this.ready(res)
     if (services === undefined) return
+    const data = await this.rows(services)
+    const directory = services.llm.listConfigurableProviders().filter(entry => entry.settingsNs === NS)
+    json(res, 200, {
+      object: 'list',
+      data,
+      available: directory.filter(entry => entry.declared !== true).map(entry => ({ id: entry.provider, name: entry.displayName })),
+      protocols: PROTOCOLS,
+      can_configure: principal.roles.has('agentry-admin'),
+    })
+  }
+
+  private async rows(services: ModelProviderServices) {
     const directory = services.llm.listConfigurableProviders().filter(entry => entry.settingsNs === NS)
     const kinds = await this.kinds()?.all() ?? {}
     const data = await Promise.all(Object.entries(this.profiles(services)).map(async ([id, profile]) => {
@@ -196,13 +218,7 @@ export class ModelProvidersApi {
         error: entry?.error ?? null,
       }
     }))
-    json(res, 200, {
-      object: 'list',
-      data,
-      available: directory.filter(entry => entry.declared !== true).map(entry => ({ id: entry.provider, name: entry.displayName })),
-      protocols: PROTOCOLS,
-      can_configure: principal.roles.has('agentry-admin'),
-    })
+    return data
   }
 
   private async discover(req: IncomingMessage, res: ServerResponse, id: string, principal: Principal): Promise<void> {

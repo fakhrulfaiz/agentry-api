@@ -53,6 +53,8 @@ import { ExternalRunRecorder } from './coding/service.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { RoomDirect } from './room-direct.ts'
 import { CodingToolsApi } from './coding/routes.ts'
+import { CustomAgents } from './coding/custom-agents.ts'
+import { HarnessApi } from './coding/harness-routes.ts'
 import { CodingSettings, effectivePreferred } from './coding/settings.ts'
 import { signInRegistry } from './coding/sign-in.ts'
 import { CodexSignIn } from './coding/codex-signin.ts'
@@ -310,6 +312,7 @@ export class AgentsGateway {
   private readonly subagentRoutes: SubagentRoutes
   private roomDirect: RoomDirect | undefined
   private readonly codingToolsApi: CodingToolsApi
+  private readonly harnessApi: HarnessApi
   /** Stops running Claude sign-ins. */
   readonly disposeClaudeSignIn: () => Promise<void>
   /** Delegated work still running per chat: a bot turn or a kanban card waits for it. */
@@ -668,7 +671,7 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.roomRoutes?.useDirect(this.roomDirect)
-    this.codingToolsApi = new CodingToolsApi({
+    const codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
       secrets: this.ownerSecrets,
       settings: codingSettings,
@@ -676,6 +679,12 @@ export class AgentsGateway {
       direct: directDeps,
       requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
       subagentOf: async (row, id) => (await this.subagentRoutes.subagentsOf(row, id))[0],
+    })
+    this.codingToolsApi = codingToolsApi
+    this.harnessApi = new HarnessApi({
+      customAgents: new CustomAgents(this.ownerSecrets),
+      tools: owner => codingToolsApi.toolsFor(owner),
+      models: () => this.modelProviders.modelOptions(),
     })
     if (coding === undefined) {
       setCodingHost(undefined)
@@ -987,6 +996,7 @@ export class AgentsGateway {
       ...scheduleApi.routes(),
       ...connectorsApi.routes(),
       ...this.codingToolsApi.routes(),
+      ...this.harnessApi.routes(),
       ...this.modelProviders.routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),

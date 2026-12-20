@@ -96,6 +96,11 @@ export class CodingToolsApi {
     ]
   }
 
+  /** The tools as the list route answers them (for the harness list). */
+  async toolsFor(owner: OwnerId): Promise<CodingTool[]> {
+    return (await this.#listBody(owner)).data
+  }
+
   async signedIn(owner: OwnerId): Promise<CodingToolId[]> {
     const signed: CodingToolId[] = []
     for (const tool of this.deps.tools) if ((await this.deps.secrets.status(owner, codingSecret(tool))).configured) signed.push(tool)

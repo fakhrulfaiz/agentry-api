@@ -1,0 +1,134 @@
+/**
+ * Harnesses and custom ACP agents (Agentry extension, owner scoped).
+ *
+ * - `GET /agents/harnesses`: `HarnessEntry[]` as `{ object: 'list', data }`: Agentry's own loop (`api`, models from the model providers) and every coding tool, with where it runs, its models and whether it is available. Never a credential. No chat uses it yet.
+ * - `GET /agents/coding-agents`: `{ object: 'list', data: CustomAgent[], secrets_enabled }`, the owner's own ACP agents (never an environment value).
+ * - `POST /agents/coding-agents` `{ name, command, args?, env? }`: add one (400 `bad_request`; 409 `too_many_agents`; 501 `secrets_disabled`).
+ * - `POST /agents/coding-agents/{id}` `{ name?, command?, args?, env? }`: change one (`env` replaces all variables, a `null` value keeps the stored one).
+ * - `DELETE /agents/coding-agents/{id}`.
+ * - `POST /agents/coding-agents/{id}/check`: start it on This computer, `initialize`, open one promptless session, answer `{ ok, name?, version?, models?, models_state?, needs_sign_in?, error? }` and keep the answer with the agent.
+ * - `POST /agents/coding-agents/check` `{ command, args?, env?, id? }`: the same for an agent not saved yet (`id` lets a `null` value take the stored one).
+ *
+ * Custom agents are offered on This computer only. They are not yet in `GET /agents/coding-tools` or runnable from a chat.
+ */
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { OwnerId } from '../auth/authenticator.ts'
+import type { Route } from '../gateway/types.ts'
+import { badRequest, json, notFound, readBody, routeParam } from '../http.ts'
+import { SecretsDisabledError } from '../secrets/owner-secrets.ts'
+import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from './acp-check.ts'
+import { CustomAgents, TooManyAgents, validateCustomAgent } from './custom-agents.ts'
+import { buildHarnesses, type CustomHarness } from './harness.ts'
+import type { CodingTool } from './routes.ts'
+
+export interface HarnessDeps {
+  customAgents: CustomAgents
+  /** The deployment's coding tools for the owner (the `GET /agents/coding-tools` data). */
+  tools(owner: OwnerId): Promise<CodingTool[]>
+  /** The models Agentry's own loop offers. */
+  models(): Promise<Array<{ id: string; label: string; available: boolean; reason?: string }>>
+  /** Starts the check (default: really start the program); tests pass a fake spawn. */
+  check?(input: AcpCheckInput): Promise<AcpCheckResult>
+  /** Environment and platform the check starts the program with (tests). */
+  checkOptions?: Partial<AcpCheckInput>
+}
+
+export class HarnessApi {
+  constructor(private readonly deps: HarnessDeps) {}
+
+  routes(): Route[] {
+    return [
+      { method: 'GET', pattern: '/agents/harnesses', handler: (_req, res, _url, _params, p) => this.harnesses(res, p.owner) },
+      { method: 'GET', pattern: '/agents/coding-agents', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-agents/check', handler: (req, res, _url, _params, p) => this.checkDraft(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-agents', handler: (req, res, _url, _params, p) => this.create(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-agents/:agent_id/check', handler: (_req, res, _url, params, p) => this.checkSaved(res, routeParam(params, 'agent_id'), p.owner) },
+      { method: 'POST', pattern: '/agents/coding-agents/:agent_id', handler: (req, res, _url, params, p) => this.update(req, res, routeParam(params, 'agent_id'), p.owner) },
+      { method: 'DELETE', pattern: '/agents/coding-agents/:agent_id', handler: (_req, res, _url, params, p) => this.remove(res, routeParam(params, 'agent_id'), p.owner) },
+    ]
+  }
+
+  async harnesses(res: ServerResponse, owner: OwnerId): Promise<void> {
+    const [models, tools, agents] = await Promise.all([this.deps.models().catch(() => []), this.deps.tools(owner), this.deps.customAgents.list(owner)])
+    const custom: CustomHarness[] = agents.map(agent => ({
+      id: agent.id,
+      name: agent.name,
+      models: agent.check?.models,
+      models_state: agent.check?.models_state,
+      found: agent.check === null ? undefined : !(agent.check.error ?? '').includes('was not found'),
+    }))
+    json(res, 200, { object: 'list', data: buildHarnesses(models, tools, custom) })
+  }
+
+  async list(res: ServerResponse, owner: OwnerId): Promise<void> {
+    json(res, 200, { object: 'list', data: await this.deps.customAgents.list(owner), secrets_enabled: this.deps.customAgents.enabled })
+  }
+
+  #off(res: ServerResponse): boolean {
+    if (this.deps.customAgents.enabled) return false
+    json(res, 501, { error: { type: 'server_error', message: 'This server cannot store agents. Ask the administrator to set AGENTRY_SECRETS_KEY.', code: 'secrets_disabled' } })
+    return true
+  }
+
+  async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const checked = validateCustomAgent(body, false)
+    if (!checked.ok) { badRequest(res, checked.message); return }
+    if (this.#off(res)) return
+    try {
+      const agent = await this.deps.customAgents.create(owner, checked.input)
+      json(res, 200, agent)
+    } catch (error: unknown) {
+      if (error instanceof TooManyAgents) { json(res, 409, { error: { type: 'invalid_request_error', message: error.message, code: 'too_many_agents' } }); return }
+      if (error instanceof SecretsDisabledError) { this.#off(res); return }
+      throw error
+    }
+  }
+
+  async update(req: IncomingMessage, res: ServerResponse, id: string, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const checked = validateCustomAgent(body, true)
+    if (!checked.ok) { badRequest(res, checked.message); return }
+    if (this.#off(res)) return
+    const change = {
+      ...(body['name'] === undefined ? {} : { name: checked.input.name }),
+      ...(body['command'] === undefined ? {} : { command: checked.input.command }),
+      ...(body['args'] === undefined ? {} : { args: checked.input.args }),
+      ...(body['env'] === undefined ? {} : { env: checked.input.env }),
+    }
+    const agent = await this.deps.customAgents.update(owner, id, change)
+    if (agent === undefined) { notFound(res, `Agent "${id}" not found`); return }
+    json(res, 200, agent)
+  }
+
+  async remove(res: ServerResponse, id: string, owner: OwnerId): Promise<void> {
+    if (this.#off(res)) return
+    if (!await this.deps.customAgents.remove(owner, id)) { notFound(res, `Agent "${id}" not found`); return }
+    json(res, 200, { id, deleted: true })
+  }
+
+  async #run(command: string, args: string[], env: Record<string, string>): Promise<AcpCheckResult> {
+    return await (this.deps.check ?? checkAcpCommand)({ command, args, env, ...this.deps.checkOptions })
+  }
+
+  async checkSaved(res: ServerResponse, id: string, owner: OwnerId): Promise<void> {
+    const agent = await this.deps.customAgents.get(owner, id)
+    if (agent === undefined) { notFound(res, `Agent "${id}" not found`); return }
+    const result = await this.#run(agent.command, agent.args, await this.deps.customAgents.env(owner, id))
+    await this.deps.customAgents.recordCheck(owner, id, result)
+    json(res, 200, result)
+  }
+
+  async checkDraft(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const checked = validateCustomAgent({ ...body, name: typeof body['name'] === 'string' && body['name'] !== '' ? body['name'] : 'agent' }, false)
+    if (!checked.ok) { badRequest(res, checked.message); return }
+    const stored = typeof body['id'] === 'string' ? await this.deps.customAgents.env(owner, body['id']) : {}
+    const env: Record<string, string> = {}
+    for (const [key, value] of Object.entries(checked.input.env)) {
+      const kept = value ?? stored[key]
+      if (kept !== undefined) env[key] = kept
+    }
+    json(res, 200, await this.#run(checked.input.command, checked.input.args, env))
+  }
+}

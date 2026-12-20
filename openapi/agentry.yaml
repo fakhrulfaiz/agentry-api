@@ -8497,6 +8497,225 @@ paths:
                 required:
                   - ok
                   - service
+  /v1/agents/harnesses:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: What can drive a chat
+      description: "Agentry extension. Agentry's own loop (`api`, with the models the server's providers offer and whether each can be used now) and every coding tool the deployment offers plus the caller's own ACP agents, each with where it can run, whether it is available and why not, and its models. Reads the same data as `GET /agents/coding-tools`, which stays. No chat uses it yet. Never returns a credential."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/HarnessEntry"
+                required: [object, data]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/coding-agents:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The caller's own ACP agents
+      description: Agentry extension. Agents the caller added under Connect agents (a program and its arguments, run on This computer). Never an environment value, only its names.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CustomCodingAgent"
+                  secrets_enabled:
+                    type: boolean
+                required: [object, data, secrets_enabled]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      summary: Add an ACP agent
+      description: "Agentry extension. `command` is one program (a name on the PATH or an absolute path), never a shell string; `args` is a list; `env` values are sealed like the Vault's and never returned. `AGENTRY_*` and `DSH_*` names are refused. 409 `too_many_agents` at 20."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomCodingAgentInput"
+      responses:
+        "200":
+          description: The agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomCodingAgent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "409":
+          description: "`too_many_agents`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-agents/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Try an ACP agent that is not saved yet
+      description: "Agentry extension. Starts the program on This computer with the host allow-list environment plus `env`, runs `initialize` and one promptless `session/new` in an empty temporary folder, then ends it. `id` lets a `null` env value take the stored value of that agent. Always 200; the answer says whether it worked."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/CustomCodingAgentInput"
+                - type: object
+                  properties:
+                    id:
+                      type: string
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingAgentCheck"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/coding-agents/{agent_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Change an ACP agent
+      description: Agentry extension. Any of `name`, `command`, `args`, `env`. `env` replaces all variables; a `null` value keeps the stored one. A changed program, arguments or environment forgets the last check.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                command:
+                  type: string
+                args:
+                  type: array
+                  items:
+                    type: string
+                env:
+                  type: object
+                  additionalProperties:
+                    type: [string, "null"]
+      responses:
+        "200":
+          description: The agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomCodingAgent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Unknown agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+    delete:
+      summary: Remove an ACP agent
+      description: Agentry extension.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  deleted:
+                    const: true
+                required: [id, deleted]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Unknown agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-agents/{agent_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Try a saved ACP agent
+      description: Agentry extension. Like the check without an id, with the saved program and environment; the answer is kept with the agent and feeds `models` and `models_state` in `GET /agents/harnesses`.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingAgentCheck"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Unknown agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerAuth:
@@ -9200,6 +9419,135 @@ components:
             - type: "null"
             - $ref: "#/components/schemas/CodingGitIdentity"
       required: [object, data, preferred, secrets_enabled, git]
+    HarnessModel:
+      type: object
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        blocked:
+          type: boolean
+        reason:
+          type: string
+      required: [id, label]
+    ModelsState:
+      type: string
+      enum: [confirmed, signedOut, timedOut, failed]
+      description: "How far a model list can be trusted: `confirmed` (the agent just listed them), `signedOut` (it needs a sign-in first), `timedOut`, `failed`."
+    HarnessEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "`api`, or `coding:<tool>` (`coding:claude-code`, `coding:gemini`, `coding:custom:<id>`)."
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [api, coding]
+        available:
+          type: boolean
+        reason:
+          type: string
+          description: Why it is not available, in words for a person.
+        where:
+          type: array
+          items:
+            type: string
+            enum: [desktop, sandbox]
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessModel"
+        models_state:
+          $ref: "#/components/schemas/ModelsState"
+        efforts:
+          type: array
+          items:
+            type: string
+        install:
+          type: object
+          properties:
+            command:
+              type: string
+          required: [command]
+        source:
+          type: string
+          enum: [preset, custom]
+      required: [id, name, kind, available, where]
+    CustomCodingAgentInput:
+      type: object
+      properties:
+        name:
+          type: string
+          description: 1 to 60 characters.
+        command:
+          type: string
+          description: One program, a name on the PATH or an absolute path. Not a shell string.
+        args:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: [string, "null"]
+          description: Environment variables for the agent. Sealed; never returned.
+      required: [name, command]
+    CodingAgentCheck:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        name:
+          type: string
+        version:
+          type: string
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessModel"
+        models_state:
+          $ref: "#/components/schemas/ModelsState"
+        needs_sign_in:
+          type: boolean
+        error:
+          type: string
+      required: [ok]
+    CustomCodingAgent:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        env_names:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+        check:
+          description: The last check; null when never checked or changed since.
+          oneOf:
+            - type: "null"
+            - allOf:
+                - $ref: "#/components/schemas/CodingAgentCheck"
+                - type: object
+                  properties:
+                    at:
+                      type: integer
+                  required: [at]
+      required: [id, name, command, args, env_names, created_at, updated_at, check]
     CodingGitIdentity:
       type: object
       properties:
