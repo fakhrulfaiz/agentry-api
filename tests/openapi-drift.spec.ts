@@ -22,7 +22,7 @@ const HTTP_METHODS = new Set(['get', 'post', 'put', 'patch', 'delete'])
 /** Routes registered outside any gateway: `GET /health` and the screen-socket upgrade are mounted by the plugin entry. */
 const PLUGIN_ROUTES = ['GET /health', 'GET /v1/agents/screen-socket',
   // Answered by the gateway before it asks for a token.
-  'POST /v1/agents/workflows/hooks/{workflow_id}/{token}']
+  'POST /v1/agents/workflows/hooks/{workflow_id}/{token}', 'POST /v1/agents/devices/redeem']
 
 /**
  * Convert a route pattern to OpenAPI path syntax: `:id` and `*path` become `{id}` and `{path}`.

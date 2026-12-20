@@ -180,6 +180,90 @@ paths:
         "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
         "403": { description: "`admin_only`: the caller is not an admin." }
         "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/devices:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Computers paired with this one
+      description: "Extension, admin only, local edition. Keys are never listed."
+      tags: [Machines]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        lastSeenAt: { type: [string, "null"], format: date-time }
+  /v1/agents/devices/pairing:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Make a one-time pairing code
+      description: "Extension, admin only, local edition. The code works once, until `expiresAt`."
+      tags: [Machines]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.pairing }
+                  code: { type: string }
+                  expiresAt: { type: string, format: date-time }
+  /v1/agents/devices/redeem:
+    post:
+      summary: Trade a pairing code for a key
+      description: "Extension, local edition. No key: the code is the proof. Too many wrong codes make every try wait a minute. The key is shown only in this answer."
+      tags: [Machines]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+                name: { type: string, description: "What to call the computer in the list." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.device }
+                  id: { type: string }
+                  key: { type: string }
+        "400": { description: "`invalid_code`: wrong or expired." }
+        "429": { description: "`rate_limited`: too many wrong codes." }
+  /v1/agents/devices/{device_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: device_id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Sign a paired computer out
+      description: "Extension, admin only, local edition. Its key stops working at once."
+      tags: [Machines]
+      responses:
+        "200": { description: "`{ id, deleted: true }`" }
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/desktop-options:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
