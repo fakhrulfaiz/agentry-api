@@ -16,7 +16,8 @@ import { DelegationRefusal, type StartedDelegation, type StartRequest, type Targ
 import { hostProcessEnv } from '../local/host-env.ts'
 import type { AgentDelegation } from '../types.ts'
 import { ACP_AGENTS, acpAgent } from './acp-agents.ts'
-import { runAcp, type AcpPermissionAsk, type AcpSpawn } from './acp.ts'
+import { realAcpSpawn, runAcp, type AcpPermissionAsk, type AcpSpawn } from './acp.ts'
+import { confineAcp, type AcpConfiner } from './acp-confine.ts'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
@@ -240,14 +241,22 @@ export interface HostAcpInput {
   approve?: ((ask: AcpPermissionAsk) => Promise<'allowed' | 'rejected' | 'cancelled'>) | undefined
   spawn?: AcpSpawn
   git?: Record<string, string>
+  /** DSH's `ctx.sandbox`: the agent runs under its write confinement. Absent only with an injected `spawn` (tests); a real run without it is refused. */
+  confine?: AcpConfiner | undefined
 }
 
-/** Run an ACP agent once on the host, in the chat's folder. @throws CodingError when the folder rule refuses. */
+/** Run an ACP agent once on the host, in the chat's folder, confined to it. @throws CodingError when the folder rule refuses or the confinement cannot run (`tier_unavailable:`). */
 export async function runAcpOnHost(input: HostAcpInput): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${input.agent.name} may only work inside the chosen folder.`)
+  let spawnIt = input.spawn
+  if (input.confine !== undefined || input.spawn === undefined) {
+    const wrapped = await confineAcp(input.confine, input.agent.id, input.path, input.agent.args, input.workspace, input.signal)
+    const base = input.spawn ?? realAcpSpawn
+    spawnIt = (_path, _args, options) => base(wrapped.path, wrapped.args, options)
+  }
   const result = await runAcp({
     agent: input.agent, path: input.path, runId: input.runId, task: input.task, cwd: input.cwd, model: input.model, resume: input.resume, platform: input.platform, source: input.source,
-    extraEnv: input.git, signal: input.signal, sink: input.sink, approve: input.approve, spawn: input.spawn,
+    extraEnv: input.git, signal: input.signal, sink: input.sink, approve: input.approve, spawn: spawnIt,
   })
   return { outcome: result.outcome, exitCode: result.exitCode }
 }
@@ -286,6 +295,8 @@ export interface HostCodingTargetsInput {
   spawn?: HostSpawn
   /** Starts an ACP agent's process (tests). */
   acpSpawn?: AcpSpawn
+  /** Overrides the agent context's `sandbox` service for an ACP agent's confinement (tests). */
+  confine?: AcpConfiner
   /**
    * The person sent the task straight to the tool (`direct.ts`): the run is stored `unreported` so the model hears the
    * result with the next message, and it does not count against the model's run budget or hold a turn open.
@@ -342,6 +353,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
           const result = acp !== undefined ? await runAcpOnHost({
             agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
             source: input.source ?? process.env, signal: abort.signal, ...(input.acpSpawn === undefined ? {} : { spawn: input.acpSpawn }),
+            confine: input.confine ?? (input.agentCtx.get('sandbox') as AcpConfiner | undefined),
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             approve: host.approve === undefined ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
             sink: {

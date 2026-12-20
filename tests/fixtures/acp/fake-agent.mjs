@@ -6,8 +6,10 @@
 //   auth     fails session/new with the protocol's auth-required error
 //   config   offers a model select option, answers `mcp=<names> model=<value> thought` in the prompt, sends a thought chunk
 //   mcp      like config but advertises http MCP support
+//   write    tries to write `../outside.txt` and `inside.txt` (relative to its folder) and reports which writes worked
 //   env      reports the names of the environment variables that look like secrets, and its folder
 import { Readable, Writable } from 'node:stream'
+import { writeFileSync } from 'node:fs'
 import * as acp from '@agentclientprotocol/sdk'
 
 const mode = process.argv[2] ?? 'ok'
@@ -54,6 +56,11 @@ acp.agent({ name: 'fake-acp-agent' })
     if (mode === 'config' || mode === 'mcp') {
       await client.notify(acp.methods.client.session.update, { sessionId, update: { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'hmm' } } })
       await say(client, sessionId, `mcp=[${mcp.get(sessionId)}] model=${models.get(sessionId) ?? 'default'}`)
+      return { stopReason: 'end_turn' }
+    }
+    if (mode === 'write') {
+      const tryWrite = (path) => { try { writeFileSync(path, 'x'); return 'written' } catch (error) { return `denied(${error.code})` } }
+      await say(client, sessionId, `outside=${tryWrite('../outside.txt')} inside=${tryWrite('inside.txt')}`)
       return { stopReason: 'end_turn' }
     }
     if (mode === 'env') {
