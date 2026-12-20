@@ -9,13 +9,14 @@
  * - `POST /agents/coding-agents/{id}/check`: start it on This computer, `initialize`, open one promptless session, answer `{ ok, name?, version?, models?, models_state?, needs_sign_in?, error? }` and keep the answer with the agent.
  * - `POST /agents/coding-agents/check` `{ command, args?, env?, id? }`: the same for an agent not saved yet (`id` lets a `null` value take the stored one).
  *
- * Custom agents are offered on This computer only. They are not yet in `GET /agents/coding-tools` or runnable from a chat.
+ * Custom agents are offered on This computer only. Each is in `GET /agents/coding-tools` for its owner (`source: 'custom'`, `protocol: 'acp'`, id `custom:<id>`) and runs from a chat like Gemini CLI or OpenCode, under the same write fence; the Check runs under it too.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Route } from '../gateway/types.ts'
 import { badRequest, json, notFound, readBody, routeParam } from '../http.ts'
 import { SecretsDisabledError } from '../secrets/owner-secrets.ts'
+import type { AcpConfiner } from './acp-confine.ts'
 import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from './acp-check.ts'
 import { CustomAgents, TooManyAgents, validateCustomAgent } from './custom-agents.ts'
 import { buildHarnesses, type CustomHarness } from './harness.ts'
@@ -29,6 +30,8 @@ export interface HarnessDeps {
   models(): Promise<Array<{ id: string; label: string; available: boolean; reason?: string }>>
   /** Starts the check (default: really start the program); tests pass a fake spawn. */
   check?(input: AcpCheckInput): Promise<AcpCheckResult>
+  /** DSH's write-fence sandbox, if the host has one: the Check runs the agent under it, and says so when it is absent instead of running unconfined. */
+  confine?(): AcpConfiner | undefined
   /** Environment and platform the check starts the program with (tests). */
   checkOptions?: Partial<AcpCheckInput>
 }
@@ -108,7 +111,7 @@ export class HarnessApi {
   }
 
   async #run(command: string, args: string[], env: Record<string, string>): Promise<AcpCheckResult> {
-    return await (this.deps.check ?? checkAcpCommand)({ command, args, env, ...this.deps.checkOptions })
+    return await (this.deps.check ?? checkAcpCommand)({ command, args, env, confine: this.deps.confine?.(), ...this.deps.checkOptions })
   }
 
   async checkSaved(res: ServerResponse, id: string, owner: OwnerId): Promise<void> {

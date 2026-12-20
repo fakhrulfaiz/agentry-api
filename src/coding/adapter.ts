@@ -3,14 +3,15 @@
  * line, the environment, how to read the tool's output into steps and an answer, and how it signs in. Adding a tool
  * means adding one adapter here, not another model-facing tool.
  */
-import { ACP_AGENTS, type AcpToolId } from './acp-agents.ts'
+import { ACP_AGENTS, type AcpToolId, type CustomToolId } from './acp-agents.ts'
 import { claudeCodeAdapter } from './claude-code.ts'
 import { codexAdapter } from './codex.ts'
 import type { CodingStep } from './runs.ts'
 
-export type CodingToolId = 'claude-code' | 'codex' | AcpToolId
+/** A tool id: the closed set the build knows, or `custom:<id>` for the owner's own ACP agent (valid only for that owner, resolved where it runs). */
+export type CodingToolId = 'claude-code' | 'codex' | AcpToolId | CustomToolId
 
-/** Every tool id the product knows; those with an adapter in {@link ADAPTERS} run in sandboxes, the ACP agents (`acp-agents.ts`) run on This computer. */
+/** Every tool id the build knows (an owner's own agents are not in it); those with an adapter in {@link ADAPTERS} run in sandboxes, the ACP agents (`acp-agents.ts`) run on This computer. */
 export const CODING_TOOL_IDS: readonly CodingToolId[] = ['claude-code', 'codex', ...ACP_AGENTS.map(agent => agent.id)]
 
 /** What a run used, from the tool's own report. Every field is the tool's number; none is computed here. */

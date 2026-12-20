@@ -332,14 +332,17 @@ export class SessionSetup {
     })
   }
 
-  /** The coding tools installed on this computer and whether each is signed in, looked up at most every 30 seconds. */
-  hostCodingTools(): Promise<readonly HostTool[]> {
+  /** The coding tools installed on this computer and whether each is signed in, looked up at most every 30 seconds; with an owner, their own ACP agents too. */
+  async hostCodingTools(owner?: OwnerId): Promise<readonly HostTool[]> {
     const now = Date.now()
     if (this.hostToolsCache === undefined || now - this.hostToolsCache.at > 30_000) {
       const tools = codingHost()?.tools
       this.hostToolsCache = { at: now, tools: detectHostTools(systemDetectDeps(), tools) }
     }
-    return this.hostToolsCache.tools
+    const fixed = await this.hostToolsCache.tools
+    // The owner's own agents are looked up each time (a stat of the program): they change as the person edits them.
+    const custom = owner === undefined ? [] : await codingHost()?.customAgents?.(owner).catch(() => []) ?? []
+    return custom.length === 0 ? fixed : [...fixed, ...await detectHostTools(systemDetectDeps(), [], custom)]
   }
 
   private hostToolsCache: { at: number; tools: Promise<readonly HostTool[]> } | undefined
@@ -410,9 +413,9 @@ export class SessionSetup {
     // On "This computer": the person's own installed tools, signed in as they are, in the chat's folder.
     let hostTools: readonly HostTool[] = []
     if (coding !== undefined && sandboxOf === undefined && hostChat !== undefined) {
-      hostTools = await this.hostCodingTools()
+      hostTools = await this.hostCodingTools(owner)
       const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
-      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(), wait: false, agentCtx, ledger }))
+      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger }))
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }

@@ -54,6 +54,7 @@ import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { RoomDirect } from './room-direct.ts'
 import { CodingToolsApi } from './coding/routes.ts'
 import { CustomAgents } from './coding/custom-agents.ts'
+import type { AcpConfiner } from './coding/acp-confine.ts'
 import { HarnessApi } from './coding/harness-routes.ts'
 import { CodingSettings, effectivePreferred } from './coding/settings.ts'
 import { signInRegistry } from './coding/sign-in.ts'
@@ -649,7 +650,7 @@ export class AgentsGateway {
           const chat = await this.sessionSetup.hostChat(owner, environment, row.id, cwd)
           return chat === undefined ? undefined : { workspace: chat.workspace }
         },
-        tools: () => this.sessionSetup.hostCodingTools(),
+        tools: owner => this.sessionSetup.hostCodingTools(owner),
       },
     }
     // Kanban cards given to a coding tool run in a chat of their own in the card's sandbox.
@@ -671,8 +672,10 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     this.roomRoutes?.useDirect(this.roomDirect)
+    const customAgents = new CustomAgents(this.ownerSecrets)
     const codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
+      ...(coding === undefined ? {} : { customAgents }),
       secrets: this.ownerSecrets,
       settings: codingSettings,
       signIns,
@@ -682,7 +685,8 @@ export class AgentsGateway {
     })
     this.codingToolsApi = codingToolsApi
     this.harnessApi = new HarnessApi({
-      customAgents: new CustomAgents(this.ownerSecrets),
+      customAgents,
+      confine: () => { try { return this.ctx.get('sandbox') as AcpConfiner | undefined } catch { return undefined } },
       tools: owner => codingToolsApi.toolsFor(owner),
       models: () => this.modelProviders.modelOptions(),
     })
@@ -707,6 +711,7 @@ export class AgentsGateway {
         },
         rootSession: sessionId => this.sessionRegistry.parentOf(sessionId) ?? sessionId,
         tools: coding.tools,
+        customAgents: owner => customAgents.acpAgents(owner as OwnerId),
         signedIn: signedInTools,
         preferred: async owner => effectivePreferred((await codingSettings.read(owner as OwnerId)).preferred, await signedInTools(owner)),
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],

@@ -68,6 +68,8 @@ export interface AcpRunInput {
   source: Record<string, string | undefined>
   /** Extra names for the process (git identity); names that look like secrets are refused. */
   extraEnv?: Record<string, string> | undefined
+  /** The person's own variables for their own agent (a model key): added after the allow-list, not screened for secret-looking names. Never logged. */
+  ownEnv?: Record<string, string> | undefined
   signal: AbortSignal
   sink: { step(step: CodingStep): void; session(id: string): void; usage?(usage: RunUsage): void; plan?(window: PlanWindow): void }
   /** Decides a permission request; absent: every request is rejected. */
@@ -209,7 +211,7 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
   const name = agent.name
   const now = input.now ?? ((): number => Math.floor(Date.now() / 1000))
   const grace = input.graceMs ?? 3000
-  const env = hostProcessEnv(input.platform, input.source, input.extraEnv ?? {})
+  const env = { ...hostProcessEnv(input.platform, input.source, input.extraEnv ?? {}), ...(input.ownEnv ?? {}) }
   let child: ReturnType<AcpSpawn>
   try {
     child = (input.spawn ?? realAcpSpawn)(input.path, agent.args, { cwd: input.cwd, env, platform: input.platform })

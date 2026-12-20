@@ -22,6 +22,9 @@ const spec = new SpecValidator()
 const matches = (method: string, template: string, response: { status: number; body: unknown }): void => { expect(spec.response(method, template, response.status, response.body), `${method} ${template} -> ${String(response.status)}`).toEqual([]) }
 const SECRET_VALUE = 'sk-live-ENV_VALUE_MUST_NOT_LEAK'
 
+/** A sandbox that adds no fence (its real behaviour is tested in coding-acp-confine.spec.ts). */
+const passthrough = { confine: async (argv: readonly string[]) => ({ argv: [...argv] }) }
+
 const servers: Server[] = []
 afterEach(async () => { await Promise.all(servers.splice(0).map(server => new Promise<void>((resolve) => { server.close(() => { resolve() }) }))) })
 
@@ -31,7 +34,7 @@ const tools: CodingTool[] = [
   { id: 'gemini', name: 'Gemini CLI', signed_in: false, sign_in: 'terminal', updated_at: null, model: null, plan: [], plan_seen_at: null, protocol: 'acp', installed: false, command: 'gemini', install_command: 'npm install -g @google/gemini-cli' },
 ]
 
-async function harness(store: Store, options: { key?: string | undefined; checkOptions?: object } = {}) {
+async function harness(store: Store, options: { key?: string | undefined; checkOptions?: object; noSandbox?: boolean } = {}) {
   for (const who of ['test', 'other']) await store.ensureOwner(ownerId(who))
   const secrets = new OwnerSecrets({ key: 'key' in options ? options.key : 'k'.repeat(32), store: () => store, warn: () => undefined })
   const customAgents = new CustomAgents(secrets)
@@ -39,6 +42,7 @@ async function harness(store: Store, options: { key?: string | undefined; checkO
     customAgents,
     tools: async () => tools,
     models: async () => [{ id: 'deepseek-chat', label: 'deepseek-chat', available: true }, { id: 'gpt-x', label: 'gpt-x', available: false, reason: 'No API key for OpenAI' }],
+    confine: () => options.noSandbox === true ? undefined : passthrough,
     checkOptions: { timeoutMs: 5000, ...options.checkOptions },
   })
   const routes = api.routes()
@@ -172,6 +176,13 @@ describe('check', () => {
     const res = await h.call('POST', '/agents/coding-agents/check', { command: process.execPath, args: [FAKE, 'ok'], env: { MY_API_KEY: SECRET_VALUE } })
     expect(res.body.ok).toBe(true)
     expect(JSON.stringify(res.body)).not.toContain(SECRET_VALUE)
+  })
+
+  it('says so, and starts nothing, when the write-fence sandbox is not available', async () => {
+    const h = await harness(new MemoryStore(), { noSandbox: true })
+    const res = await h.call('POST', '/agents/coding-agents/check', { command: process.execPath, args: [FAKE, 'ok'] })
+    expect(res.body).toMatchObject({ ok: false, error: expect.stringContaining('not started') })
+    expect(res.body.error).toContain('sandbox')
   })
 
   it('answers 501 for saving without secrets.key but still checks', async () => {

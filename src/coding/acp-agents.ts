@@ -16,6 +16,20 @@ export interface AcpAgent {
   args: readonly string[]
   /** The command that installs it, shown to the person when it is not found. */
   install?: string
+  /** `custom` for an owner's own agent (`custom-agents.ts`); absent for the build's. */
+  source?: 'custom'
+  /** An owner's own agent: reads its environment (unsealed), called only when the agent is started. Never logged or returned. */
+  loadEnv?: () => Promise<Record<string, string>>
+}
+
+/** The start of a tool id that names an owner's own ACP agent: `custom:<id>`. */
+export const CUSTOM_TOOL_PREFIX = 'custom:'
+
+export type CustomToolId = `custom:${string}`
+
+/** @returns whether `id` has the form of an owner's own agent's tool id (it still has to be one of that owner's). */
+export function isCustomToolId(id: string): id is CustomToolId {
+  return /^custom:[a-z0-9]{8}$/u.test(id)
 }
 
 /** The ACP agents this build can run, in the order listed. */

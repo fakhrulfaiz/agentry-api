@@ -15,7 +15,7 @@ import type { DelegationLedger } from '../delegation/ledger.ts'
 import { DelegationRefusal, type StartedDelegation, type StartRequest, type Target, type UnavailableTarget } from '../delegation/targets.ts'
 import { hostProcessEnv } from '../local/host-env.ts'
 import type { AgentDelegation } from '../types.ts'
-import { ACP_AGENTS, acpAgent } from './acp-agents.ts'
+import { ACP_AGENTS, acpAgent, type AcpAgent } from './acp-agents.ts'
 import { realAcpSpawn, runAcp, type AcpPermissionAsk, type AcpSpawn } from './acp.ts'
 import { confineAcp, type AcpConfiner } from './acp-confine.ts'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
@@ -38,6 +38,8 @@ export interface HostTool {
   signedIn: boolean
   /** `acp` for a tool run through the generic ACP client (`acp.ts`). */
   protocol?: 'acp'
+  /** An owner's own ACP agent (`custom:<id>`): how to start it. Absent for the build's tools. */
+  agent?: AcpAgent
 }
 
 /** How the tool answers "am I signed in", on the host (the person's own store, not Agentry's file store). */
@@ -70,8 +72,9 @@ export interface DetectDeps {
 /**
  * Which of the build's coding tools are installed here, and signed in. Read-only: nothing is installed or changed.
  * The ACP agents (`acp-agents.ts`) are looked up only when `only` names them (`AGENTRY_CODING_TOOLS` switches them on).
+ * `custom` are an owner's own agents, all looked up: a program name on the PATH or an absolute path that is a file.
  */
-export async function detectHostTools(deps: DetectDeps, only?: readonly CodingToolId[]): Promise<HostTool[]> {
+export async function detectHostTools(deps: DetectDeps, only?: readonly CodingToolId[], custom: readonly AcpAgent[] = []): Promise<HostTool[]> {
   const env = hostProcessEnv(deps.platform, deps.env)
   const out: HostTool[] = []
   for (const [tool, adapter] of ADAPTERS) {
@@ -85,6 +88,11 @@ export async function detectHostTools(deps: DetectDeps, only?: readonly CodingTo
     if (only === undefined || !only.includes(agent.id)) continue
     const path = findOnPath(agent.command, env['PATH'] ?? '', deps.platform, deps.exists, deps.env['PATHEXT'])
     out.push({ tool: agent.id, name: agent.name, ...(path === undefined ? {} : { path }), signedIn: path !== undefined, protocol: 'acp' })
+  }
+  for (const agent of custom) {
+    const absolute = (deps.platform === 'win32' ? win32 : posix).isAbsolute(agent.command)
+    const path = absolute ? (deps.exists(agent.command) ? agent.command : undefined) : findOnPath(agent.command, env['PATH'] ?? '', deps.platform, deps.exists, deps.env['PATHEXT'])
+    out.push({ tool: agent.id as CodingToolId, name: agent.name, ...(path === undefined ? {} : { path }), signedIn: path !== undefined, protocol: 'acp', agent })
   }
   return out
 }
@@ -241,6 +249,8 @@ export interface HostAcpInput {
   approve?: ((ask: AcpPermissionAsk) => Promise<'allowed' | 'rejected' | 'cancelled'>) | undefined
   spawn?: AcpSpawn
   git?: Record<string, string>
+  /** The person's own variables for their own agent; added after the allow-list. */
+  ownEnv?: Record<string, string> | undefined
   /** DSH's `ctx.sandbox`: the agent runs under its write confinement. Absent only with an injected `spawn` (tests); a real run without it is refused. */
   confine?: AcpConfiner | undefined
 }
@@ -250,13 +260,14 @@ export async function runAcpOnHost(input: HostAcpInput): Promise<{ outcome: RunO
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${input.agent.name} may only work inside the chosen folder.`)
   let spawnIt = input.spawn
   if (input.confine !== undefined || input.spawn === undefined) {
-    const wrapped = await confineAcp(input.confine, input.agent.id, input.path, input.agent.args, input.workspace, input.signal)
+    const stateName = input.agent.source === 'custom' ? (input.agent.command.split(/[\\/]/u).pop() ?? '').replace(/\.[A-Za-z]+$/u, '') : input.agent.id
+    const wrapped = await confineAcp(input.confine, stateName, input.path, input.agent.args, input.workspace, input.signal)
     const base = input.spawn ?? realAcpSpawn
     spawnIt = (_path, _args, options) => base(wrapped.path, wrapped.args, options)
   }
   const result = await runAcp({
     agent: input.agent, path: input.path, runId: input.runId, task: input.task, cwd: input.cwd, model: input.model, resume: input.resume, platform: input.platform, source: input.source,
-    extraEnv: input.git, signal: input.signal, sink: input.sink, approve: input.approve, spawn: spawnIt,
+    extraEnv: input.git, ownEnv: input.ownEnv, signal: input.signal, sink: input.sink, approve: input.approve, spawn: spawnIt,
   })
   return { outcome: result.outcome, exitCode: result.exitCode }
 }
@@ -313,8 +324,8 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
   const usable = input.tools.filter(tool => tool.path !== undefined && tool.signedIn)
   return allowedCoding(input.delegation, usable.map(tool => tool.tool)).flatMap((toolId): Target[] => {
     const adapter = ADAPTERS.get(toolId)
-    const acp = acpAgent(toolId)
     const found = usable.find(tool => tool.tool === toolId)
+    const acp = found?.agent ?? acpAgent(toolId)
     if ((adapter === undefined && acp === undefined) || found?.path === undefined) return []
     const name = adapter?.name ?? acp!.name
     const platform = input.platform ?? process.platform
@@ -350,11 +361,12 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         let exitCode: number | null = null
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
+          const ownEnv = acp?.loadEnv === undefined ? undefined : await acp.loadEnv()
           const result = acp !== undefined ? await runAcpOnHost({
             agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
             source: input.source ?? process.env, signal: abort.signal, ...(input.acpSpawn === undefined ? {} : { spawn: input.acpSpawn }),
             confine: input.confine ?? (input.agentCtx.get('sandbox') as AcpConfiner | undefined),
-            git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
+            git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)), ownEnv,
             approve: host.approve === undefined ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
             sink: {
               step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },

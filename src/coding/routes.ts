@@ -22,7 +22,8 @@ import { subagentsOf } from '../mount-delegate-tools.ts'
 import { SecretsDisabledError, type OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { SignInError } from '../claude-code/signin.ts'
 import type { SessionIndexRow } from '../store/store.ts'
-import { acpAgent } from './acp-agents.ts'
+import { acpAgent, isCustomToolId, type AcpAgent } from './acp-agents.ts'
+import type { CustomAgents } from './custom-agents.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
 import type { GitIdentity } from './git-identity.ts'
 import { DirectError, startDirect, stopHostRun, type DirectDeps } from './direct.ts'
@@ -56,12 +57,16 @@ export interface CodingTool {
   command?: string
   /** ACP tools only: the command was found on the host's PATH. */
   installed?: boolean
+  /** `custom` for the owner's own ACP agent (id `custom:<id>`); absent for the build's tools. */
+  source?: 'custom'
 }
 
 export interface CodingToolsDeps {
   /** The tools the deployment offers, in order (each has an adapter). */
   tools: readonly CodingToolId[]
   secrets: OwnerSecrets
+  /** The owner's own ACP agents, listed after the tools above and run on This computer. Absent: none. */
+  customAgents?: CustomAgents
   settings: CodingSettings
   signIns: SignInRegistry
   direct: DirectDeps
@@ -137,9 +142,20 @@ export class CodingToolsApi {
     }
   }
 
+  /** The owner's own ACP agents as tools: `installed` is a PATH check (or the file, for an absolute path). */
+  async #customTools(owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool[]> {
+    const agents: AcpAgent[] = await this.deps.customAgents?.acpAgents(owner) ?? []
+    if (agents.length === 0) return []
+    const found = await detectHostTools(systemDetectDeps(), [], agents).catch(() => [])
+    return agents.map((agent): CodingTool => {
+      const installed = found.find(tool => tool.tool === agent.id)?.path !== undefined
+      return { id: agent.id as CodingToolId, name: agent.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[agent.id as CodingToolId] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: agent.command, source: 'custom' }
+    })
+  }
+
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
-    const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs)))
+    const data = [...await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs))), ...await this.#customTools(owner, prefs)]
     return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
   }
 
@@ -296,8 +312,8 @@ export class CodingToolsApi {
     if (row === undefined) return
     const body = await readBody(req)
     const to = body['to']
-    if (typeof to !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(to)) {
-      badRequest(res, `Field "to" must be a coding tool: ${CODING_TOOL_IDS.join(', ')}`)
+    if (typeof to !== 'string' || !((CODING_TOOL_IDS as readonly string[]).includes(to) || isCustomToolId(to))) {
+      badRequest(res, `Field "to" must be a coding tool: ${CODING_TOOL_IDS.join(', ')}, or custom:<id> of your own agent`)
       return
     }
     const task = typeof body['task'] === 'string' ? body['task'].trim() : ''

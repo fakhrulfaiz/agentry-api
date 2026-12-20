@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute as isAbsolutePosix, win32 } from 'node:path'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { OwnerSecrets } from '../secrets/owner-secrets.ts'
+import { CUSTOM_TOOL_PREFIX, isCustomToolId, type AcpAgent } from './acp-agents.ts'
 import type { AcpCheckResult } from './acp-check.ts'
 import type { HarnessModel, ModelsState } from './harness.ts'
 
@@ -117,6 +118,22 @@ export class CustomAgents {
   async get(owner: OwnerId, id: string): Promise<CustomAgent | undefined> {
     if (!isId(id)) return undefined
     return (await this.list(owner)).find(agent => agent.id === id)
+  }
+
+  /** The owner's agents as ACP agents under the tool id `custom:<id>`; the environment is read only when one is started. */
+  async acpAgents(owner: OwnerId): Promise<AcpAgent[]> {
+    return (await this.list(owner)).map(agent => this.#asAcp(owner, agent))
+  }
+
+  /** @returns the owner's agent for a `custom:<id>` tool id; `undefined` for any other id or another owner's agent. */
+  async acpAgentOf(owner: OwnerId, toolId: string): Promise<AcpAgent | undefined> {
+    if (!isCustomToolId(toolId)) return undefined
+    const agent = await this.get(owner, toolId.slice(CUSTOM_TOOL_PREFIX.length))
+    return agent === undefined ? undefined : this.#asAcp(owner, agent)
+  }
+
+  #asAcp(owner: OwnerId, agent: CustomAgent): AcpAgent {
+    return { id: `${CUSTOM_TOOL_PREFIX}${agent.id}`, name: agent.name, command: agent.command, args: agent.args, source: 'custom', loadEnv: () => this.env(owner, agent.id) }
   }
 
   /** The stored environment (values), for starting the agent. */

@@ -8253,7 +8253,10 @@ paths:
               properties:
                 to:
                   type: string
-                  enum: [claude-code, codex, opencode, gemini]
+                  description: "A coding tool id, or `custom:<id>` for the caller's own ACP agent (`GET /agents/coding-tools`, `source: custom`); another owner's answers 404 `coding_tool_unavailable`."
+                  anyOf:
+                    - enum: [claude-code, codex, opencode, gemini]
+                    - pattern: "^custom:[a-z0-9]{8}$"
                 task:
                   type: string
                   minLength: 1
@@ -9350,6 +9353,10 @@ components:
         command:
           type: string
           description: With `protocol` `acp`, the program to run in a terminal to sign in to the tool.
+        source:
+          type: string
+          enum: [custom]
+          description: "`custom` for the caller's own ACP agent (`/agents/coding-agents`); its `id` is `custom:<id>`, valid for `delegate`, a direct send and the `@` mention, for its owner only. Absent for the build's tools."
       required: [id, name, signed_in, sign_in, updated_at, model, plan, plan_seen_at]
     PlanWindow:
       type: object

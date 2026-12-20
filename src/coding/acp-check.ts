@@ -14,6 +14,7 @@ import { Readable, Writable } from 'node:stream'
 import { client, methods, ndJsonStream, PROTOCOL_VERSION, type SessionConfigOption } from '@agentclientprotocol/sdk'
 import { hostProcessEnv } from '../local/host-env.ts'
 import { isAuthRequired, realAcpSpawn, type AcpSpawn } from './acp.ts'
+import { confineAcp, type AcpConfiner } from './acp-confine.ts'
 import type { HarnessModel, ModelsState } from './harness.ts'
 import { findOnPath } from './host-target.ts'
 
@@ -36,6 +37,12 @@ export interface AcpCheckInput {
   /** The API's environment, the source of the allow-list. */
   source?: Record<string, string | undefined>
   spawn?: AcpSpawn
+  /**
+   * DSH's `ctx.sandbox`: the agent is started under its write fence, as a run is (`acp-confine.ts`), with the temporary
+   * folder as its folder. Required for a real start: without it (or when it cannot run) the check says so and starts nothing.
+   * Absent only with an injected `spawn` (tests).
+   */
+  confine?: AcpConfiner | undefined
   /** The whole check is ended after this long (default 20 s). */
   timeoutMs?: number
   exists?: (path: string) => boolean
@@ -83,7 +90,20 @@ export async function checkAcpCommand(input: AcpCheckInput): Promise<AcpCheckRes
   }
   let child: ReturnType<AcpSpawn>
   try {
-    child = (input.spawn ?? realAcpSpawn)(path, input.args, { cwd: folder, env, platform })
+    let program = path
+    let programArgs: readonly string[] = input.args
+    if (input.confine !== undefined || input.spawn === undefined) {
+      const stateName = (input.command.split(/[\\/]/u).pop() ?? '').replace(/\.[A-Za-z]+$/u, '')
+      try {
+        const wrapped = await confineAcp(input.confine, stateName, path, input.args, folder)
+        program = wrapped.path
+        programArgs = wrapped.args
+      } catch (error: unknown) {
+        await rm(folder, { recursive: true, force: true }).catch(() => undefined)
+        return { ok: false, error: `The agent was not started: ${error instanceof Error ? error.message.replace(/^tier_unavailable:\s*/u, '') : 'the sandbox that confines it is not available'}` }
+      }
+    }
+    child = (input.spawn ?? realAcpSpawn)(program, programArgs, { cwd: folder, env, platform })
   } catch (error: unknown) {
     await rm(folder, { recursive: true, force: true }).catch(() => undefined)
     return { ok: false, error: `The command could not be started: ${error instanceof Error ? error.message.slice(0, 200) : 'unknown error'}.` }

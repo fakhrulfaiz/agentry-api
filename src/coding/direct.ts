@@ -11,7 +11,7 @@ import { DelegationRefusal } from '../delegation/targets.ts'
 import { subagentsOf } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { SessionIndexRow, Store } from '../store/store.ts'
-import { acpAgent } from './acp-agents.ts'
+import { acpAgent, isCustomToolId } from './acp-agents.ts'
 import { ADAPTERS, type CodingToolId } from './adapter.ts'
 import { codingHost } from './host.ts'
 import { hostCodingTargets, type HostTool } from './host-target.ts'
@@ -40,7 +40,7 @@ export interface DirectDeps {
   /** "This computer": the folder a chat without a sandbox works in, and the tools installed there. Absent: such a chat cannot run a coding tool. */
   host?: {
     chatOf(owner: OwnerId, row: SessionIndexRow): Promise<{ workspace: string } | undefined>
-    tools(): Promise<readonly HostTool[]>
+    tools(owner: OwnerId): Promise<readonly HostTool[]>
     /** Starts an ACP agent's process (tests). */
     acpSpawn?: Parameters<typeof hostCodingTargets>[0]['acpSpawn']
     spawn?: Parameters<typeof hostCodingTargets>[0]['spawn']
@@ -94,9 +94,10 @@ export interface DirectInput {
 export async function startDirect(deps: DirectDeps, input: DirectInput): Promise<ExternalRun> {
   const host = codingHost()
   const adapter = ADAPTERS.get(input.to)
-  const acp = acpAgent(input.to)
+  const own = host === undefined || !isCustomToolId(input.to) ? undefined : (await host.customAgents?.(input.owner))?.find(agent => agent.id === input.to)
+  const acp = own ?? acpAgent(input.to)
   const name = adapter?.name ?? acp?.name ?? input.to
-  if (host === undefined || (adapter === undefined && acp === undefined) || !host.tools.includes(input.to)) throw new DirectError(404, 'coding_tool_unavailable', `${input.to} is not available on this server.`)
+  if (host === undefined || (adapter === undefined && acp === undefined) || (own === undefined && !host.tools.includes(input.to))) throw new DirectError(404, 'coding_tool_unavailable', `${input.to} is not available on this server.`)
   const store = deps.store()
   const row = await store.sessions.get(input.sessionId, input.owner)
   if (row === undefined) throw new DirectError(404, 'session_not_found', `Session "${input.sessionId}" not found`)
@@ -154,7 +155,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
  */
 async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionIndexRow, workspace: string, name: string): Promise<ExternalRun> {
   const host = codingHost()!
-  const tools = (await deps.host!.tools()).filter(tool => tool.tool === input.to)
+  const tools = (await deps.host!.tools(input.owner)).filter(tool => tool.tool === input.to)
   const found = tools[0]
   if (found?.path === undefined) throw new DirectError(409, 'not_installed', `${name} is not installed on this computer.`)
   if (!found.signedIn) throw new DirectError(409, 'not_signed_in', `${name} is installed on this computer but not signed in. Sign in to it in a terminal.`)

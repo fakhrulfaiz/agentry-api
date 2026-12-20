@@ -5,6 +5,7 @@
  */
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
+import type { AcpAgent } from './acp-agents.ts'
 import type { CodingToolId } from './adapter.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
@@ -34,6 +35,8 @@ export interface CodingHost {
   rootSession(sessionId: string): string
   /** The tools this deployment offers. */
   tools: readonly CodingToolId[]
+  /** The owner's own ACP agents (`custom:<id>`), for This computer only; their environment is read only at spawn. Absent: none. */
+  customAgents?(owner: string): Promise<AcpAgent[]>
   /** Which of the offered tools the owner has signed in to. */
   signedIn(owner: string): Promise<CodingToolId[]>
   /** One run of a chat, to continue it. */

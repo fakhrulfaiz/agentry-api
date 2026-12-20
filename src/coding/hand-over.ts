@@ -13,7 +13,7 @@ export const CODE_WRITING_TOOLS = ['write', 'edit', 'bash', 'workflow', 'sandbox
 export const HAND_OVER_HIDDEN_TOOLS: readonly string[] = [...CODE_WRITING_TOOLS, 'apply_patch']
 
 /** Display names, for the `@` mention (an id, or the name without spaces, matches). */
-const TOOL_NAMES: Readonly<Record<CodingToolId, string>> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', gemini: 'Gemini CLI' }
+const TOOL_NAMES: Readonly<Record<string, string>> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', gemini: 'Gemini CLI' }
 
 /** @returns an error message, or `undefined` when `hand_over_coding` is absent or a boolean. */
 export function validateHandOverField(value: unknown): string | undefined {
@@ -56,6 +56,6 @@ export function leadingCodingMention(text: string, tools: readonly CodingToolId[
   if (match === null || match[2] === undefined) return undefined
   const handle = match[1]!.toLowerCase()
   if (botHandles.some(bot => bot.toLowerCase().replace(/^@/u, '') === handle)) return undefined
-  const tool = tools.find(candidate => norm(candidate) === norm(handle) || norm(TOOL_NAMES[candidate]) === norm(handle))
+  const tool = tools.find(candidate => norm(candidate) === norm(handle) || norm(TOOL_NAMES[candidate] ?? candidate) === norm(handle))
   return tool === undefined ? undefined : { tool, task: match[2].trim() }
 }
