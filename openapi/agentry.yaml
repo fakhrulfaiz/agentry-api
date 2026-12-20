@@ -12238,6 +12238,9 @@ components:
         subagent_id:
           type: string
           description: Set when a subagent of this session asked (its id in `/subagents`). Answer it on this session like any approval; it can be pending while the session has no open turn (status `requires_action`).
+        run_id:
+          type: string
+          description: Agentry extension. The coding run that asked, when an agent such as Claude Code did; it works outside the chat's own turns.
         can_remember:
           type: boolean
           description: "Agentry extension: whether approving with `remember: true` (\"Always allow\") can store this request. False for questions and the always-ask items (secret and sign-in requests, `publish_site`, deleting a sandbox or computer)."

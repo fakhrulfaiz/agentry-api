@@ -593,6 +593,8 @@ export type OAIRequiredAction =
     questions?: AskUserQuestionItem[]
     /** Set when a subagent of this session asked (its Host session id, as in `/subagents`). */
     subagent_id?: string
+    /** Set when a run of an agent such as Claude Code asked (its run id): it works outside the chat's own turns. */
+    run_id?: string
     /** Whether "Always allow" can remember this request (false for always-ask items and questions). */
     can_remember?: boolean
     /** What "Always allow" would remember (`cmd:<command>`, `composio:<SLUG>`, `tool:<name>`); absent when `can_remember` is false. */

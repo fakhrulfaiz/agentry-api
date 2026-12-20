@@ -111,6 +111,8 @@ export interface RoomTurnDeps {
 
 /** The room operations the gateway routes call. */
 export interface RoomTurnsLike {
+  /** Write what a bot's brain asks while it works into the room; returns what stops it. */
+  watchRun?(chat: { owner: OwnerId; roomId: string; botId: string; sessionId: string; replyTo: string }): () => void
   run(owner: OwnerId, roomId: string, botId: string, triggerMessageId: string): Promise<void>
   replay(owner: OwnerId, roomId: string): Promise<void>
   cancel(owner: OwnerId, roomId: string): Promise<void>
@@ -267,6 +269,29 @@ export class RoomTurns implements RoomTurnsLike {
       finished: (chat) => { void this.#followFinished(chat) },
       warn: message => deps.logger?.warn(message),
     })
+  }
+
+  /**
+   * Watch a chat while an agent works in it as the bot's brain (no turn of its own runs): what it asks is written into the room and
+   * the bot shows as needing you until it is answered.
+   * @returns stops watching.
+   */
+  watchRun(chat: FollowedChat): () => void {
+    let needs = false
+    const off = this.#deps.subscribe(chat.sessionId, (event) => {
+      if (event.session === undefined) return
+      const asked = (event.session.required_actions ?? []).filter(action => action.type === 'approval' && action.id !== undefined)
+      for (const action of asked) {
+        if (this.#followUps.claimApproval(chat.sessionId, action.id!)) void this.#approvalLine(chat)({ id: action.id!, prompt: action.prompt ?? '' }).catch((error: unknown) => { this.#deps.logger?.warn(`room ${chat.roomId} approval line failed: ${String(error)}`) })
+      }
+      if (needs === asked.length > 0) return
+      needs = asked.length > 0
+      void this.#presence(chat, needs ? 'needs_you' : 'available')
+    })
+    return () => {
+      off()
+      if (needs) void this.#presence(chat, 'available')
+    }
   }
 
   /** The room was deleted: nothing it handed over can be answered any more. */
@@ -668,7 +693,7 @@ export class RoomTurns implements RoomTurnsLike {
   }
 
   /** Set a followed bot's presence; a deleted bot has none to set. */
-  async #presence(chat: FollowedChat, presence: 'needs_you' | 'working'): Promise<void> {
+  async #presence(chat: FollowedChat, presence: 'needs_you' | 'working' | 'available'): Promise<void> {
     try {
       if (await getBot(this.#deps.store, chat.owner, chat.botId) !== undefined) await updateBotProfile(this.#deps.store, chat.owner, chat.botId, { presence })
     } catch (error: unknown) {

@@ -161,6 +161,15 @@ describe('SessionRegistry', () => {
       expect(registry.setInteractionActions('sess_1', [])).toBeUndefined()
     })
 
+    it('shows what a coding run asks while no turn is open', () => {
+      const registry = registryWith('sess_1')
+      const seen: string[] = []
+      registry.subscribe('sess_1', (evt) => { seen.push(evt.type) })
+      expect(registry.setInteractionActions('sess_1', [{ ...approval, run_id: 'run_1' } as OAIRequiredAction])).toEqual({ status: 'requires_action', error: null })
+      expect(registry.setInteractionActions('sess_1', [])).toEqual({ status: 'idle', error: null })
+      expect(seen).toEqual(['agent.session.requires_action', 'agent.session.idle'])
+    })
+
     it('shows a subagent request while no turn is open as requires_action, and idle when it clears', () => {
       const registry = registryWith('sess_1')
       const seen: string[] = []

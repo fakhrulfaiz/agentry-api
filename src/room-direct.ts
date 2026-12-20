@@ -24,6 +24,8 @@ export interface RoomDirectDeps {
   brainOf(owner: OwnerId, botId: string): Promise<{ tool: string; model?: string | null } | undefined>
   /** What the bot remembers, to hand to an agent that starts a new session as its brain; undefined when it keeps no notes. */
   notesOf(owner: OwnerId, botId: string): Promise<string | undefined>
+  /** Write what the bot's brain asks into the room while it works; returns what stops it. Absent: only the chat itself shows it. */
+  watch?(chat: { owner: OwnerId; roomId: string; botId: string; sessionId: string; replyTo: string }): () => void
   start(input: DirectInput): Promise<ExternalRun>
   /** @returns the run as stored now. */
   reread(owner: OwnerId, sessionId: string, runId: string): Promise<ExternalRun | undefined>
@@ -67,11 +69,13 @@ export class RoomDirect {
   async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string; model?: string }, viaBrain: boolean): Promise<void> {
     let sessionId: string | undefined
     let text: string
+    let unwatch: (() => void) | undefined
     try {
       sessionId = await this.#deps.sessionOf(owner, roomId, botId)
       // The bot's notes go with the first task of an agent's session in this chat, as background facts.
       const first = (await this.#deps.store().externalRuns.list(owner, sessionId)).every(run => run.provider !== mention.tool)
       const notes = first && viaBrain ? await this.#deps.notesOf(owner, botId).catch(() => undefined) : undefined
+      unwatch = this.#deps.watch?.({ owner, roomId, botId, sessionId, replyTo })
       const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: notes === undefined ? mention.task : `${notes}\n\n${mention.task}`, newSession: false, ...(viaBrain ? { brain: true } : {}), ...(mention.model === undefined ? {} : { model: mention.model }) })
       await untilDirectEnds(started.id)
       const run = await this.#deps.reread(owner, sessionId, started.id)
@@ -79,6 +83,8 @@ export class RoomDirect {
     } catch (error) {
       text = error instanceof DirectError ? error.message : 'The coding tool could not be started.'
       if (!(error instanceof DirectError)) this.#deps.warn(`room ${roomId} coding mention failed: ${String(error)}`)
+    } finally {
+      unwatch?.()
     }
     try {
       await appendRoomMessage(this.#deps.store(), owner, roomId, { author: { kind: 'bot', bot_id: botId }, text, session_id: sessionId ?? null, reply_to: replyTo })

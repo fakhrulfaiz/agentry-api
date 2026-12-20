@@ -686,6 +686,7 @@ export class AgentsGateway {
         if (this.roomTurns?.sessionOf === undefined) throw new Error('rooms cannot name a chat')
         return this.roomTurns.sessionOf(owner, roomId, botId)
       },
+      watch: chat => this.roomTurns?.watchRun?.(chat) ?? (() => undefined),
       start: input => startDirect(directDeps, input),
       reread: async (owner, sessionId, runId) => (await this.store.externalRuns.list(owner, sessionId)).find(run => run.id === runId),
       warn: message => this.ctx.logger.warn(message),

@@ -286,7 +286,7 @@ async function askPerson(approve: NonNullable<ReturnType<typeof codingHost>>['ap
   const file = ask.kind === 'edit' || ask.kind === 'delete' || ask.kind === 'move'
   const toolName = ask.kind === 'execute' ? 'bash' : file ? 'edit' : `acp_${ask.kind}`
   const outcome = await approve(chatId, {
-    source: `acp:${runId}`, toolName, callId: ask.callId, prompt: ask.title, inWorkspace: file,
+    source: `acp:${runId}`, runId, toolName, callId: ask.callId, prompt: ask.title, inWorkspace: file,
     input: ask.kind === 'execute' ? { command: typeof input['command'] === 'string' ? input['command'] : ask.title } : input,
     signal: AbortSignal.any([signal, ask.signal]),
   })
@@ -310,7 +310,7 @@ export function browserCaller(browser: ChatBrowser, signal: AbortSignal, request
 async function askAboutTool(approve: NonNullable<NonNullable<ReturnType<typeof codingHost>>['approve']>, chatId: string, runId: string, place: { workspace: string; platform: NodeJS.Platform }, ask: HostAsk, signal: AbortSignal): Promise<'allowed' | 'rejected' | 'cancelled'> {
   const inWorkspace = ask.kind === 'file' && ask.file !== undefined && insideFolder(ask.file, place.workspace, place.platform)
   const outcome = await approve(chatId, {
-    source: `tool:${runId}`,
+    source: `tool:${runId}`, runId,
     // Outside the folder it has a name of its own, so "Always allow" for the folder never covers the rest of the computer.
     toolName: ask.kind === 'command' ? 'bash' : ask.kind === 'file' ? (inWorkspace ? 'edit' : 'file_outside_folder') : ask.tool,
     ...(ask.callId === undefined ? {} : { callId: ask.callId }), prompt: ask.title, inWorkspace,
@@ -347,6 +347,8 @@ export interface HostCodingTargetsInput {
   direct?: boolean
   /** The tool is the chat's brain (`ExternalRun.brain`). */
   brain?: boolean
+  /** False when the chat is not live, so a question could reach nobody: what would be asked is refused by the tool itself. */
+  canAsk?: boolean
   /** The chat's browser, looked up when a run starts; `undefined` when it has none. */
   browser?: (() => Promise<ChatBrowser | undefined>) | undefined
 }
@@ -398,7 +400,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
           const browser = acp !== undefined || host.approve === undefined ? undefined : await input.browser?.().catch(() => undefined)
-          const runHost: RunHost | undefined = host.approve === undefined ? undefined : {
+          const runHost: RunHost | undefined = host.approve === undefined || input.canAsk === false ? undefined : {
             approve: ask => askAboutTool(host.approve!, root, id, { workspace: input.workspace, platform }, ask, abort.signal),
             ...(browser === undefined ? {} : { browser: browserCaller(browser, abort.signal) }),
           }
@@ -408,7 +410,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
             source: input.source ?? process.env, signal: abort.signal, ...(input.acpSpawn === undefined ? {} : { spawn: input.acpSpawn }),
             confine: input.confine ?? (input.agentCtx.get('sandbox') as AcpConfiner | undefined),
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)), ownEnv,
-            approve: host.approve === undefined ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
+            approve: host.approve === undefined || input.canAsk === false ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
             sink: {
               step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
               session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },

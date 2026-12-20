@@ -168,13 +168,15 @@ async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionInd
   const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
   const last = input.continueRunId === undefined ? runs.at(-1) : runs.find(run => run.id === input.continueRunId)
   const model = input.model ?? await host.defaultModel(input.owner, input.to)
+  // Questions show on the live chat; one that cannot be opened (no model, for one) still runs, without asking.
+  const canAsk = await deps.ensureLive(row).then(() => true, () => false)
   let finished: (() => void) | undefined
   const ledger = new DelegationLedger({
     opened: (id) => { RUNNING.set(id, new Promise<void>((resolve) => { finished = resolve })) },
     closed: (id) => { finished?.(); RUNNING.delete(id) },
   })
   const target = hostCodingTargets({
-    owner: input.owner, workspace: chat.workspace, browser: chat.browser, ...(input.brain === true ? { brain: true } : {}), delegation: undefined, tools, wait: false, direct: true, ledger,
+    owner: input.owner, workspace: chat.workspace, browser: chat.browser, canAsk, ...(input.brain === true ? { brain: true } : {}), delegation: undefined, tools, wait: false, direct: true, ledger,
     agentCtx: deps.ctx, ...(deps.host?.source === undefined ? {} : { source: deps.host.source }),
     ...(deps.host?.acpSpawn === undefined ? {} : { acpSpawn: deps.host.acpSpawn }), ...(deps.host?.spawn === undefined ? {} : { spawn: deps.host.spawn }),
   })[0]

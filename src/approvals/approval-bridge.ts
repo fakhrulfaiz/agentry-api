@@ -103,6 +103,8 @@ export interface ApprovalBridge {
 export interface ExternalApproval {
   /** Who asks, as an id no DSH session has (so a turn ending does not cancel it). */
   source: string
+  /** The coding run that asks; the request shows also while the chat has no open turn. */
+  runId?: string | undefined
   /** DSH-style tool name: `bash` for a command, `edit` for a file change, else any name. */
   toolName: string
   callId?: string | undefined
@@ -422,6 +424,7 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
             options: ['approve', 'deny'],
             tool_name: request.toolName,
             ...(request.callId === undefined ? {} : { call_id: request.callId }),
+            ...(request.runId === undefined ? {} : { run_id: request.runId }),
             can_remember: keys !== undefined,
             ...(keys === undefined ? {} : { remember_key: keys.join(', ') }),
           },
