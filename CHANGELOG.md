@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-21: Claude Code on This computer asks the person: what its own settings do not allow becomes an approval card in the chat (by the chat's level and "Always allow"); before, every such request was refused. Reading the web does not ask, a file outside the folder has its own "Always allow". It also gets the chat's browser (the desktop app's own), over its control channel, so the browser's address and key never reach it (`src/coding/claude-control.ts`). Codex and the ACP agents do not have the browser yet.
+- 2026-12-21: Coding runs say `brain` (the agent is who thinks in the chat) and `used_browser`.
 - 2026-12-20: Fix: a change to a bot (instructions, tools, browser) reaches its existing chats at their next message; a refreshed chat used to restart on the copy saved with it.
 - 2026-12-20: The main Agentry bot has a browser wherever its computer has one (it was switched off). A chat reopened after a restart whose default model has no key moves to the model standing in for it.
 - 2026-12-20: Where the API runs on the person's own machine, a bot "on the server" (the main bot is) works on This computer, and `GET /agents/bots/computers` says so (`This computer`, `ready`); a chosen folder there is `ready` too.

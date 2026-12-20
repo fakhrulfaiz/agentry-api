@@ -1095,6 +1095,10 @@ export interface OAISubagent {
   task?: string
   /** Agentry extension, coding runs only: the user sent the task straight to the tool, so it is also their message. */
   direct?: boolean
+  /** Agentry extension, coding runs: the tool is the chat's brain, so the run is the reply itself. */
+  brain?: boolean
+  /** Agentry extension, coding runs: the run has used the chat's browser. */
+  used_browser?: boolean
   /** Agentry extension, coding runs only: the run's own status word (`status` stays `active` or `closed`). */
   run_status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   /** Agentry extension, coding runs only: why it did not complete; `null` when it completed, was stopped or still runs. */

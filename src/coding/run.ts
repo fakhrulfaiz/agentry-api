@@ -47,6 +47,8 @@ export interface CodingRunOptions {
   continueRun?: ExternalRun
   /** The user started this run directly: the model is told its result with the next message. */
   unreported?: boolean
+  /** The tool is the chat's brain (`ExternalRun.brain`). */
+  brain?: boolean
   /**
    * What to send when there is no session of the tool to resume (the earlier run kept none, or the sandbox was reset and
    * the tool no longer has it): the whole task. The run's own task may be only a follow-up to the earlier session.
@@ -237,7 +239,7 @@ export function resultText(outcome: RunOutcome, changes: readonly ChangedFile[],
 }
 
 /** stdout as bounded lines: a line over the limit is dropped whole. */
-export async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<string> {
+export async function* boundedLines(stream: NodeJS.ReadableStream, limit: number = MAX_LINE): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   let skipping = false
@@ -247,7 +249,7 @@ export async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerat
       const line = buffer.slice(0, at)
       buffer = buffer.slice(at + 1)
       if (skipping) skipping = false
-      else if (line.length <= MAX_LINE) yield line.endsWith('\r') ? line.slice(0, -1) : line
+      else if (line.length <= limit) yield line.endsWith('\r') ? line.slice(0, -1) : line
       at = buffer.indexOf('\n')
     }
   }
@@ -255,14 +257,14 @@ export async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerat
     for await (const chunk of stream) {
       buffer += decoder.write(typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer)
       yield* complete()
-      if (buffer.length > MAX_LINE) { buffer = ''; skipping = true }
+      if (buffer.length > limit) { buffer = ''; skipping = true }
     }
   } catch (error: unknown) {
     // The stream is cut after the tool exited when something it started keeps the pipe open: what was read stands.
     if ((error as { code?: unknown } | null)?.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error
   }
   buffer += decoder.end()
-  if (!skipping && buffer !== '' && buffer.length <= MAX_LINE) yield buffer
+  if (!skipping && buffer !== '' && buffer.length <= limit) yield buffer
 }
 
 const SNAPSHOT = [
@@ -419,6 +421,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     created_at: now(),
     ...(options.continueRun === undefined ? {} : { continues: options.continueRun.id }),
     ...(options.unreported === true ? { unreported: true, direct: true } : {}),
+    ...(options.brain === true ? { brain: true } : {}),
   }
   let steps: CodingStep[] = []
   let usage: RunUsage | undefined

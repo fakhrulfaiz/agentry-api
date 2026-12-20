@@ -72,7 +72,7 @@ export class RoomDirect {
       // The bot's notes go with the first task of an agent's session in this chat, as background facts.
       const first = (await this.#deps.store().externalRuns.list(owner, sessionId)).every(run => run.provider !== mention.tool)
       const notes = first && viaBrain ? await this.#deps.notesOf(owner, botId).catch(() => undefined) : undefined
-      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: notes === undefined ? mention.task : `${notes}\n\n${mention.task}`, newSession: false, ...(mention.model === undefined ? {} : { model: mention.model }) })
+      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: notes === undefined ? mention.task : `${notes}\n\n${mention.task}`, newSession: false, ...(viaBrain ? { brain: true } : {}), ...(mention.model === undefined ? {} : { model: mention.model }) })
       await untilDirectEnds(started.id)
       const run = await this.#deps.reread(owner, sessionId, started.id)
       text = run === undefined ? `${started.name} finished.` : runLine(run)

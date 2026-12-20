@@ -3,6 +3,7 @@
  * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
+import { BROWSER_ARGS, BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines } from './claude-control.ts'
 import { SCREEN_SERVER_NAME } from './screen.ts'
 import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
@@ -73,6 +74,8 @@ export function claudeCodeAdapter(): CodingAdapter {
         '--settings', NO_ATTRIBUTION,
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
         ...(input.model === undefined ? [] : ['--model', input.model]),
+        ...(input.host === undefined ? [] : CONTROL_ARGS),
+        ...(input.host?.browser === undefined ? [] : ['--append-system-prompt', BROWSER_NOTE, ...BROWSER_ARGS]),
         // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
         ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
       ]
@@ -94,14 +97,19 @@ export function claudeCodeAdapter(): CodingAdapter {
     },
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       io.session(input.resume ?? input.sessionId)
-      io.write(input.task)
-      io.endInput()
+      // With a host the input stays open for its answers until the run reports its result.
+      const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) })
+      if (control === undefined) {
+        io.write(input.task)
+        io.endInput()
+      } else io.write(openingLines(input.task, input.host?.browser !== undefined))
       const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
       let result: Record<string, unknown> | undefined
       let rejected: { resetsAt: number | null } | undefined
       for await (const line of io.lines) {
-        parser.write(`${line}\n`)
         const frame = frameOf(line)
+        if (frame !== undefined && control?.handle(frame) === true) continue
+        parser.write(`${line}\n`)
         if (frame?.['type'] === 'system' && frame['subtype'] === 'init' && typeof frame['session_id'] === 'string') io.session(frame['session_id'])
         else if (frame?.['type'] === 'rate_limit_event') {
           const window = windowOfRateLimit(object(frame['rate_limit_info']) ?? {})
@@ -111,10 +119,12 @@ export function claudeCodeAdapter(): CodingAdapter {
           }
         } else if (frame?.['type'] === 'result') {
           result = frame
+          if (control !== undefined) { control.close(); io.endInput() }
           const usage = usageOfResult(frame)
           if (usage !== undefined) io.usage(usage)
         }
       }
+      control?.close()
       parser.end()
       // A window the tool rejected is the reason only when the run did not finish.
       if (result !== undefined) return outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)

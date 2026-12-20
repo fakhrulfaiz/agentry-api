@@ -12931,6 +12931,12 @@ components:
         direct:
           type: boolean
           description: Agentry extension, coding runs only. True when the user sent the task straight to the tool (`POST /sessions/{id}/delegations`), so it is also their message in the chat.
+        brain:
+          type: boolean
+          description: Agentry extension, coding runs only. True when the agent is the chat's brain, so the run is the reply itself and not work handed over.
+        used_browser:
+          type: boolean
+          description: Agentry extension, coding runs only. Present and true once the run has used the chat's own browser.
         run_status:
           type: string
           enum: [running, completed, failed, cancelled, interrupted]

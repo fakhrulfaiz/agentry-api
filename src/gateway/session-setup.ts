@@ -48,7 +48,7 @@ import { mountDelegation } from '../delegation/tool.ts'
 import { codingHost } from '../coding/host.ts'
 import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
-import { detectHostTools, hostCodingTargets, hostCodingUnavailable, systemDetectDeps, type HostTool } from '../coding/host-target.ts'
+import { detectHostTools, hostCodingTargets, hostCodingUnavailable, systemDetectDeps, type ChatBrowser, type HostTool } from '../coding/host-target.ts'
 import { isBotAgent } from '../agent-kind.ts'
 import { isCrownedBot } from '../bot-records.ts'
 import { createBotMounters } from '../bots-mounters.ts'
@@ -259,6 +259,16 @@ export class SessionSetup {
     }
   }
 
+  /** The desktop app's browser for a tool that works in this chat: the same page and profile the chat itself uses. */
+  async chatBrowser(agent: OAIAgent, chat: HostChat): Promise<ChatBrowser | undefined> {
+    if (browserMode(agent, this.host.browserDefault) === 'off') return undefined
+    const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
+    if (provider?.browser === undefined || provider.profilesDir === undefined) return undefined
+    const { mcp } = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+    // Playwright MCP (no app browser) is a program of its own and not reachable this way.
+    return mcp.transport.type === 'http' ? { url: mcp.transport.server_url, headers: mcp.transport.headers ?? {} } : undefined
+  }
+
   /** Record the browser and desktop tools this chat now has, for `GET /agents/tool_groups` (never fails a chat). */
   cacheSandboxTools(agentCtx: Context): void {
     try {
@@ -326,7 +336,7 @@ export class SessionSetup {
           workspace: sandbox.workspace,
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
-        const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd) : undefined
+        const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd, sessionId) : undefined
         await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata, hostChat)
       },
     })
@@ -415,7 +425,7 @@ export class SessionSetup {
     if (coding !== undefined && sandboxOf === undefined && hostChat !== undefined) {
       hostTools = await this.hostCodingTools(owner)
       const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
-      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger }))
+      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger, browser: () => this.chatBrowser(resolved, hostChat) }))
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }

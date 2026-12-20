@@ -14,7 +14,7 @@ import type { SessionIndexRow, Store } from '../store/store.ts'
 import { acpAgent, isCustomToolId } from './acp-agents.ts'
 import { ADAPTERS, type CodingToolId } from './adapter.ts'
 import { codingHost } from './host.ts'
-import { hostCodingTargets, type HostTool } from './host-target.ts'
+import { hostCodingTargets, type ChatBrowser, type HostTool } from './host-target.ts'
 import { CodingError, release, reserve, SandboxBusyError } from './run.ts'
 import type { ExternalRun } from './runs.ts'
 
@@ -39,7 +39,7 @@ export interface DirectDeps {
   sandboxIdOf(owner: OwnerId, sessionId: string): Promise<string | undefined>
   /** "This computer": the folder a chat without a sandbox works in, and the tools installed there. Absent: such a chat cannot run a coding tool. */
   host?: {
-    chatOf(owner: OwnerId, row: SessionIndexRow): Promise<{ workspace: string } | undefined>
+    chatOf(owner: OwnerId, row: SessionIndexRow): Promise<{ workspace: string; browser?: () => Promise<ChatBrowser | undefined> } | undefined>
     tools(owner: OwnerId): Promise<readonly HostTool[]>
     /** Starts an ACP agent's process (tests). */
     acpSpawn?: Parameters<typeof hostCodingTargets>[0]['acpSpawn']
@@ -80,6 +80,8 @@ export interface DirectInput {
   task: string
   /** The model to run with, instead of the tool's saved default (a brain's choice). */
   model?: string | undefined
+  /** The tool is the chat's brain: the run is the reply itself, not work handed over. */
+  brain?: boolean | undefined
   /** Start a new session of the tool instead of continuing its last run in this chat. */
   newSession: boolean
   /** Continue this run (of the same tool, in this chat) instead of "the last run in this chat"; a missing run starts a new session. */
@@ -107,7 +109,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   if (sandboxId === undefined) {
     const chat = await deps.host?.chatOf(input.owner, row)
     if (chat === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs in a sandbox or in a folder on This computer. This chat has neither.`)
-    return startOnHost(deps, input, row, chat.workspace, name)
+    return startOnHost(deps, input, row, chat, name)
   }
   if (adapter === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs on This computer only.`)
   if (!(await host.signedIn(input.owner)).includes(input.to)) throw new DirectError(409, 'not_signed_in', `${name} is not signed in. Sign in under Plugins, then Connect agents.`)
@@ -117,7 +119,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   const model = input.model ?? await host.defaultModel(input.owner, input.to)
   // Take the sandbox first: a busy sandbox must not wake the session for nothing.
   try {
-    reserve(sandboxId, { tool: input.to, ...(model === undefined ? {} : { model }), ...(last === undefined ? {} : { continueRun: last }), ...(input.freshTask === undefined ? {} : { freshTask: input.freshTask }), unreported: true })
+    reserve(sandboxId, { tool: input.to, ...(model === undefined ? {} : { model }), ...(last === undefined ? {} : { continueRun: last }), ...(input.freshTask === undefined ? {} : { freshTask: input.freshTask }), unreported: true, ...(input.brain === true ? { brain: true } : {}) })
   } catch (error: unknown) {
     if (error instanceof SandboxBusyError) throw new DirectError(409, 'sandbox_busy', error.message)
     throw error
@@ -155,7 +157,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
  * The same direct run on "This computer": through the host runner, in the chat's folder, under the folder rules of
  * delegation (`host-target.ts`), signed in as the person is, with no model turn. One run per folder.
  */
-async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionIndexRow, workspace: string, name: string): Promise<ExternalRun> {
+async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionIndexRow, chat: { workspace: string; browser?: () => Promise<ChatBrowser | undefined> }, name: string): Promise<ExternalRun> {
   const host = codingHost()!
   const tools = (await deps.host!.tools(input.owner)).filter(tool => tool.tool === input.to)
   const found = tools[0]
@@ -172,7 +174,7 @@ async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionInd
     closed: (id) => { finished?.(); RUNNING.delete(id) },
   })
   const target = hostCodingTargets({
-    owner: input.owner, workspace, delegation: undefined, tools, wait: false, direct: true, ledger,
+    owner: input.owner, workspace: chat.workspace, browser: chat.browser, ...(input.brain === true ? { brain: true } : {}), delegation: undefined, tools, wait: false, direct: true, ledger,
     agentCtx: deps.ctx, ...(deps.host?.source === undefined ? {} : { source: deps.host.source }),
     ...(deps.host?.acpSpawn === undefined ? {} : { acpSpawn: deps.host.acpSpawn }), ...(deps.host?.spawn === undefined ? {} : { spawn: deps.host.spawn }),
   })[0]

@@ -137,7 +137,7 @@ describe('a coding mention in a bot chat', () => {
     const t = await setup([], { tool: 'codex', model: 'gpt-5.6-luna' })
     const pending = await t.direct.handle(owner, t.room, t.message('fix login'))
     await pending!.done
-    expect(t.started).toEqual([{ owner, sessionId: 'sess_room', to: 'codex', task: 'fix login', newSession: false, model: 'gpt-5.6-luna' }])
+    expect(t.started).toEqual([{ owner, sessionId: 'sess_room', to: 'codex', task: 'fix login', newSession: false, brain: true, model: 'gpt-5.6-luna' }])
     expect(await t.direct.handle(owner, t.room, t.message('/compact'))).toBeUndefined()
   })
 

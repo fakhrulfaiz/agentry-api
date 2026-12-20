@@ -18,7 +18,7 @@ import type { AgentDelegation } from '../types.ts'
 import { ACP_AGENTS, acpAgent, type AcpAgent } from './acp-agents.ts'
 import { realAcpSpawn, runAcp, type AcpPermissionAsk, type AcpSpawn } from './acp.ts'
 import { confineAcp, type AcpConfiner } from './acp-confine.ts'
-import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
+import { ADAPTERS, type CodingAdapter, type CodingToolId, type HostAsk, type PlanWindow, type RunHost, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
 import { codingHost } from './host.ts'
@@ -143,6 +143,9 @@ const realSpawn: HostSpawn = (path, args, options) => {
   return spawn(rest.env['ComSpec'] ?? 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], { ...rest, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, windowsVerbatimArguments: true })
 }
 
+/** A question to Agentry carries the whole change it asks about; one that was cut could never be answered. */
+const MAX_HOST_LINE = 8 * 1024 * 1024
+
 export interface HostRunInput {
   adapter: CodingAdapter
   /** The tool's program (from {@link detectHostTools}). */
@@ -160,13 +163,15 @@ export interface HostRunInput {
   sink: { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
   spawn?: HostSpawn
   git?: Record<string, string>
+  /** Answers what the tool asks and lends it the chat's browser. Absent: it can ask nobody and refuses itself. */
+  host?: RunHost | undefined
 }
 
 /** Run the tool once on the host and let the adapter drive it. @throws CodingError when the folder rule or the safe mode refuses. */
 export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   const { adapter } = input
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${adapter.name} may only work inside the chosen folder.`)
-  const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }) }
+  const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }), ...(input.host === undefined ? {} : { host: input.host }) }
   const args = hostArguments(adapter.id, adapter.argv(runInput))
   // The person's own login is used: nothing is passed in to sign the tool in.
   const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}) })
@@ -193,7 +198,7 @@ export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutc
     write: (text) => { child.stdin?.write(text) },
     endInput: () => { child.stdin?.end() },
     lines: (async function* () {
-      if (child.stdout !== null && child.stdout !== undefined) yield* boundedLines(child.stdout)
+      if (child.stdout !== null && child.stdout !== undefined) yield* boundedLines(child.stdout, MAX_HOST_LINE)
       await stderrEnded
     })(),
     step: input.sink.step,
@@ -288,6 +293,33 @@ async function askPerson(approve: NonNullable<ReturnType<typeof codingHost>>['ap
   return outcome === 'allowed-once' ? 'allowed' : outcome === 'rejected' ? 'rejected' : 'cancelled'
 }
 
+/** The address of a chat's browser tool server and what to send with every request. Never given to a tool. */
+export interface ChatBrowser { url: string; headers: Record<string, string> }
+
+/** @returns the caller of a browser's tool server (one JSON-RPC message over HTTP, its reply as JSON). */
+export function browserCaller(browser: ChatBrowser, signal: AbortSignal, request: typeof fetch = fetch): NonNullable<RunHost['browser']> {
+  return async (message) => {
+    const res = await request(browser.url, { method: 'POST', headers: { ...browser.headers, 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(message), signal: AbortSignal.any([signal, AbortSignal.timeout(120_000)]) })
+    if (message['id'] === undefined || res.status === 202) return undefined
+    if (!res.ok) throw new CodingError('the browser did not answer.')
+    return await res.json() as Record<string, unknown>
+  }
+}
+
+/** Put what a tool asks to the person, by the chat's level and "Always allow" first. A file counts as workspace work only inside the folder. */
+async function askAboutTool(approve: NonNullable<NonNullable<ReturnType<typeof codingHost>>['approve']>, chatId: string, runId: string, place: { workspace: string; platform: NodeJS.Platform }, ask: HostAsk, signal: AbortSignal): Promise<'allowed' | 'rejected' | 'cancelled'> {
+  const inWorkspace = ask.kind === 'file' && ask.file !== undefined && insideFolder(ask.file, place.workspace, place.platform)
+  const outcome = await approve(chatId, {
+    source: `tool:${runId}`,
+    // Outside the folder it has a name of its own, so "Always allow" for the folder never covers the rest of the computer.
+    toolName: ask.kind === 'command' ? 'bash' : ask.kind === 'file' ? (inWorkspace ? 'edit' : 'file_outside_folder') : ask.tool,
+    ...(ask.callId === undefined ? {} : { callId: ask.callId }), prompt: ask.title, inWorkspace,
+    input: ask.kind === 'command' ? { command: ask.command } : ask.input,
+    signal: AbortSignal.any([signal, ask.signal]),
+  })
+  return outcome === 'allowed-once' ? 'allowed' : outcome === 'rejected' ? 'rejected' : 'cancelled'
+}
+
 /** One run per folder at a time. */
 const busy = new Set<string>()
 
@@ -313,6 +345,10 @@ export interface HostCodingTargetsInput {
    * result with the next message, and it does not count against the model's run budget or hold a turn open.
    */
   direct?: boolean
+  /** The tool is the chat's brain (`ExternalRun.brain`). */
+  brain?: boolean
+  /** The chat's browser, looked up when a run starts; `undefined` when it has none. */
+  browser?: (() => Promise<ChatBrowser | undefined>) | undefined
 }
 
 const answerText = (outcome: RunOutcome): string => outcome.answer
@@ -346,7 +382,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       const abort = new AbortController()
       const timer = setTimeout(() => { timedOut = true; abort.abort() }, host.timeoutMs)
       let timedOut = false
-      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }), ...(input.direct === true ? { unreported: true, direct: true } : {}) }
+      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }), ...(input.direct === true ? { unreported: true, direct: true } : {}), ...(input.brain === true ? { brain: true } : {}) }
       let steps: CodingStep[] = []
       let usage: RunUsage | undefined
       const windows = new Map<string, PlanWindow>()
@@ -361,6 +397,11 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         let exitCode: number | null = null
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
+          const browser = acp !== undefined || host.approve === undefined ? undefined : await input.browser?.().catch(() => undefined)
+          const runHost: RunHost | undefined = host.approve === undefined ? undefined : {
+            approve: ask => askAboutTool(host.approve!, root, id, { workspace: input.workspace, platform }, ask, abort.signal),
+            ...(browser === undefined ? {} : { browser: browserCaller(browser, abort.signal) }),
+          }
           const ownEnv = acp?.loadEnv === undefined ? undefined : await acp.loadEnv()
           const result = acp !== undefined ? await runAcpOnHost({
             agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
@@ -374,7 +415,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
             },
           }) : await runOnHost({
             adapter: adapter!, path: found.path!, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
-            source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }),
+            source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }), host: runHost,
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             sink: {
               step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },

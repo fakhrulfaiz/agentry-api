@@ -51,6 +51,7 @@ import { watchCardTurn } from './kanban/watch.ts'
 import { refreshSessionAgent } from './gateway/session-agent.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
+import { isBotAgent } from './agent-kind.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
 import { RoomDirect } from './room-direct.ts'
@@ -653,8 +654,10 @@ export class AgentsGateway {
         chatOf: async (owner, row) => {
           const environment = configOf(row).environment
           const cwd = this.sessionRegistry.get(row.id)?.workspace ?? await this.history.workspace(row.id)
-          const chat = await this.sessionSetup.hostChat(owner, environment, row.id, cwd)
-          return chat === undefined ? undefined : { workspace: chat.workspace }
+          // The browser profile is the bot's, or the chat's own when no bot owns it, as in Agentry's own loop.
+          const agent = configOf(row).agent
+          const chat = await this.sessionSetup.hostChat(owner, environment, isBotAgent(agent) ? agent.id : row.id, cwd, row.id)
+          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat) }
         },
         tools: owner => this.sessionSetup.hostCodingTools(owner),
       },

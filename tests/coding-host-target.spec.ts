@@ -97,6 +97,55 @@ describe('a run on this computer', () => {
     expect(seen[0]!.env['HOME']).toBe('/home/u')
   })
 
+  it('asks the person on the chat for what its settings do not allow, and lends it the chat\'s browser without its key', async () => {
+    const answers: Array<Record<string, any>> = []
+    let args: readonly string[] = []
+    const requests = [
+      { request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm publish' }, tool_use_id: 't1' } },
+      { request_id: 'r2', request: { subtype: 'can_use_tool', tool_name: 'Write', input: { file_path: '/etc/hosts', content: 'x' }, tool_use_id: 't2' } },
+      { request_id: 'r3', request: { subtype: 'can_use_tool', tool_name: 'WebFetch', input: { url: 'https://a.b' }, tool_use_id: 't3' } },
+      { request_id: 'r4', request: { subtype: 'mcp_message', server_name: 'browser', message: { jsonrpc: '2.0', id: 7, method: 'tools/list' } } },
+      { request_id: 'r5', request: { subtype: 'can_use_tool', tool_name: 'mcp__browser__browser_navigate', input: {}, tool_use_id: 't5' } },
+    ]
+    const spawn: HostSpawn = (_path, given) => {
+      args = given
+      const child = new EventEmitter() as EventEmitter & Record<string, unknown>
+      const stdin = new PassThrough(); const stdout = new PassThrough(); const stderr = new PassThrough()
+      Object.assign(child, { stdin, stdout, stderr, pid: 1, kill: () => { child.emit('exit', null) } })
+      let text = ''
+      stdin.on('data', (chunk) => {
+        text += String(chunk)
+        for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n')) {
+          const frame = JSON.parse(text.slice(0, at)); text = text.slice(at + 1)
+          if (frame.type === 'user') for (const r of requests) stdout.write(`${JSON.stringify({ type: 'control_request', ...r })}\n`)
+          if (frame.type === 'control_response') answers.push(frame.response)
+          if (answers.length === requests.length) stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })}\n`)
+        }
+      })
+      stdin.on('end', () => { stdout.end(); stderr.end(); setTimeout(() => child.emit('exit', 0), 5) })
+      return child as never
+    }
+    const asked: Array<Record<string, unknown>> = []
+    setCodingHost(hostWith({ approve: async (_chat, request) => { asked.push({ tool: request.toolName, prompt: request.prompt, inWorkspace: request.inWorkspace }); return request.toolName === 'bash' ? 'allowed-once' : 'rejected' } }))
+    const fetched = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ jsonrpc: '2.0', id: 7, result: { tools: [] } }), { status: 200 }))
+    const [target] = hostCodingTargets({
+      owner, workspace: '/home/u/proj', delegation: undefined, tools: [{ tool: 'claude-code', name: 'Claude Code', path: '/c', signedIn: true }], wait: true, agentCtx: { get: () => undefined } as unknown as Context,
+      ledger: new DelegationLedger(), platform: 'linux', source, spawn, browser: async () => ({ url: 'http://127.0.0.1:9/mcp/bot/chat', headers: { authorization: 'Bearer page-key' } }),
+    })
+    await target!.start({ task: 'go', exec: { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal } as never })
+    const by = Object.fromEntries(answers.map(a => [a['request_id'], a['response']]))
+    expect(asked).toEqual([{ tool: 'bash', prompt: 'Run: npm publish', inWorkspace: false }, { tool: 'file_outside_folder', prompt: 'Write: /etc/hosts', inWorkspace: false }])
+    expect(by['r1']).toEqual({ behavior: 'allow', updatedInput: { command: 'npm publish' } })
+    expect(by['r2'].behavior).toBe('deny')
+    expect(by['r3'].behavior).toBe('allow')
+    expect(by['r4']).toEqual({ mcp_response: { jsonrpc: '2.0', id: 7, result: { tools: [] } } })
+    expect(by['r5'].behavior).toBe('allow')
+    expect((fetched.mock.calls[0]![1]!.headers as Record<string, string>)['authorization']).toBe('Bearer page-key')
+    expect(args.join(' ')).not.toContain('page-key')
+    expect(args).toContain('acceptEdits')
+    fetched.mockRestore()
+  })
+
   it('never bypasses the tool\'s own permission checks', () => {
     for (const tool of ['claude-code', 'codex'] as const) {
       const raw = ADAPTERS.get(tool)!.argv({ task: 't', cwd: '/x', sessionId: 's' })

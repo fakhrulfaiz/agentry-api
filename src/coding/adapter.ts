@@ -35,6 +35,27 @@ export interface PlanWindow {
   status: 'ok' | 'warning' | 'reached'
 }
 
+/** Something a tool asks before it does it, in the shape the chat's approval card needs. */
+export interface HostAsk {
+  kind: 'command' | 'file' | 'other'
+  /** The tool's own name for it (`Bash`, `Write`). */
+  tool: string
+  /** What the person reads. */
+  title: string
+  command?: string
+  file?: string
+  callId?: string
+  input: Record<string, unknown>
+  signal: AbortSignal
+}
+
+/** What Agentry offers a run on "This computer" while it works: answers to what it asks, and the chat's browser. */
+export interface RunHost {
+  approve(ask: HostAsk): Promise<'allowed' | 'rejected' | 'cancelled'>
+  /** One JSON-RPC message to the browser's tool server; its reply (`undefined` for a notification). Absent: no browser. */
+  browser?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
+}
+
 export interface RunInput {
   task: string
   cwd: string
@@ -47,6 +68,8 @@ export interface RunInput {
   skillsDir?: string
   /** Set when the run is on a Desktop computer: what to add so the tool can use the screen (`CodingAdapter.screen`) and the note. */
   screen?: { args: readonly string[]; note: string }
+  /** Set for a run on "This computer" of a tool that can ask and be answered while it works. */
+  host?: RunHost
 }
 
 export interface RunIo {
