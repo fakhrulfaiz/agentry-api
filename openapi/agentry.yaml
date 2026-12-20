@@ -9118,6 +9118,13 @@ components:
         plan_seen_at:
           type: [integer, "null"]
           description: Unix seconds when the newest window was seen ("as of the last run"); null with no windows.
+        protocol:
+          type: string
+          enum: [acp]
+          description: Present for a tool run through the Agent Client Protocol on This computer (Gemini CLI, OpenCode). It uses the person's own login; `signed_in` then means `installed`.
+        installed:
+          type: boolean
+          description: With `protocol` `acp`, the tool's command was found on the host's PATH.
       required: [id, name, signed_in, sign_in, updated_at, model, plan, plan_seen_at]
     PlanWindow:
       type: object

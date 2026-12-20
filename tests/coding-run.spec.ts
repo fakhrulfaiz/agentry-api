@@ -425,14 +425,14 @@ describe('settings', () => {
     expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1', AGENTRY_CODEX_LOGIN_CLI: '/opt/codex' })?.codexLoginCli).toBe('/opt/codex')
   })
 
-  it('skips an id with no adapter with a warning, and takes the time limit from either setting', () => {
+  it('skips an id that is not a coding tool with a warning, and takes the time limit from either setting', () => {
     const messages: string[] = []
-    const config = codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code, opencode,nonsense', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' }, message => { messages.push(message) })
+    const config = codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code, cursor,nonsense', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' }, message => { messages.push(message) })
     expect(config).toMatchObject({ tools: ['claude-code'], timeoutMs: 20 * 60_000 })
     expect(messages).toHaveLength(2)
-    expect(messages.join(' ')).toMatch(/opencode.*no adapter/su)
+    expect(messages.join(' ')).toMatch(/cursor.*not a coding tool/su)
     expect(codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code', AGENTRY_CODING_TIMEOUT_MINUTES: '5', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' })?.timeoutMs).toBe(5 * 60_000)
-    expect(codingConfig({ AGENTRY_CODING_TOOLS: 'opencode' })).toBeUndefined()
+    expect(codingConfig({ AGENTRY_CODING_TOOLS: 'cursor' })).toBeUndefined()
   })
 
   it('mounts the coding provider in a sandbox preset, with no model-facing tool row', () => {

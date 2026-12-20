@@ -52,6 +52,7 @@
     }
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "1.4.0",
     "busboy": "^1.6.0",
     "exceljs": "4.4.0",
     "fflate": "0.8.3",

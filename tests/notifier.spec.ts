@@ -34,6 +34,7 @@ function approvalsFake() {
     pending: sessionId => [...pending.values()].filter(row => row.sessionId === sessionId).map(row => row.action),
     answer: (sessionId, id, decision, payload) => { answered.push({ sessionId, id, decision, payload }); pending.delete(id); return 'resolved' },
     cancelAll: () => undefined,
+    ask: async () => 'cancelled',
     find: id => { const row = pending.get(id); return row === undefined ? undefined : { sessionId: row.sessionId, source: row.sessionId, action: row.action } },
   }
   return { bridge, pending, answered }

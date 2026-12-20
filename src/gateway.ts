@@ -714,6 +714,7 @@ export class AgentsGateway {
         },
         mounted: new Map(),
         budget: new RunBudget(),
+        approve: (sessionId, request) => this.approvals.ask(sessionId, request),
       })
     }
     this.disposeClaudeSignIn = async () => { await Promise.all([...signIns.values()].map(flow => flow.dispose?.())) }

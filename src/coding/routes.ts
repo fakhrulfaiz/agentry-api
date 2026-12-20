@@ -1,7 +1,7 @@
 /**
  * Coding tools over HTTP (Agentry extension, owner scoped): sign-in, settings, direct runs and stopping a delegation.
  *
- * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential.
+ * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential. A tool run through ACP (`acp-agents.ts`, on `AGENTRY_CODING_TOOLS`) is an entry with `protocol: 'acp'` and `installed` (found on the host's PATH); its `signed_in` means installed, as it uses the person's own login.
  * - `POST /agents/coding-tools` `{ preferred?, git? }`: "Use for coding" and the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`); answers like the GET.
  * - `POST /agents/coding-tools/{tool}` `{ model }`: the tool's default model (`null` clears); answers the `CodingTool`.
  * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
@@ -22,11 +22,13 @@ import { subagentsOf } from '../mount-delegate-tools.ts'
 import { SecretsDisabledError, type OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { SignInError } from '../claude-code/signin.ts'
 import type { SessionIndexRow } from '../store/store.ts'
+import { acpAgent } from './acp-agents.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
 import type { GitIdentity } from './git-identity.ts'
 import { DirectError, startDirect, type DirectDeps } from './direct.ts'
 import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
+import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
 import { runResource } from './runs.ts'
 import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
@@ -46,6 +48,10 @@ export interface CodingTool {
   plan: PlanWindow[]
   /** Epoch seconds when the newest window was seen, "as of the last run"; `null` with none. */
   plan_seen_at: number | null
+  /** `acp` for a tool run through the Agent Client Protocol on This computer; absent for the others. */
+  protocol?: 'acp'
+  /** ACP tools only: the command was found on the host's PATH. */
+  installed?: boolean
 }
 
 export interface CodingToolsDeps {
@@ -60,6 +66,8 @@ export interface CodingToolsDeps {
   subagentOf(row: SessionIndexRow, id: string): Promise<LoggedSubagent | undefined>
   /** How long a stop waits for the run to close before answering (default 3 s). */
   stopWaitMs?: number
+  /** Which ACP tools are installed on the host (default: look on its PATH, at most every 30 s). */
+  detectAcp?(tools: readonly CodingToolId[]): Promise<readonly HostTool[]>
 }
 
 function fail(res: ServerResponse, status: number, code: string, message: string): void {
@@ -90,7 +98,24 @@ export class CodingToolsApi {
     return signed
   }
 
+  #acpSeen: { at: number; found: Promise<readonly HostTool[]> } | undefined
+
+  /** The ACP tools of this deployment found on the host, looked up at most every 30 seconds. */
+  #acpTools(): Promise<readonly HostTool[]> {
+    const now = Date.now()
+    if (this.#acpSeen === undefined || now - this.#acpSeen.at > 30_000) {
+      const wanted = this.deps.tools.filter(tool => acpAgent(tool) !== undefined)
+      this.#acpSeen = { at: now, found: wanted.length === 0 ? Promise.resolve([]) : (this.deps.detectAcp?.(wanted) ?? detectHostTools(systemDetectDeps(), wanted)).catch(() => []) }
+    }
+    return this.#acpSeen.found
+  }
+
   async #tool(tool: CodingToolId, owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool> {
+    const acp = acpAgent(tool)
+    if (acp !== undefined) {
+      const installed = (await this.#acpTools()).find(found => found.tool === tool)?.path !== undefined
+      return { id: tool, name: acp.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[tool] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed }
+    }
     const status = await this.deps.secrets.status(owner, codingSecret(tool))
     return {
       id: tool,
@@ -106,7 +131,7 @@ export class CodingToolsApi {
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
     const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs)))
-    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
+    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
   }
 
   /** The tool named in the path, or an answered 404. */

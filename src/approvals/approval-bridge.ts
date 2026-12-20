@@ -90,6 +90,29 @@ export interface ApprovalBridge {
    * @returns the claimed session, the session that asked (a subagent's own id) and the action; undefined when none.
    */
   find(approvalId: string): { sessionId: string; source: string; action: ApprovalAction } | undefined
+  /**
+   * Ask for a decision on something a process of ours (not a DSH agent) wants to do, such as a coding tool speaking ACP
+   * on This computer. The session's approval level and "Always allow" list decide first; otherwise an `approval` action
+   * shows on the session until answered, aborted, or the session goes away. A turn ending does not cancel it.
+   * @param sessionId - Agents API session that shows the request.
+   */
+  ask(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
+}
+
+/** A request from a process of ours that is not a DSH agent. */
+export interface ExternalApproval {
+  /** Who asks, as an id no DSH session has (so a turn ending does not cancel it). */
+  source: string
+  /** DSH-style tool name: `bash` for a command, `edit` for a file change, else any name. */
+  toolName: string
+  callId?: string | undefined
+  /** What a person reads. */
+  prompt: string
+  /** The call's input (`{ command }` for `bash`), used for the "Always allow" key. */
+  input?: unknown
+  /** The request changes files inside the session's folder (the `edits` level lets it through). */
+  inWorkspace?: boolean | undefined
+  signal?: AbortSignal | undefined
 }
 
 /** The Agents API session a request is shown on. */
@@ -367,6 +390,43 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
         if (entry !== undefined) return { sessionId, source: entry.source, action: entry.action }
       }
       return undefined
+    },
+    async ask(sessionId, request) {
+      if (request.signal?.aborted === true) return 'cancelled'
+      const id = `appr_${randomUUID().replaceAll('-', '')}`
+      const info = describeRequest({ toolName: request.toolName, ...(request.inWorkspace === true ? { reason: `${ESCALATION_REASON_PREFIX}workspace-write` } : {}) }, { name: request.toolName, arguments: request.input ?? {} }, deps.composioPrefix ?? 'mcp__composio__')
+      if (!info.alwaysAsk && deps.policy !== undefined) {
+        const decidedBy = await deps.policy({ sessionId }, request.source).then(
+          policy => policy === undefined ? undefined : decideRequest({ level: policy.level, alwaysAllow: policy.alwaysAllow, info }),
+          () => undefined,
+        )
+        if ((request.signal as AbortSignal | undefined)?.aborted === true) return 'cancelled'
+        if (decidedBy !== undefined) {
+          deps.onAuto?.(sessionId, { approvalId: id, toolName: request.toolName, ...(request.callId === undefined ? {} : { callId: request.callId }), prompt: request.prompt, decidedBy })
+          return 'allowed-once'
+        }
+      }
+      const keys = info.alwaysAsk ? undefined : info.keys
+      return new Promise<ApprovalOutcome>((resolve) => {
+        add(sessionId, {
+          kind: 'approval',
+          source: request.source,
+          detach: () => undefined,
+          settle: resolve,
+          ...(keys === undefined ? {} : { keys }),
+          action: {
+            type: 'approval',
+            id,
+            kind: 'tool_approval',
+            prompt: request.prompt,
+            options: ['approve', 'deny'],
+            tool_name: request.toolName,
+            ...(request.callId === undefined ? {} : { call_id: request.callId }),
+            can_remember: keys !== undefined,
+            ...(keys === undefined ? {} : { remember_key: keys.join(', ') }),
+          },
+        }, request.signal)
+      })
     },
     cancelAll(sessionId) {
       const entries = [...pending.get(sessionId)?.keys() ?? []]

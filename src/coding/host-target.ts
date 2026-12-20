@@ -15,6 +15,8 @@ import type { DelegationLedger } from '../delegation/ledger.ts'
 import { DelegationRefusal, type StartedDelegation, type StartRequest, type Target, type UnavailableTarget } from '../delegation/targets.ts'
 import { hostProcessEnv } from '../local/host-env.ts'
 import type { AgentDelegation } from '../types.ts'
+import { ACP_AGENTS, acpAgent } from './acp-agents.ts'
+import { runAcp, type AcpPermissionAsk, type AcpSpawn } from './acp.ts'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
@@ -31,8 +33,10 @@ export interface HostTool {
   name: string
   /** The program found on the person's PATH; absent when it is not installed. */
   path?: string
-  /** Signed in with the person's own login (`<tool> auth status` / `login status` exits 0). */
+  /** Signed in with the person's own login (`<tool> auth status` / `login status` exits 0). An ACP agent has no such check: installed counts as usable, and it says itself when it is not signed in. */
   signedIn: boolean
+  /** `acp` for a tool run through the generic ACP client (`acp.ts`). */
+  protocol?: 'acp'
 }
 
 /** How the tool answers "am I signed in", on the host (the person's own store, not Agentry's file store). */
@@ -62,7 +66,10 @@ export interface DetectDeps {
   probe(path: string, args: readonly string[], env: Record<string, string>): Promise<number | null>
 }
 
-/** Which of the build's coding tools are installed here, and signed in. Read-only: nothing is installed or changed. */
+/**
+ * Which of the build's coding tools are installed here, and signed in. Read-only: nothing is installed or changed.
+ * The ACP agents (`acp-agents.ts`) are looked up only when `only` names them (`AGENTRY_CODING_TOOLS` switches them on).
+ */
 export async function detectHostTools(deps: DetectDeps, only?: readonly CodingToolId[]): Promise<HostTool[]> {
   const env = hostProcessEnv(deps.platform, deps.env)
   const out: HostTool[] = []
@@ -72,6 +79,11 @@ export async function detectHostTools(deps: DetectDeps, only?: readonly CodingTo
     if (path === undefined) { out.push({ tool, name: adapter.name, signedIn: false }); continue }
     const code = await deps.probe(path, AUTH_ARGS[tool] ?? ['--version'], env).catch(() => null)
     out.push({ tool, name: adapter.name, path, signedIn: code === 0 })
+  }
+  for (const agent of ACP_AGENTS) {
+    if (only === undefined || !only.includes(agent.id)) continue
+    const path = findOnPath(agent.command, env['PATH'] ?? '', deps.platform, deps.exists, deps.env['PATHEXT'])
+    out.push({ tool: agent.id, name: agent.name, ...(path === undefined ? {} : { path }), signedIn: path !== undefined, protocol: 'acp' })
   }
   return out
 }
@@ -212,6 +224,49 @@ export function systemDetectDeps(source: Record<string, string | undefined> = pr
   }
 }
 
+export interface HostAcpInput {
+  agent: ReturnType<typeof acpAgent> & object
+  path: string
+  runId: string
+  task: string
+  cwd: string
+  workspace: string
+  resume?: string | undefined
+  platform: NodeJS.Platform
+  source: Record<string, string | undefined>
+  signal: AbortSignal
+  sink: { step(step: CodingStep): void; session(id: string): void }
+  approve?: ((ask: AcpPermissionAsk) => Promise<'allowed' | 'rejected' | 'cancelled'>) | undefined
+  spawn?: AcpSpawn
+  git?: Record<string, string>
+}
+
+/** Run an ACP agent once on the host, in the chat's folder. @throws CodingError when the folder rule refuses. */
+export async function runAcpOnHost(input: HostAcpInput): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
+  if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${input.agent.name} may only work inside the chosen folder.`)
+  const result = await runAcp({
+    agent: input.agent, path: input.path, runId: input.runId, task: input.task, cwd: input.cwd, resume: input.resume, platform: input.platform, source: input.source,
+    extraEnv: input.git, signal: input.signal, sink: input.sink, approve: input.approve, spawn: input.spawn,
+  })
+  return { outcome: result.outcome, exitCode: result.exitCode }
+}
+
+/**
+ * Put an agent's permission request to the person through the chat's approval bridge (its level and "Always allow" first).
+ * A command is asked as `bash`, a file change as `edit` inside the folder, anything else under its ACP kind.
+ */
+async function askPerson(approve: NonNullable<ReturnType<typeof codingHost>>['approve'] & object, chatId: string, runId: string, ask: AcpPermissionAsk, signal: AbortSignal): Promise<'allowed' | 'rejected' | 'cancelled'> {
+  const input = typeof ask.rawInput === 'object' && ask.rawInput !== null ? ask.rawInput as Record<string, unknown> : {}
+  const file = ask.kind === 'edit' || ask.kind === 'delete' || ask.kind === 'move'
+  const toolName = ask.kind === 'execute' ? 'bash' : file ? 'edit' : `acp_${ask.kind}`
+  const outcome = await approve(chatId, {
+    source: `acp:${runId}`, toolName, callId: ask.callId, prompt: ask.title, inWorkspace: file,
+    input: ask.kind === 'execute' ? { command: typeof input['command'] === 'string' ? input['command'] : ask.title } : input,
+    signal: AbortSignal.any([signal, ask.signal]),
+  })
+  return outcome === 'allowed-once' ? 'allowed' : outcome === 'rejected' ? 'rejected' : 'cancelled'
+}
+
 /** One run per folder at a time. */
 const busy = new Set<string>()
 
@@ -228,6 +283,8 @@ export interface HostCodingTargetsInput {
   platform?: NodeJS.Platform
   source?: Record<string, string | undefined>
   spawn?: HostSpawn
+  /** Starts an ACP agent's process (tests). */
+  acpSpawn?: AcpSpawn
 }
 
 const answerText = (outcome: RunOutcome): string => outcome.answer
@@ -239,8 +296,10 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
   const usable = input.tools.filter(tool => tool.path !== undefined && tool.signedIn)
   return allowedCoding(input.delegation, usable.map(tool => tool.tool)).flatMap((toolId): Target[] => {
     const adapter = ADAPTERS.get(toolId)
+    const acp = acpAgent(toolId)
     const found = usable.find(tool => tool.tool === toolId)
-    if (adapter === undefined || found?.path === undefined) return []
+    if ((adapter === undefined && acp === undefined) || found?.path === undefined) return []
+    const name = adapter?.name ?? acp!.name
     const platform = input.platform ?? process.platform
     const begin = async (request: StartRequest): Promise<StartedDelegation> => {
       const parent = String((request.exec.agent as { session?: { id?: unknown } } | undefined)?.session?.id ?? '')
@@ -248,7 +307,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       let continueRun: ExternalRun | undefined
       if (request.continueId !== undefined) {
         continueRun = await host.findRun(input.owner, root, request.continueId)
-        if (continueRun === undefined) throw new DelegationRefusal(`No ${adapter.name} run with id "${request.continueId}" in this chat.`)
+        if (continueRun === undefined) throw new DelegationRefusal(`No ${name} run with id "${request.continueId}" in this chat.`)
         if (continueRun.provider !== toolId) throw new DelegationRefusal(`That run was ${continueRun.name}; continue it with ${continueRun.provider}.`)
       }
       if (!host.budget.canStart(root)) throw new DelegationRefusal(`${String(MODEL_RUN_LIMIT)} coding runs were started in this chat since the user last wrote. Do not start another: tell the user what is done and ask whether to go on.`)
@@ -259,7 +318,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       const abort = new AbortController()
       const timer = setTimeout(() => { timedOut = true; abort.abort() }, host.timeoutMs)
       let timedOut = false
-      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: adapter.name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }) }
+      let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }) }
       let steps: CodingStep[] = []
       let usage: RunUsage | undefined
       const windows = new Map<string, PlanWindow>()
@@ -274,8 +333,17 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         let exitCode: number | null = null
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
-          const result = await runOnHost({
-            adapter, path: found.path!, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
+          const result = acp !== undefined ? await runAcpOnHost({
+            agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, resume: continueRun?.transcript_id, platform,
+            source: input.source ?? process.env, signal: abort.signal, ...(input.acpSpawn === undefined ? {} : { spawn: input.acpSpawn }),
+            git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
+            approve: host.approve === undefined ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
+            sink: {
+              step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
+              session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },
+            },
+          }) : await runOnHost({
+            adapter: adapter!, path: found.path!, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
             source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }),
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             sink: {
@@ -288,12 +356,12 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
           outcome = result.outcome
           exitCode = result.exitCode
         } catch (error: unknown) {
-          outcome = { ok: false, answer: '', failure: 'other', detail: error instanceof CodingError ? error.message : `${adapter.name} could not start on this computer.` }
+          outcome = { ok: false, answer: '', failure: 'other', detail: error instanceof CodingError ? error.message : `${name} could not start on this computer.` }
         }
         clearTimeout(timer)
         busy.delete(input.workspace)
         const aborted = abort.signal.aborted && !timedOut
-        const reason = outcome.ok ? undefined : explainFailure(adapter.name, { signedIn: true, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) })
+        const reason = outcome.ok ? undefined : explainFailure(name, { signedIn: true, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) })
         const closed: ExternalRun = { ...run, status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed', closed_at: now(), steps: [...steps], ...(reason === undefined ? {} : { error: reason }), ...(usage === undefined ? {} : { usage }), ...(windows.size === 0 ? {} : { plan: [...windows.values()] }) }
         await chain
         record(outcome.ok ? finalizeRun(closed, answerText(outcome), undefined) : closed)
@@ -306,7 +374,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       host.open.opened(root, id)
       void result.then(() => { host.open.closed(root, id) }, () => { host.open.closed(root, id) })
       input.ledger.add({
-        id, label: adapter.name, kind: 'coding',
+        id, label: name, kind: 'coding',
         continueWith: (next: StartRequest) => begin({ ...next, continueId: id }),
         stop: async (): Promise<void> => { abort.abort() },
       }, result)
@@ -315,8 +383,8 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       return { id, answer: done.output.map(block => block.text).join(''), ...(done.stopReason === 'completed' ? {} : { stopReason: done.stopReason }) }
     }
     return [{
-      kind: 'coding', id: toolId, label: toolId, aliases: [adapter.name],
-      description: `${adapter.name} writes and changes code in this chat's folder on the user's computer, signed in as the user. Give it the whole task; it reports back what it did.`,
+      kind: 'coding', id: toolId, label: toolId, aliases: [name],
+      description: `${name} writes and changes code in this chat's folder on the user's computer, signed in as the user. Give it the whole task; it reports back what it did.`,
       acceptsModel: true, start: begin,
     }]
   })

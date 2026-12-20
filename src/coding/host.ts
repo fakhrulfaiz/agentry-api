@@ -3,6 +3,8 @@
  * owner's credential, the time limit and where to record runs. Shared through `globalThis` like the sandbox
  * credentials, because the runner is loaded as a separate module by DSH's preset registry.
  */
+import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
+import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 import type { CodingToolId } from './adapter.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
@@ -59,6 +61,8 @@ export interface CodingHost {
   chats: Map<string, ChatCoding>
   /** Runs a model started per chat since a person last wrote. */
   budget: RunBudget
+  /** Ask the person (through the chat's approval level and card) about something a coding tool wants to do; absent: every such request is refused. */
+  approve?(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
   /** Changes when the owner's sign-ins, "Use for coding" or a tool's default model change (`codingRevision`). */
   revision(owner: string): Promise<string>
   /** What each live chat mounted: its owner and the `revision` it read, so a changed one can be refreshed at the next message. */
