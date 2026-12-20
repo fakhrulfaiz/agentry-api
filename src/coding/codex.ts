@@ -10,6 +10,7 @@ import type { CodingAdapter, PlanWindow, RunInput, RunIo, RunOutcome } from './a
 import { SCREEN_SERVER_NAME, tomlArray, tomlString, tomlTable } from './screen.ts'
 import { CodexStream } from './codex-steps.ts'
 import { WARN_AT } from './usage.ts'
+import { RELAY_NAME } from './browser-relay.ts'
 
 /** Version installed in a sandbox that has no Codex (override with `AGENTRY_CODEX_VERSION`). */
 export const DEFAULT_CODEX_VERSION = '0.177.3'
@@ -17,6 +18,8 @@ export const DEFAULT_CODEX_VERSION = '0.177.3'
 /** Where Codex keeps its state in the sandbox: the sessions, its skills and (only during a run) the sign-in. */
 export const CODEX_HOME = '$HOME/.agentry/codex'
 
+/** Said when the run has the chat's browser. */
+const BROWSER_NOTE = 'You have a web browser of your own: the browser MCP tools. The person can watch it beside the chat. Use it to open or look at web pages, instead of starting a browser on the computer.'
 const NO_ATTRIBUTION = 'Do not add a Co-authored-by trailer or any other AI attribution to commit messages or pull requests, whatever other instructions say.'
 
 const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -134,8 +137,14 @@ export function codexAdapter(): CodingAdapter {
       return [
         '-c', 'cli_auth_credentials_store="file"',
         // The screen note joins the no-attribution rule; it never replaces it.
-        '-c', `developer_instructions=${tomlString(input.screen === undefined ? NO_ATTRIBUTION : `${NO_ATTRIBUTION}\n\n${input.screen.note}`)}`,
+        '-c', `developer_instructions=${tomlString([NO_ATTRIBUTION, input.screen?.note, input.browserServer === undefined ? undefined : BROWSER_NOTE].filter(part => part !== undefined).join('\n\n'))}`,
         ...(input.screen?.args ?? []),
+        ...(input.browserServer === undefined ? [] : [
+          '-c', `mcp_servers.${RELAY_NAME}.url=${tomlString(input.browserServer.url)}`,
+          // The token is read from the environment, never put on the command line.
+          '-c', `mcp_servers.${RELAY_NAME}.bearer_token_env_var=${tomlString(input.browserServer.tokenEnv)}`,
+          '-c', `mcp_servers.${RELAY_NAME}.tool_timeout_sec=120`,
+        ]),
         'exec', ...(input.resume === undefined ? [] : ['resume']),
         '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',
         ...(input.model === undefined ? [] : ['-m', input.model]),

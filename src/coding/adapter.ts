@@ -70,6 +70,8 @@ export interface RunInput {
   screen?: { args: readonly string[]; note: string }
   /** Set for a run on "This computer" of a tool that can ask and be answered while it works. */
   host?: RunHost
+  /** The chat's browser as an MCP server on this computer (`browser-relay.ts`), for a tool that calls MCP servers itself; its token is in the environment variable `tokenEnv`. */
+  browserServer?: { url: string; tokenEnv: string }
 }
 
 export interface RunIo {

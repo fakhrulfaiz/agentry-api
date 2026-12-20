@@ -22,6 +22,7 @@ import { ADAPTERS, type CodingAdapter, type CodingToolId, type HostAsk, type Pla
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
 import { codingHost } from './host.ts'
+import { openBrowserRelay, RELAY_NAME, RELAY_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { boundedLines, CodingError, explainFailure, resultText } from './run.ts'
 import { finalizeRun, type CodingStep, type ExternalRun } from './runs.ts'
 import { allowedCoding } from './targets.ts'
@@ -164,17 +165,18 @@ export interface HostRunInput {
   spawn?: HostSpawn
   git?: Record<string, string>
   /** Answers what the tool asks and lends it the chat's browser. Absent: it can ask nobody and refuses itself. */
-  host?: RunHost | undefined
+  host?: RunHost | undefined  /** The chat's browser as an MCP server (`browser-relay.ts`), for a tool that calls MCP servers itself. */
+  browserServer?: { url: string; token: string } | undefined
 }
 
 /** Run the tool once on the host and let the adapter drive it. @throws CodingError when the folder rule or the safe mode refuses. */
 export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
   const { adapter } = input
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${adapter.name} may only work inside the chosen folder.`)
-  const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }), ...(input.host === undefined ? {} : { host: input.host }) }
+  const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }), ...(input.host === undefined ? {} : { host: input.host }), ...(input.browserServer === undefined ? {} : { browserServer: { url: input.browserServer.url, tokenEnv: RELAY_TOKEN_ENV } }) }
   const args = hostArguments(adapter.id, adapter.argv(runInput))
   // The person's own login is used: nothing is passed in to sign the tool in.
-  const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}) })
+  const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}), ...(input.browserServer === undefined ? {} : { [RELAY_TOKEN_ENV]: input.browserServer.token }) })
   const child = (input.spawn ?? realSpawn)(input.path, args, { cwd: input.cwd, env, shell: input.platform === 'win32' && isBatchLauncher(input.path) })
   let exited = false
   const exit = new Promise<number | null>((resolve) => {
@@ -252,6 +254,8 @@ export interface HostAcpInput {
   signal: AbortSignal
   sink: { step(step: CodingStep): void; session(id: string): void }
   approve?: ((ask: AcpPermissionAsk) => Promise<'allowed' | 'rejected' | 'cancelled'>) | undefined
+  /** The chat's browser as an MCP server (`browser-relay.ts`); used only when the agent takes HTTP servers. */
+  browserServer?: { url: string; token: string } | undefined
   spawn?: AcpSpawn
   git?: Record<string, string>
   /** The person's own variables for their own agent; added after the allow-list. */
@@ -273,6 +277,7 @@ export async function runAcpOnHost(input: HostAcpInput): Promise<{ outcome: RunO
   const result = await runAcp({
     agent: input.agent, path: input.path, runId: input.runId, task: input.task, cwd: input.cwd, model: input.model, resume: input.resume, platform: input.platform, source: input.source,
     extraEnv: input.git, ownEnv: input.ownEnv, signal: input.signal, sink: input.sink, approve: input.approve, spawn: spawnIt,
+    ...(input.browserServer === undefined ? {} : { mcpServers: [{ name: RELAY_NAME, url: input.browserServer.url, headers: { authorization: `Bearer ${input.browserServer.token}` } }] }),
   })
   return { outcome: result.outcome, exitCode: result.exitCode }
 }
@@ -397,13 +402,20 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       const execute = async (): Promise<{ output: Array<{ type: 'text'; text: string }>; stopReason: string }> => {
         let outcome: RunOutcome = { ok: false, answer: '', failure: 'other' }
         let exitCode: number | null = null
+        let relay: BrowserRelay | undefined
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
-          const browser = acp !== undefined || host.approve === undefined ? undefined : await input.browser?.().catch(() => undefined)
+          const browser = host.approve === undefined ? undefined : await input.browser?.().catch(() => undefined)
+          // Claude Code reaches the browser through its control channel; Codex and the ACP agents call an MCP server themselves.
+          const relayed = acp !== undefined || adapter?.id === 'codex'
           const runHost: RunHost | undefined = host.approve === undefined || input.canAsk === false ? undefined : {
             approve: ask => askAboutTool(host.approve!, root, id, { workspace: input.workspace, platform }, ask, abort.signal),
-            ...(browser === undefined ? {} : { browser: browserCaller(browser, abort.signal) }),
+            ...(browser === undefined || relayed ? {} : { browser: browserCaller(browser, abort.signal) }),
           }
+          relay = browser === undefined || !relayed ? undefined : await openBrowserRelay(browserCaller(browser, abort.signal), () => {
+            if (run.used_browser !== true && run.status === 'running') record({ ...run, used_browser: true, steps: [...steps] })
+          }).catch(() => undefined)
+          const browserServer = relay === undefined ? undefined : { url: relay.url, token: relay.token }
           const ownEnv = acp?.loadEnv === undefined ? undefined : await acp.loadEnv()
           const result = acp !== undefined ? await runAcpOnHost({
             agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
@@ -411,13 +423,14 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
             confine: input.confine ?? (input.agentCtx.get('sandbox') as AcpConfiner | undefined),
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)), ownEnv,
             approve: host.approve === undefined || input.canAsk === false ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
+            browserServer,
             sink: {
               step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
               session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },
             },
           }) : await runOnHost({
             adapter: adapter!, path: found.path!, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
-            source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }), host: runHost,
+            source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }), host: runHost, browserServer,
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             sink: {
               step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
@@ -432,6 +445,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
           outcome = { ok: false, answer: '', failure: 'other', detail: error instanceof CodingError ? error.message : `${name} could not start on this computer.` }
         }
         clearTimeout(timer)
+        await relay?.close().catch(() => undefined)
         busy.delete(input.workspace)
         const aborted = abort.signal.aborted && !timedOut
         const reason = outcome.ok ? undefined : explainFailure(name, { signedIn: true, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) })

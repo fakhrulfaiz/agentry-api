@@ -59,7 +59,7 @@ export interface AcpRunInput {
   cwd: string
   /** A model id or name to select when the agent offers a model choice in its session config options; otherwise ignored. */
   model?: string | undefined
-  /** MCP servers for the agent; the ones its advertised capabilities cannot use are left out. None are passed today. */
+  /** MCP servers for the agent (the chat's browser); the ones its advertised capabilities cannot use are left out. */
   mcpServers?: readonly AcpMcpSpec[] | undefined
   /** The agent's own session id from an earlier run to continue (`session/resume`, else `session/load`). */
   resume?: string | undefined
