@@ -21,7 +21,7 @@ export interface RoomDirectDeps {
   /** The room's current chat for the bot (made when there is none). */
   sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string>
   /** The coding tool the bot uses as its brain, when it has one. */
-  brainOf(owner: OwnerId, botId: string): Promise<string | undefined>
+  brainOf(owner: OwnerId, botId: string): Promise<{ tool: string; model?: string | null } | undefined>
   start(input: DirectInput): Promise<ExternalRun>
   /** @returns the run as stored now. */
   reread(owner: OwnerId, sessionId: string, runId: string): Promise<ExternalRun | undefined>
@@ -53,7 +53,7 @@ export class RoomDirect {
     if (botId === undefined) return undefined
     const brain = await this.#deps.brainOf(owner, botId)
     // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
-    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain as CodingToolId, task: message.text.trim() }) }
+    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: message.text.trim(), ...(brain.model == null ? {} : { model: brain.model }) }) }
     const tools = await this.#deps.signedIn(owner)
     if (tools.length === 0) return undefined
     const handles = (await listBots(this.#deps.store(), owner)).map(bot => bot.handle)
@@ -62,12 +62,12 @@ export class RoomDirect {
     return { done: this.#run(owner, room.id, botId, message.id, mention) }
   }
 
-  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string }): Promise<void> {
+  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string; model?: string }): Promise<void> {
     let sessionId: string | undefined
     let text: string
     try {
       sessionId = await this.#deps.sessionOf(owner, roomId, botId)
-      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: mention.task, newSession: false })
+      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: mention.task, newSession: false, ...(mention.model === undefined ? {} : { model: mention.model }) })
       await untilDirectEnds(started.id)
       const run = await this.#deps.reread(owner, sessionId, started.id)
       text = run === undefined ? `${started.name} finished.` : runLine(run)

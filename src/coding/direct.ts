@@ -78,6 +78,8 @@ export interface DirectInput {
   sessionId: string
   to: CodingToolId
   task: string
+  /** The model to run with, instead of the tool's saved default (a brain's choice). */
+  model?: string | undefined
   /** Start a new session of the tool instead of continuing its last run in this chat. */
   newSession: boolean
   /** Continue this run (of the same tool, in this chat) instead of "the last run in this chat"; a missing run starts a new session. */
@@ -112,7 +114,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   const root = host.rootSession(input.sessionId)
   const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
   const last = input.continueRunId === undefined ? runs.at(-1) : runs.find(run => run.id === input.continueRunId)
-  const model = await host.defaultModel(input.owner, input.to)
+  const model = input.model ?? await host.defaultModel(input.owner, input.to)
   // Take the sandbox first: a busy sandbox must not wake the session for nothing.
   try {
     reserve(sandboxId, { tool: input.to, ...(model === undefined ? {} : { model }), ...(last === undefined ? {} : { continueRun: last }), ...(input.freshTask === undefined ? {} : { freshTask: input.freshTask }), unreported: true })
@@ -163,7 +165,7 @@ async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionInd
   const root = host.rootSession(input.sessionId)
   const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
   const last = input.continueRunId === undefined ? runs.at(-1) : runs.find(run => run.id === input.continueRunId)
-  const model = await host.defaultModel(input.owner, input.to)
+  const model = input.model ?? await host.defaultModel(input.owner, input.to)
   let finished: (() => void) | undefined
   const ledger = new DelegationLedger({
     opened: (id) => { RUNNING.set(id, new Promise<void>((resolve) => { finished = resolve })) },

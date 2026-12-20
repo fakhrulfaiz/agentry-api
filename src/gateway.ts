@@ -663,7 +663,7 @@ export class AgentsGateway {
     this.roomDirect = new RoomDirect({
       store: () => this.store,
       signedIn: owner => signedInTools(owner),
-      brainOf: async (owner, botId) => (await this.store.agents.get(owner, botId))?.brain?.tool,
+      brainOf: async (owner, botId) => (await this.store.agents.get(owner, botId))?.brain ?? undefined,
       sessionOf: async (owner, roomId, botId) => {
         if (this.roomTurns?.sessionOf === undefined) throw new Error('rooms cannot name a chat')
         return this.roomTurns.sessionOf(owner, roomId, botId)

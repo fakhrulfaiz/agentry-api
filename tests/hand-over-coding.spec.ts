@@ -103,7 +103,7 @@ describe('leadingCodingMention', () => {
 const doneRun = (over: Partial<ExternalRun> = {}): ExternalRun => ({ id: 'run-1', object: 'external_run', session_id: 'sess_a', name: 'Codex', provider: 'codex', prompt: 'fix login', status: 'completed', created_at: 1, closed_at: 2, answer: 'Fixed the login test', changes: [{ path: 'src/login.ts', added: 3, removed: 1 }], ...over }) as ExternalRun
 
 describe('a coding mention in a bot chat', () => {
-  async function setup(signedIn: Array<'codex'>, brain?: string) {
+  async function setup(signedIn: Array<'codex'>, brain?: { tool: string; model?: string | null }) {
     const store = new MemoryStore()
     await store.ensureOwner(owner)
     const bot = await createBlankBot(store, owner, { model: 'm', name: 'Ada' })
@@ -133,10 +133,10 @@ describe('a coding mention in a bot chat', () => {
   })
 
   it('a bot whose brain is a coding tool sends every plain message to it, but not a slash command', async () => {
-    const t = await setup([], 'codex')
+    const t = await setup([], { tool: 'codex', model: 'gpt-5.6-luna' })
     const pending = await t.direct.handle(owner, t.room, t.message('fix login'))
     await pending!.done
-    expect(t.started).toEqual([{ owner, sessionId: 'sess_room', to: 'codex', task: 'fix login', newSession: false }])
+    expect(t.started).toEqual([{ owner, sessionId: 'sess_room', to: 'codex', task: 'fix login', newSession: false, model: 'gpt-5.6-luna' }])
     expect(await t.direct.handle(owner, t.room, t.message('/compact'))).toBeUndefined()
   })
 
