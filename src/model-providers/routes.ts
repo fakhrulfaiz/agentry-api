@@ -179,15 +179,10 @@ export class ModelProvidersApi {
       .map(model => ({ id: model.id, label: model.id, available: model.available, ...('reason' in model ? { reason: model.reason } : {}) })))
   }
 
-  /** The models of the server's own DeepSeek route (not a provider one adds), so a client does not offer one that has no key. */
-  private async builtInModels(services: ModelProviderServices): Promise<Array<{ id: string; available: boolean; reason?: string }>> {
-    try {
-      const models = await services.llm.listModels('deepseek-official')
-      const { configured } = await services.credentials.describe('DEEPSEEK_API_KEY')
-      return models.map(({ id }) => (configured ? { id, available: true } : { id, available: false, reason: 'No API key for DeepSeek' }))
-    } catch {
-      return []
-    }
+  /** Whether the server's own DeepSeek route can run: a model no provider lists goes there, so a client can tell it would fail. */
+  private async defaultRoute(services: ModelProviderServices): Promise<{ available: boolean; reason?: string }> {
+    const { configured } = await services.credentials.describe('DEEPSEEK_API_KEY').catch(() => ({ configured: true }))
+    return configured ? { available: true } : { available: false, reason: 'No API key for DeepSeek' }
   }
 
   private async list(res: ServerResponse, principal: Principal): Promise<void> {
@@ -198,7 +193,7 @@ export class ModelProvidersApi {
     json(res, 200, {
       object: 'list',
       data,
-      built_in_models: await this.builtInModels(services),
+      default_route: await this.defaultRoute(services),
       available: directory.filter(entry => entry.declared !== true).map(entry => ({ id: entry.provider, name: entry.displayName })),
       protocols: PROTOCOLS,
       can_configure: principal.roles.has('agentry-admin'),
