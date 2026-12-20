@@ -130,7 +130,7 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 /** Bot profile CRUD. */
 export class BotRoutes {
   constructor(
-    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>,
+    private readonly host: Pick<GatewayHost, 'thisComputer' | 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>,
     /** Called when a bot is deleted: its chats stop being followed and its open coding runs stop. */
     private readonly forgetBot: (owner: OwnerId, botId: string) => Promise<void> = () => Promise.resolve(),
   ) {}
@@ -146,7 +146,7 @@ export class BotRoutes {
   /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */
   async computers(res: ServerResponse, owner: OwnerId): Promise<void> {
     const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
-    const data = await listBotComputers(this.host.store, owner, async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined)
+    const data = await listBotComputers(this.host.store, owner, async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined, { environmentId: await this.host.thisComputer(owner), sandboxes: provider !== undefined })
     json(res, 200, { object: 'list', now: Math.floor(Date.now() / 1000), data })
   }
 

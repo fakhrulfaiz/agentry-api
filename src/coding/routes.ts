@@ -41,6 +41,8 @@ export interface CodingTool {
   signed_in: boolean
   /** How the person signs in: paste a code, enter a code on the tool's page, or in the sandbox's terminal. */
   sign_in: 'code' | 'device' | 'terminal'
+  /** Signed in with the person's own login on this computer, for chats that run there (only where the API is on their machine). */
+  signed_in_here?: boolean
   /** Epoch seconds of the stored sign-in; `null` when signed out. */
   updated_at: number | null
   /** The default model; `null` for the tool's own. */
@@ -76,6 +78,8 @@ export interface CodingToolsDeps {
   /** How long a stop waits for the run to close before answering (default 3 s). */
   stopWaitMs?: number
   /** Which ACP tools are installed on the host (default: look on its PATH, at most every 30 s). */
+  /** The tools found on the person's own computer, each with whether its own login works there; absent where the API is not on their machine. */
+  hostTools?(): Promise<readonly HostTool[]>
   detectAcp?(tools: readonly CodingToolId[]): Promise<readonly HostTool[]>
 }
 
@@ -102,6 +106,9 @@ export class CodingToolsApi {
   }
 
   /** The tools as the list route answers them (for the harness list). */
+  /** Looks again for the programs on this computer at the next read (one was just installed). */
+  forgetFound(): void { this.#acpSeen = undefined }
+
   async toolsFor(owner: OwnerId): Promise<CodingTool[]> {
     return (await this.#listBody(owner)).data
   }
@@ -131,10 +138,12 @@ export class CodingToolsApi {
       return { id: tool, name: acp.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[tool] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: acp.command, ...(acp.install === undefined ? {} : { install_command: acp.install }) }
     }
     const status = await this.deps.secrets.status(owner, codingSecret(tool))
+    const here = (await this.deps.hostTools?.().catch(() => []))?.find(found => found.tool === tool)
     return {
       id: tool,
       name: ADAPTERS.get(tool)?.name ?? tool,
       signed_in: status.configured,
+      ...(here === undefined ? {} : { installed: here.path !== undefined, signed_in_here: here.signedIn }),
       sign_in: this.deps.signIns.get(tool)?.kind ?? 'terminal',
       updated_at: status.updated_at,
       model: prefs.models[tool] ?? null,

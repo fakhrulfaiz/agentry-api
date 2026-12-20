@@ -333,9 +333,9 @@ export class SessionSetup {
   }
 
   /** The coding tools installed on this computer and whether each is signed in, looked up at most every 30 seconds; with an owner, their own ACP agents too. */
-  async hostCodingTools(owner?: OwnerId): Promise<readonly HostTool[]> {
+  async hostCodingTools(owner?: OwnerId, refresh = false): Promise<readonly HostTool[]> {
     const now = Date.now()
-    if (this.hostToolsCache === undefined || now - this.hostToolsCache.at > 30_000) {
+    if (refresh || this.hostToolsCache === undefined || now - this.hostToolsCache.at > 30_000) {
       const tools = codingHost()?.tools
       this.hostToolsCache = { at: now, tools: detectHostTools(systemDetectDeps(), tools) }
     }

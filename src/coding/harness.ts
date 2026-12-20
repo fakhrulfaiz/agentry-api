@@ -76,14 +76,14 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
   })
   for (const tool of tools) {
     const acp = tool.protocol === 'acp'
-    const available = tool.signed_in
+    const available = tool.signed_in || tool.signed_in_here === true
     const found = discovered.get(tool.id)
     out.push({
       id: codingHarness(tool.id),
       name: tool.name,
       kind: 'coding',
       available,
-      ...(available ? {} : { reason: acp ? `${tool.name} is not installed on this computer` : `${tool.name} is not signed in` }),
+      ...(available ? {} : { reason: acp || (tool.signed_in_here !== undefined && tool.installed !== true) ? `${tool.name} is not installed on this computer` : `${tool.name} is not signed in` }),
       where: acp ? ['desktop'] : ['desktop', 'sandbox'],
       ...(acp && tool.install_command !== undefined ? { install: { command: tool.install_command } } : {}),
       ...(found === undefined ? {} : { models: found.models, models_state: found.models_state }),

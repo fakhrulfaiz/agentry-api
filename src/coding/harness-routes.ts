@@ -27,7 +27,7 @@ import type { CodingTool } from './routes.ts'
 export interface HarnessDeps {
   customAgents: CustomAgents
   /** The deployment's coding tools for the owner (the `GET /agents/coding-tools` data). */
-  tools(owner: OwnerId): Promise<CodingTool[]>
+  tools(owner: OwnerId, refresh?: boolean): Promise<CodingTool[]>
   /** The models Agentry's own loop offers. */
   models(): Promise<Array<{ id: string; label: string; available: boolean; reason?: string }>>
   /** Starts the check (default: really start the program); tests pass a fake spawn. */
@@ -47,7 +47,7 @@ export class HarnessApi {
 
   routes(): Route[] {
     return [
-      { method: 'GET', pattern: '/agents/harnesses', handler: (_req, res, _url, _params, p) => this.harnesses(res, p.owner) },
+      { method: 'GET', pattern: '/agents/harnesses', handler: (_req, res, url, _params, p) => this.harnesses(res, p.owner, url.searchParams.get('refresh') === '1') },
       { method: 'GET', pattern: '/agents/coding-agents', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools/:tool/models', handler: (_req, res, url, params, p) => this.presetModels(res, routeParam(params, 'tool'), url.searchParams.get('refresh') === '1', p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents/check', handler: (req, res, _url, _params, p) => this.checkDraft(req, res, p.owner) },
@@ -58,8 +58,9 @@ export class HarnessApi {
     ]
   }
 
-  async harnesses(res: ServerResponse, owner: OwnerId): Promise<void> {
-    const [models, tools, agents] = await Promise.all([this.deps.models().catch(() => []), this.deps.tools(owner), this.deps.customAgents.list(owner)])
+  /** `refresh` looks again for the programs on this computer (one was just installed or signed in). */
+  async harnesses(res: ServerResponse, owner: OwnerId, refresh = false): Promise<void> {
+    const [models, tools, agents] = await Promise.all([this.deps.models().catch(() => []), this.deps.tools(owner, refresh), this.deps.customAgents.list(owner)])
     const custom: CustomHarness[] = agents.map(agent => ({
       id: agent.id,
       name: agent.name,

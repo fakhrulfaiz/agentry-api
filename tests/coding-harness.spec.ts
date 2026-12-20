@@ -10,6 +10,7 @@ import { ownerId } from '../src/auth/authenticator.ts'
 import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from '../src/coding/acp-check.ts'
 import { CustomAgents } from '../src/coding/custom-agents.ts'
 import { HarnessApi } from '../src/coding/harness-routes.ts'
+import { buildHarnesses } from '../src/coding/harness.ts'
 import type { CodingTool } from '../src/coding/routes.ts'
 import { matchRoute } from '../src/http.ts'
 import { OwnerSecrets } from '../src/secrets/owner-secrets.ts'
@@ -124,6 +125,14 @@ describe.each(stores)('custom ACP agents on the %s store', (_name, open) => {
 })
 
 describe('harness list', () => {
+  it('counts the person\'s own sign-in on this computer, and tells not installed from not signed in', () => {
+    const tool = (over: Partial<CodingTool>): CodingTool => ({ id: 'codex', name: 'Codex', signed_in: false, sign_in: 'device', updated_at: null, model: null, plan: [], plan_seen_at: null, ...over })
+    const entry = (over: Partial<CodingTool>) => buildHarnesses([], [tool(over)], [])[1]
+    expect(entry({ installed: true, signed_in_here: true })).toMatchObject({ available: true })
+    expect(entry({ installed: true, signed_in_here: false })).toMatchObject({ available: false, reason: 'Codex is not signed in' })
+    expect(entry({ installed: false, signed_in_here: false })).toMatchObject({ available: false, reason: 'Codex is not installed on this computer' })
+  })
+
   it('lists Agentry first, then the coding tools with where they run, then custom agents', async () => {
     const h = await harness(new MemoryStore())
     const res = await h.call('GET', '/agents/harnesses')

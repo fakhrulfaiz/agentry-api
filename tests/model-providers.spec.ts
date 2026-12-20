@@ -53,7 +53,8 @@ async function start(roles: Role[]) {
     set: (next) => { for (const [model, kind] of Object.entries(next)) { if (kind === 'chat') kinds.delete(model); else kinds.set(model, kind) } return Promise.resolve() },
     forget: (models) => { for (const model of models) kinds.delete(model); return Promise.resolve() },
   }
-  const routes = new ModelProvidersApi(() => services, live, () => modelKinds).routes()
+  const providersApi = new ModelProvidersApi(() => services, live, () => modelKinds)
+  const routes = providersApi.routes()
   const server = createServer((req, res) => {
     const parts = req.url!.split('/').filter(Boolean)
     const route = routes.find(r => r.method === req.method && r.pattern.split('/').filter(Boolean).length === parts.length)!
@@ -63,10 +64,19 @@ async function start(roles: Role[]) {
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/agents/model-providers`
   const call = (method: string, path = '', body?: unknown) => fetch(`${base}${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })
-  return { call, keys, providers, kinds }
+  return { call, keys, providers, kinds, providersApi }
 }
 
 describe('model providers', () => {
+  it('stands another model in for the default only while DeepSeek has no key and another provider works', async () => {
+    const { call, keys, providersApi } = await start(['agentry-admin'])
+    expect(await providersApi.standIn()).toBeUndefined()
+    await call('POST', '/openrouter', { api_key: 'sk', models: ['a/b'] })
+    expect(await providersApi.standIn()).toBe('a/b')
+    keys.set('DEEPSEEK_API_KEY', 'k')
+    expect(await providersApi.standIn()).toBeUndefined()
+  })
+
   it('says whether the server\'s own DeepSeek route has a key', async () => {
     const { call, keys } = await start([])
     expect((await (await call('GET')).json()).default_route).toEqual({ available: false, reason: 'No API key for DeepSeek' })

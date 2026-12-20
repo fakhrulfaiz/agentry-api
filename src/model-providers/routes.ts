@@ -179,6 +179,16 @@ export class ModelProvidersApi {
       .map(model => ({ id: model.id, label: model.id, available: model.available, ...('reason' in model ? { reason: model.reason } : {}) })))
   }
 
+  /**
+   * The chat model to use in place of the server's default when its own route has no key: the first usable one a provider
+   * lists. `undefined` when the default works, or when there is no other.
+   */
+  async standIn(): Promise<string | undefined> {
+    const services = this.services()
+    if (services === undefined || (await this.defaultRoute(services)).available) return undefined
+    return (await this.modelOptions().catch(() => [])).find(model => model.available)?.id
+  }
+
   /** Whether the server's own DeepSeek route can run: a model no provider lists goes there, so a client can tell it would fail. */
   private async defaultRoute(services: ModelProviderServices): Promise<{ available: boolean; reason?: string }> {
     const { configured } = await services.credentials.describe('DEEPSEEK_API_KEY').catch(() => ({ configured: true }))

@@ -107,6 +107,10 @@ export interface GatewayHost {
   readonly connectWatcher: ConnectWatcher
   readonly ctx: Context
   readonly defaultModelName: () => string
+  /** The owner's "This computer" environment, where the API runs on the person's own machine; else `undefined`. */
+  readonly thisComputer: (owner: OwnerId) => Promise<string | undefined>
+  /** A chat model that can run now, when the server's own route has no key; `undefined` when that route works or nothing else does. */
+  readonly standInModel: () => Promise<string | undefined>
   /** Delegated work still running per chat. */
   readonly openDelegations: import('../delegation/open.ts').OpenDelegations
   readonly delegatePresets: { acquire(owner: string, agentId: string, sandbox?: DelegateSandbox): Promise<DelegatePresetLease>; evictAgent(agentId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined

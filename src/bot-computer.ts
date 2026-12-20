@@ -22,7 +22,7 @@ export interface BotComputerDeps {
   store: Store
   /** Creates a sandbox environment and waits for it; `metadata` is kept on the record. */
   provision: (owner: OwnerId, body: Record<string, unknown>, metadata: Record<string, string>) => Promise<{ id: string }>
-  /** The owner's "This computer" environment, on the local edition: a bot's default computer when there is no sandbox service. */
+  /** The owner's "This computer" environment, where the API runs on the person's own machine: the server is that computer, so a bot "on the server" works on it, and so does every other bot while there is no sandbox service. */
   thisComputer?: ((owner: OwnerId) => Promise<string | undefined>) | undefined
   /** Whether this deployment has the sandbox provider; without it a bot works on the server (default yes). */
   sandboxes?: (() => boolean) | undefined
@@ -55,11 +55,11 @@ export class BotComputers {
   async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
     const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
     if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : this.#deps.thisComputer?.(owner)
-    if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : undefined
+    if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : this.#deps.thisComputer?.(owner)
     const bot = await getBot(this.#deps.store, owner, botId)
     if (bot === undefined) return undefined
     const computer = botComputerOf(bot)
-    if (computer.kind !== 'sandbox' && computer.kind !== 'server' && !this.#available()) return this.#deps.thisComputer?.(owner)
+    if (computer.kind === 'server' || (computer.kind !== 'sandbox' && !this.#available())) return this.#deps.thisComputer?.(owner)
     if (computer.kind === 'own' || computer.kind === 'desktop') return this.ensure(owner, bot)
     if (computer.kind === 'shared') return this.#serial(owner, () => this.#ensureShared(owner, bot.id))
     return computer.environment_id ?? undefined
@@ -203,6 +203,7 @@ export async function listBotComputers(
   store: Store,
   owner: OwnerId,
   overview: () => Promise<ComputerOverview | undefined>,
+  here?: { environmentId: string | undefined; sandboxes: boolean },
 ): Promise<BotComputerRow[]> {
   const bots = (await store.bots.list(owner, { limit: 100 })).data
   const rooms = await listRooms(store, owner)
@@ -213,6 +214,8 @@ export async function listBotComputers(
   const row = async (botId: string, kind: BotComputerKind, environmentId: string | null, roomId?: string): Promise<BotComputerRow> => {
     const base = { bot_id: botId, ...(roomId === undefined ? {} : { room_id: roomId }), kind, environment_id: environmentId }
     const none = (name: string): BotComputerRow => ({ ...base, name, place: null, state: 'none', state_at: null })
+    // Where the API runs on the person's own machine, "the server" is that computer, and so is every bot's computer without a sandbox service.
+    if (here?.environmentId !== undefined && (kind === 'server' || (kind !== 'sandbox' && !here.sandboxes))) return { ...base, environment_id: here.environmentId, name: 'This computer', place: null, state: 'ready', state_at: null }
     if (kind === 'server') return none('This server')
     const record = environmentId === null ? undefined : await store.environments.get(owner, environmentId)
     if (record === undefined) return none(kind === 'shared' ? SHARED_NAME : `${names.get(botId) ?? 'Bot'}'s computer`)
@@ -220,6 +223,8 @@ export async function listBotComputers(
     const known = { ...base, name }
     const changedAt = record.updated_at ?? record.created_at
     const sandboxId = record.provider_metadata['sandbox_id']
+    // A folder on this computer is simply there.
+    if (record.provider === 'host') return { ...known, place: null, state: 'ready', state_at: null }
     if (sandboxId === undefined) {
       return record.status === 'failed' ? { ...known, place: null, state: 'unreachable', state_at: changedAt } : { ...known, place: null, state: 'starting', state_at: changedAt }
     }

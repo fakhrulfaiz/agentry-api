@@ -690,6 +690,7 @@ export class AgentsGateway {
     const codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
       ...(coding === undefined ? {} : { customAgents }),
+      ...(this.sandboxes.get('host') === undefined ? {} : { hostTools: () => this.sessionSetup.hostCodingTools() }),
       secrets: this.ownerSecrets,
       settings: codingSettings,
       signIns,
@@ -701,7 +702,13 @@ export class AgentsGateway {
     this.harnessApi = new HarnessApi({
       customAgents,
       confine: () => { try { return this.ctx.get('sandbox') as AcpConfiner | undefined } catch { return undefined } },
-      tools: owner => codingToolsApi.toolsFor(owner),
+      tools: async (owner, refresh) => {
+        if (refresh === true) {
+          codingToolsApi.forgetFound()
+          await this.sessionSetup.hostCodingTools(owner, true)
+        }
+        return codingToolsApi.toolsFor(owner)
+      },
       models: () => this.modelProviders.modelOptions(),
     })
     if (coding === undefined) {
@@ -1083,6 +1090,8 @@ export class AgentsGateway {
       get composioRelay() { return g.composioRelay },
       get connectWatcher() { return g.connectWatcher },
       get ctx() { return g.ctx },
+      thisComputer: owner => g.environmentRoutes.ensureDefaultComputer(owner),
+      standInModel: () => g.modelProviders.standIn(),
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
       get delegatePresets() { return g.delegatePresets },
       get openDelegations() { return g.openDelegations },

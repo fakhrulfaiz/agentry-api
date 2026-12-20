@@ -3,7 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { BotComputers, SHARED_MARKER } from '../src/bot-computer.ts'
+import { AGENTRY_BOT_ID } from '../src/agent-kind.ts'
+import { ensureAgentryBot } from '../src/agentry-bot.ts'
+import { BotComputers, SHARED_MARKER, listBotComputers } from '../src/bot-computer.ts'
 import { createBlankBot } from '../src/bot-records.ts'
 import { AgentsApiRequestError } from '../src/errors.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
@@ -108,6 +110,11 @@ describe('This computer environment', () => {
     expect(environment).toBe(THIS_COMPUTER_ID)
     expect((await store.environments.get(alice, THIS_COMPUTER_ID))?.provider_metadata[SHARED_MARKER]).toBe('1')
     expect(await computers.directoryFor(alice, bot.id, THIS_COMPUTER_ID)).toBe('bots/wren')
+    // The main bot is "on the server", which here is this computer: it works there too, and the list says so.
+    await ensureAgentryBot(store, alice, 'deepseek-chat')
+    expect(await computers.environmentFor(alice, AGENTRY_BOT_ID)).toBe(THIS_COMPUTER_ID)
+    const rows = await listBotComputers(store, alice, async () => undefined, { environmentId: THIS_COMPUTER_ID, sandboxes: false })
+    expect(rows.map(row => [row.name, row.state, row.environment_id])).toEqual([['This computer', 'ready', THIS_COMPUTER_ID], ['This computer', 'ready', THIS_COMPUTER_ID]])
     // Without the local edition a bot with no sandbox service still works on the server.
     const server = new BotComputers({ store, sandboxes: () => false, provision: async () => { throw new Error('no sandbox here') } })
     expect(await server.environmentFor(alice, bot.id)).toBeUndefined()
