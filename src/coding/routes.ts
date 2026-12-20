@@ -358,8 +358,11 @@ export class CodingToolsApi {
         return
       }
     }
+    // No model named: a run of the owner's default brain agent uses the model chosen there.
+    const defaultBrain = typeof model === 'string' ? undefined : (await this.deps.settings.read(owner).catch(() => undefined))?.default_brain
+    const runModel = typeof model === 'string' ? model : defaultBrain?.tool === to && typeof defaultBrain.model === 'string' ? defaultBrain.model : undefined
     try {
-      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(typeof model === 'string' ? { model } : {}), ...(continued === undefined ? {} : { continueRunId: continued }) })
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))
     } catch (error: unknown) {
       if (error instanceof DirectError) fail(res, error.status, error.code, error.message)
