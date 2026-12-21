@@ -74,3 +74,16 @@ describe('the screen for agents', () => {
     expect(args.join(' ')).not.toContain('t0k')
   })
 })
+
+describe('the person\'s address bar', () => {
+  it('opens only web addresses, and back and forward run only the page\'s own history', async () => {
+    const { parseInputEvent, toCdpCommand } = await import('../src/sandbox/browser-input.ts')
+    expect(parseInputEvent({ type: 'navigate', url: 'https://example.com/a' })).toEqual({ type: 'navigate', url: 'https://example.com/a' })
+    expect(parseInputEvent({ type: 'navigate', url: 'file:///etc/passwd' })).toBeUndefined()
+    expect(parseInputEvent({ type: 'navigate', url: 'javascript:alert(1)' })).toBeUndefined()
+    expect(parseInputEvent({ type: 'history', action: 'eval' })).toBeUndefined()
+    expect(toCdpCommand({ type: 'navigate', url: 'https://example.com/' })).toEqual({ method: 'Page.navigate', params: { url: 'https://example.com/' } })
+    expect(toCdpCommand({ type: 'history', action: 'back' })).toEqual({ method: 'Runtime.evaluate', params: { expression: 'history.back()' } })
+    expect(toCdpCommand({ type: 'history', action: 'reload' })).toEqual({ method: 'Page.reload', params: {} })
+  })
+})

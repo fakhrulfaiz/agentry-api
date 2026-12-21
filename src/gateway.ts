@@ -52,6 +52,8 @@ import { refreshSessionAgent } from './gateway/session-agent.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { isBotAgent } from './agent-kind.ts'
+import { browserCaller } from './coding/host-target.ts'
+import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
 import { RoomDirect } from './room-direct.ts'
@@ -1012,6 +1014,7 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/sessions/:session_id/browser/live', handler: (req, res, _url, params, p) => this.browserRoutes.streamBrowserLive(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/control', handler: (req, res, _url, params, p) => this.browserRoutes.browserControl(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/browser/input', handler: (req, res, _url, params, p) => this.browserRoutes.browserInput(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/sessions/:session_id/browser/open', handler: (req, res, _url, params, p) => this.openBrowserPage(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/artifacts', handler: (_req, res, _url, params, p) => this.artifactRoutes.listArtifacts(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/subagents/:subagent_id/turns/:turn_id/items', handler: (_req, res, _url, params, p) => this.subagentRoutes.listSubagentTurnItems(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/subagents/:subagent_id/turns/:turn_id', handler: (_req, res, _url, params, p) => this.subagentRoutes.getSubagentTurn(res, params, p.owner) },
@@ -1755,6 +1758,29 @@ export class AgentsGateway {
   private async attachFiles(owner: OwnerId, sessionId: string, fileIds: readonly string[], agent: OAIAgent): Promise<AttachedFiles> { return this.sessionEvents.attachFiles(owner, sessionId, fileIds, agent) }
 
   /** Whether the owner's environment on this sandbox is a Desktop (template or image), found by scanning their environments. */
+  /**
+   * `POST /agents/sessions/{id}/browser/open` with `url` (http or https): the person opens a page in the chat's browser
+   * themselves, with the bot's (or chat's) own sign-ins, through the same tool the agent uses. For a chat on This computer
+   * in the desktop app; elsewhere 409 `browser_unavailable` (a sandbox browser is driven by taking control).
+   */
+  private async openBrowserPage(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const row = await this.requireSession(res, owner, sessionId)
+    if (!row) return
+    const body = await readBody(req)
+    const url = webAddress(body['url'])
+    if (url === undefined) return json(res, 400, { error: { type: 'invalid_request_error', code: 'bad_request', message: 'url must be an http or https address.' } })
+    const agent = this.sessionRegistry.get(row.id)?.projector.base.agent ?? configOf(row).agent
+    const cwd = this.sessionRegistry.get(row.id)?.workspace ?? await this.history.workspace(row.id)
+    const chat = await this.sessionSetup.hostChat(owner, configOf(row).environment, isBotAgent(agent) ? agent.id : row.id, cwd, row.id)
+    const browser = chat === undefined ? undefined : await this.sessionSetup.chatBrowser(agent, chat).catch(() => undefined)
+    if (browser === undefined) return json(res, 409, { error: { type: 'invalid_request_error', code: 'browser_unavailable', message: 'This chat has no browser to open a page in.' } })
+    const reply = await browserCaller(browser, AbortSignal.timeout(60_000))({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'browser_navigate', arguments: { url } } }).catch(() => undefined)
+    const result = reply?.['result'] as { isError?: boolean } | undefined
+    if (result === undefined || result.isError === true) return json(res, 502, { error: { type: 'api_error', code: 'browser_failed', message: 'The page could not be opened.' } })
+    json(res, 200, { object: 'session.browser_open', session_id: sessionId, url })
+  }
+
   private async sandboxIsDesktop(owner: OwnerId, sandboxId: string): Promise<boolean> {
     let after: string | undefined
     for (;;) {

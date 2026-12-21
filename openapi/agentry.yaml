@@ -7886,6 +7886,8 @@ paths:
         - `{ type: key, action: down|up, key, code?, key_code?, text?, modifiers? }` (`text` makes the key type it, for example `"\r"` for Enter)
         - `{ type: text, text }` (inserted as typed text, up to 2000 characters)
         - `{ type: resize, width, height }` (the page's size, 320-1920 by 240-1440; restored on hand-back)
+        - `{ type: navigate, url }` (the person's address bar: http or https only)
+        - `{ type: history, action: back|forward|reload }` (the page's own history only)
       requestBody:
         required: true
         content:
@@ -7915,6 +7917,42 @@ paths:
         "404": { description: Session not found. }
         "409": { description: "`not_in_control`: take control first (or another tab took it)." }
         "429": { description: "`input_rate_limited`." }
+  /v1/agents/sessions/{session_id}/browser/open:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: openSessionBrowserPage
+      summary: "The person opens a page in the chat's browser (This computer in the desktop app)"
+      description: "Opens `url` through the same browser tool the agent uses, with the bot's (or chat's) own sign-ins, so the agent goes on from that page. A sandbox chat's browser is driven by taking control instead."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, description: "An http or https address." }
+      responses:
+        "200":
+          description: Opened.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, session_id, url]
+                properties:
+                  object: { const: session.browser_open }
+                  session_id: { type: string }
+                  url: { type: string }
+        "400": { description: "`bad_request`: not an http or https address." }
+        "404": { description: Session not found. }
+        "409": { description: "`browser_unavailable`: this chat has no browser to open a page in." }
+        "502": { description: "`browser_failed`: the page could not be opened." }
   /v1/agents/sessions/{session_id}/artifacts:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
