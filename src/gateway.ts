@@ -404,7 +404,13 @@ export class AgentsGateway {
     this.agentRoutes = new AgentRoutes(host)
     this.toolRoutes = new ToolRoutes(host)
     const botsOn = this.features.enabled('bots')
-    this.botRoutes = botsOn ? new BotRoutes(host, (owner, botId) => this.roomTurns?.forgetBot?.(owner, botId) ?? Promise.resolve()) : undefined
+    this.botRoutes = botsOn ? new BotRoutes(host, (owner, botId) => this.roomTurns?.forgetBot?.(owner, botId) ?? Promise.resolve(), async owner => {
+      try {
+        return (await new CodingSettings(this.ownerSecrets).read(owner)).default_brain
+      } catch {
+        return undefined
+      }
+    }) : undefined
     this.botDepartmentRoutes = botsOn ? new BotDepartmentRoutes(host) : undefined
     this.roomRoutes = botsOn ? new RoomRoutes(host, this.roomTurns!, (owner, sessionId) => this.sessionRoutes.discardSession(owner, sessionId)) : undefined
     const channelVault = new ChannelConfigVault(options.secretsKey, () => this.store.channelConfigs)

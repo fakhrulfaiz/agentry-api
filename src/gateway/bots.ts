@@ -19,7 +19,7 @@ import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, 
 import type { GatewayHost } from './host.ts'
 
 /** @returns the public bot shape, without the internal owner id. */
-function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding'>): Omit<BotProfile, 'owner_id'> {
+function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding' | 'brain'>, defaultBrain?: OAIAgent['brain']): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   delete out.computer_kind
@@ -37,6 +37,8 @@ function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups
   out.tool_groups = agent?.tool_groups ?? {}
   out.mcp_servers = agent?.mcp_servers ?? []
   out.hand_over_coding = agent?.hand_over_coding ?? false
+  // The brain in effect: the bot's own (null: Agentry's loop on purpose), else the owner's default.
+  out.brain = (agent?.brain !== undefined ? agent.brain : defaultBrain) ?? null
   return out as Omit<BotProfile, 'owner_id'>
 }
 
@@ -133,6 +135,8 @@ export class BotRoutes {
     private readonly host: Pick<GatewayHost, 'thisComputer' | 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>,
     /** Called when a bot is deleted: its chats stop being followed and its open coding runs stop. */
     private readonly forgetBot: (owner: OwnerId, botId: string) => Promise<void> = () => Promise.resolve(),
+    /** The owner's default brain, for a bot with none of its own. */
+    private readonly defaultBrain: (owner: OwnerId) => Promise<OAIAgent['brain']> = () => Promise.resolve(undefined),
   ) {}
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -140,7 +144,8 @@ export class BotRoutes {
     await ensureAgentryBot(this.host.store, owner, String(this.host.ctx.agentDefaultModel.currentSelection().model))
     const bots = await listBots(this.host.store, owner)
     bots.sort((a, b) => Number(isCrownedBot(b.id)) - Number(isCrownedBot(a.id)))
-    json(res, 200, { object: 'list', data: await Promise.all(bots.map(async bot => botWire(bot, await this.host.store.agents.get(owner, bot.id)))) })
+    const fallback = await this.defaultBrain(owner)
+    json(res, 200, { object: 'list', data: await Promise.all(bots.map(async bot => botWire(bot, await this.host.store.agents.get(owner, bot.id), fallback))) })
   }
 
   /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */
@@ -157,7 +162,7 @@ export class BotRoutes {
       notFound(res, `Bot "${id}" not found`)
       return
     }
-    json(res, 200, botWire(bot, await this.host.store.agents.get(owner, id)))
+    json(res, 200, botWire(bot, await this.host.store.agents.get(owner, id), await this.defaultBrain(owner)))
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {

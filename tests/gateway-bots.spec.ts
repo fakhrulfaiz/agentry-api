@@ -55,6 +55,19 @@ async function start() {
   return { call, store }
 }
 
+describe.skipIf(!botsEnabled)('a bot\'s brain in /bots', () => {
+  it('is sent with the list and the single bot, null on Agentry\'s own loop', async () => {
+    const { call, store } = await start()
+    const bot = (await call('alice', 'POST', '/bots', {})).body
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.brain).toBeNull()
+    const agent = (await store.agents.get(ownerId('alice'), bot.id))!
+    await store.agents.update(ownerId('alice'), bot.id, { ...agent, brain: { tool: 'claude-code', model: null } })
+    expect((await call('alice', 'GET', `/bots/${bot.id}`)).body.brain).toEqual({ tool: 'claude-code', model: null })
+    const listed = (await call('alice', 'GET', '/bots')).body.data.find((row: { id: string }) => row.id === bot.id)
+    expect(listed.brain).toEqual({ tool: 'claude-code', model: null })
+  })
+})
+
 describe.skipIf(!botsEnabled)('/agents listing with bots', () => {
   it('omits bot-kind rows from the agent list', async () => {
     const { call, store } = await start()
