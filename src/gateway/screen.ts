@@ -9,7 +9,7 @@ export class ScreenRoutes {
   constructor(private readonly ctx: Context, private readonly activity: ScreenActivity = screenActivity) {}
 
   private state(): Record<string, unknown> {
-    return { object: 'agent.screen', available: this.activity.available(this.ctx), busy: this.activity.busy(), stopped: this.activity.stopped, session_id: this.activity.sessionId() }
+    return { object: 'agent.screen', available: this.activity.available(this.ctx), busy: this.activity.busy(), stopped: this.activity.stopped, session_id: this.activity.sessionId(), activity: this.activity.steps() }
   }
 
   show(res: ServerResponse): void {

@@ -12,12 +12,15 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
-import { askToUseScreen, screenActivity, SCREEN_STOPPED_REASON, type ScreenActivity } from './computer-use.ts'
+import { askToUseScreen, screenActivity, SCREEN_STOPPED_REASON, stepLabel, type ScreenActivity } from './computer-use.ts'
 
 /** The server name every brain sees (`mcp__screen__...`). */
 export const SCREEN_NAME = 'screen'
 
 export const SCREEN_NOTE = 'You can use this computer\'s screen: the mcp__screen__ tools. It is the person\'s own computer, and they may be using it. Use it only for desktop apps; for web pages use your browser. If there is a tool that gives the screen API reference, call it first. The first use in a chat asks the person.'
+
+/** The server's tools that touch nothing on the screen. */
+const NOT_STEPS: ReadonlySet<string> = new Set(['cua_get_api_reference', 'cua_reset'])
 
 /** How to start the screen's MCP server. */
 export interface ScreenChild { command: string; args: string[]; env: Record<string, string>; cwd?: string }
@@ -202,7 +205,12 @@ export function gatedScreen(input: GatedScreenInput): GatedScreen {
       if (refused !== undefined) return refusal(message['id'], refused)
       activity.touch(input.sessionId)
     }
+    const params = message['method'] === 'tools/call' ? (message['params'] ?? {}) as Message : undefined
+    const name = String(params?.['name'] ?? '')
+    // Reading the reference or resetting does nothing on the screen.
+    const ended = params === undefined || NOT_STEPS.has(name) ? undefined : activity.step(stepLabel(name, params['arguments']))
     const reply = await server.send(message, input.signal, timeoutMs)
+    ended?.(reply === undefined || reply['error'] !== undefined || (reply['result'] as Message | undefined)?.['isError'] === true)
     if (reply === undefined && message['id'] !== undefined) return { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The screen did not answer.' } }
     return reply
   }

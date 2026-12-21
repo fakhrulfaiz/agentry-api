@@ -24,6 +24,23 @@ export const SCREEN_STOPPED_REASON = 'The person stopped bots from using the scr
 /** How long after an operation the screen counts as in use. */
 const BUSY_MS = 5_000
 
+/** How many steps the Screen view lists. */
+const STEP_LIMIT = 50
+
+/** One screen step: what it is for, how it went, when it started. */
+export interface ScreenStep { id: number; label: string; status: 'running' | 'done' | 'failed'; at: number }
+
+/** The words for a step: the description its caller wrote, else the tool's own name. Never its code or input. */
+export function stepLabel(name: string, args: unknown): string {
+  let value = args
+  if (typeof value === 'string') {
+    try { value = JSON.parse(value) } catch { value = undefined }
+  }
+  const description = (value as { description?: unknown } | null | undefined)?.description
+  const words = typeof description === 'string' ? description.trim() : ''
+  return (words === '' ? name.slice(name.lastIndexOf('__') < 0 ? 0 : name.lastIndexOf('__') + 2) : words).slice(0, 200)
+}
+
 interface Execution { name: string; arguments?: unknown; agent?: unknown }
 
 /** What the tray and the Screen view read: is a bot using the screen, and did the person stop all use. */
@@ -34,6 +51,19 @@ export class ScreenActivity {
   readonly #running = new Set<unknown>()
   #release: ((agent: unknown) => Promise<void>) | undefined
   readonly #closers = new Set<() => void>()
+
+  #steps: ScreenStep[] = []
+  #stepCount = 0
+
+  /** A step started; call the result when it ends. */
+  step(label: string, now = Date.now()): (failed: boolean) => void {
+    const step: ScreenStep = { id: ++this.#stepCount, label, status: 'running', at: now }
+    this.#steps = [step, ...this.#steps].slice(0, STEP_LIMIT)
+    return failed => { step.status = failed ? 'failed' : 'done' }
+  }
+
+  /** Newest first. */
+  steps(): readonly ScreenStep[] { return this.#steps }
 
   /** An operation was submitted for this chat. */
   touch(sessionId: string, now = Date.now()): void {
@@ -149,6 +179,18 @@ export function installComputerUseGate(agentCtx: Context, gate: ComputerUseGate)
     activity.touch(gate.sessionId)
     activity.begin(exec.agent)
     return next()
+  }) as never)
+  scope.on('tools/execute', (async (exec: Execution, next: () => Promise<unknown>): Promise<unknown> => {
+    if (!isScreenTool(exec.name)) return next()
+    const ended = activity.step(stepLabel(exec.name, exec.arguments))
+    let failed = true
+    try {
+      const result = await next()
+      failed = (result as { isError?: boolean } | undefined)?.isError === true
+      return result
+    } finally {
+      ended(failed)
+    }
   }) as never)
   scope.on('tools/post-execute', (async (exec: Execution, _result: unknown, next: () => Promise<unknown>): Promise<unknown> => {
     if (isScreenTool(exec.name)) activity.end(exec.agent)
