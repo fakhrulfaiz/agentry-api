@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { DirectError, startDirect, stopDirect, untilDirectEnds, type DirectDeps } from '../src/coding/direct.ts'
 import { setCodingHost } from '../src/coding/host.ts'
@@ -88,6 +88,28 @@ describe('a direct coding send on a chat on This computer', () => {
     const first = await startDirect(deps, input)
     await expect(startDirect(deps, input)).rejects.toMatchObject({ status: 409, code: 'folder_busy' })
     await untilDirectEnds(first.id)
+  })
+
+  it('asks for the chat\'s tools only for a run of the chat\'s brain', async () => {
+    const { deps, input } = setup({ workspace: '/home/u/brain' })
+    const bridge = vi.fn(() => undefined)
+    setCodingHost(hostWith({ tools: ['claude-code'], approve: async () => 'rejected', findRun: async () => ({ id: 'r', status: 'running' }) as never }))
+    deps.ensureLive = async () => {}
+    deps.host!.chatOf = async () => ({ workspace: '/home/u/brain', bridge })
+    deps.host!.spawn = (() => {
+      const child = new EventEmitter() as EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough; kill(): void; pid: number }
+      const stdout = new PassThrough(); const stderr = new PassThrough()
+      Object.assign(child, { stdin: new PassThrough(), stdout, stderr, pid: 1, kill: () => {} })
+      setTimeout(() => { stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })}\n`); stdout.end(); stderr.end(); child.emit('exit', 0) }, 5)
+      return child as never
+    }) as HostSpawn
+    const finished = () => new Promise(resolve => setTimeout(resolve, 60))
+    await startDirect(deps, input)
+    await finished()
+    expect(bridge).not.toHaveBeenCalled()
+    await startDirect(deps, { ...input, brain: true })
+    await finished()
+    expect(bridge).toHaveBeenCalledTimes(1)
   })
 
   it('Stop ends a run on This computer, which the subagent service does not know', async () => {

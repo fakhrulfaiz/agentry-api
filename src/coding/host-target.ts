@@ -22,6 +22,7 @@ import { ADAPTERS, type CodingAdapter, type CodingToolId, type HostAsk, type Pla
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
 import { codingHost } from './host.ts'
+import type { AgentryCall } from './agentry-tools.ts'
 import { openBrowserRelay, RELAY_NAME, RELAY_TOKEN_ENV, SCREEN_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { appScreen, gatedScreen, SCREEN_NAME, type GatedScreen } from '../screen/brain-screen.ts'
 import { boundedLines, CodingError, explainFailure, resultText } from './run.ts'
@@ -365,6 +366,8 @@ export interface HostCodingTargetsInput {
   browser?: (() => Promise<ChatBrowser | undefined>) | undefined
   /** The agent has this computer's screen on (`OAIAgent.screen`): the run gets it too, through `gatedScreen`. */
   screen?: boolean | undefined
+  /** The chat's own tools for a Claude Code run (`agentry-tools.ts`); asked for when a run starts. */
+  bridge?: ((runId: string, signal: AbortSignal) => AgentryCall | undefined) | undefined
 }
 
 const answerText = (outcome: RunOutcome): string => outcome.answer
@@ -414,6 +417,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         let relay: BrowserRelay | undefined
         let screenRelay: BrowserRelay | undefined
         let screenCall: GatedScreen | undefined
+        let agentry: AgentryCall | undefined
         try {
           const model = request.model ?? await host.defaultModel(input.owner, toolId)
           const browser = host.approve === undefined ? undefined : await input.browser?.().catch(() => undefined)
@@ -431,6 +435,8 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
           const screenTarget = input.screen === true && host.approve !== undefined && input.canAsk !== false ? appScreen() : undefined
           screenCall = screenTarget === undefined ? undefined : gatedScreen({ target: screenTarget, sessionId: root, runId: id, ask: host.approve!, signal: abort.signal })
           if (screenCall !== undefined && runHost !== undefined && !relayed) runHost.screen = screenCall
+          agentry = runHost === undefined || adapter?.id !== 'claude-code' ? undefined : input.bridge?.(id, abort.signal)
+          if (agentry !== undefined) runHost!.agentry = agentry
           screenRelay = screenCall === undefined || !relayed ? undefined : await openBrowserRelay(screenCall).catch(() => undefined)
           const screenServer = screenRelay === undefined ? undefined : { url: screenRelay.url, token: screenRelay.token }
           const ownEnv = acp?.loadEnv === undefined ? undefined : await acp.loadEnv()
@@ -465,6 +471,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         await relay?.close().catch(() => undefined)
         await screenRelay?.close().catch(() => undefined)
         screenCall?.close()
+        agentry?.close()
         busy.delete(input.workspace)
         const aborted = abort.signal.aborted && !timedOut
         const reason = outcome.ok ? undefined : explainFailure(name, { signedIn: true, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) })

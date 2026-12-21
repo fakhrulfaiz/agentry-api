@@ -106,6 +106,7 @@ import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
 import { ScreenRoutes } from './gateway/screen.ts'
 import { watchAgents } from './screen/host-switch.ts'
+import { agentryTools, type AgentryCall } from './coding/agentry-tools.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
@@ -665,7 +666,12 @@ export class AgentsGateway {
           const chat = await this.sessionSetup.hostChat(owner, environment, isBotAgent(agent) ? agent.id : row.id, cwd, row.id)
           // The screen follows the agent as it is now (a bot changed since the chat began included).
           const live = this.sessionRegistry.get(row.id)?.projector.base.agent ?? agent
-          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat), screen: live.screen === true }
+          // Looked up when the run starts: the chat is made live first.
+          const bridge = (runId: string, signal: AbortSignal): AgentryCall | undefined => {
+            const running = this.ctx.agents.get(SessionId(row.id))
+            return running === undefined ? undefined : agentryTools({ ctx: this.ctx, agent: running, sessionId: row.id, runId, signal, ask: (sessionId, request) => this.approvals.ask(sessionId, request) })
+          }
+          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat), screen: live.screen === true, bridge }
         },
         tools: owner => this.sessionSetup.hostCodingTools(owner),
       },

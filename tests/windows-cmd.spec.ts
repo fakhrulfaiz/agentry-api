@@ -21,7 +21,7 @@ describe('a .cmd launcher on Windows', () => {
 
   it('takes Claude Code lent both the browser and the screen (npm installs it as claude.cmd)', () => {
     const server = async () => undefined
-    const args = claudeCodeAdapter().argv({ task: 'hi', cwd: 'C:\\work', sessionId: 's1', host: { approve: async () => 'allowed', browser: server, screen: server } })
+    const args = claudeCodeAdapter().argv({ task: 'hi', cwd: 'C:\\work', sessionId: 's1', host: { approve: async () => 'allowed', browser: server, screen: server, agentry: server } })
     expect(() => batchCommandLine('C:\\x\\claude.cmd', args)).not.toThrow()
   })
 })

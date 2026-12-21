@@ -15,7 +15,7 @@ import { MemorySessionDataService, createLiveSession } from './support/live-sess
 async function composed() {
   const ctx = new Context()
   onTestFinished(() => ctx.fiber.dispose())
-  for (const plugin of [MemorySessionDataService, SessionStore, SessionProjectionRegistry, ApprovalService, SystemPrompt, Tools, NativeRegistry]) await ctx.plugin(plugin as never)
+  for (const plugin of [MemorySessionDataService, SessionStore, SessionProjectionRegistry, ApprovalService, SystemPrompt, Tools, NativeRegistry]) await ctx.plugin(plugin as never, undefined as never)
   // No `turn/start`: a brain's run has no open turn.
   const agent = { session: await createLiveSession(ctx, { id: SessionId('s1') }) }
   const ran: string[] = []

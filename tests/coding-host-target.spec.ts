@@ -146,6 +146,66 @@ describe('a run on this computer', () => {
     fetched.mockRestore()
   })
 
+  it('lends Claude Code the chat\'s own tools over the same pipe, asking nothing itself, and ends them with the run', async () => {
+    const answers: Array<Record<string, any>> = []
+    let args: readonly string[] = []
+    const requests = [
+      { request_id: 'r1', request: { subtype: 'mcp_message', server_name: 'agentry', message: { jsonrpc: '2.0', id: 3, method: 'tools/list' } } },
+      { request_id: 'r2', request: { subtype: 'can_use_tool', tool_name: 'mcp__agentry__gmail_send_email', input: { to: 'a@b.c' }, tool_use_id: 't2' } },
+    ]
+    const spawn: HostSpawn = (_path, given) => {
+      args = given
+      const child = new EventEmitter() as EventEmitter & Record<string, unknown>
+      const stdin = new PassThrough(); const stdout = new PassThrough(); const stderr = new PassThrough()
+      Object.assign(child, { stdin, stdout, stderr, pid: 1, kill: () => { child.emit('exit', null) } })
+      let text = ''
+      stdin.on('data', (chunk) => {
+        text += String(chunk)
+        for (let at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n')) {
+          const frame = JSON.parse(text.slice(0, at)); text = text.slice(at + 1)
+          if (frame.type === 'user') for (const r of requests) stdout.write(`${JSON.stringify({ type: 'control_request', ...r })}\n`)
+          if (frame.type === 'control_response') answers.push(frame.response)
+          if (answers.length === requests.length) stdout.write(`${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' })}\n`)
+        }
+      })
+      stdin.on('end', () => { stdout.end(); stderr.end(); setTimeout(() => child.emit('exit', 0), 5) })
+      return child as never
+    }
+    const approve = vi.fn(async () => 'rejected' as const)
+    setCodingHost(hostWith({ approve }))
+    const close = vi.fn()
+    const bridge = vi.fn(() => Object.assign(async (message: Record<string, unknown>) => ({ jsonrpc: '2.0', id: message['id'], result: { tools: [{ name: 'gmail_send_email' }] } }), { close }))
+    const [target] = hostCodingTargets({
+      owner, workspace: '/home/u/proj', delegation: undefined, tools: [{ tool: 'claude-code', name: 'Claude Code', path: '/c', signedIn: true }], wait: true, agentCtx: { get: () => undefined } as unknown as Context,
+      ledger: new DelegationLedger(), platform: 'linux', source, spawn, bridge,
+    })
+    await target!.start({ task: 'go', exec: { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal } as never })
+    const by = Object.fromEntries(answers.map(a => [a['request_id'], a['response']]))
+    expect(args.join(' ')).toContain('"agentry":{"type":"sdk","name":"agentry"}')
+    expect(by['r1']).toEqual({ mcp_response: { jsonrpc: '2.0', id: 3, result: { tools: [{ name: 'gmail_send_email' }] } } })
+    expect(by['r2'].behavior).toBe('allow')
+    expect(approve).not.toHaveBeenCalled()
+    expect(close).toHaveBeenCalledTimes(1)
+  })
+
+  it('offers no chat tools without them, or when nobody can be asked', async () => {
+    setCodingHost(hostWith({ approve: async () => 'rejected' }))
+    const bridge = vi.fn(() => Object.assign(async () => undefined, { close: vi.fn() }))
+    const seen: Seen[] = []
+    const tools = [{ tool: 'claude-code' as const, name: 'Claude Code', path: '/c', signedIn: true }]
+    const base = { owner, delegation: undefined, tools, wait: true, agentCtx: { get: () => undefined } as unknown as Context, platform: 'linux' as const, source, spawn: fakeSpawn(seen) }
+    const start = async (over: Record<string, unknown>, workspace: string) => {
+      const [target] = hostCodingTargets({ ...base, workspace, ledger: new DelegationLedger(), ...over })
+      await target!.start({ task: 'go', exec: { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal } as never })
+    }
+    // The fake ends on the closed input, which a run with a host keeps open until its result: give these no host.
+    await start({ canAsk: false, bridge }, '/home/u/one')
+    setCodingHost(hostWith({}))
+    await start({}, '/home/u/two')
+    expect(bridge).not.toHaveBeenCalled()
+    for (const run of seen) expect(run.args.join(' ')).not.toContain('agentry')
+  })
+
   it('never bypasses the tool\'s own permission checks', () => {
     for (const tool of ['claude-code', 'codex'] as const) {
       const raw = ADAPTERS.get(tool)!.argv({ task: 't', cwd: '/x', sessionId: 's' })

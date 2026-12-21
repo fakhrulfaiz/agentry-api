@@ -56,6 +56,8 @@ export interface RunHost {
   browser?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
   /** The same for this computer's screen (`src/screen/brain-screen.ts`), which asks the person itself. Absent: no screen. */
   screen?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
+  /** The same for the chat's own Agentry tools (`agentry-tools.ts`), which ask the person themselves. Absent: none. */
+  agentry?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
 }
 
 export interface RunInput {

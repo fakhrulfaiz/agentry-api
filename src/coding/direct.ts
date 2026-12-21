@@ -14,7 +14,7 @@ import type { SessionIndexRow, Store } from '../store/store.ts'
 import { acpAgent, isCustomToolId } from './acp-agents.ts'
 import { ADAPTERS, type CodingToolId } from './adapter.ts'
 import { codingHost } from './host.ts'
-import { hostCodingTargets, type ChatBrowser, type HostTool } from './host-target.ts'
+import { hostCodingTargets, type ChatBrowser, type HostTool, type HostCodingTargetsInput } from './host-target.ts'
 import { CodingError, release, reserve, SandboxBusyError } from './run.ts'
 import type { ExternalRun } from './runs.ts'
 
@@ -39,7 +39,7 @@ export interface DirectDeps {
   sandboxIdOf(owner: OwnerId, sessionId: string): Promise<string | undefined>
   /** "This computer": the folder a chat without a sandbox works in, and the tools installed there. Absent: such a chat cannot run a coding tool. */
   host?: {
-    chatOf(owner: OwnerId, row: SessionIndexRow): Promise<{ workspace: string; browser?: () => Promise<ChatBrowser | undefined>; screen?: boolean } | undefined>
+    chatOf(owner: OwnerId, row: SessionIndexRow): Promise<{ workspace: string; browser?: () => Promise<ChatBrowser | undefined>; screen?: boolean; bridge?: HostCodingTargetsInput['bridge'] } | undefined>
     tools(owner: OwnerId): Promise<readonly HostTool[]>
     /** Starts an ACP agent's process (tests). */
     acpSpawn?: Parameters<typeof hostCodingTargets>[0]['acpSpawn']
@@ -157,7 +157,7 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
  * The same direct run on "This computer": through the host runner, in the chat's folder, under the folder rules of
  * delegation (`host-target.ts`), signed in as the person is, with no model turn. One run per folder.
  */
-async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionIndexRow, chat: { workspace: string; browser?: () => Promise<ChatBrowser | undefined>; screen?: boolean }, name: string): Promise<ExternalRun> {
+async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionIndexRow, chat: { workspace: string; browser?: () => Promise<ChatBrowser | undefined>; screen?: boolean; bridge?: HostCodingTargetsInput['bridge'] }, name: string): Promise<ExternalRun> {
   const host = codingHost()!
   const tools = (await deps.host!.tools(input.owner)).filter(tool => tool.tool === input.to)
   const found = tools[0]
@@ -176,7 +176,7 @@ async function startOnHost(deps: DirectDeps, input: DirectInput, row: SessionInd
     closed: (id) => { finished?.(); RUNNING.delete(id) },
   })
   const target = hostCodingTargets({
-    owner: input.owner, workspace: chat.workspace, browser: chat.browser, screen: chat.screen, canAsk, ...(input.brain === true ? { brain: true } : {}), delegation: undefined, tools, wait: false, direct: true, ledger,
+    owner: input.owner, workspace: chat.workspace, browser: chat.browser, screen: chat.screen, canAsk, ...(input.brain === true ? { brain: true, bridge: chat.bridge } : {}), delegation: undefined, tools, wait: false, direct: true, ledger,
     agentCtx: deps.ctx, ...(deps.host?.source === undefined ? {} : { source: deps.host.source }),
     ...(deps.host?.acpSpawn === undefined ? {} : { acpSpawn: deps.host.acpSpawn }), ...(deps.host?.spawn === undefined ? {} : { spawn: deps.host.spawn }),
   })[0]
