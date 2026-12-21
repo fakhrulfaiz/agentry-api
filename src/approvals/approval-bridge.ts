@@ -338,7 +338,8 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
           kind: 'user_question',
           prompt: req.questions.map(item => item.question).join('\n'),
           options: only?.options?.map(option => option.label) ?? [],
-          ...(only === undefined ? { questions: req.questions } : {}),
+          // A single question with a presentation intent (DSH's app approval) keeps its item so the client can draw it.
+          ...(only === undefined || only.intent !== undefined ? { questions: req.questions } : {}),
           ...(subagentId === undefined ? {} : { subagent_id: subagentId }),
           can_remember: false,
         },
