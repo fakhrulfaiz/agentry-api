@@ -76,8 +76,8 @@ export function claudeCodeAdapter(): CodingAdapter {
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
         ...(input.model === undefined ? [] : ['--model', input.model]),
         ...(input.host === undefined ? [] : CONTROL_ARGS),
-        // One note for what the host lends (the flag is given once).
-        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE].filter(note => note !== undefined).join('\n\n')]),
+        // One note for what the host lends (the flag is given once), on one line: a `claude.cmd` cannot carry a line break.
+        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE].filter(note => note !== undefined).join(' ')]),
         ...sdkArgs(sdkServers(input.host)),
         // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
         ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
