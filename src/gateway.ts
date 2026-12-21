@@ -105,6 +105,7 @@ import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConf
 import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
 import { ScreenRoutes } from './gateway/screen.ts'
+import { watchAgents } from './screen/host-switch.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
@@ -1195,7 +1196,8 @@ export class AgentsGateway {
    * @param store - opened store; its rejections answer 503 `store_unavailable`.
    */
   attachStore(store: Store): void {
-    this.#store = guardStore(store)
+    const guarded = guardStore(store)
+    this.#store = { ...guarded, agents: watchAgents(guarded.agents) }
     this.#storeError = undefined
     this.#knownOwners.clear()
   }

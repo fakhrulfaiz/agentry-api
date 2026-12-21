@@ -269,7 +269,7 @@ export class SessionSetup {
    */
   mountHostScreen(agentCtx: Context, resolved: OAIAgent, chat: HostChat): void {
     if (chat.chatId === undefined) return
-    installComputerUseGate(agentCtx, { screen: resolved.screen === true })
+    installComputerUseGate(agentCtx, { screen: resolved.screen === true, sessionId: chat.chatId, approve: codingHost()?.approve })
   }
 
   /** The desktop app's browser for a tool that works in this chat: the same page and profile the chat itself uses. */

@@ -1,40 +1,60 @@
 /**
- * DSH's computer use under Agentry's rules: refused with the switch off or after Stop, otherwise put to the approval
- * bridge (which the chat's level and "Always allow" then decide), and the activity the tray reads.
+ * DSH's computer use under Agentry's rules: refused with the switch off or after Stop; one question per chat (the
+ * approval bridge's level and "Always allow" decide who answers); the activity the tray reads; the host-wide switch.
  */
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import type { ExternalApproval } from '../src/approvals/approval-bridge.ts'
 import { decideRequest, describeRequest } from '../src/approvals/levels.ts'
-import { installComputerUseGate, programExcerpt, ScreenActivity, SCREEN_OFF_REASON, SCREEN_STOPPED_REASON } from '../src/screen/computer-use.ts'
+import { forgetScreenAnswers, installComputerUseGate, ScreenActivity, SCREEN_OFF_REASON, SCREEN_REFUSED_REASON, SCREEN_STOPPED_REASON, USE_SCREEN } from '../src/screen/computer-use.ts'
+import { anyScreenOn, HostComputerUse, watchAgents } from '../src/screen/host-switch.ts'
 
 type Hook = (exec: { name: string; arguments?: unknown; agent?: unknown }, ...rest: unknown[]) => Promise<unknown>
 
-function gateOf(screen: boolean, activity = new ScreenActivity()) {
+afterEach(() => { forgetScreenAnswers() })
+
+function gateOf(screen: boolean, answers: Array<'allowed-once' | 'rejected'> = ['allowed-once'], activity = new ScreenActivity()) {
   const hooks = new Map<string, Hook>()
-  installComputerUseGate({ on: (event: string, fn: Hook) => { hooks.set(event, fn) } } as unknown as Context, { screen, activity })
+  const asked: ExternalApproval[] = []
+  installComputerUseGate({ on: (event: string, fn: Hook) => { hooks.set(event, fn) } } as unknown as Context, {
+    screen, sessionId: 'sess_1', activity,
+    approve: async (_session, request) => { asked.push(request); return answers.shift() ?? 'rejected' },
+  })
   const call = (name: string, args: unknown = {}, agent: unknown = {}) => hooks.get('tools/pre-execute')!({ name, arguments: args, agent }, async () => 'ran')
-  return { call, activity, hooks }
+  return { call, activity, asked }
 }
 
 describe('the computer-use gate', () => {
   it('refuses with the switch off, after Stop, and lets other tools through', async () => {
-    expect(await gateOf(false).call('cua_run_code')).toEqual({ kind: 'deny', reason: SCREEN_OFF_REASON })
+    const off = gateOf(false)
+    expect(await off.call('cua_run_code')).toEqual({ kind: 'deny', reason: SCREEN_OFF_REASON })
+    expect(off.asked).toEqual([])
     const stopped = gateOf(true)
     await stopped.activity.setStopped(true)
     expect(await stopped.call('cua_run_code')).toEqual({ kind: 'deny', reason: SCREEN_STOPPED_REASON })
-    expect(await gateOf(false).call('bash')).toBe('ran')
+    expect(await off.call('bash')).toBe('ran')
   })
 
-  it('asks with the switch on, showing the program; the chat\'s level decides who answers', async () => {
-    const { call } = gateOf(true)
-    const decision = await call('cua_run_code', { code: 'await app.click(\n "Send")' }) as { kind: string; reason: string }
-    expect(decision.kind).toBe('ask')
-    expect(decision.reason).toContain('await app.click( "Send")')
-    const info = describeRequest({ toolName: 'cua_run_code' }, undefined, 'mcp__composio__')
+  it('asks once per chat, then runs every program unasked', async () => {
+    const { call, asked } = gateOf(true)
+    expect(await call('cua_run_code')).toBe('ran')
+    expect(await call('cua_run_code')).toBe('ran')
+    expect(asked.map(a => a.toolName)).toEqual([USE_SCREEN])
+  })
+
+  it('a no refuses the call and asks again next time', async () => {
+    const { call, asked } = gateOf(true, ['rejected', 'allowed-once'])
+    expect(await call('cua_run_code')).toEqual({ kind: 'deny', reason: SCREEN_REFUSED_REASON })
+    expect(await call('cua_run_code')).toBe('ran')
+    expect(asked).toHaveLength(2)
+  })
+
+  it('Full access and an always-allow entry skip the question; Ask and Auto-accept edits do not', () => {
+    const info = describeRequest({ toolName: USE_SCREEN }, { name: USE_SCREEN, arguments: {} }, 'mcp__composio__')
     expect(decideRequest({ level: 'full', alwaysAllow: [], info })).toBe('level')
     expect(decideRequest({ level: 'ask', alwaysAllow: [], info })).toBeUndefined()
     expect(decideRequest({ level: 'edits', alwaysAllow: [], info })).toBeUndefined()
-    expect(decideRequest({ level: 'ask', alwaysAllow: ['tool:cua_run_code'], info })).toBe('always_allow')
+    expect(decideRequest({ level: 'ask', alwaysAllow: ['tool:use_screen'], info })).toBe('always_allow')
   })
 
   it('Stop ends running programs and clears busy', async () => {
@@ -42,8 +62,7 @@ describe('the computer-use gate', () => {
     const released: unknown[] = []
     activity.watch({ on: () => undefined, get: (name: string) => name === 'cuaPrograms' ? { release: async (agent: unknown) => { released.push(agent) } } : undefined } as unknown as Context)
     const agent = { id: 1 }
-    const { call } = gateOf(true, activity)
-    await call('cua_run_code', {}, agent)
+    await gateOf(true, ['allowed-once'], activity).call('cua_run_code', {}, agent)
     activity.touch('sess_1')
     expect(activity.busy()).toBe(true)
     expect(activity.sessionId()).toBe('sess_1')
@@ -57,6 +76,41 @@ describe('the computer-use gate', () => {
     activity.touch('s', 1000)
     expect(activity.busy(5000)).toBe(true)
     expect(activity.busy(7000)).toBe(false)
-    expect(programExcerpt({ code: 'x'.repeat(500) }).length).toBe(240)
+  })
+})
+
+describe('the host-wide switch', () => {
+  const agents = (list: Array<{ id: string; screen?: boolean }>) => ({
+    list: async () => ({ object: 'list', data: list, first_id: null, last_id: null, has_more: false }),
+  }) as never
+
+  it('finds an agent or bot with the screen on', async () => {
+    expect(await anyScreenOn({ agents: agents([{ id: 'a' }, { id: 'b', screen: true }]) }, ['local' as never])).toBe(true)
+    expect(await anyScreenOn({ agents: agents([{ id: 'a' }]) }, ['local' as never])).toBe(false)
+  })
+
+  it('turns DSH\'s computer use on or off when the answer changes, and only then', async () => {
+    const updates: unknown[] = []
+    const ctx = { settings: { update: async (ns: string, patch: object) => { updates.push([ns, patch]) } }, logger: { debug: () => undefined } } as unknown as Context
+    let list: Array<{ id: string; screen?: boolean }> = []
+    const host = new HostComputerUse()
+    host.attach(ctx, { agents: agents(list) as never } as never, ['local' as never])
+    await host.settled()
+    list = [{ id: 'a', screen: true }]
+    const store = { agents: { list: async () => ({ data: list, last_id: null, has_more: false }) } }
+    host.attach(ctx, store as never, ['local' as never])
+    await host.settled()
+    host.changed(); await host.settled()
+    expect(updates).toEqual([['ui-cua', { enabled: false }], ['ui-cua', { enabled: true }]])
+  })
+
+  it('tells the switch after an agent is created, updated or deleted', async () => {
+    let changes = 0
+    const base = { create: async (_o: unknown, v: unknown) => v, update: async (_o: unknown, _i: unknown, v: unknown) => v, delete: async () => true } as never
+    const watched = watchAgents(base, () => { changes++ })
+    await watched.create('o' as never, { id: 'a' } as never)
+    await watched.update('o' as never, 'a', { id: 'a' } as never)
+    await watched.delete('o' as never, 'a')
+    expect(changes).toBe(3)
   })
 })

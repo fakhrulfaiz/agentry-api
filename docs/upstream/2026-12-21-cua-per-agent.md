@@ -10,4 +10,6 @@ Agentry has a per-agent and per-bot switch, "This computer's screen". DSH regist
 
 ## What Agentry does now
 
-At call time, on the agent scope: a `tools/pre-execute` listener (`src/screen/computer-use.ts`) refuses `cua_run_code` and `cua` with a model-facing reason when the switch is off or the person pressed Stop, and otherwise returns an `ask` decision so the chat's approval level and "Always allow" apply. The tool stays visible; a model that tries it is told why it cannot.
+At call time, on the agent scope: a `tools/pre-execute` listener (`src/screen/computer-use.ts`) refuses `cua_run_code` and `cua` with a model-facing reason when the switch is off or the person pressed Stop, and otherwise asks once per chat. The tool stays visible; a model that tries it is told why it cannot.
+
+Added the same day: while no agent or bot has the switch on, Agentry turns computer use off for the whole host (`src/screen/host-switch.ts`), so the cost is only paid while at least one does.

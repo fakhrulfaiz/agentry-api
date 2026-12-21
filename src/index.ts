@@ -20,6 +20,7 @@
  */
 
 import { screenActivity } from './screen/computer-use.ts'
+import { hostComputerUse } from './screen/host-switch.ts'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -741,6 +742,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   let sessionStore: Store | undefined
   ctx.effect(() => openStore(ctx, config.database, gateway, sweep, async (attached) => {
     sessionStore = attached
+    // DSH's computer use stays off while no agent or bot has the screen switch on (src/screen/host-switch.ts).
+    const stopWatching = hostComputerUse.attach(ctx, attached, [LOCAL_OWNER as OwnerId])
     let stopChannels: () => Promise<void> = async () => undefined
     const reloadChannels = async () => {
       const stopCurrent = stopChannels
@@ -789,6 +792,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       clearTimeout(retry)
       restartChannelRuntime = undefined
       sessionStore = undefined
+      stopWatching()
       await stopChannels()
     }
   }), 'agents-api: postgres store')
