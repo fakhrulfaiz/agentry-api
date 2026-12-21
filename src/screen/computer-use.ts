@@ -1,5 +1,6 @@
 /**
- * This computer's screen (desktop app only) runs on DSH's own computer use (`cua_run_code`, loaded by `dsh-web-app`).
+ * This computer's screen (desktop app only) runs on DSH's own computer use: `cua_run_code` on Windows and macOS (loaded by
+ * `dsh-web-app`), the `mcp__cua-driver-mcp__*` tools of DSH's cua-driver adapter on Linux (`profiles/local.patch.yml`).
  * Agentry adds its controls on top, at call time: the agent's or bot's "This computer's screen" switch, the tray's
  * Stop, and one question per chat (through the approval bridge, so the chat's level and "Always allow" apply). DSH keeps
  * the tool and its guidance visible to every agent: it cannot be hidden per agent (docs/upstream/2026-12-21-cua-per-agent.md).
@@ -10,6 +11,12 @@ import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 
 /** DSH's computer-use tools: the program tool, and the raw one of a `cua` preset. */
 export const CUA_TOOLS: ReadonlySet<string> = new Set(['cua_run_code', 'cua'])
+
+/** The tools of DSH's cua-driver adapter (Linux) come under this MCP namespace. */
+export const CUA_DRIVER_PREFIX = 'mcp__cua-driver-mcp__'
+
+/** Whether a tool is one of the computer-use tools the gate covers. */
+export const isScreenTool = (name: string): boolean => CUA_TOOLS.has(name) || name.startsWith(CUA_DRIVER_PREFIX)
 
 export const SCREEN_OFF_REASON = 'This computer\'s screen is off for this agent or bot. The person can turn on This computer\'s screen in its settings.'
 export const SCREEN_STOPPED_REASON = 'The person stopped bots from using the screen.'
@@ -26,6 +33,7 @@ export class ScreenActivity {
   #sessionId: string | undefined
   readonly #running = new Set<unknown>()
   #release: ((agent: unknown) => Promise<void>) | undefined
+  readonly #closers = new Set<() => void>()
 
   /** An operation was submitted for this chat. */
   touch(sessionId: string, now = Date.now()): void {
@@ -42,10 +50,17 @@ export class ScreenActivity {
     this.stopped = stopped
     if (!stopped) return
     this.#busyUntil = 0
+    for (const close of [...this.#closers]) close()
     const release = this.#release
     if (release === undefined) return
     await Promise.allSettled([...this.#running].map(agent => release(agent)))
     this.#running.clear()
+  }
+
+  /** Something that ends when the person stops all screen use (a brain's screen server); call the result to forget it. */
+  track(close: () => void): () => void {
+    this.#closers.add(close)
+    return () => { this.#closers.delete(close) }
   }
 
   begin(agent: unknown): void { if (agent !== undefined) this.#running.add(agent) }
@@ -64,7 +79,7 @@ export class ScreenActivity {
   /** Whether a computer-use provider is mounted in this host. */
   available(ctx: Context): boolean {
     const host = ctx as unknown as { get?: (name: string) => unknown }
-    return host.get?.('cuaAccess') !== undefined || host.get?.('cuaPrograms') !== undefined
+    return host.get?.('cuaAccess') !== undefined || host.get?.('cuaPrograms') !== undefined || host.get?.('computerUse') !== undefined
   }
 }
 
@@ -82,6 +97,29 @@ const allowedChats = new Set<string>()
 /** For tests. */
 export function forgetScreenAnswers(): void { allowedChats.clear() }
 
+/**
+ * The question of a chat's first screen use, asked once (Full access and "Always allow" skip it). Used by the chat's own
+ * computer-use calls and by its agent brain's relay, so one answer covers both.
+ * @returns why the screen may not be used, or `undefined` when it may.
+ */
+export async function askToUseScreen(input: {
+  sessionId: string
+  approve: ComputerUseGate['approve']
+  runId?: string | undefined
+  signal?: AbortSignal | undefined
+}): Promise<string | undefined> {
+  if (allowedChats.has(input.sessionId)) return undefined
+  const answer = input.approve === undefined
+    ? 'rejected'
+    : await input.approve(input.sessionId, {
+      source: `screen:${input.runId ?? input.sessionId}`, ...(input.runId === undefined ? {} : { runId: input.runId }),
+      toolName: USE_SCREEN, prompt: USE_SCREEN_PROMPT, input: {}, ...(input.signal === undefined ? {} : { signal: input.signal }),
+    })
+  if (answer !== 'allowed-once') return SCREEN_REFUSED_REASON
+  allowedChats.add(input.sessionId)
+  return undefined
+}
+
 export interface ComputerUseGate {
   /** The agent's or bot's "This computer's screen" switch. */
   screen: boolean
@@ -95,28 +133,25 @@ export interface ComputerUseGate {
 /**
  * Put Agentry's rules in front of DSH's computer use for one chat: refuse with the switch off or after Stop; otherwise
  * the first call in the chat asks once whether the screen may be used (Full access and "Always allow" skip the
- * question), and later calls run unasked. DSH's own per-app question still covers each new app.
+ * question), and later calls run unasked. DSH's own per-app question still covers each new app. The cua-driver adapter's
+ * tools (Linux) have no app question of their own, so this one is all there is.
  */
 export function installComputerUseGate(agentCtx: Context, gate: ComputerUseGate): void {
   const scope = agentCtx as unknown as { on?: (event: string, fn: never) => unknown }
   if (typeof scope.on !== 'function') return
   const activity = gate.activity ?? screenActivity
   scope.on('tools/pre-execute', (async (exec: Execution & { signal?: AbortSignal }, next: () => Promise<unknown>): Promise<unknown> => {
-    if (!CUA_TOOLS.has(exec.name)) return next()
+    if (!isScreenTool(exec.name)) return next()
     if (!gate.screen) return { kind: 'deny' as const, reason: SCREEN_OFF_REASON }
     if (activity.stopped) return { kind: 'deny' as const, reason: SCREEN_STOPPED_REASON }
-    if (!allowedChats.has(gate.sessionId)) {
-      const answer = gate.approve === undefined
-        ? 'rejected'
-        : await gate.approve(gate.sessionId, { source: `screen:${gate.sessionId}`, toolName: USE_SCREEN, prompt: USE_SCREEN_PROMPT, input: {}, ...(exec.signal === undefined ? {} : { signal: exec.signal }) })
-      if (answer !== 'allowed-once') return { kind: 'deny' as const, reason: SCREEN_REFUSED_REASON }
-      allowedChats.add(gate.sessionId)
-    }
+    const refused = await askToUseScreen({ sessionId: gate.sessionId, approve: gate.approve, signal: exec.signal })
+    if (refused !== undefined) return { kind: 'deny' as const, reason: refused }
+    activity.touch(gate.sessionId)
     activity.begin(exec.agent)
     return next()
   }) as never)
   scope.on('tools/post-execute', (async (exec: Execution, _result: unknown, next: () => Promise<unknown>): Promise<unknown> => {
-    if (CUA_TOOLS.has(exec.name)) activity.end(exec.agent)
+    if (isScreenTool(exec.name)) activity.end(exec.agent)
     return next()
   }) as never)
 }

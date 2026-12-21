@@ -11,6 +11,7 @@ import { SCREEN_SERVER_NAME, tomlArray, tomlString, tomlTable } from './screen.t
 import { CodexStream } from './codex-steps.ts'
 import { WARN_AT } from './usage.ts'
 import { RELAY_NAME } from './browser-relay.ts'
+import { SCREEN_NAME, SCREEN_NOTE } from '../screen/brain-screen.ts'
 
 /** Version installed in a sandbox that has no Codex (override with `AGENTRY_CODEX_VERSION`). */
 export const DEFAULT_CODEX_VERSION = '0.177.3'
@@ -137,13 +138,21 @@ export function codexAdapter(): CodingAdapter {
       return [
         '-c', 'cli_auth_credentials_store="file"',
         // The screen note joins the no-attribution rule; it never replaces it.
-        '-c', `developer_instructions=${tomlString([NO_ATTRIBUTION, input.screen?.note, input.browserServer === undefined ? undefined : BROWSER_NOTE].filter(part => part !== undefined).join('\n\n'))}`,
+        '-c', `developer_instructions=${tomlString([NO_ATTRIBUTION, input.screen?.note, input.browserServer === undefined ? undefined : BROWSER_NOTE, input.screenServer === undefined ? undefined : SCREEN_NOTE].filter(part => part !== undefined).join('\n\n'))}`,
         ...(input.screen?.args ?? []),
         ...(input.browserServer === undefined ? [] : [
           '-c', `mcp_servers.${RELAY_NAME}.url=${tomlString(input.browserServer.url)}`,
           // The token is read from the environment, never put on the command line.
           '-c', `mcp_servers.${RELAY_NAME}.bearer_token_env_var=${tomlString(input.browserServer.tokenEnv)}`,
           '-c', `mcp_servers.${RELAY_NAME}.tool_timeout_sec=120`,
+        ]),
+        ...(input.screenServer === undefined ? [] : [
+          '-c', `mcp_servers.${SCREEN_NAME}.url=${tomlString(input.screenServer.url)}`,
+          '-c', `mcp_servers.${SCREEN_NAME}.bearer_token_env_var=${tomlString(input.screenServer.tokenEnv)}`,
+          // An action may wait for the person's answer.
+          '-c', `mcp_servers.${SCREEN_NAME}.tool_timeout_sec=600`,
+          // The question is Agentry's, asked before the call: DSH's program tool is marked destructive, which Codex refuses unattended.
+          '-c', `mcp_servers.${SCREEN_NAME}.tools.cua_run_code.approval_mode="approve"`,
         ]),
         'exec', ...(input.resume === undefined ? [] : ['resume']),
         '--json', '--skip-git-repo-check', '--dangerously-bypass-approvals-and-sandbox',

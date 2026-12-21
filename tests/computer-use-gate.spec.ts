@@ -35,6 +35,18 @@ describe('the computer-use gate', () => {
     expect(await off.call('bash')).toBe('ran')
   })
 
+  it('covers the cua-driver adapter\'s tools (Linux) with the same rules', async () => {
+    const off = gateOf(false)
+    expect(await off.call('mcp__cua-driver-mcp__click')).toEqual({ kind: 'deny', reason: SCREEN_OFF_REASON })
+    const on = gateOf(true)
+    expect(await on.call('mcp__cua-driver-mcp__list_windows')).toBe('ran')
+    expect(await on.call('mcp__cua-driver-mcp__click')).toBe('ran')
+    expect(on.asked.map(a => a.toolName)).toEqual([USE_SCREEN])
+    expect(on.activity.busy()).toBe(true)
+    await on.activity.setStopped(true)
+    expect(await on.call('mcp__cua-driver-mcp__click')).toEqual({ kind: 'deny', reason: SCREEN_STOPPED_REASON })
+  })
+
   it('asks once per chat, then runs every program unasked', async () => {
     const { call, asked } = gateOf(true)
     expect(await call('cua_run_code')).toBe('ran')
@@ -91,7 +103,9 @@ describe('the host-wide switch', () => {
 
   it('turns DSH\'s computer use on or off when the answer changes, and only then', async () => {
     const updates: unknown[] = []
-    const ctx = { settings: { update: async (ns: string, patch: object) => { updates.push([ns, patch]) } }, logger: { debug: () => undefined } } as unknown as Context
+    // Like Cordis: `ctx.settings` itself throws; only `get` answers.
+    const settings = { update: async (ns: string, patch: object) => { updates.push([ns, patch]) } }
+    const ctx = { get: (name: string) => name === 'settings' ? settings : undefined, get settings(): never { throw new Error('no settings service') }, logger: { debug: () => undefined } } as unknown as Context
     let list: Array<{ id: string; screen?: boolean }> = []
     const host = new HostComputerUse()
     host.attach(ctx, { agents: agents(list) as never } as never, ['local' as never])

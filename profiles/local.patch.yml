@@ -34,3 +34,27 @@
 # The Composio MCP row needs COMPOSIO_API_KEY and fails validation without it; the local edition has no profile-wide key.
 - id: mcp-composio
   disabled: true
+
+# Computer use on Linux (desktop app): DSH has no native provider there, so its cua-driver adapter mounts the cua-driver the app
+# ships (AGENTRY_CUA_DRIVER, set from the app's start-up line). The rows follow DSH's own `enabled` setting (entry `ui-cua`,
+# which the bundle leaves off on Linux), so Agentry's host-wide switch (src/screen/host-switch.ts) works as on Windows and macOS.
+# `enabled` starts false in every build: the API turns it on while an agent or bot has the screen switch on, so nothing runs
+# (no driver process, no tool text) until one does.
+- id: ui-cua
+  disabled: !!js "process.platform === 'linux' ? !process.env.AGENTRY_CUA_DRIVER : (process.platform !== 'darwin' && process.platform !== 'win32')"
+  config:
+    enabled: false
+- id: frame-forwarding
+  disabled: !!js "process.platform === 'linux'"
+- id: app-cast
+  disabled: !!js "process.platform === 'linux'"
+- id: cua-animations
+  disabled: !!js "process.platform === 'linux'"
+- insert:
+    - id: cua-driver-adapter
+      name: '@deepseek-ai/dsh-experimental-computer-use-cua-driver-mcp'
+      inject: [cuaEnabled]
+      disabled: !!js "process.platform !== 'linux' || !process.env.AGENTRY_CUA_DRIVER"
+      config:
+        command: !!js process.env.AGENTRY_CUA_DRIVER ?? 'cua-driver'
+        args: [mcp]

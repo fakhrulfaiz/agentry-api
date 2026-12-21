@@ -58,7 +58,8 @@ export class HostComputerUse {
     const ctx = this.#ctx
     const store = this.#store
     if (ctx === undefined || store === undefined || this.#broken) return
-    const settings = (ctx as unknown as { settings?: SettingsService }).settings
+    // `ctx.settings` throws when the service is absent; `get` answers undefined.
+    const settings = (ctx as unknown as { get?: (name: string) => unknown }).get?.('settings') as SettingsService | undefined
     if (settings === undefined) return
     const wanted = await anyScreenOn(store, this.#owners)
     if (wanted === this.#applied) return

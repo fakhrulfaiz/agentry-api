@@ -663,7 +663,9 @@ export class AgentsGateway {
           // The browser profile is the bot's, or the chat's own when no bot owns it, as in Agentry's own loop.
           const agent = configOf(row).agent
           const chat = await this.sessionSetup.hostChat(owner, environment, isBotAgent(agent) ? agent.id : row.id, cwd, row.id)
-          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat) }
+          // The screen follows the agent as it is now (a bot changed since the chat began included).
+          const live = this.sessionRegistry.get(row.id)?.projector.base.agent ?? agent
+          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat), screen: live.screen === true }
         },
         tools: owner => this.sessionSetup.hostCodingTools(owner),
       },

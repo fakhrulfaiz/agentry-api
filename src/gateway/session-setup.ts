@@ -438,7 +438,7 @@ export class SessionSetup {
     if (coding !== undefined && sandboxOf === undefined && hostChat !== undefined) {
       hostTools = await this.hostCodingTools(owner)
       const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
-      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger, browser: () => this.chatBrowser(resolved, hostChat) }))
+      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger, browser: () => this.chatBrowser(resolved, hostChat), screen: resolved.screen === true }))
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }
