@@ -134,3 +134,59 @@ describe('model providers', () => {
     expect((await call('POST', '/openrouter', { api_key: 'k', models: ['a/b'], kinds: { 'x/y': 'decision' } })).status).toBe(400)
   })
 })
+
+describe('model check', () => {
+  async function checked(answer: (kind: 'text' | 'image' | 'tool', body: any) => Response) {
+    const providers: Record<string, any> = { local: { apiKeyEnv: 'AGENTRY_LLM_LOCAL', baseURL: 'http://llm.test/v1', api: 'openai-completions', models: [{ id: 'm', contextWindow: 9 }] } }
+    const seen: string[] = []
+    const services = {
+      llm: { listConfigurableProviders: () => [], listProviders: () => [], listModels: () => Promise.resolve([]), discoverModels: () => Promise.resolve([]) },
+      settings: {
+        describe: () => [{ ns: 'llm-pi-ai', value: { providers } }],
+        mutate: (_ns: string, ops: any[]) => { for (const op of ops) providers[op.path[1]][op.path[2]] = op.value; return Promise.resolve() },
+      },
+      credentials: { describe: () => Promise.resolve({ configured: true }), set: () => Promise.resolve(), unset: () => Promise.resolve(), resolve: () => Promise.resolve({ value: 'sk-secret' }) },
+    } as unknown as ModelProviderServices
+    const fake = ((_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      seen.push(String((init.headers as Record<string, string>)['authorization']))
+      const kind = body.tools ? 'tool' : JSON.stringify(body.messages).includes('image_url') ? 'image' : 'text'
+      return Promise.resolve(answer(kind, body))
+    }) as unknown as typeof fetch
+    const api = new ModelProvidersApi(() => services, fake)
+    const route = api.routes().find(r => r.pattern.endsWith('/check'))!
+    const server = createServer((req, res) => { void route.handler(req, res, new URL(req.url!, 'http://x'), { provider_id: 'local' }, { owner: ownerId('a'), roles: new Set<Role>(['agentry-admin']) }) })
+    servers.push(server)
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/x`
+    const reply = await fetch(url, { method: 'POST', body: JSON.stringify({ model: 'm' }), headers: { 'content-type': 'application/json' } })
+    return { body: await reply.text(), providers, seen }
+  }
+
+  const chat = (content: string, tool_calls?: unknown) => Response.json({ choices: [{ message: { content, ...(tool_calls ? { tool_calls } : {}) } }] })
+
+  it('saves image input when the model names the colour, detects tools, and never returns the key', async () => {
+    const { body, providers, seen } = await checked(kind => kind === 'image' ? chat('Red.') : kind === 'tool' ? chat('', [{ function: { name: 'get_number' } }]) : chat('OK'))
+    expect(JSON.parse(body)).toEqual({ object: 'model_check', model: 'm', text: { ok: true }, images: { ok: true }, tools: { ok: true } })
+    expect(providers['local'].models).toEqual([{ id: 'm', contextWindow: 9, input: ['text', 'image'] }])
+    expect(body).not.toContain('sk-secret')
+    expect(seen[0]).toBe('Bearer sk-secret')
+  })
+
+  it('answers no with the endpoint\'s message for an image error and leaves input alone', async () => {
+    const { body, providers } = await checked(kind => kind === 'image' ? Response.json({ error: { message: 'image input not supported sk-secret' } }, { status: 400 }) : kind === 'tool' ? chat('no') : chat('OK'))
+    const result = JSON.parse(body)
+    expect(result.images.ok).toBe(false)
+    expect(result.images.reason).toContain('image input not supported')
+    expect(body).not.toContain('sk-secret')
+    expect(result.tools.ok).toBe(false)
+    expect(result.text.ok).toBe(true)
+    expect(providers['local'].models[0].input).toBeUndefined()
+  })
+
+  it('sets image input on save for the models named in images', async () => {
+    const { call, providers } = await start(['agentry-admin'])
+    await call('POST', '/custom', { base_url: 'http://x/v1', api: 'openai-completions', models: ['a', 'b'], images: ['b'] })
+    expect((providers['custom'] as any).models).toEqual([{ id: 'a' }, { id: 'b', input: ['text', 'image'] }])
+  })
+})

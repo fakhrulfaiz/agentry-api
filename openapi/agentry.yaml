@@ -3573,6 +3573,8 @@ paths:
                 api: { type: string, enum: [openai-completions, openai-responses, anthropic-messages] }
                 name: { type: string }
                 models: { type: array, items: { type: string } }
+                images: { type: array, items: { type: string }, description: Model ids that take images; saved as input text and image. Others keep what they had. }
+                no_images: { type: array, items: { type: string }, description: Model ids whose image input is removed again. }
       responses:
         "200":
           description: OK
@@ -3610,6 +3612,51 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: Unknown provider
+        "501":
+          description: This server cannot configure providers
+  /v1/agents/model-providers/{provider_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Check what a saved model supports
+      description: Agentry extension. Admin only. Calls the provider's endpoint with three small requests (text, an image, a tool call). `ok` is null when it could not be told. A model that sees images is saved with input text and image.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              properties:
+                model: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { type: string, enum: [model_check] }
+                  model: { type: string }
+                  text: { $ref: "#/components/schemas/ModelCheckResult" }
+                  images: { $ref: "#/components/schemas/ModelCheckResult" }
+                  tools: { $ref: "#/components/schemas/ModelCheckResult" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "400":
+          description: Rejected
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No such provider
         "501":
           description: This server cannot configure providers
   /v1/agents/model-providers/{provider_id}/discover:
@@ -9236,6 +9283,11 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    ModelCheckResult:
+      type: object
+      properties:
+        ok: { type: [boolean, 'null'] }
+        reason: { type: string }
     WorkflowRun:
       type: object
       required: [id, workflow_id, number, trigger_node_id, source, status, error, started_at, ended_at]

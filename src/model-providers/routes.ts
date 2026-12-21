@@ -3,14 +3,16 @@
  * profiles in the `llm-pi-ai` settings section, keys in the harness credential store. Server-wide, not per owner.
  *
  * - `GET /agents/model-providers`: configured providers, and the catalog that can be added. Never a key.
- * - `POST /agents/model-providers/{id}` `{ models, api_key?, base_url?, api?, name? }`: add or change (admin).
+ * - `POST /agents/model-providers/{id}` `{ models, images?, api_key?, base_url?, api?, name? }` (`images`: the model ids that take images, saved as `input: ['text','image']`)`: add or change (admin).
  * - `POST /agents/model-providers/{id}/discover` `{ api_key?, base_url?, api? }`: models it offers (admin).
+ * - `POST /agents/model-providers/{id}/check` `{ model }`: tries the saved endpoint with text, an image and a tool call; a model that sees images is saved with `input: ['text','image']` (admin).
  * - `DELETE /agents/model-providers/{id}`: remove, with the key stored here (admin).
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Principal } from '../auth/authenticator.ts'
 import type { Route } from '../gateway.ts'
 import { json, readBody, routeParam } from '../http.ts'
+import { checkModel } from './check.ts'
 import type { ModelKind, ModelKindCollection } from '../store/store.ts'
 
 const NS = 'llm-pi-ai'
@@ -137,6 +139,7 @@ export class ModelProvidersApi {
     return [
       { method: 'GET', pattern: '/agents/model-providers', handler: (_req, res, _url, _params, p) => this.list(res, p) },
       { method: 'POST', pattern: '/agents/model-providers/:provider_id/discover', handler: (req, res, _url, params, p) => this.discover(req, res, routeParam(params, 'provider_id'), p) },
+      { method: 'POST', pattern: '/agents/model-providers/:provider_id/check', handler: (req, res, _url, params, p) => this.check(req, res, routeParam(params, 'provider_id'), p) },
       { method: 'POST', pattern: '/agents/model-providers/:provider_id', handler: (req, res, _url, params, p) => this.save(req, res, routeParam(params, 'provider_id'), p) },
       { method: 'DELETE', pattern: '/agents/model-providers/:provider_id', handler: (_req, res, _url, params, p) => this.remove(res, routeParam(params, 'provider_id'), p) },
     ]
@@ -230,7 +233,10 @@ export class ModelProvidersApi {
         has_key: hasKey,
         base_url: profile.baseURL ?? null,
         api: profile.api ?? null,
-        models: models.map(model => (reason === undefined ? { id: model, available: true } : { id: model, available: false, reason })),
+        models: models.map((model) => {
+          const images = profile.models?.find(row => row.id === model)?.input?.includes('image') === true
+          return { id: model, available: reason === undefined, ...(reason === undefined ? {} : { reason }), ...(images ? { images } : {}) }
+        }),
         model_kinds: Object.fromEntries(models.flatMap(model => (kinds[model] === undefined ? [] : [[model, kinds[model]]]))),
         error: entry?.error ?? null,
       }
@@ -274,6 +280,13 @@ export class ModelProvidersApi {
       kinds[model] = kind
     }
 
+    const sees = input['images'] ?? []
+    if (!Array.isArray(sees)) return fail(res, 400, 'bad_request', 'Field "images" must list model ids.')
+    const seesImages = sees.map(text).filter(model => model !== undefined)
+    const blind = input['no_images'] ?? []
+    if (!Array.isArray(blind)) return fail(res, 400, 'bad_request', 'Field "no_images" must list model ids.')
+    const textOnly = blind.map(text).filter(model => model !== undefined)
+
     const current = this.profiles(services)[id]
     const entry = services.llm.listConfigurableProviders().find(row => row.settingsNs === NS && row.provider === id && row.declared !== true)
     const catalog = entry !== undefined
@@ -301,7 +314,12 @@ export class ModelProvidersApi {
       ...(baseURL === undefined ? {} : { baseURL }),
       ...(api === undefined ? {} : { api }),
       ...(name === undefined ? {} : { displayName: name }),
-      models: ids.map(model => ({ ...(current?.models?.find(row => row.id === model) ?? { id: model }), ...live.get(model) })),
+      models: ids.map((model) => {
+        const row: ModelEntry = { ...(current?.models?.find(row => row.id === model) ?? { id: model }), ...live.get(model) }
+        if (seesImages.includes(model)) return { ...row, input: ['text', 'image'] }
+        if (textOnly.includes(model)) { const { input: _dropped, ...rest } = row; return rest }
+        return row
+      }),
     }
     // An existing profile is edited field by field, so nothing set elsewhere is rewritten.
     const write = (next: Profile) => services.settings.mutate(NS, current === undefined
@@ -327,6 +345,29 @@ export class ModelProvidersApi {
       await store.set(kinds)
     }
     json(res, 200, { object: 'model_provider', id, models: ids })
+  }
+
+  private async check(req: IncomingMessage, res: ServerResponse, id: string, principal: Principal): Promise<void> {
+    const services = this.writable(res, id, principal)
+    if (services === undefined) return
+    const input = await readBody(req)
+    const model = text(input['model'])
+    if (model === undefined) return fail(res, 400, 'bad_request', 'Field "model" is required.')
+    const profile = this.profiles(services)[id]
+    if (profile === undefined) return fail(res, 404, 'not_found', `No model provider "${id}".`)
+    const baseURL = profile.baseURL ?? services.llm.listConfigurableProviders().find(row => row.settingsNs === NS && row.provider === id)?.defaultBaseURL
+    if (baseURL === undefined) return fail(res, 400, 'bad_request', 'This provider has no address to check.')
+    const key = profile.apiKeyEnv === undefined ? undefined : (await services.credentials.resolve?.(profile.apiKeyEnv))?.value
+    const result = await checkModel(this.get, { api: profile.api ?? 'openai-completions', baseURL, ...(key === undefined ? {} : { apiKey: key }) }, model)
+    if (result.images.ok === true) {
+      const models = profile.models ?? []
+      const next = models.some(row => row.id === model)
+        ? models.map(row => (row.id === model ? { ...row, input: ['text', 'image'] } : row))
+        : [...models, { id: model, input: ['text', 'image'] }]
+      // Only when the provider names its models: a profile without a list serves a catalog that stays as it is.
+      if (models.length > 0) await services.settings.mutate(NS, [{ op: 'set', path: ['providers', id, 'models'], value: next }]).catch(() => undefined)
+    }
+    json(res, 200, { object: 'model_check', model, ...result })
   }
 
   private async remove(res: ServerResponse, id: string, principal: Principal): Promise<void> {
