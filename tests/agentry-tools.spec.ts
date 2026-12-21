@@ -1,5 +1,6 @@
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
+import { createScope } from '@deepseek-ai/dsh-scope'
 import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionStore from '@deepseek-ai/dsh-session-store'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
@@ -102,5 +103,21 @@ describe('a chat\'s tools for an agent brain', () => {
     const result = await run(toolset(), 'direct_thing')
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('outside an open turn')
+  })
+
+  it('catches the ask of a gate on the agent\'s own scope, as a real chat mounts them', async () => {
+    const { ctx, agent, toolset, ask } = await composed()
+    let scope!: ReturnType<typeof createScope>
+    await ctx.plugin({ inject: ['tools'], apply: (inner: Context) => { scope = createScope(inner, agent) } })
+    const ran: string[] = []
+    scope.ctx.tools.register({ name: 'app_send', description: 'send', parameters: { type: 'object', properties: {} }, output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] }, execute: async () => { ran.push('app_send'); return 'sent' } } as never)
+    scope.ctx.on('tools/pre-execute', (async (exec: { name: string }, next: () => Promise<unknown>) => exec.name === 'app_send' ? { kind: 'ask', reason: 'send the mail' } : next()) as never)
+    const call = toolset()
+    expect((await list(call)).map(tool => tool.name)).toContain('app_send')
+    ask.mockResolvedValueOnce('rejected')
+    expect((await run(call, 'app_send')).isError).toBe(true)
+    expect(ran).toEqual([])
+    expect(text(await run(call, 'app_send'))).toBe('sent')
+    expect(ask.mock.calls.map(c => c[1].prompt)).toEqual(['send the mail', 'send the mail'])
   })
 })
