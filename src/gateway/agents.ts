@@ -362,7 +362,7 @@ export class AgentRoutes {
    * @param body - agent create or update body.
    * @returns an error message for Agentry's extension fields (`skills`, `apps`, `send_policy`, `browser`), or `undefined`.
    */
-  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; learning?: unknown }): string | undefined {
+  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; screen?: unknown; learning?: unknown }): string | undefined {
     const policy = body.send_policy
     if (policy !== undefined && policy !== null && policy !== 'ask' && policy !== 'auto') return 'send_policy must be "ask", "auto", or null'
     const approvalError = validateApprovalFields(body)
@@ -373,6 +373,7 @@ export class AgentRoutes {
     if (brainError !== undefined) return brainError
     const browserError = validateBrowserField(body.browser)
     if (browserError !== undefined) return browserError
+    if (body.screen !== undefined && body.screen !== null && typeof body.screen !== 'boolean') return 'screen must be a boolean or null'
     const learningError = validateLearningField(body.learning)
     if (learningError !== undefined) return learningError
     return this.validateSkills(body.skills) ?? validateAppGrants(body.apps)

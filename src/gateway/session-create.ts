@@ -234,6 +234,7 @@ export class SessionCreate {
     if (hostToolsError) throw new AgentsApiRequestError(hostToolsError, 400, 'bad_request')
     const browserError = validateBrowserField(resolved.browser)
     if (browserError) throw new AgentsApiRequestError(browserError, 400, 'bad_request')
+    if (resolved.screen !== undefined && resolved.screen !== null && typeof resolved.screen !== 'boolean') throw new AgentsApiRequestError('screen must be a boolean or null', 400, 'bad_request')
 
     const sessionId = SessionId(`sess_${randomUUID().replaceAll('-', '')}`)
     let cwd: string

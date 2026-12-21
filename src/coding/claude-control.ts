@@ -10,7 +10,20 @@ import type { RunHost } from './adapter.ts'
 export const BROWSER_NAME = 'browser'
 
 export const CONTROL_ARGS: readonly string[] = ['--input-format', 'stream-json', '--permission-prompt-tool', 'stdio']
-export const BROWSER_ARGS: readonly string[] = ['--mcp-config', JSON.stringify({ mcpServers: { [BROWSER_NAME]: { type: 'sdk', name: BROWSER_NAME } } })]
+/** This computer's screen, as in Agentry's own loop (`mcp__screen__click`). */
+export const SCREEN_SERVER = 'screen'
+
+/** The tool servers the host keeps for a run, by name. */
+export function sdkServers(host: RunHost | undefined): string[] {
+  return [...(host?.browser === undefined ? [] : [BROWSER_NAME]), ...(host?.screen === undefined ? [] : [SCREEN_SERVER])]
+}
+
+/** The `--mcp-config` that declares the host's servers to Claude Code. */
+export function sdkArgs(names: readonly string[]): string[] {
+  return names.length === 0 ? [] : ['--mcp-config', JSON.stringify({ mcpServers: Object.fromEntries(names.map(name => [name, { type: 'sdk', name }])) })]
+}
+
+export const BROWSER_ARGS: readonly string[] = sdkArgs([BROWSER_NAME])
 export const BROWSER_NOTE = 'You have a web browser of your own: the mcp__browser__ tools. The person can watch it beside the chat. Use it to open or look at web pages, instead of starting a browser on the computer.'
 
 const object = (value: unknown): Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : {}
@@ -23,8 +36,8 @@ const COMMANDS: ReadonlySet<string> = new Set(['Bash', 'PowerShell'])
 const NEEDS_TERMINAL: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode'])
 
 /** The first two messages: what the host offers, then the task. */
-export function openingLines(task: string, hasBrowser: boolean): string {
-  const start = { type: 'control_request', request_id: 'agentry-init', request: { subtype: 'initialize', hooks: null, ...(hasBrowser ? { sdkMcpServers: [BROWSER_NAME] } : {}) } }
+export function openingLines(task: string, servers: readonly string[]): string {
+  const start = { type: 'control_request', request_id: 'agentry-init', request: { subtype: 'initialize', hooks: null, ...(servers.length > 0 ? { sdkMcpServers: [...servers] } : {}) } }
   const user = { type: 'user', session_id: '', parent_tool_use_id: null, message: { role: 'user', content: task } }
   return `${JSON.stringify(start)}\n${JSON.stringify(user)}\n`
 }
@@ -64,15 +77,16 @@ export class ClaudeControl {
 
   private async answer(request: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
     if (request['subtype'] === 'can_use_tool') return this.decide(request, signal)
-    if (request['subtype'] === 'mcp_message' && request['server_name'] === BROWSER_NAME && this.host.browser !== undefined) {
+    const server = request['subtype'] === 'mcp_message' ? (request['server_name'] === BROWSER_NAME ? this.host.browser : request['server_name'] === SCREEN_SERVER ? this.host.screen : undefined) : undefined
+    if (server !== undefined) {
       const message = object(request['message'])
       // A notification has no reply; the channel still wants an answer.
       if (message['id'] === undefined) {
-        await this.host.browser(message).catch(() => undefined)
+        await server(message).catch(() => undefined)
         return { mcp_response: { jsonrpc: '2.0', id: 0, result: {} } }
       }
-      const reply = await this.host.browser(message).catch(() => undefined)
-      return { mcp_response: reply ?? { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The browser did not answer.' } } }
+      const reply = await server(message).catch(() => undefined)
+      return { mcp_response: reply ?? { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: `The ${request['server_name'] === SCREEN_SERVER ? 'screen' : 'browser'} did not answer.` } } }
     }
     throw new Error('not supported')
   }
@@ -81,7 +95,8 @@ export class ClaudeControl {
     const tool = string(request['tool_name'])
     const input = object(request['input'])
     const allow = { behavior: 'allow', updatedInput: input }
-    if (READS_WEB.has(tool) || (this.host.browser !== undefined && tool.startsWith(`mcp__${BROWSER_NAME}__`))) return allow
+    // The screen's own relay asks the person for each action (`gatedScreen`): asking here too would ask twice.
+    if (READS_WEB.has(tool) || (this.host.browser !== undefined && tool.startsWith(`mcp__${BROWSER_NAME}__`)) || (this.host.screen !== undefined && tool.startsWith(`mcp__${SCREEN_SERVER}__`))) return allow
     if (NEEDS_TERMINAL.has(tool)) return { behavior: 'deny', message: 'The person cannot see this here. Put it in your reply instead.' }
     const callId = string(request['tool_use_id'])
     const file = string(input['file_path']) || string(input['notebook_path'])

@@ -4,6 +4,8 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { appScreen, gatedScreen, SCREEN_NAME, SCREEN_NOTE } from '../screen/host-screen.ts'
+import { openBrowserRelay, type BrowserRelay } from '../coding/browser-relay.ts'
 import { runsOnHost } from '../environment/local.ts'
 import { browserProfileDir } from '../browser/host-browser.ts'
 import { NoBrowserError } from '../browser/provider.ts'
@@ -55,7 +57,7 @@ import { createBotMounters } from '../bots-mounters.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
 import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
-import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
+import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool, OAIMcpTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
 import { kanbanLock } from '../kanban/lock.ts'
@@ -204,7 +206,10 @@ export class SessionSetup {
    * saved config); in a local chat, no tools and a prompt line saying why.
    */
   async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined, hostChat?: HostChat): Promise<void> {
-    if (hostChat !== undefined) return this.mountHostBrowser(agentCtx, resolved, hostChat)
+    if (hostChat !== undefined) {
+      await this.mountHostScreen(agentCtx, resolved, hostChat)
+      return this.mountHostBrowser(agentCtx, resolved, hostChat)
+    }
     const mode = browserMode(resolved, this.host.browserDefault)
     const credentials = sandboxCredentials()
     // A desktop session always gets the desktop tools (the screen is the point of a desktop), even with the browser off.
@@ -256,6 +261,36 @@ export class SessionSetup {
     } catch (error: unknown) {
       mountBrowserGuidance(agentCtx, 'none', false, error instanceof NoBrowserError ? error.message : 'a browser that could not start,')
       if (!(error instanceof NoBrowserError)) this.host.ctx.logger.warn(`agents-api: the web browser did not start on this computer: ${errorMessage(error)}`)
+    }
+  }
+
+  /** One relay per chat to this computer's screen (`gatedScreen`); kept while the API runs. */
+  private readonly screenRelays = new Map<string, Promise<BrowserRelay>>()
+
+  /**
+   * This computer's screen for an agent that has it on (`screen: true`), in a chat on This computer of the desktop app:
+   * the screen's tools through this chat's relay, which asks the person first (`src/screen/host-screen.ts`).
+   */
+  async mountHostScreen(agentCtx: Context, resolved: OAIAgent, chat: HostChat): Promise<void> {
+    if (resolved.screen !== true || chat.chatId === undefined) return
+    const target = appScreen()
+    const approve = codingHost()?.approve
+    if (target === undefined || approve === undefined) return
+    const sessionId = chat.chatId
+    try {
+      let relay = this.screenRelays.get(sessionId)
+      if (relay === undefined) {
+        relay = openBrowserRelay(gatedScreen({ target, sessionId, ask: approve, signal: new AbortController().signal }))
+        this.screenRelays.set(sessionId, relay)
+        relay.catch(() => this.screenRelays.delete(sessionId))
+      }
+      const { url, token } = await relay
+      await mountMcpTools(agentCtx, [{ type: 'mcp', server_label: SCREEN_NAME, required: false, transport: { type: 'http', server_url: url, headers: { authorization: `Bearer ${token}` } } } as OAIMcpTool], chat.workspace)
+      if (agentCtx.get('systemPrompt') !== undefined) {
+        agentCtx.systemPrompt.section({ name: 'agentry-screen', order: agentCtx.systemPrompt.getSectionOrder('TOOL_SCHEDULE') + 3, text: () => SCREEN_NOTE })
+      }
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: this computer's screen could not be given to the chat: ${errorMessage(error)}`)
     }
   }
 
@@ -425,7 +460,7 @@ export class SessionSetup {
     if (coding !== undefined && sandboxOf === undefined && hostChat !== undefined) {
       hostTools = await this.hostCodingTools(owner)
       const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
-      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger, browser: () => this.chatBrowser(resolved, hostChat) }))
+      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger, browser: () => this.chatBrowser(resolved, hostChat), screen: resolved.screen === true }))
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }

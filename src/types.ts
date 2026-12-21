@@ -261,6 +261,8 @@ export interface OAIAgent {
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
+  screen?: boolean | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -465,6 +467,8 @@ export interface CreateAgentParams {
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
+  screen?: boolean | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -507,6 +511,8 @@ export interface UpdateAgentParams {
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
+  screen?: boolean | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null

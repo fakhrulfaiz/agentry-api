@@ -34,6 +34,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.hand_over_coding !== undefined ? { hand_over_coding: params.hand_over_coding } : {}),
     ...(params.brain !== undefined && params.brain !== 'default' ? { brain: params.brain } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
+    ...(params.screen !== undefined ? { screen: params.screen } : {}),
     ...(params.learning !== undefined ? { learning: params.learning } : {}),
   }
 }

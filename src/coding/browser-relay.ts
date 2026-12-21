@@ -12,6 +12,8 @@ import type { RunHost } from './adapter.ts'
 export const RELAY_NAME = 'browser'
 /** The environment variable that holds the token for an agent that reads it from there (Codex). */
 export const RELAY_TOKEN_ENV = 'AGENTRY_BROWSER_TOKEN'
+/** The same for the screen's relay. */
+export const SCREEN_TOKEN_ENV = 'AGENTRY_SCREEN_RUN_TOKEN'
 
 const MAX_BODY = 8 * 1024 * 1024
 
