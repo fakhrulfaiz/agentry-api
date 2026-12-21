@@ -1,137 +1,106 @@
-import { describe, expect, it } from 'vitest'
-import { ownerId, type OwnerId } from '../src/auth/authenticator.ts'
-import type { BuiltinLibraryItem } from '../src/agent-import/builtin-library.ts'
-import type { EnvironmentRecord } from '../src/environment-types.ts'
-import { mountAgentryTools, type AgentryToolsDeps } from '../src/mount-agentry-tools.ts'
-import type { LibrarySource } from '../src/store/store.ts'
-import type { OAIAgent } from '../src/types.ts'
-import { MemoryStore } from './support/memory-store.ts'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
+import { SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
+import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import Tools from '@deepseek-ai/dsh-tools'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
+import type { ExternalApproval } from '../src/approvals/approval-bridge.ts'
+import { agentryTools } from '../src/coding/agentry-tools.ts'
+import { MemorySessionDataService, createLiveSession } from './support/live-session.ts'
 
-const alice = ownerId('alice')
-const bob = ownerId('bob')
-
-const planner: BuiltinLibraryItem = {
-  ref: 'Agentry:planner.md', source: 'Agentry', name: 'Planner', slug: 'planner', description: 'Plans the work', text: '',
-  draft: { name: 'Planner', instructions: 'Plan it.', metadata: { description: 'Plans the work' }, host_tools: { allow: ['read'] } },
-}
-const bobSource: LibrarySource = { id: 'lsrc_b', object: 'library.source', label: 'Mine', url: 'https://github.com/b/r/tree/main/agents', created_at: 1 }
-
-const env = (id: string, name: string): EnvironmentRecord => ({ id, object: 'environment', status: 'ready', provider: 'sandbox', provider_metadata: { name }, created_at: 1 } as unknown as EnvironmentRecord)
-
-function harness(store: MemoryStore, owner: OwnerId, extra: Partial<AgentryToolsDeps> = {}) {
-  const registered = new Map<string, { execute(args: unknown): Promise<unknown> }>()
-  let handler: ((exec: { name: string; arguments: unknown }, next: () => Promise<unknown>) => Promise<unknown>) | undefined
-  const ctx = {
-    tools: { register(def: { name: string; execute(a: unknown): Promise<unknown> }) { registered.set(def.name, def); return () => undefined } },
-    on(_event: string, fn: typeof handler) { handler = fn; return () => undefined },
-  }
-  const deps: AgentryToolsDeps = {
-    owner,
-    store,
-    sessionId: 'sess_1',
-    defaultModel: 'm1',
-    builtinAgentIds: new Set(['agentry']),
-    library: {
-      builtin: async () => [planner],
-      // Only bob has a source.
-      sources: async (who) => who === bob ? [{ source: bobSource, candidates: [{ name: 'writer', description: 'Writes', url: 'https://github.com/b/r/blob/main/agents/writer.md' }] }] : [],
-      draft: async () => ({ name: 'Writer', instructions: 'Write.' }),
-    },
-    describe: async (record) => ({ id: record.id, name: record.provider_metadata['name'], provider: record.provider, status: record.status } as never),
-    moveChat: async () => true,
-    ...extra,
-  }
-  mountAgentryTools(ctx as never, deps)
-  const call = async (name: string, args: unknown) => JSON.parse((await registered.get(name)!.execute(args)) as string) as Record<string, unknown>
-  return { call, ask: (name: string, args: unknown) => handler!({ name, arguments: args }, async () => ({ kind: 'allow' })) }
+async function composed() {
+  const ctx = new Context()
+  onTestFinished(() => ctx.fiber.dispose())
+  for (const plugin of [MemorySessionDataService, SessionStore, SessionProjectionRegistry, ApprovalService, SystemPrompt, Tools, NativeRegistry]) await ctx.plugin(plugin as never)
+  // No `turn/start`: a brain's run has no open turn.
+  const agent = { session: await createLiveSession(ctx, { id: SessionId('s1') }) }
+  const ran: string[] = []
+  const register = (name: string, body?: (exec: { agent?: unknown }) => Promise<unknown>) => ctx.tools.register({
+    name, description: `does ${name}`, parameters: { type: 'object', properties: { q: { type: 'string' } } },
+    output: { schema: { type: 'string' }, render: (_args: unknown, value: unknown) => [{ type: 'text', text: String(value) }] },
+    execute: async (_args: unknown, exec: { agent?: unknown }) => { ran.push(name); await body?.(exec); return `ran ${name}` },
+  } as never)
+  register('read_thing')
+  ctx.tools.register({ name: 'echo_thing', description: 'echo', parameters: { type: 'object', properties: { q: { type: 'string' } } }, output: { schema: { type: 'string' }, render: (_a: unknown, v: unknown) => [{ type: 'text', text: String(v) }] }, execute: async (args: { q: string }) => args.q } as never)
+  register('send_thing')
+  register('bash')
+  register('direct_thing', async (exec) => { await ctx.approval.request({ agent: exec.agent as never, toolName: 'direct_thing', reason: 'x' }) })
+  ctx.on('tools/pre-execute', (async (exec: { name: string }, next: () => Promise<unknown>) => exec.name === 'send_thing' ? { kind: 'ask', reason: 'send it' } : next()) as never)
+  const ask = vi.fn<(sessionId: string, request: ExternalApproval) => Promise<ApprovalOutcome>>(async () => 'allowed-once')
+  const abort = new AbortController()
+  const toolset = (runId = 'run1') => agentryTools({ ctx, agent, sessionId: 's1', runId, signal: abort.signal, ask })
+  return { ctx, agent, ran, ask, abort, toolset }
 }
 
-async function setup() {
-  const store = new MemoryStore()
-  await store.ensureOwner(alice)
-  await store.ensureOwner(bob)
-  await store.environments.create(alice, env('env_a', 'Test sandbox'))
-  await store.environments.create(bob, env('env_b', 'Bob box'))
-  return { store, a: harness(store, alice), b: harness(store, bob) }
-}
+type Reply = { result: { tools?: Array<{ name: string; inputSchema: unknown; description: string }>; content?: Array<{ type: string; text: string }>; isError?: boolean } }
+const list = async (call: ReturnType<typeof agentryTools>) => (await call({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) as unknown as Reply).result.tools!
+const run = async (call: ReturnType<typeof agentryTools>, name: string) => (await call({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name, arguments: {} } }) as unknown as Reply).result
+const text = (result: Reply['result']) => result.content!.map(block => block.text).join('')
 
-describe('agentry tools: projects', () => {
-  it('create, list and update only the owner\'s projects, with the owner\'s environments and agents', async () => {
-    const { a, b } = await setup()
-    expect((await a.call('project_create', { name: 'Recipes', environment_id: 'env_b' })).error).toMatch(/no environment "env_b"/)
-    expect((await a.call('project_create', { name: 'Recipes', agent_id: 'agent_nope' })).error).toMatch(/no agent/)
-    const made = await a.call('project_create', { name: 'Recipes', environment_id: 'env_a', directory: 'recipe-site', agent_id: 'agentry' })
-    expect(made).toMatchObject({ name: 'Recipes', environment_id: 'env_a', directory: 'recipe-site', agent_id: 'agentry', link: `/?project=${String(made.id)}` })
-    expect((await b.call('project_list', {})).projects).toEqual([])
-    expect((await b.call('project_update', { id: made.id, name: 'Mine' })).error).toMatch(/no project/)
-    expect((await b.call('chat_move_to_project', { project_id: made.id })).error).toMatch(/no project/)
-    expect(await a.call('project_update', { id: made.id, directory: 'recipes' })).toMatchObject({ environment_id: 'env_a', directory: 'recipes' })
-    expect((await a.call('project_list', {})).projects).toHaveLength(1)
-  })
-})
-
-describe('agentry tools: environments', () => {
-  it('lists only the owner\'s environments', async () => {
-    const { a } = await setup()
-    expect((await a.call('environment_list', {})).environments).toEqual([expect.objectContaining({ id: 'env_a', name: 'Test sandbox', link: '/sandboxes/env_a' })])
-  })
-})
-
-describe('agentry tools: sandbox limits', () => {
-  const usage = { sandboxes: { used: 3, max: 3 }, running: { used: 1, max: 2 }, creates_last_hour: { used: 0, max: 10 }, max_cpus: 4, max_memory_mb: 8192 }
-
-  it('adds the limits and a note when one is reached', async () => {
-    const store = new MemoryStore()
-    await store.ensureOwner(alice)
-    const res = await harness(store, alice, { sandboxLimits: async () => usage }).call('environment_list', {})
-    expect(res).toMatchObject({ limits: { sandboxes: '3 of 3', running: '1 of 2', creates_this_hour: '0 of 10' }, note: expect.stringContaining('Sandbox limit reached') })
+describe('a chat\'s tools for an agent brain', () => {
+  it('lists the chat\'s tools without the ones the agent has itself', async () => {
+    const { toolset } = await composed()
+    const call = toolset()
+    expect((await call({ jsonrpc: '2.0', id: 0, method: 'initialize', params: { protocolVersion: '2025-06-18' } }))!['result']).toMatchObject({ protocolVersion: '2025-06-18', capabilities: { tools: {} } })
+    expect(await call({ jsonrpc: '2.0', method: 'notifications/initialized' })).toBeUndefined()
+    const tools = await list(call)
+    expect(tools.map(tool => tool.name)).toEqual(expect.arrayContaining(['read_thing', 'send_thing']))
+    expect(tools.map(tool => tool.name)).not.toContain('bash')
+    expect(tools.find(tool => tool.name === 'read_thing')).toMatchObject({ description: 'does read_thing', inputSchema: { type: 'object' } })
   })
 
-  it('leaves the limits out when the service cannot answer', async () => {
-    const store = new MemoryStore()
-    await store.ensureOwner(alice)
-    const res = await harness(store, alice, { sandboxLimits: async () => { throw new Error('404') } }).call('environment_list', {})
-    expect(res).not.toHaveProperty('limits')
-    expect(res).toHaveProperty('environments')
+  it('runs a tool that does not ask', async () => {
+    const { toolset, ask } = await composed()
+    const result = await toolset()({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'echo_thing', arguments: { q: 'hello' } } }) as unknown as Reply
+    expect(text(result.result)).toBe('hello')
+    expect(ask).not.toHaveBeenCalled()
   })
-})
 
-describe('agentry tools: Library', () => {
-  it('searches built-ins plus only the owner\'s sources, and names a colliding agent "Name (Source)"', async () => {
-    const { store, a, b } = await setup()
-    expect(((await a.call('library_search', {})).agents as unknown[]).map((i) => (i as { ref: string }).ref)).toEqual(['Agentry:planner.md'])
-    expect(((await b.call('library_search', { query: 'writ' })).agents as unknown[])).toEqual([expect.objectContaining({ name: 'Writer', source: 'Mine' })])
-    expect((await a.call('library_add', { ref: 'Mine:https://github.com/b/r/blob/main/agents/writer.md' })).error).toMatch(/no Library entry/)
-    expect(await a.call('library_add', { ref: 'Agentry:planner.md' })).toMatchObject({ name: 'Planner' })
-    expect(await a.call('library_add', { ref: 'Agentry:planner.md' })).toMatchObject({ name: 'Planner (Agentry)' })
-    expect(await a.call('library_add', { ref: 'Agentry:planner.md' })).toMatchObject({ name: 'Planner (Agentry) 2' })
-    const saved = (await store.agents.list(alice, { limit: 10 })).data[0]!
-    expect(saved).toMatchObject({ model: 'm1', instructions: 'Plan it.', metadata: { library_source: 'Agentry', library_ref: 'Agentry:planner.md' } })
-    expect(await b.call('library_add', { ref: 'Mine:https://github.com/b/r/blob/main/agents/writer.md' })).toMatchObject({ name: 'Writer' })
-    expect((await store.agents.list(bob, { limit: 10 })).data).toHaveLength(1)
+  it('puts an ask on the card and obeys the answer', async () => {
+    const { toolset, ask, ran } = await composed()
+    const call = toolset()
+    expect(text(await run(call, 'send_thing'))).toBe('ran send_thing')
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0]).toEqual(['s1', expect.objectContaining({ toolName: 'send_thing', runId: 'run1', source: 'tool:run1', prompt: 'send it' })])
+    ran.length = 0
+    ask.mockResolvedValueOnce('rejected')
+    expect((await run(call, 'send_thing')).isError).toBe(true)
+    expect(ran).toEqual([])
   })
-})
 
-describe('agentry tools: bots are not saved agents', () => {
-  it('refuses a bot as a project agent and ignores bot names when naming Library additions', async () => {
-    const { store, a } = await setup()
-    await store.agents.create(alice, {
-      id: 'bot_planner', object: 'agent', created_at: 1, updated_at: 1, name: 'Planner', description: 'Plans in rooms',
-      model: 'm1', instructions: 'Help in rooms.', metadata: { kind: 'bot' }, tools: [],
-    } as OAIAgent)
-    expect((await a.call('project_create', { name: 'Recipes', agent_id: 'bot_planner' })).error).toMatch(/no agent/)
-    expect(await a.call('library_add', { ref: 'Agentry:planner.md' })).toMatchObject({ name: 'Planner' })
+  it('does not run when the run is stopped while asking', async () => {
+    const { toolset, ask, abort, ran } = await composed()
+    ask.mockImplementationOnce(async () => { abort.abort(); return 'cancelled' })
+    expect((await run(toolset(), 'send_thing')).isError).toBe(true)
+    expect(ran).toEqual([])
   })
-})
 
-describe('agentry tools: approval', () => {
-  it('asks before every create or change and never for reads', async () => {
-    const { a } = await setup()
-    expect(await a.ask('project_create', { name: 'Recipes', environment_id: 'env_a', directory: 'recipe-site' })).toMatchObject({ kind: 'ask', reason: 'Create project "Recipes": environment "Test sandbox", folder recipe-site' })
-    for (const name of ['project_update', 'chat_move_to_project', 'library_add']) expect(await a.ask(name, { id: 'proj_x', project_id: 'proj_x', ref: 'Agentry:planner.md' })).toMatchObject({ kind: 'ask' })
-    for (const name of ['project_list', 'library_search', 'environment_list', 'schedule_create']) expect(await a.ask(name, {})).toEqual({ kind: 'allow' })
-    // The built-in assistant also asks before schedule writes.
-    const assistant = harness(new MemoryStore(), alice, { askSchedules: true })
-    expect(await assistant.ask('schedule_create', { title: 'Plan meals', rrule: 'DTSTART:20261130T090000\nRRULE:FREQ=WEEKLY;BYDAY=MO', prompt: 'Remind me.' })).toMatchObject({ kind: 'ask', reason: 'Create schedule "Plan meals" (FREQ=WEEKLY;BYDAY=MO): Remind me.' })
+  it('refuses an excluded or unknown tool by name', async () => {
+    const { toolset, ran } = await composed()
+    expect((await run(toolset(), 'bash')).isError).toBe(true)
+    expect((await run(toolset(), 'nothing_here')).isError).toBe(true)
+    expect(ran).toEqual([])
+  })
+
+  it('leaves other calls alone, and hears nothing after close', async () => {
+    const { ctx, agent, toolset, ask } = await composed()
+    const first = toolset('run1')
+    const other = await ctx.tools.execute({ calls: [{ type: 'tool-call', id: 'x', name: 'send_thing', arguments: {} }], agent, signal: new AbortController().signal } as never)
+    expect(other.results[0]!.result.isError).toBe(true)
+    expect(ask).not.toHaveBeenCalled()
+    first.close()
+    await run(toolset('run2'), 'send_thing')
+    expect(ask).toHaveBeenCalledTimes(1)
+  })
+
+  it('answers with the error when a tool asks by itself', async () => {
+    const { toolset } = await composed()
+    const result = await run(toolset(), 'direct_thing')
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('outside an open turn')
   })
 })
