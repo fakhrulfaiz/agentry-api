@@ -73,6 +73,10 @@ describe('the brain\'s screen', () => {
 
 describe('which server a brain gets', () => {
   const here = (): boolean => true
+
+  it('keeps the driver\'s Wayland mode for a brain\'s server too', () => {
+    expect(appScreen({ platform: 'linux', exists: here, env: { AGENTRY_CUA_DRIVER: '/x/cua-driver', CUA_DRIVER_RS_ENABLE_WAYLAND: '1' } })?.env['CUA_DRIVER_RS_ENABLE_WAYLAND']).toBe('1')
+  })
   it('Linux: the shipped cua-driver, telemetry off, only when the app passed it and it exists', () => {
     const screen = appScreen({ platform: 'linux', env: { AGENTRY_CUA_DRIVER: '/app/cua/cua-driver', DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', AGENTRY_SECRETS_KEY: 'x', DEEPSEEK_API_KEY: 'y' }, exists: here })
     expect(screen).toMatchObject({ command: '/app/cua/cua-driver', args: ['mcp'], env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' } })
