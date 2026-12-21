@@ -142,6 +142,106 @@ paths:
                   session_id: { type: [string, "null"] }
                 required: [object, available, busy, stopped, session_id]
         "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/screen/apps:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The apps the person allowed or refused for computer use
+      tags: [Agents]
+      description: "Extension (desktop app), over DSH's `cuaAccess`. `available` is false when the host has no computer-use provider. `icon` is a PNG data URL or null."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  available: { type: boolean }
+                  persistent: { type: boolean }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        state: { enum: [allowed, refused] }
+                        icon: { type: [string, "null"] }
+                      required: [id, name, state, icon]
+                required: [object, available, persistent, data]
+  /v1/agents/screen/apps/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      summary: Forget a decision about an app, so it is asked about again
+      tags: [Agents]
+      description: "Extension (desktop app). Works for allowed and refused apps."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  object: { const: agent.screen.app }
+                  deleted: { type: boolean }
+                required: [id, object, deleted]
+        "404":
+          description: Computer use is not available here.
+  /v1/agents/screen/system-input:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether requests may use the real mouse and keyboard
+      tags: [Agents]
+      description: "Extension (desktop app). One setting for the whole computer; off by default. `writable` is false when the profile cannot change it."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allowed: { type: boolean }
+                  writable: { type: boolean }
+                required: [allowed, writable]
+    post:
+      summary: Allow or block requests to use the real mouse and keyboard
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allowed: { type: boolean }
+              required: [allowed]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allowed: { type: boolean }
+                  writable: { type: boolean }
+                required: [allowed, writable]
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404":
+          description: Computer use is not available here.
+        "409":
+          description: The setting cannot be changed here.
   /v1/agents/me:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
