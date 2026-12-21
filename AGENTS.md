@@ -78,6 +78,7 @@ One backlog for all repos: `~/code/agentry-web/docs/backlog.md`.
 
 ## Working rules
 
+- **Check DSH before adding anything (user's rule, 2026-12-21).** Before designing or building a feature, search `~/code/dsh-pinned` (`packages/`, `apps/`, `packages/client/*`, `docs/`) and the DSH bundles the profile already loads (`dsh-base`, `dsh-web-app`). If DSH has it, use it and improve on it (wrap, configure, add what it lacks) instead of building a second one; say why if it does not fit. Every design doc has a "Checked in DSH first" section. Example of the cost: 0.8.5 built a cua-driver screen path while DSH's own computer use (`packages/computer-use`, loaded by `dsh-web-app`) was already on in the same host.
 - Follow DSH conventions wherever code touches DSH APIs: registrations through `ctx.effect()`, branded ids, explicit config fields instead of hardcoded tunables, loud failure on misconfiguration. Read `../deepseek-harness/AGENTS.md` and its `docs/architecture.md` before relying on a DSH seam.
 - When a DSH capability is missing, propose a small upstream change; do not patch the DSH checkout in place.
 - Development parallelism: one session per repository once the API contract (OpenAPI spec) is fixed; subagents within a session for research, review, and plan-task execution.
