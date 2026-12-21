@@ -16,7 +16,7 @@ export const BRIDGE_NOTE = 'The mcp__agentry__ tools are the person\'s Agentry t
 const AGENT_OWN = new Set([
   'read', 'write', 'edit', 'bash', 'pwsh', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'web_search', 'web_fetch',
   'job_list', 'job_output', 'job_kill', 'working_directory', 'skill', 'secret_request', 'delegate', 'workflow', 'list_subagent_models',
-  'create_goal', 'get_goal', 'update_goal', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent', 'cua', 'cua_run_code',
+  'delegations', 'exit_plan_mode', 'create_goal', 'get_goal', 'update_goal', 'list_agents', 'send_message', 'wait_agent', 'interrupt_agent', 'cua', 'cua_run_code',
 ])
 const AGENT_OWN_PREFIXES = ['team_task_', 'mcp__browser__', 'mcp__cua-driver-mcp__']
 
@@ -50,6 +50,9 @@ interface Registry {
 
 const REFUSED = 'The person did not allow this. Do not try it another way; say what you could not do.'
 
+/** The model API takes tool names of 64 characters at most, the server's prefix included. */
+const NAME_LIMIT = 64 - `mcp__${BRIDGE_NAME}__`.length
+
 export function agentryTools(input: AgentryToolsInput): AgentryCall {
   const tools = input.ctx.tools as unknown as Registry
   const prefix = `brain:${input.runId}:`
@@ -66,7 +69,7 @@ export function agentryTools(input: AgentryToolsInput): AgentryCall {
     return outcome === 'allowed-once' && !input.signal.aborted ? { kind: 'allow' } : { kind: 'deny', reason: REFUSED }
   }, { prepend: true })
 
-  const offered = (): Definition[] => tools.getAll(input.agent).filter(tool => !isAgentOwnTool(tool.name))
+  const offered = (): Definition[] => tools.getAll(input.agent).filter(tool => !isAgentOwnTool(tool.name) && tool.name.length <= NAME_LIMIT)
   const result = (content: Array<{ type: 'text'; text: string }>, isError: boolean): Message => ({ content, ...(isError ? { isError } : {}) })
   const failed = (words: string): Message => result([{ type: 'text', text: words }], true)
 
