@@ -50,6 +50,11 @@ export interface CodingHost {
   /** Whether the sandbox is a Desktop computer (its environment's template or image, as the desktop tools decide): a run there may use the screen. */
   desktop(owner: string, sandboxId: string): Promise<boolean>
   /**
+   * The sandbox's browser for a run of the chat `rootSessionId`: the chat's DevTools port (on a Desktop, the screen's
+   * Chromium) and whether it is a Desktop. `undefined` when the chat's agent has the browser off or the sandbox has none.
+   */
+  sandboxBrowser?(owner: string, sandboxId: string, rootSessionId: string): Promise<{ port: number; desktop: boolean } | undefined>
+  /**
    * The skills the calling agent has enabled, from the same source and rule the chat itself uses. The caller is the
    * helper or saved agent that made the call when it is known (`callerAgents`), else the chat's own agent.
    * @param rootSessionId - the chat the run belongs to.

@@ -186,6 +186,35 @@ export const START_ATTACHED = [
   'printf "%s" "$AGENTRY_MCP_CONFIG" > "$AGENTRY_MCP_CONFIG_PATH" && exec playwright-mcp --config "$AGENTRY_MCP_CONFIG_PATH" "$@"',
 ].join('\n')
 
+/**
+ * The browser for a coding run inside a sandbox (Claude Code, Codex): the same playwright-mcp, started by the tool. It
+ * attaches to the Chromium already listening on the chat's DevTools port (on a desktop, the one on the screen), else
+ * starts one on that port, so the live view shows it. It never stops another browser, and has its own config file.
+ */
+export const START_FOR_RUN = [
+  'printf "%s" "$AGENTRY_MCP_CONFIG" > "$AGENTRY_MCP_CONFIG_PATH" || exit 1',
+  'if node -e \'fetch("http://127.0.0.1:" + process.env.AGENTRY_MCP_PORT + "/json/version").then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))\' 2>/dev/null; then',
+  '  exec playwright-mcp --cdp-endpoint "http://127.0.0.1:$AGENTRY_MCP_PORT" --output-dir "$AGENTRY_MCP_OUTPUT"',
+  'fi',
+  'exec playwright-mcp --config "$AGENTRY_MCP_CONFIG_PATH" --browser chromium --isolated --headless --output-dir "$AGENTRY_MCP_OUTPUT"',
+].join('\n')
+
+/** How a coding run starts the sandbox's browser as its own MCP server (`START_FOR_RUN`). Paths are the sandbox's (Linux), whatever the API runs on. */
+export function runBrowserServer(input: { runId: string; port: number; desktop: boolean; workspace: string }): { command: string; args: string[]; env: Record<string, string> } {
+  return {
+    command: '/bin/sh',
+    args: ['-c', START_FOR_RUN, 'sh'],
+    env: {
+      AGENTRY_MCP_PORT: String(input.port),
+      AGENTRY_MCP_CONFIG: JSON.stringify({ browser: { launchOptions: { args: [`--remote-debugging-port=${String(input.port)}`] } } }),
+      AGENTRY_MCP_CONFIG_PATH: `/tmp/agentry-run-browser-${input.runId.replace(/[^A-Za-z0-9-]/gu, '')}.json`,
+      AGENTRY_MCP_OUTPUT: `${input.workspace.replace(/\/+$/u, '')}/.browser`,
+      PLAYWRIGHT_BROWSERS_PATH: SANDBOX_BROWSERS_PATH,
+      ...(input.desktop ? { DISPLAY: DESKTOP_DISPLAY } : {}),
+    },
+  }
+}
+
 /** The playwright-mcp arguments on a desktop: attach to the persistent Chromium instead of launching one. */
 export function desktopBrowserArgs(workspace: string): string[] {
   return ['--cdp-endpoint', `http://127.0.0.1:${String(DESKTOP_BROWSER_CDP_PORT)}`, '--output-dir', `${workspace.replace(/\/+$/, '')}/.browser`]

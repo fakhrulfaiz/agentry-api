@@ -152,13 +152,15 @@ export function codexAdapter(): CodingAdapter {
         '-',
       ]
     },
-    screen(server, hiddenTools) {
-      const at = `mcp_servers.${SCREEN_SERVER_NAME}`
+    screen(server, hiddenTools, more = {}) {
+      const stdio = (name: string, value: { command: string; args: string[]; env: Record<string, string> }): string[] => [
+        '-c', `mcp_servers.${name}.command=${tomlString(value.command)}`,
+        '-c', `mcp_servers.${name}.args=${tomlArray(value.args)}`,
+        '-c', `mcp_servers.${name}.env=${tomlTable(value.env)}`,
+      ]
       return [
-        '-c', `${at}.command=${tomlString(server.command)}`,
-        '-c', `${at}.args=${tomlArray(server.args)}`,
-        '-c', `${at}.env=${tomlTable(server.env)}`,
-        '-c', `${at}.disabled_tools=${tomlArray(hiddenTools)}`,
+        ...(server === undefined ? [] : [...stdio(SCREEN_SERVER_NAME, server), '-c', `mcp_servers.${SCREEN_SERVER_NAME}.disabled_tools=${tomlArray(hiddenTools)}`]),
+        ...Object.entries(more).flatMap(([name, value]) => [...stdio(name, value), '-c', `mcp_servers.${name}.tool_timeout_sec=120`]),
       ]
     },
     env: () => ({}),

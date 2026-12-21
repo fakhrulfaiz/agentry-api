@@ -44,7 +44,7 @@ import type { CodingToolId } from './coding/adapter.ts'
 import { codingSecret, setCodingHost, codingHost } from './coding/host.ts'
 import { RunBudget } from './coding/budget.ts'
 import { codingRevision } from './coding/revision.ts'
-import { isDesktopEnvironment } from './environment/browser-image.ts'
+import { DESKTOP_BROWSER_CDP_PORT, isDesktopEnvironment } from './environment/browser-image.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
@@ -68,7 +68,7 @@ import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
 import { LibrarySourcesApi } from './agent-import/library.ts'
 import { BuiltinLibraryApi } from './agent-import/builtin-library.ts'
 import { ConnectWatcher } from './app-connect-watcher.ts'
-import { BROWSER_PROBE_COMMAND, normalizeBrowserDefault, type BrowserMode, type BrowserSandbox } from './mount-browser.ts'
+import { BROWSER_PROBE_COMMAND, browserMode, browserPorts, normalizeBrowserDefault, type BrowserMode, type BrowserSandbox } from './mount-browser.ts'
 import { PendingFunctionCalls } from './pending-function-calls.ts'
 import type { DelegatePresets } from './delegate/presets.ts'
 import { setDelegateRuntimeHost } from './delegate/host.ts'
@@ -744,6 +744,7 @@ export class AgentsGateway {
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
         gitIdentity: async owner => (await codingSettings.read(owner as OwnerId)).git ?? undefined,
         desktop: (owner, sandboxId) => this.sandboxIsDesktop(owner as OwnerId, sandboxId),
+        sandboxBrowser: (owner, sandboxId, rootSessionId) => this.sandboxBrowserFor(owner as OwnerId, sandboxId, rootSessionId),
         findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
         // The caller's agent when a saved agent made the call, else the chat's own agent (the default chat has none).
         skills: async (owner, rootSessionId, callerSessionId) => enabledSkillFolders({
@@ -1761,6 +1762,26 @@ export class AgentsGateway {
       if (!page.has_more || page.last_id === null) return false
       after = page.last_id
     }
+  }
+
+  /**
+   * The sandbox's browser for a coding run of the chat `rootSessionId`: none when the chat's agent has it off or the
+   * sandbox has no browser (checked once, as for the chat); on a Desktop the screen's Chromium, else the chat's own port.
+   */
+  private async sandboxBrowserFor(owner: OwnerId, sandboxId: string, rootSessionId: string): Promise<{ port: number; desktop: boolean } | undefined> {
+    const agent = this.sessionRegistry.get(rootSessionId)?.projector.base.agent
+    if (browserMode(agent ?? {}, this.browserDefault) === 'off') return undefined
+    const desktop = await this.sandboxIsDesktop(owner, sandboxId)
+    if (desktop) return { port: browserPorts.pin(sandboxId, rootSessionId, DESKTOP_BROWSER_CDP_PORT), desktop }
+    let probe = this.browserProbes.get(sandboxId)
+    if (probe === undefined) {
+      const provider = this.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+      if (typeof provider?.api !== 'function') return undefined
+      probe = this.sandboxHasBrowser(provider.api(owner).envd(sandboxId))
+      this.browserProbes.set(sandboxId, probe)
+    }
+    const has = await probe.catch(() => { this.browserProbes.delete(sandboxId); return false })
+    return has ? { port: browserPorts.acquire(sandboxId, rootSessionId), desktop } : undefined
   }
 
   /** Whether a session environment is an Agentry Sandbox environment. */

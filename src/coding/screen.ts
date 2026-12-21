@@ -23,6 +23,9 @@ export const SCREEN_SERVER_NAME = DESKTOP_SERVER_LABEL
 /** Added to the run's instructions, apart from the task. */
 export const SCREEN_NOTE = 'You may use the screen tools of the desktop this computer shares with a person, only to see or test something (for example to open a page you built and look at it). If the person has control of the screen, wait and try again later; do not keep trying.'
 
+/** Added when a run in a sandbox has the sandbox's browser. */
+export const SANDBOX_BROWSER_NOTE = 'You have a web browser: the mcp__browser__ tools (browser_navigate, browser_snapshot, browser_click and the rest). The person can watch it beside the chat. Use it to open, read or use web pages; prefer it to the screen tools for anything in a web page.'
+
 /** What a run carries when it is on a Desktop: the tool's own arguments for the screen server, and the note. */
 export interface ScreenSetup { args: readonly string[]; note: string }
 

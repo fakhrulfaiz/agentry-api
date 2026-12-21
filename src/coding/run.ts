@@ -14,7 +14,8 @@ import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type 
 import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
-import { HIDDEN_SCREEN_TOOLS, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
+import { HIDDEN_SCREEN_TOOLS, SANDBOX_BROWSER_NOTE, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
+import { BROWSER_SERVER_LABEL, runBrowserServer } from '../mount-browser.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
 import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 
@@ -395,10 +396,16 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     }
   }
   // On a Desktop computer the tool may use its screen (the host knows from the environment's template or image).
-  const screen = adapter.screen !== undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
-    ? { args: adapter.screen(structuredClone(SCREEN_SERVER), HIDDEN_SCREEN_TOOLS), note: SCREEN_NOTE }
-    : undefined
   const id = randomUUID()
+  // On a Desktop computer the tool may use its screen; wherever the sandbox has the browser, the tool gets it too.
+  const desktop = adapter.screen !== undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
+  const browser = adapter.screen === undefined ? undefined : await host.sandboxBrowser?.(owner, deps.sandboxId, rootId).catch(() => undefined)
+  const screen = adapter.screen === undefined || (!desktop && browser === undefined)
+    ? undefined
+    : {
+        args: adapter.screen(desktop ? structuredClone(SCREEN_SERVER) : undefined, HIDDEN_SCREEN_TOOLS, browser === undefined ? {} : { [BROWSER_SERVER_LABEL]: runBrowserServer({ runId: id, port: browser.port, desktop: browser.desktop, workspace: request.cwd }) }),
+        note: [desktop ? SCREEN_NOTE : undefined, browser === undefined ? undefined : SANDBOX_BROWSER_NOTE].filter(part => part !== undefined).join('\n\n'),
+      }
   const before = await snapshot(subprocess, request.cwd)
 
   const abort = new AbortController()

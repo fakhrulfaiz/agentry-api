@@ -80,10 +80,14 @@ export function claudeCodeAdapter(): CodingAdapter {
         ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
       ]
     },
-    screen(server, hiddenTools) {
+    screen(server, hiddenTools, more = {}) {
+      const servers = Object.fromEntries([
+        ...(server === undefined ? [] : [[SCREEN_SERVER_NAME, server] as const]),
+        ...Object.entries(more),
+      ].map(([name, value]) => [name, { type: 'stdio', command: value.command, args: value.args, env: value.env }]))
       return [
-        '--disallowedTools', ...hiddenTools.map(tool => `mcp__${SCREEN_SERVER_NAME}__${tool}`),
-        '--mcp-config', JSON.stringify({ mcpServers: { [SCREEN_SERVER_NAME]: { type: 'stdio', command: server.command, args: server.args, env: server.env } } }),
+        ...(server === undefined ? [] : ['--disallowedTools', ...hiddenTools.map(tool => `mcp__${SCREEN_SERVER_NAME}__${tool}`)]),
+        '--mcp-config', JSON.stringify({ mcpServers: servers }),
       ]
     },
     env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
