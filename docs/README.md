@@ -67,6 +67,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |
 | [2026-12-19-local-edition-stage1.md](changes/2026-12-19-local-edition-stage1.md) | Local edition Stage 1: `database.file` (SQLite), channel state on SQLite, Telegram polling, local profile and key |
+| [2026-12-21-dsh-computer-use.md](changes/2026-12-21-dsh-computer-use.md) | This computer's screen on DSH's computer use, with Agentry's switch, approvals and Stop in front |
 | [2026-12-20-local-edition-stage3.md](changes/2026-12-20-local-edition-stage3.md) | Local edition Stage 3: This computer (`host` provider, refused folders, terminals, browser, coding tools on the person's own login) |
 | [2026-12-15-project-sandbox-skills.md](changes/2026-12-15-project-sandbox-skills.md) | Project skills (scope `project`) and a sandbox's own skills (`.agents/skills`) used by chats in it |
 | [2026-12-14-workflows.md](changes/2026-12-14-workflows.md) | Workflows: saved graphs with revisions and versions |

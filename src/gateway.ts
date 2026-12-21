@@ -104,6 +104,7 @@ import { CONTINUE_AFTER_RESTART } from './recovery.ts'
 import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, OAITurn, SessionStatus, UpdateSessionParams } from './types.ts'
 import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
+import { ScreenRoutes } from './gateway/screen.ts'
 import type { AuthResult, Authenticator, OwnerId, Principal } from './auth/authenticator.ts'
 import type { GatewayHost } from './gateway/host.ts'
 import { AgentRoutes } from './gateway/agents.ts'
@@ -255,6 +256,7 @@ export class AgentsGateway {
   private readonly usageRoutes: UsageRoutes
   private readonly features: Features
   private readonly featureRoutes: FeatureRoutes
+  private readonly screenRoutes: ScreenRoutes
   private readonly serverRoutes: ServerDescriptorRoutes
   private readonly deviceRoutes: DeviceRoutes | undefined
   private readonly machineRoutes: MachineRoutes
@@ -350,6 +352,7 @@ export class AgentsGateway {
     const g = this
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
+    this.screenRoutes = new ScreenRoutes(this.ctx)
     this.deviceRoutes = options.devices === undefined ? undefined : new DeviceRoutes(options.devices)
     this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined, devices: this.deviceRoutes !== undefined }))
     const host = this.makeHost()
@@ -659,9 +662,7 @@ export class AgentsGateway {
           // The browser profile is the bot's, or the chat's own when no bot owns it, as in Agentry's own loop.
           const agent = configOf(row).agent
           const chat = await this.sessionSetup.hostChat(owner, environment, isBotAgent(agent) ? agent.id : row.id, cwd, row.id)
-          // The screen follows the agent as it is now (a bot changed since the chat began included).
-          const live = this.sessionRegistry.get(row.id)?.projector.base.agent ?? agent
-          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat), screen: live.screen === true }
+          return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat) }
         },
         tools: owner => this.sessionSetup.hostCodingTools(owner),
       },
@@ -869,6 +870,8 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/devices/pairing', handler: (_req, res, _url, _params, p) => Promise.resolve(this.deviceAdmin(res, p, d => d.pairing(res))) },
       { method: 'DELETE', pattern: '/agents/devices/:device_id', handler: (_req, res, _url, params, p) => Promise.resolve(this.deviceAdmin(res, p, d => d.revoke(res, routeParam(params, 'device_id')))) },
       { method: 'GET', pattern: '/agents/features', handler: (_req, res) => Promise.resolve(this.featureRoutes.list(res)) },
+      { method: 'GET', pattern: '/agents/screen', handler: (_req, res) => Promise.resolve(this.screenRoutes.show(res)) },
+      { method: 'POST', pattern: '/agents/screen', handler: (req, res) => this.screenRoutes.stop(req, res) },
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
       { method: 'POST', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },

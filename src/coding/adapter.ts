@@ -54,8 +54,6 @@ export interface RunHost {
   approve(ask: HostAsk): Promise<'allowed' | 'rejected' | 'cancelled'>
   /** One JSON-RPC message to the browser's tool server; its reply (`undefined` for a notification). Absent: no browser. */
   browser?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
-  /** The same for this computer's screen (`src/screen/host-screen.ts`), which asks the person itself. Absent: no screen. */
-  screen?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
 }
 
 export interface RunInput {
@@ -74,8 +72,6 @@ export interface RunInput {
   host?: RunHost
   /** The chat's browser as an MCP server on this computer (`browser-relay.ts`), for a tool that calls MCP servers itself; its token is in the environment variable `tokenEnv`. */
   browserServer?: { url: string; tokenEnv: string }
-  /** This computer's screen the same way (`src/screen/host-screen.ts`, which asks the person first). */
-  screenServer?: { url: string; tokenEnv: string }
 }
 
 export interface RunIo {

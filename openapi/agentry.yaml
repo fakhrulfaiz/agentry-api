@@ -93,6 +93,55 @@ paths:
                         required: [enabled]
                     required: [bots]
                 required: [object, data]
+  /v1/agents/screen:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether a bot is using this computer's screen
+      tags: [Agents]
+      description: "Extension (desktop app). `available`: a computer-use provider is mounted in this host. `busy`: an operation ran in the last 5 seconds, by the chat `session_id`. `stopped`: the person stopped all screen use."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agent.screen }
+                  available: { type: boolean }
+                  busy: { type: boolean }
+                  stopped: { type: boolean }
+                  session_id: { type: [string, "null"] }
+                required: [object, available, busy, stopped, session_id]
+    post:
+      summary: Stop or allow again all screen use
+      tags: [Agents]
+      description: "Extension (desktop app). `stopped: true` makes every computer-use call refuse and ends programs that are running."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stopped: { type: boolean }
+              required: [stopped]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agent.screen }
+                  available: { type: boolean }
+                  busy: { type: boolean }
+                  stopped: { type: boolean }
+                  session_id: { type: [string, "null"] }
+                required: [object, available, busy, stopped, session_id]
+        "400": { $ref: "#/components/responses/BadRequest" }
   /v1/agents/me:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

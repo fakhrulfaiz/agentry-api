@@ -19,6 +19,7 @@
  * @module @agentry/api
  */
 
+import { screenActivity } from './screen/computer-use.ts'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -868,6 +869,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     disposeSelfLearning()
     disposeHostMarker()
   }, 'agents-api: self-learning adapter')
+  // DSH's computer use: who is using the screen, and the tray's Stop (src/screen/computer-use.ts).
+  screenActivity.watch(ctx)
   // The approval request carries no arguments; keep each call's so a command or app action can be matched against "Always allow".
   ctx.on('tools/pre-execute', (async (exec: { name: string; callId?: unknown; arguments: unknown }, next: () => Promise<unknown>) => {
     calls.record(typeof exec.callId === 'string' ? exec.callId : undefined, exec.name, exec.arguments)

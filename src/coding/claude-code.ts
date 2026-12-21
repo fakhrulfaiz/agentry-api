@@ -4,7 +4,6 @@
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
 import { BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines, sdkArgs, sdkServers } from './claude-control.ts'
-import { SCREEN_NOTE } from '../screen/host-screen.ts'
 import { SCREEN_SERVER_NAME } from './screen.ts'
 import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
@@ -77,7 +76,7 @@ export function claudeCodeAdapter(): CodingAdapter {
         ...(input.model === undefined ? [] : ['--model', input.model]),
         ...(input.host === undefined ? [] : CONTROL_ARGS),
         // One note for what the host lends (the flag is given once).
-        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE].filter(note => note !== undefined).join('\n\n')]),
+        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', BROWSER_NOTE]),
         ...sdkArgs(sdkServers(input.host)),
         // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
         ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),

@@ -15,8 +15,8 @@ export const APPROVAL_MODES: readonly ApprovalMode[] = ['ask', 'edits', 'full']
 export const ALWAYS_ALLOW_MAX = 50
 const KEY_MAX = 600
 
-/** Tools that ask at every level: secrets and sign-ins, going public, deleting a sandbox or computer, letting a chat use this computer's screen. */
-export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set(['secret_request', 'request_sign_in', 'publish_site', 'sandbox_delete', 'computer_delete', 'machine_delete', 'use_screen'])
+/** Tools that ask at every level: secrets and sign-ins, going public, deleting a sandbox or computer. */
+export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set(['secret_request', 'request_sign_in', 'publish_site', 'sandbox_delete', 'computer_delete', 'machine_delete'])
 
 /** DSH file tools; `edits` lets their escalation to the workspace through. */
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit', 'apply_patch', 'read_image'])

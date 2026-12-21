@@ -10,12 +10,10 @@ import type { RunHost } from './adapter.ts'
 export const BROWSER_NAME = 'browser'
 
 export const CONTROL_ARGS: readonly string[] = ['--input-format', 'stream-json', '--permission-prompt-tool', 'stdio']
-/** This computer's screen, as in Agentry's own loop (`mcp__screen__click`). */
-export const SCREEN_SERVER = 'screen'
 
 /** The tool servers the host keeps for a run, by name. */
 export function sdkServers(host: RunHost | undefined): string[] {
-  return [...(host?.browser === undefined ? [] : [BROWSER_NAME]), ...(host?.screen === undefined ? [] : [SCREEN_SERVER])]
+  return host?.browser === undefined ? [] : [BROWSER_NAME]
 }
 
 /** The `--mcp-config` that declares the host's servers to Claude Code. */
@@ -77,7 +75,7 @@ export class ClaudeControl {
 
   private async answer(request: Record<string, unknown>, signal: AbortSignal): Promise<Record<string, unknown>> {
     if (request['subtype'] === 'can_use_tool') return this.decide(request, signal)
-    const server = request['subtype'] === 'mcp_message' ? (request['server_name'] === BROWSER_NAME ? this.host.browser : request['server_name'] === SCREEN_SERVER ? this.host.screen : undefined) : undefined
+    const server = request['subtype'] === 'mcp_message' ? (request['server_name'] === BROWSER_NAME ? this.host.browser : undefined) : undefined
     if (server !== undefined) {
       const message = object(request['message'])
       // A notification has no reply; the channel still wants an answer.
@@ -86,7 +84,7 @@ export class ClaudeControl {
         return { mcp_response: { jsonrpc: '2.0', id: 0, result: {} } }
       }
       const reply = await server(message).catch(() => undefined)
-      return { mcp_response: reply ?? { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: `The ${request['server_name'] === SCREEN_SERVER ? 'screen' : 'browser'} did not answer.` } } }
+      return { mcp_response: reply ?? { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The browser did not answer.' } } }
     }
     throw new Error('not supported')
   }
@@ -95,8 +93,7 @@ export class ClaudeControl {
     const tool = string(request['tool_name'])
     const input = object(request['input'])
     const allow = { behavior: 'allow', updatedInput: input }
-    // The screen's own relay asks the person for each action (`gatedScreen`): asking here too would ask twice.
-    if (READS_WEB.has(tool) || (this.host.browser !== undefined && tool.startsWith(`mcp__${BROWSER_NAME}__`)) || (this.host.screen !== undefined && tool.startsWith(`mcp__${SCREEN_SERVER}__`))) return allow
+    if (READS_WEB.has(tool) || (this.host.browser !== undefined && tool.startsWith(`mcp__${BROWSER_NAME}__`))) return allow
     if (NEEDS_TERMINAL.has(tool)) return { behavior: 'deny', message: 'The person cannot see this here. Put it in your reply instead.' }
     const callId = string(request['tool_use_id'])
     const file = string(input['file_path']) || string(input['notebook_path'])
