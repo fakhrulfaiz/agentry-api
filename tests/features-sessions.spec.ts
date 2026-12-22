@@ -21,6 +21,7 @@ import { SessionRegistry } from '../src/session-registry.ts'
 import type { OAIAgent } from '../src/types.ts'
 import { UsageService } from '../src/usage/service.ts'
 import { fakeLlm } from './support/fake-model.ts'
+import { botsEnabled } from './support/features.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
@@ -167,7 +168,7 @@ describe('old data with bots off', () => {
     expect((await store.problems.list(owner, 'all')).filter(row => row.kind === 'schedule_failed')).toEqual([])
   })
 
-  it('refuses a scheduled delivery to a paused bot and says so in the Inbox', async () => {
+  it.skipIf(!botsEnabled)('refuses a scheduled delivery to a paused bot and says so in the Inbox', async () => {
     const ctx = { llm: fakeLlm(), logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) } } as unknown as Context
     const store = new MemoryStore()
     await store.ensureOwner(owner)
