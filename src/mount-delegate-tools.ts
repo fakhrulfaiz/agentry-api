@@ -3,7 +3,10 @@
  * what starts a DSH child under an acquired preset, plus the live-depth helper.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type SubagentRuntime from '@deepseek-ai/dsh-subagent'
 import type { DelegateTarget } from './delegate-catalog.ts'
+import { lookUpModel } from './gateway/util.ts'
 
 export type { DelegateTarget }
 /**
@@ -37,28 +40,11 @@ export interface DelegateStart {
   result?: Promise<unknown>
 }
 
-/** `ctx.subagents` as used here; the rest of the service is intentionally opaque. */
-export interface SubagentsService {
-  startActivation(spec: {
-    provider: string
-    label: string
-    request: {
-      parent: unknown
-      prompt: Array<{ type: 'text'; text: string }>
-      agentPreset?: string
-      agentOptions?: { model: string }
-      maxDepth?: number
-    }
-    signal: AbortSignal
-    delivery: 'parent' | 'caller'
-  }): Promise<{ childId: string; result?: Promise<unknown> }>
-  sendMessage(sender: unknown, targetId: string, content: Array<{ type: 'text'; text: string }>, options: { signal: AbortSignal }): Promise<unknown>
-  interrupt(targetId: string, authority: { kind: 'ancestor'; agent: unknown }): void
-  /** Resolves once the parent's child work has been joined, after each child's answer was delivered to the parent. */
-  waitForChildren(parent: unknown): Promise<boolean>
-  /** Stop every managed descendant of these live parents (the only way, besides `interrupt`, to end an accepted external run). */
-  drainDescendants(parents: readonly unknown[]): Promise<void>
-}
+/**
+ * `ctx.subagents` as used here. The signatures are DSH's own (types only, nothing is loaded), so a DSH that changes one
+ * fails the type check instead of every delegation.
+ */
+export type SubagentsService = Pick<SubagentRuntime, 'startActivation' | 'sendMessage' | 'interrupt' | 'rootOf' | 'waitForTreeWork' | 'drainDescendants'>
 
 /** The session's `subagents` service. A Cordis context throws on a plain property read of a service it does not inject; look it up with get(). */
 export function subagentsOf(agentCtx: Context): SubagentsService {
@@ -89,18 +75,19 @@ export interface ChildSpec {
  * @param exec - tool execution with the live parent and cancellation signal.
  */
 export async function startChild(agentCtx: Context, spec: ChildSpec, task: string, exec: DelegateExec): Promise<DelegateStart> {
-  const parent = exec.agent
+  const parent = exec.agent as Agent | undefined
   if (parent === undefined) throw new Error('delegation needs a live parent agent')
+  // Without a provider the child keeps the parent's, which may not serve its model.
+  const route = spec.model === undefined ? undefined : (await lookUpModel(agentCtx, spec.model, parent.options?.provider ?? '')).provider
+  const agentOptions = spec.model === undefined ? undefined : { ...(route ? { provider: route } : {}), model: spec.model }
   const activation = await subagentsOf(agentCtx).startActivation({
     provider: spec.provider,
     label: spec.label,
-    request: {
-      parent,
-      prompt: [{ type: 'text', text: task }],
-      ...(spec.presetId === undefined ? {} : { agentPreset: spec.presetId }),
-      ...(spec.model === undefined ? {} : { agentOptions: { model: spec.model } }),
-      maxDepth: 1,
-    },
+    parent,
+    prompt: [{ type: 'text', text: task }],
+    ...(spec.presetId === undefined ? {} : { agentPreset: spec.presetId }),
+    ...(agentOptions === undefined ? {} : { agentOptions }),
+    maxDepth: 1,
     signal: exec.signal,
     delivery: spec.delivery,
   })

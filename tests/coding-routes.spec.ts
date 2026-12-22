@@ -167,10 +167,10 @@ async function harness(options: Options = {}) {
   const agent = { followup: vi.fn(), steer: vi.fn(), session: { id: 'sess_a' } }
   const controllers = new Map<string, AbortController>()
   const subagents = {
-    startActivation: vi.fn(async (spec: { provider: string; delivery: string; request: { parent: unknown; prompt: Array<{ type: 'text'; text: string }> }; signal: AbortSignal }) => {
+    startActivation: vi.fn(async (spec: { provider: string; delivery: string; parent: unknown; prompt: Array<{ type: 'text'; text: string }>; signal: AbortSignal }) => {
       const mine = new AbortController()
       const provider = codingProvider({ name: spec.provider, owner: 'test', sandboxId: 'sbx_1', subprocess, logger: { warn: vi.fn() } })
-      const run = await provider.start!({ cwd: work, signal: AbortSignal.any([spec.signal, mine.signal]), prompt: spec.request.prompt, parent: spec.request.parent } as never)
+      const run = await provider.start!({ cwd: work, signal: AbortSignal.any([spec.signal, mine.signal]), prompt: spec.prompt, parent: spec.parent } as never)
       controllers.set(String(run.id), mine)
       return { childId: String(run.id), result: run.result }
     }),

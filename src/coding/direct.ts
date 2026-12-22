@@ -5,6 +5,8 @@
  * Generic: no bot modules; a bot room calls `startDirect`, never the reverse.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { DelegationLedger } from '../delegation/ledger.ts'
 import { DelegationRefusal } from '../delegation/targets.ts'
@@ -132,7 +134,8 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
       provider: codingProviderName(sandboxId),
       label: adapter!.name,
       // No depth or options: the provider takes tool, model and continuation from the reservation.
-      request: { parent: agent, prompt: [{ type: 'text', text: input.task }] },
+      parent: agent as Agent,
+      prompt: [{ type: 'text', text: input.task }],
       signal: new AbortController().signal,
       delivery: 'caller',
     })
@@ -213,7 +216,7 @@ export function stopDirect(deps: DirectDeps, sessionId: string, runId: string): 
   const agent = deps.liveAgent(sessionId)
   if (agent === undefined) return false
   try {
-    subagentsOf(deps.ctx).interrupt(runId, { kind: 'ancestor', agent })
+    subagentsOf(deps.ctx).interrupt(runId as SessionId, { kind: 'ancestor', agent: agent as Agent })
     return true
   } catch {
     return false

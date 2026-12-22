@@ -4,6 +4,7 @@
  * answer (`wait: true`). One run per sandbox: a second is refused while one runs.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { DelegationLedger } from '../delegation/ledger.ts'
 import { DelegationRefusal, type StartedDelegation, type StartRequest, type Target, type UnavailableTarget } from '../delegation/targets.ts'
@@ -78,7 +79,8 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
           provider: codingProviderName(sandboxId),
           label: adapter.name,
           // No depth or options: the provider takes tool, model and continuation from the reservation.
-          request: { parent: request.exec.agent, prompt: [{ type: 'text', text: request.task }] },
+          parent: request.exec.agent as Agent,
+          prompt: [{ type: 'text', text: request.task }],
           signal: request.exec.signal,
           delivery: input.wait ? 'caller' : 'parent',
         })
@@ -91,7 +93,7 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
           label: adapter.name,
           kind: 'coding' as const,
           continueWith: (next: StartRequest) => begin({ ...next, continueId: id }),
-          stop: async (): Promise<void> => { subagentsOf(input.agentCtx).interrupt(id, { kind: 'ancestor', agent: request.exec.agent }) },
+          stop: async (): Promise<void> => { subagentsOf(input.agentCtx).interrupt(id, { kind: 'ancestor', agent: request.exec.agent as Agent }) },
         }
         input.ledger.add(entry, activation.result)
         if (!input.wait || activation.result === undefined) return { id }

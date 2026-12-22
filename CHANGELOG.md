@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-22: Fix: handing work to a helper, a saved agent or a bot, a follow-up to one, and Claude Code or Codex in a sandbox start again. DSH 0.3.0-rc.4 (pinned since 2026-12-19) takes the task's fields flat and renamed a call; Agentry still used the old forms. A child whose model belongs to another provider now runs on that provider, not on its parent's. The calls are typed by DSH itself, and `tests/delegation-engine.spec.ts` runs them on the real subagent service.
 - 2026-12-22: A paused bot now stays paused (a turn no longer sets it back to working or available) and starts no work on its own or for others: its scheduled runs fail with "<name> is paused", other bots are told it is paused, its Kanban cards stay Ready and say it is paused, workflow agent steps naming it fail, and it does not carry on by itself after a restart. You can still message it.
 - 2026-12-21: `GET /bots` and `GET /bots/:id` return `brain`, the bot's brain in effect (its own, else the owner's default; null: Agentry's own loop).
 - 2026-12-21: `GET /agents/screen` returns `activity`: the last 50 screen steps (the call's description, running / done / failed, start time), from the chat's own computer use and an agent brain's; kept in memory, never the code.

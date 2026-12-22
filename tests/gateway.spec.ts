@@ -89,7 +89,7 @@ function fakeContext(options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
-  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
+  activationCalls: Array<{ label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }>
 } {
   mountedAgentTools.length = 0
   mountedPresets.length = 0
@@ -99,7 +99,7 @@ function fakeContext(options?: {
   const restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }> = []
   const promptSections: Array<{ name: string; order: number; text: string }> = []
   const pluginCalls: Array<Record<string, unknown>> = []
-  const activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }> = []
+  const activationCalls: Array<{ label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }> = []
   const ctx = {
     agents: {
       create: async ({
@@ -112,7 +112,7 @@ function fakeContext(options?: {
           systemPrompt?: { section: (section: { name: string; order: number; text: string }) => void; getSectionOrder: (name: string) => number }
           plugin: (plugin: unknown, config: Record<string, unknown>) => Promise<void>
           subagents?: {
-            startActivation: (spec: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => Promise<{ childId: string; result: Promise<unknown> }>
+            startActivation: (spec: { label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }) => Promise<{ childId: string; result: Promise<unknown> }>
           }
           tools: {
             register: (definition: { name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }) => () => void
@@ -151,8 +151,8 @@ function fakeContext(options?: {
               pluginCalls.push(config)
             },
             subagents: {
-              startActivation: async ({ label, request }: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => {
-                activationCalls.push({ label, request })
+              startActivation: async (spec: { label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }) => {
+                activationCalls.push(spec)
                 return { childId: 'session_child', result: Promise.resolve({ status: 'completed' }) }
               },
             },
@@ -232,7 +232,7 @@ function gateway(apiKey = '', options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
-  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
+  activationCalls: Array<{ label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }>
 } {
   const { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls, activationCalls } = fakeContext(options)
   const store = new MemoryStore()
@@ -2277,11 +2277,9 @@ describe('saved-agent delegation', () => {
     expect(acquire).toHaveBeenCalledWith(TEST_OWNER, writer.id, undefined)
     expect(activationCalls).toMatchObject([{
       label: 'Writer',
-      request: {
-        agentPreset: delegatePresetId(TEST_OWNER, writer.id),
-        prompt: [{ text: 'Draft the notes' }],
-        agentOptions: { model: 'm2' },
-      },
+      agentPreset: delegatePresetId(TEST_OWNER, writer.id),
+      prompt: [{ text: 'Draft the notes' }],
+      agentOptions: { model: 'm2' },
     }])
     expect(JSON.parse(await call({ to: 'Nobody (Yours)', task: 'x' }, exec) as string)).toMatchObject({ error: /Unknown target/ })
 

@@ -24,13 +24,11 @@ describe('delegated children', () => {
     expect(subagents.startActivation).toHaveBeenCalledWith({
       provider: 'spawn',
       label: 'Reviewer',
-      request: {
-        parent,
-        prompt: [{ type: 'text', text: 'Check the patch' }],
-        agentPreset: 'agentry-del-agent_1-abc',
-        agentOptions: { model: 'm1' },
-        maxDepth: 1,
-      },
+      parent,
+      prompt: [{ type: 'text', text: 'Check the patch' }],
+      agentPreset: 'agentry-del-agent_1-abc',
+      agentOptions: { model: 'm1' },
+      maxDepth: 1,
       signal,
       delivery: 'parent',
     })
@@ -48,7 +46,7 @@ describe('delegated children', () => {
     const subagents = { startActivation: vi.fn(async () => ({ childId: 'session_child' })) }
     await startChild({ subagents } as never, { provider: 'fork', label: 'Look at it', delivery: 'parent' }, 'Look', { agent: parent, signal })
     expect(subagents.startActivation).toHaveBeenCalledWith({
-      provider: 'fork', label: 'Look at it', request: { parent, prompt: [{ type: 'text', text: 'Look' }], maxDepth: 1 }, signal, delivery: 'parent',
+      provider: 'fork', label: 'Look at it', parent, prompt: [{ type: 'text', text: 'Look' }], maxDepth: 1, signal, delivery: 'parent',
     })
   })
 })

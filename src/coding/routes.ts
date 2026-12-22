@@ -13,6 +13,8 @@
  * Without secrets.key sign-in and settings answer 501 `secrets_disabled`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import type { Route } from '../gateway/types.ts'
@@ -399,7 +401,7 @@ export class CodingToolsApi {
     if (onHost || (child.resource.status !== 'closed' && agent !== undefined)) {
       if (!onHost) {
         try {
-          subagentsOf(this.deps.direct.ctx).interrupt(id, { kind: 'ancestor', agent })
+          subagentsOf(this.deps.direct.ctx).interrupt(id as SessionId, { kind: 'ancestor', agent: agent as Agent })
         } catch (error: unknown) {
           fail(res, 409, 'cannot_stop', errorMessage(error))
           return

@@ -4,6 +4,8 @@
  * the child for `delegations`, `continue` and `stop`.
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { DelegateTarget } from '../delegate-catalog.ts'
 import { startChild, subagentsOf, type DelegateExec, type DelegateStart } from '../mount-delegate-tools.ts'
 import type { DelegationLedger } from './ledger.ts'
@@ -17,22 +19,24 @@ export function taskLabel(task: string): string {
 
 /** Remember a started DSH child: its follow-up goes to the child's inbox, its stop interrupts it as the parent's descendant. */
 function track(agentCtx: Context, ledger: DelegationLedger, kind: Target['kind'], label: string, exec: DelegateExec, started: DelegateStart): void {
-  const parent = exec.agent
+  const parent = exec.agent as Agent
+  const child = started.childId as SessionId
   ledger.add({
     id: started.childId,
     label,
     kind,
     async continueWith(request) {
-      await subagentsOf(agentCtx).sendMessage(parent, started.childId, [{ type: 'text', text: request.task }], { signal: request.exec.signal })
+      await subagentsOf(agentCtx).sendMessage(parent, child, [{ type: 'text', text: request.task }], { signal: request.exec.signal })
       // The follow-up is open work until the child has delivered its answer: DSH's own join of the parent's children ends
       // after that delivery (a close at the child's session disposal would come just before the parent is woken).
       ledger.reopen(started.childId)
       const done = (): void => { ledger.settled(started.childId) }
-      void subagentsOf(agentCtx).waitForChildren(parent).then(done, done)
+      const subagents = subagentsOf(agentCtx)
+      void subagents.waitForTreeWork(subagents.rootOf(parent)).then(done, done)
       return { id: started.childId }
     },
     async stop() {
-      subagentsOf(agentCtx).interrupt(started.childId, { kind: 'ancestor', agent: parent })
+      subagentsOf(agentCtx).interrupt(child, { kind: 'ancestor', agent: parent })
     },
   }, started.result)
 }
