@@ -361,7 +361,7 @@ export class AgentsGateway {
     this.screenRoutes = new ScreenRoutes(this.ctx)
     this.deviceRoutes = options.devices === undefined ? undefined : new DeviceRoutes(options.devices)
     this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined, devices: this.deviceRoutes !== undefined }))
-    this.outside = new SelfContained(options.selfContainedProviders ?? [], () => { try { return this.ctx.get('llm') as never } catch { return undefined } })
+    this.outside = new SelfContained(options.selfContainedProviders ?? [], () => { try { return this.ctx.get('llm') as never } catch { return undefined } }, (name) => { try { return this.ctx.get(name) as unknown } catch { return undefined } })
     const host = this.makeHost()
     const botsEnabled = this.features.enabled('bots')
     this.botComputers = !botsEnabled ? undefined : new BotComputers({
@@ -757,6 +757,7 @@ export class AgentsGateway {
       },
       models: () => this.modelProviders.modelOptions(),
       outside: () => this.outside.list(),
+      inside: (id, refresh) => this.outside.inside(id, refresh),
     })
     if (coding === undefined) {
       setCodingHost(undefined)

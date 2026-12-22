@@ -109,7 +109,7 @@ A DSH plugin can offer whole agents as the models of a provider (`selfContainedP
   "where": ["desktop", "sandbox"], "models": [{ "id": "fast", "label": "fast" }], "models_state": "confirmed" }
 ```
 
-`available: false` comes with `reason`. `runs_on` takes the `id`, on a saved agent (`POST /agents`, `POST /agents/{id}`), a bot (`POST /bots`, `POST /bots/{id}/update`) and a chat's `agent`:
+`framework` (`langgraph`, `crewai`) and `default_model` are there when the plugin says so. `available: false` comes with `reason`. `runs_on` takes the `id`, on a saved agent (`POST /agents`, `POST /agents/{id}`), a bot (`POST /bots`, `POST /bots/{id}/update`) and a chat's `agent`:
 
 ```json
 { "agent": { "runs_on": "dock/chat", "model": "fast" }, "input": "Hello" }
@@ -129,6 +129,26 @@ Agentry's instructions, tools, apps, skills, memory and reasoning effort do not 
 | 400 `runs_on_unsupported` | a Kanban card or workflow step for one |
 
 An agent that is listed but not `available` can be chosen; its turn fails with the reason.
+
+### What such an agent is made of
+
+`GET /agents/external/{provider}/{agent_id}/inside` (`dock/chat` is `/agents/external/dock/chat/inside`) returns its graph or crew for a client that draws it:
+
+```json
+{ "object": "agent.external.inside", "id": "dock/chat", "ok": true, "entry": "graph:builder", "packages": ["langgraph==1.2.0"],
+  "env": [{ "name": "CHAT_KEY", "set": true }], "warnings": [],
+  "graph": { "nodes": [{ "id": "__start__", "kind": "start" }, { "id": "answer", "kind": "function", "file": "graph.py", "line": 12, "source": "def answer(state): …" }],
+             "edges": [{ "from": "__start__", "to": "answer", "conditional": false, "label": "" }] },
+  "page": { "url": "http://127.0.0.1:8790/#/a/chat", "local": true } }
+```
+
+- A node of kind `graph` holds its own `graph`. A crew has `crew` instead: `process`, `members` (role, goal, backstory, model, tools) and `tasks` (their `agent` is an index in `members`).
+- `ok: false` is an agent that does not load: `problem` says why, `where` in which file.
+- `page` is where a person changes the agent. With `local: true` only a browser on the agents' own computer can open it.
+- `env` has names, never values. Texts are the author's own: treat them as untrusted. Long texts and very large graphs are cut, with `truncated: true`.
+- `?refresh=1` looks again. 503 `outside_unavailable` has the reason there is no answer now (the service is down, the first look is still installing packages); 404 `inside_unsupported` means the provider's plugin cannot show agents.
+
+For plugin authors: provide a DSH service named `outside-agents:<provider id>` with `describe(id, { signal, refresh })` and optionally `list()`; the types are in `src/outside-inside.ts`.
 
 ## Approvals and user questions
 

@@ -5,7 +5,11 @@
  * `<provider>/<id>@<model>`. The provider ids come from the plugin's config (`selfContainedProviders`, default none).
  */
 import { AgentsApiRequestError } from './errors.ts'
+import { describerName, readInside, visible, type OutsideDescriber, type OutsideInside } from './outside-inside.ts'
 import type { OAIAgent } from './types.ts'
+
+/** Longer than an agent takes to load; the first look at one may first install its packages, and goes on after this. */
+const INSIDE_MS = 45_000
 
 /** What an agent record says about where it runs. */
 export interface RunsOnChoice {
@@ -27,6 +31,9 @@ export interface OutsideAgent {
   description: string
   /** The agent's own models; empty when it offers no choice. */
   models: string[]
+  /** What it is written with, such as `langgraph`, and its model when none is chosen; when its plugin says so. */
+  framework?: string
+  model?: string
   available: boolean
   /** Why it cannot answer now, in words for a person. */
   reason?: string
@@ -59,8 +66,45 @@ export class SelfContained {
   /**
    * @param providers - provider ids whose models are whole agents.
    * @param catalog - DSH's `llm` service, or `undefined` when the host has none.
+   * @param service - looks a service up on the DSH context by name.
    */
-  constructor(readonly providers: readonly string[], private readonly catalog: () => ModelCatalog | undefined) {}
+  constructor(readonly providers: readonly string[], private readonly catalog: () => ModelCatalog | undefined, private readonly service: (name: string) => unknown = () => undefined) {}
+
+  /** What the provider's plugin offers beyond DSH's list, if it does. */
+  private describer(provider: string): OutsideDescriber | undefined {
+    const found = this.service(describerName(provider)) as OutsideDescriber | undefined
+    return typeof found?.describe === 'function' ? found : undefined
+  }
+
+  /**
+   * What an agent is made of, checked and bounded.
+   * @param id - its `runs_on` value.
+   * @throws AgentsApiRequestError 404 `resource_not_found` (no such agent), 404 `inside_unsupported` (its provider cannot show
+   * agents), 503 `outside_unavailable` (no answer now, with the reason).
+   */
+  async inside(id: string, refresh = false): Promise<OutsideInside> {
+    const provider = this.providerOf(id)
+    const gone = (): AgentsApiRequestError => new AgentsApiRequestError(`There is no agent "${id}".`, 404, 'resource_not_found')
+    if (provider === undefined || this.catalog()?.listProviders().some(row => row.id === provider) !== true) throw gone()
+    const describer = this.describer(provider)
+    if (describer === undefined) throw new AgentsApiRequestError('This server cannot show what is inside this agent. Update the plugin that connects it.', 404, 'inside_unsupported')
+    const unavailable = (message: string): AgentsApiRequestError => new AgentsApiRequestError(message, 503, 'outside_unavailable')
+    const signal = AbortSignal.timeout(INSIDE_MS)
+    let late: (() => void) | undefined
+    const answer = await Promise.race([
+      // Only an `error` the plugin wrote for people is passed on; what it throws may name an address.
+      Promise.resolve().then(() => describer.describe(id.slice(provider.length + 1), { signal, refresh })).catch(() => ({ error: '' })),
+      new Promise<{ error: string; gone?: boolean }>((resolve) => {
+        late = () => { setTimeout(() => { resolve({ error: 'This agent did not answer in time. Try again in a moment.' }) }, 500).unref() }
+        signal.addEventListener('abort', late, { once: true })
+      }),
+    ]).finally(() => { if (late !== undefined) signal.removeEventListener('abort', late) })
+    const { gone: isGone, error, view, page } = (answer ?? {}) as { gone?: unknown; error?: unknown; view?: unknown; page?: unknown }
+    if (isGone === true) throw gone()
+    const inside = error === undefined ? readInside(view, page) : undefined
+    if (inside === undefined) throw unavailable(typeof error === 'string' && error !== '' ? error.slice(0, 500) : 'This agent could not be read.')
+    return inside
+  }
 
   /** The self-contained provider a `runs_on` value or model id belongs to, whether or not it is mounted. */
   providerOf(id: string | null | undefined): string | undefined {
@@ -98,7 +142,11 @@ export class SelfContained {
     const mounted = new Set(catalog.listProviders().map(provider => provider.id))
     const agents = new Map<string, OutsideAgent>()
     for (const provider of this.providers.filter(id => mounted.has(id))) {
-      const rows = await catalog.listModels(provider).catch(() => [])
+      const [rows, more] = await Promise.all([
+        catalog.listModels(provider).catch(() => []),
+        Promise.resolve().then(() => this.describer(provider)?.list?.()).catch(() => undefined),
+      ])
+      const extra = new Map((Array.isArray(more) ? more : []).map(row => [`${provider}/${String(row?.id)}`, row]))
       for (const row of rows) {
         const [id, ...own] = row.id.split('@') as [string, ...string[]]
         const agent = agents.get(id) ?? { id, name: id.slice(id.indexOf('/') + 1), description: '', models: [], available: true }
@@ -107,8 +155,11 @@ export class SelfContained {
           agent.models.push(own.join('@'))
           continue
         }
-        if (typeof row.name === 'string' && row.name !== '') agent.name = row.name
-        if (typeof row.description === 'string') agent.description = row.description
+        if (typeof row.name === 'string' && row.name !== '') agent.name = visible(row.name)
+        if (typeof row.description === 'string') agent.description = visible(row.description)
+        const { framework, model } = extra.get(id) ?? {}
+        if (typeof framework === 'string' && /^[\w.-]{1,64}$/u.test(framework)) agent.framework = framework
+        if (typeof model === 'string' && model !== '') agent.model = model.slice(0, 200)
         // DSH's list has no field for "cannot answer now": a warning badge says why.
         if (row.badge?.tone === 'warning') {
           agent.available = false

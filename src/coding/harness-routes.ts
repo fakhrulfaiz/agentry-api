@@ -2,6 +2,7 @@
  * Harnesses and custom ACP agents (Agentry extension, owner scoped).
  *
  * - `GET /agents/harnesses`: `HarnessEntry[]` as `{ object: 'list', data }`: Agentry's own loop (`api`, models from the model providers), every coding tool and every outside agent (`self_contained: true`; its id is the `runs_on` value), with where it runs, its models and whether it is available. Never a credential.
+ * - `GET /agents/external/{provider}/{agent_id}/inside` (`?refresh=1`): what an outside agent is made of (graph or crew), checked and bounded (`outside-inside.ts`). The two segments are its `runs_on` value; everyone who may list the agents may look.
  * - `GET /agents/coding-agents`: `{ object: 'list', data: CustomAgent[], secrets_enabled }`, the owner's own ACP agents (never an environment value).
  * - `POST /agents/coding-agents` `{ name, command, args?, env? }`: add one (400 `bad_request`; 409 `too_many_agents`; 501 `secrets_disabled`).
  * - `POST /agents/coding-agents/{id}` `{ name?, command?, args?, env? }`: change one (`env` replaces all variables, a `null` value keeps the stored one).
@@ -14,8 +15,9 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { AgentsApiRequestError } from '../errors.ts'
 import type { Route } from '../gateway/types.ts'
-import { badRequest, json, notFound, readBody, routeParam } from '../http.ts'
+import { badRequest, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { SecretsDisabledError } from '../secrets/owner-secrets.ts'
 import type { AcpConfiner } from './acp-confine.ts'
 import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from './acp-check.ts'
@@ -23,6 +25,7 @@ import { acpAgent } from './acp-agents.ts'
 import { CustomAgents, TooManyAgents, validateCustomAgent } from './custom-agents.ts'
 import { buildHarnesses, type CustomHarness, type FoundModels } from './harness.ts'
 import { isCliTool, readCliModels, type CliModelsInput, type CliTool } from './cli-models.ts'
+import type { OutsideInside } from '../outside-inside.ts'
 import type { OutsideAgent } from '../self-contained.ts'
 import type { CodingTool } from './routes.ts'
 
@@ -34,6 +37,8 @@ export interface HarnessDeps {
   models(): Promise<Array<{ id: string; label: string; available: boolean; reason?: string }>>
   /** The agents that run outside Agentry. */
   outside?(): Promise<OutsideAgent[]>
+  /** What one of them is made of; throws the refusal to answer with. */
+  inside?(id: string, refresh: boolean): Promise<OutsideInside>
   /** Starts the check (default: really start the program); tests pass a fake spawn. */
   check?(input: AcpCheckInput): Promise<AcpCheckResult>
   /** DSH's write-fence sandbox, if the host has one: the Check runs the agent under it, and says so when it is absent instead of running unconfined. */
@@ -63,6 +68,7 @@ export class HarnessApi {
   routes(): Route[] {
     return [
       { method: 'GET', pattern: '/agents/harnesses', handler: (_req, res, url, _params, p) => this.harnesses(res, p.owner, url.searchParams.get('refresh') === '1') },
+      { method: 'GET', pattern: '/agents/external/:provider/:agent_id/inside', handler: (_req, res, url, params) => this.inside(res, `${routeParam(params, 'provider')}/${routeParam(params, 'agent_id')}`, url.searchParams.get('refresh') === '1') },
       { method: 'GET', pattern: '/agents/coding-agents', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools/:tool/models', handler: (_req, res, url, params, p) => this.toolModels(res, routeParam(params, 'tool'), url.searchParams.get('refresh') === '1', p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents/check', handler: (req, res, _url, _params, p) => this.checkDraft(req, res, p.owner) },
@@ -93,6 +99,16 @@ export class HarnessApi {
       if (known !== undefined) found.set(tool.id, known)
     }
     json(res, 200, { object: 'list', data: buildHarnesses(models, tools, custom, found, outside) })
+  }
+
+  async inside(res: ServerResponse, id: string, refresh: boolean): Promise<void> {
+    if (this.deps.inside === undefined) { notFound(res, `There is no agent "${id}".`); return }
+    try {
+      json(res, 200, { object: 'agent.external.inside', id, ...await this.deps.inside(id, refresh) })
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+    }
   }
 
   async toolModels(res: ServerResponse, toolId: string, refresh: boolean, owner: OwnerId): Promise<void> {

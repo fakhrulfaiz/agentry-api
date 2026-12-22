@@ -8852,6 +8852,53 @@ paths:
                 required: [object, data]
         "401":
           $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/external/{provider}/{agent_id}/inside:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider
+        in: path
+        required: true
+        description: "The part of the agent's `runs_on` value before the first `/`."
+        schema:
+          type: string
+      - name: agent_id
+        in: path
+        required: true
+        description: The rest of that value; a `/` in it is written `%2F`.
+        schema:
+          type: string
+      - name: refresh
+        in: query
+        description: "`1` looks again although the agent's files did not change."
+        schema:
+          type: string
+          enum: ["1"]
+    get:
+      summary: What an outside agent is made of
+      description: "Agentry extension. The graph or crew of an agent that runs outside Agentry, with its prompts, tools and code, for a client that draws it. The plugin of the agent's provider answers; without one that can, 404 `inside_unsupported`. The answer is checked and bounded (`truncated` when something was left out), environment variables are names only, and every text was written by whoever made the agent. The first look at an agent can take a while; 503 `outside_unavailable` says why there is no answer now."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalAgentInside"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "No such agent (`resource_not_found`), or its provider cannot show agents (`inside_unsupported`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "The agent cannot be read now (`outside_unavailable`); the message says why."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/agents/coding-agents:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -9845,6 +9892,9 @@ components:
         description:
           description: What an outside agent does, when it says.
           type: string
+        framework:
+          description: What an outside agent is written with (`langgraph`, `crewai`), when known.
+          type: string
         self_contained:
           description: True for an agent that brings its own tools and instructions; Agentry's do not reach it.
           type: boolean
@@ -9884,6 +9934,155 @@ components:
           type: string
           enum: [preset, custom]
       required: [id, name, kind, available, where]
+    ExternalAgentTool:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        args:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              type: { type: string }
+              description: { type: string }
+              default: { type: [string, "null"] }
+            required: [name, type, description, default]
+      required: [name, description, args]
+    ExternalAgentGraph:
+      type: object
+      properties:
+        nodes:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              kind:
+                type: string
+                description: "`start`, `end`, `function`, `tools`, `graph`, `chain` or `step`; read another word as a step."
+              file: { type: string }
+              line: { type: integer }
+              source: { type: string }
+              from:
+                type: string
+                description: Where the code comes from when it is not a file of the agent.
+              asks:
+                const: true
+                description: It can stop to ask the person something.
+              prompts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    text: { type: string }
+                  required: [name, text]
+              tools:
+                type: array
+                items: { $ref: "#/components/schemas/ExternalAgentTool" }
+              graph: { $ref: "#/components/schemas/ExternalAgentGraph" }
+            required: [id, kind]
+        edges:
+          type: array
+          items:
+            type: object
+            properties:
+              from: { type: string }
+              to: { type: string }
+              conditional: { type: boolean }
+              label: { type: string }
+            required: [from, to, conditional, label]
+      required: [nodes, edges]
+    ExternalAgentCrew:
+      type: object
+      properties:
+        process: { type: string }
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              goal: { type: string }
+              backstory: { type: string }
+              model: { type: string }
+              tools:
+                type: array
+                items: { $ref: "#/components/schemas/ExternalAgentTool" }
+            required: [role, goal, backstory, model, tools]
+        tasks:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              description: { type: string }
+              expected_output: { type: string }
+              agent:
+                type: [integer, "null"]
+                description: Index in `members`.
+              context:
+                type: array
+                items: { type: integer }
+                description: Indexes of the tasks whose results it gets.
+              context_named:
+                type: boolean
+                description: The author chose the context; otherwise it is every task before.
+              tools:
+                type: array
+                items: { $ref: "#/components/schemas/ExternalAgentTool" }
+            required: [name, description, expected_output, agent, context, context_named, tools]
+      required: [process, members, tasks]
+    ExternalAgentInside:
+      type: object
+      properties:
+        object: { const: agent.external.inside }
+        id:
+          type: string
+          description: The agent's `runs_on` value.
+        ok:
+          type: boolean
+          description: The agent loads. When false, `problem` says why.
+        problem: { type: string }
+        where:
+          type: object
+          properties:
+            file: { type: string }
+            line: { type: [integer, "null"] }
+          required: [file, line]
+        entry: { type: string }
+        packages:
+          type: [array, "null"]
+          items: { type: string }
+        env:
+          type: array
+          description: The environment variables it needs, by name, never a value.
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              set: { type: boolean }
+            required: [name, set]
+        warnings:
+          type: array
+          items: { type: string }
+        graph: { $ref: "#/components/schemas/ExternalAgentGraph" }
+        crew: { $ref: "#/components/schemas/ExternalAgentCrew" }
+        page:
+          type: object
+          description: Where a person changes the agent.
+          properties:
+            url: { type: string }
+            local:
+              type: boolean
+              description: Opens only in a browser on the computer the agents run on.
+          required: [url, local]
+        truncated:
+          const: true
+          description: Something was left out because it was too long or too much.
+      required: [object, id, ok, packages, env, warnings]
     CustomCodingAgentInput:
       type: object
       properties:

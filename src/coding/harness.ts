@@ -34,6 +34,8 @@ export interface HarnessEntry {
   /** A whole agent that runs outside Agentry: chosen with `runs_on`, and Agentry's instructions, tools, apps, skills, memory and reasoning effort do not reach it. */
   self_contained?: true
   description?: string
+  /** What an outside agent is written with (`langgraph`, `crewai`), when known. */
+  framework?: string
   available: boolean
   /** Why it is not available, in words for a person. */
   reason?: string
@@ -130,11 +132,13 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
       kind: 'agent',
       self_contained: true,
       ...(agent.description === '' ? {} : { description: agent.description }),
+      ...(agent.framework === undefined ? {} : { framework: agent.framework }),
       available: agent.available,
       ...(agent.reason === undefined ? {} : { reason: agent.reason }),
       where: ['desktop', 'sandbox'],
       models: agent.models.map(id => ({ id, label: id })),
       models_state: 'confirmed',
+      ...(agent.model === undefined ? {} : { default_model: agent.model }),
     })
   }
   return out

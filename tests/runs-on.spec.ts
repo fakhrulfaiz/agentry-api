@@ -32,6 +32,7 @@ async function start() {
     { id: 'dock/chat@slow', name: 'Chat (slow)' },
     { id: 'dock/bill', name: 'Bill', badge: { text: 'Bill needs BILL_KEY', tone: 'warning' } },
   ] }
+  const services: Record<string, unknown> = {}
   const created = new Map<string, { provider: string; model: string; reasoningEffort?: string }>()
   const live = new Map<string, object>()
   const llm = {
@@ -41,7 +42,7 @@ async function start() {
   }
   const ctx = {
     llm,
-    get: (name: string) => name === 'llm' ? llm : undefined,
+    get: (name: string) => name === 'llm' ? llm : services[name],
     logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() },
     agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek', model: 'flash', reasoningEffort: 'high' }) },
     agents: {
@@ -76,7 +77,7 @@ async function start() {
     return { ...answer, route: created.get(answer.body.id) }
   }
   const setDefault = (value: unknown) => call('POST', '/agents/coding-tools', { default_brain: value })
-  return { state, store, api, call, chat, setDefault }
+  return { services, state, store, api, call, chat, setDefault }
 }
 
 const code = (answer: { status: number; body: any }) => [answer.status, answer.body.error?.code]
@@ -212,5 +213,58 @@ describe.skipIf(!botsEnabled)('runs_on of a bot', () => {
     expect((await chat({ agent_id: bot.id })).route).toEqual({ provider: 'dock', model: 'dock/chat' })
     await call('POST', `/bots/${bot.id}/update`, { runs_on: null })
     expect((await chat({ agent_id: bot.id })).route).toMatchObject({ provider: 'deepseek', model: 'flash' })
+  })
+})
+
+describe('what an outside agent is made of', () => {
+  const path = '/agents/external/dock/chat/inside'
+
+  it('is a clear 404 without a plugin that can say, and for an agent that is not one', async () => {
+    const { call } = await start()
+    expect(code(await call('GET', path))).toEqual([404, 'inside_unsupported'])
+    expect(code(await call('GET', '/agents/external/deepseek/flash/inside'))).toEqual([404, 'resource_not_found'])
+    expect((await call('GET', '/agents/harnesses')).body.data.find((row: any) => row.id === 'dock/chat')).not.toHaveProperty('framework')
+  })
+
+  it('passes on what is known, checked and bounded, and nothing else', async () => {
+    const { call, services } = await start()
+    const nested = (depth: number): object => ({ nodes: [{ id: 'n', kind: 'graph', graph: depth === 0 ? undefined : nested(depth - 1) }], edges: [] })
+    const describe = vi.fn(async () => ({
+      view: {
+        ok: true, token: 'secret', env: [{ name: 'KEY', set: true, value: 'secret' }], packages: ['a==1', 7], warnings: 'no', entry: 'graph:builder',
+        graph: {
+          nodes: [{ id: '__start__', kind: 'start' }, { id: 'a', kind: 'function', source: `x\u202e${'y'.repeat(30_000)}`, prompts: [{ name: '', text: '<b>hi</b>' }] }, { id: 'a', kind: 'step' }, { id: 'deep', kind: 'graph', graph: nested(9) }, 'x', ...Array.from({ length: 400 }, (_, i) => ({ id: `n${String(i)}`, kind: 'step' }))],
+          edges: [{ from: '__start__', to: 'a', conditional: 'yes', label: null }, { from: 'a', to: 'nowhere' }],
+        },
+      },
+      page: { url: 'javascript:alert(1)', local: false },
+    }))
+    services['outside-agents:dock'] = { describe, list: async () => [{ id: 'chat', framework: 'langgraph', model: 'fast' }] }
+    const { status, body } = await call('GET', `${path}?refresh=1`)
+    expect(status).toBe(200)
+    expect(describe).toHaveBeenCalledWith('chat', expect.objectContaining({ refresh: true }))
+    expect(body).toMatchObject({ id: 'dock/chat', env: [{ name: 'KEY', set: true }], packages: ['a==1'], warnings: [], truncated: true })
+    expect(JSON.stringify(body)).not.toMatch(/secret|javascript|\u202e/u)
+    expect(body.graph.nodes.length).toBeLessThanOrEqual(300)
+    expect(body.graph.nodes.filter((node: any) => node.id === 'a')).toHaveLength(1)
+    expect(body.graph.nodes[1].source.length).toBeLessThanOrEqual(20_000)
+    expect(body.graph.edges).toEqual([{ from: '__start__', to: 'a', conditional: false, label: '' }])
+    expect((await call('GET', '/agents/harnesses')).body.data.find((row: any) => row.id === 'dock/chat')).toMatchObject({ framework: 'langgraph', default_model: 'fast' })
+  })
+
+  it('keeps a crew\'s links between members and tasks inside the lists', async () => {
+    const { call, services } = await start()
+    services['outside-agents:dock'] = { describe: async () => ({ view: { ok: true, crew: { process: 'sequential', members: [{ role: 'Writer' }], tasks: [{ description: 'Write', agent: 0, context: [] }, { description: 'Check', agent: 5, context: [0, 9, 'x'], named: true }] } } }) }
+    expect((await call('GET', path)).body.crew.tasks).toMatchObject([{ agent: 0, context: [] }, { agent: null, context: [0], context_named: true }])
+  })
+
+  it('says why there is no answer, and never what a plugin threw', async () => {
+    const { call, services } = await start()
+    services['outside-agents:dock'] = { describe: async () => ({ error: 'The service is down' }) }
+    expect((await call('GET', path))).toMatchObject({ status: 503, body: { error: { code: 'outside_unavailable', message: 'The service is down' } } })
+    services['outside-agents:dock'] = { describe: async () => { throw new Error('connect http://10.1.1.1 token') } }
+    expect((await call('GET', path))).toMatchObject({ status: 503, body: { error: { message: 'This agent could not be read.' } } })
+    services['outside-agents:dock'] = { describe: async () => ({ error: 'x', gone: true }) }
+    expect(code(await call('GET', path))).toEqual([404, 'resource_not_found'])
   })
 })
