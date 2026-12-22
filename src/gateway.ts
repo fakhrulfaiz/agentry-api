@@ -56,6 +56,7 @@ import { browserCaller } from './coding/host-target.ts'
 import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
+import { pausedBotName } from './bot-records.ts'
 import { RoomDirect } from './room-direct.ts'
 import { CodingToolsApi } from './coding/routes.ts'
 import { CustomAgents } from './coding/custom-agents.ts'
@@ -1493,7 +1494,16 @@ export class AgentsGateway {
   turnsOf(sessionId: string): readonly OAITurn[] { return this.sessionRegistry.get(sessionId)?.projector.turns ?? [] }
 
   /** Tells a resumed bot chat to carry on after a restart cut its turn off. */
-  continueAfterRestart(row: SessionIndexRow): Promise<void> { return this.triggerTurn(row.id, CONTINUE_AFTER_RESTART) }
+  async continueAfterRestart(row: SessionIndexRow): Promise<void> {
+    await this.assertNotPaused(row.ownerId, row.body?.metadata['bot_id'])
+    return this.triggerTurn(row.id, CONTINUE_AFTER_RESTART)
+  }
+
+  /** Refuses work nobody asked a paused bot for just now (a schedule, a workflow, a restart). A plain agent's id passes. */
+  private async assertNotPaused(owner: OwnerId, botId: string | null | undefined): Promise<void> {
+    const paused = botId == null ? undefined : await pausedBotName(this.store, owner, botId)
+    if (paused !== undefined) throw new Error(`${paused} is paused`)
+  }
 
   /** Keeps the outcome of an answered or dropped action on whatever transcript recorded the question. */
   async recordActionOutcome(sessionId: string, actionId: string, outcome: ActionOutcome): Promise<void> {
@@ -1633,7 +1643,10 @@ export class AgentsGateway {
   /** What a workflow's `agent` step needs from the gateway: a new chat, followed like a card's. */
   private workflowAgentDeps(): AgentStepDeps {
     return {
-      createSession: async (owner, params) => (await this.createIdleSession(owner, params)).id,
+      createSession: async (owner, params) => {
+        await this.assertNotPaused(owner, params.agent_id)
+        return (await this.createIdleSession(owner, params)).id
+      },
       send: async (sessionId, text) => {
         const row = await this.store.sessions.get(sessionId, 'any')
         if (row === undefined) throw new Error(`session ${sessionId} not found`)
@@ -1692,8 +1705,10 @@ export class AgentsGateway {
       }
     }
     try {
-      await this.usage.checkSession(sessionId, { problem: true })
       const row = await this.store.sessions.get(sessionId, 'any')
+      // Inside the `try`: the refusal is raised as a `schedule_failed` problem, so a skipped run is seen.
+      if (row !== undefined) await this.assertNotPaused(row.ownerId, row.body?.metadata['bot_id'] ?? row.agentId)
+      await this.usage.checkSession(sessionId, { problem: true })
       if (row !== undefined) await this.sessionRoutes.refreshIfStale(row)
       // A scheduled delivery counts as a message of a person for the coding-run limit.
       codingHost()?.budget.reset(sessionId)

@@ -5,6 +5,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { materializeAgent } from '../src/agent-records.ts'
+import { createBlankBot, updateBotProfile } from '../src/bot-records.ts'
 import type { KanbanCard } from '../src/kanban/card.ts'
 import { KanbanDispatcher, buildCardPrompt, type CardSession } from '../src/kanban/dispatcher.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -94,6 +95,19 @@ describe('KanbanDispatcher', () => {
     expect(await dispatcher.tick(ALICE)).toEqual([])
     expect(await get('a')).toMatchObject({ status: 'blocked', blocked_reason: 'agent_missing' })
     expect(start).not.toHaveBeenCalled()
+  })
+
+  it('a paused bot\'s card waits in ready, saying why, and starts once the bot is resumed', async () => {
+    const { dispatcher, start, get, store } = await setup([])
+    const bot = await createBlankBot(store, ALICE, { model: 'm', name: 'Ada' })
+    await updateBotProfile(store, ALICE, bot.id, { presence: 'paused' })
+    await store.kanbanCards.create(ALICE, card('a', { assignee: bot.id }))
+    expect(await dispatcher.tick(ALICE)).toEqual([])
+    expect(await get('a')).toMatchObject({ status: 'ready', waiting_for: 'Ada (paused)', failures: 0 })
+    expect(start).not.toHaveBeenCalled()
+    await updateBotProfile(store, ALICE, bot.id, { presence: 'available' })
+    expect(await dispatcher.tick(ALICE)).toEqual(['a'])
+    expect(await get('a')).toMatchObject({ status: 'running', waiting_for: null })
   })
 
   it('reclaim returns a running card with no live session to ready, without a failure', async () => {

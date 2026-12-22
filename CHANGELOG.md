@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-22: A paused bot now stays paused (a turn no longer sets it back to working or available) and starts no work on its own or for others: its scheduled runs fail with "<name> is paused", other bots are told it is paused, its Kanban cards stay Ready and say it is paused, workflow agent steps naming it fail, and it does not carry on by itself after a restart. You can still message it.
 - 2026-12-21: `GET /bots` and `GET /bots/:id` return `brain`, the bot's brain in effect (its own, else the owner's default; null: Agentry's own loop).
 - 2026-12-21: `GET /agents/screen` returns `activity`: the last 50 screen steps (the call's description, running / done / failed, start time), from the chat's own computer use and an agent brain's; kept in memory, never the code.
 - 2026-12-21: Claude Code as a chat's or bot's brain on This computer gets the chat's own tools and connected apps, as an MCP server `agentry` on its control channel (`src/coding/agentry-tools.ts`). Tools it has itself (files, terminal, web, browser, screen, plan, questions, delegation) are left out. A call goes through DSH's tool pipeline with the live chat agent; an `ask` shows on the chat's approval card (level and "Always allow" apply). Only for brain runs, not `@claude` mentions; not Codex or ACP agents yet.

@@ -7,7 +7,7 @@
  */
 import type { BotContact } from './bot-contacts.ts'
 import { DelegationLedger } from './delegation/ledger.ts'
-import type { Target } from './delegation/targets.ts'
+import { DelegationRefusal, type Target } from './delegation/targets.ts'
 import { textFromContent } from './input.ts'
 import { liveDelegationDepth, type DelegateExec, type DelegateStart } from './mount-delegate-tools.ts'
 
@@ -18,6 +18,8 @@ export interface BotRelayDeps {
   start: (target: BotContact, task: string, exec: DelegateExec, delivery: 'parent' | 'caller') => Promise<DelegateStart>
   /** Whether the asking chat goes on while the other bot works: a bot's own chat. False for schedules and kanban cards. */
   background: boolean
+  /** The bot's name when the owner has paused it, asked at each start (a pause can come after the chat began). */
+  pausedName: (botId: string) => Promise<string | undefined>
 }
 
 function contactDescription(contact: BotContact): string {
@@ -35,6 +37,8 @@ export function botTargets(deps: BotRelayDeps): Target[] {
     description: contactDescription(contact),
     acceptsModel: false,
     async start({ task, exec }) {
+      const paused = await deps.pausedName(contact.id)
+      if (paused !== undefined) throw new DelegationRefusal(`${paused} is paused`)
       // A bot asked by a bot (depth 1 or more) has nobody to wake it, so it waits for its own work.
       const wait = !deps.background || liveDelegationDepth(exec.agent) >= 1
       const started = await deps.start(contact, task, exec, wait ? 'caller' : 'parent')

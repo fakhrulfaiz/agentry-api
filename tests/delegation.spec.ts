@@ -187,6 +187,7 @@ describe('bots as targets', () => {
       contacts: [contact],
       ledger,
       background: true,
+      pausedName: async () => undefined,
       start: async (_target, _task, _exec, delivery) => { deliveries.push(delivery); return { childId: 'child_1', result: answer } },
     })
     expect(bot).toMatchObject({ kind: 'bot', label: '@wren' })
@@ -202,10 +203,18 @@ describe('bots as targets', () => {
         contacts: [contact],
         ledger: new DelegationLedger(),
         background,
+        pausedName: async () => undefined,
         start: async (_target, _task, _exec, delivery) => { deliveries.push(delivery); return { childId: 'child_1', result: answer } },
       })
       expect(await bot!.start({ task: 'check', exec: exec(depth) })).toEqual({ id: 'child_1', answer: 'All quiet', stopReason: 'completed' })
       expect(deliveries).toEqual(['caller'])
     }
+  })
+
+  it('a paused bot is not asked: the caller is told why', async () => {
+    const start = vi.fn()
+    const [bot] = botTargets({ contacts: [contact], ledger: new DelegationLedger(), background: true, pausedName: async () => 'Wren', start })
+    await expect(bot!.start({ task: 'check', exec: exec() })).rejects.toThrow('Wren is paused')
+    expect(start).not.toHaveBeenCalled()
   })
 })

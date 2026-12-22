@@ -162,6 +162,22 @@ async function line(store: MemoryStore, owner: OwnerId, roomId: string, text: st
 }
 
 describe('room turns', () => {
+  it('leaves a paused bot paused while it answers its owner', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    await updateBotProfile(h.store, h.owner, profile.id, { presence: 'paused' })
+    const trigger = await line(h.store, h.owner, room.id, 'are you there?')
+    let during: string | undefined
+    h.setDuringTurn(async () => { during = (await getBot(h.store, h.owner, profile.id))?.presence })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    expect(during).toBe('paused')
+    expect((await getBot(h.store, h.owner, profile.id))?.presence).toBe('paused')
+    expect(h.sent).toHaveLength(1)
+  })
+
   it('feeds queued lines into the next prompt and stores the bot reply with the session id', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada')

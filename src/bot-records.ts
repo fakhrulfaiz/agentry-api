@@ -375,6 +375,25 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   return store.bots.update(owner, id, next)
 }
 
+/**
+ * The one way the server reports what a bot is doing. A bot the owner paused stays paused: only `updateBotProfile`
+ * (the owner, or a tool the owner approved) takes it out of that. A missing bot is left alone.
+ */
+export async function setLivePresence(store: Store, owner: OwnerId, id: string, presence: Exclude<BotPresence, 'paused'>): Promise<void> {
+  const bot = await store.bots.get(owner, id)
+  if (bot === undefined || bot.presence === 'paused') return
+  await store.bots.update(owner, id, { ...bot, presence, updated_at: now() })
+}
+
+/**
+ * A paused bot starts no work on its own or for others; the owner can still talk to it.
+ * @returns the bot's name when `id` is a paused bot, else `undefined` (also for a plain agent's id).
+ */
+export async function pausedBotName(store: Store, owner: OwnerId, id: string): Promise<string | undefined> {
+  const bot = await store.bots.get(owner, id)
+  return bot?.presence === 'paused' ? bot.name : undefined
+}
+
 /** Delete a bot's profile and its copied agent row. @returns whether it existed. */
 export async function deleteBot(store: Store, owner: OwnerId, id: string): Promise<boolean> {
   if (isCrownedBot(id)) throw new BotInputError('Agentry cannot be deleted')

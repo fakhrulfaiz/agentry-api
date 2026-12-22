@@ -6,7 +6,6 @@
 
 import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
-import { updateBotProfile } from './bot-records.ts'
 import { textFromContent } from './input.ts'
 import { runShowApp, ShowAppError, SHOW_APP_TOOL, type ShowAppKind } from './mount-show-app.ts'
 import { drainRoomQueue, queueRoomLine } from './room-queue.ts'
@@ -23,7 +22,7 @@ import type {
   OAIAgentSession,
   RoomMessage,
 } from './types.ts'
-import { getBot, listBots } from './bot-records.ts'
+import { getBot, listBots, setLivePresence } from './bot-records.ts'
 import { resolveBotContacts } from './bot-contacts.ts'
 import { hasOpenWork } from './delegation/busy.ts'
 import { endedFeed, isUserMessage, RoomFollowUps, type FollowedChat, type TurnFeed } from './room-followups.ts'
@@ -412,7 +411,7 @@ export class RoomTurns implements RoomTurnsLike {
     let settled: TurnWait | undefined
     let failed = false
     try {
-      await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
+      await setLivePresence(this.#deps.store, owner, botId, 'working')
       const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
       const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
       const started = await this.#sessionFor(owner, roomId, botId)
@@ -465,7 +464,7 @@ export class RoomTurns implements RoomTurnsLike {
         // The bot stays "working" while the room waits for what it handed over.
         const following = session !== undefined && this.#followUps.isFollowing(session.id)
         const presence = settled?.needsYou === true && !failed ? 'needs_you' : following && !failed ? 'working' : 'available'
-        await updateBotProfile(this.#deps.store, owner, botId, { presence })
+        await setLivePresence(this.#deps.store, owner, botId, presence)
         await setRoomBusy(this.#deps.store, owner, roomId, false)
         // Do not await: the next turn is chained on this one's lock.
         void this.replay(owner, roomId).catch((error: unknown) => {
@@ -648,7 +647,7 @@ export class RoomTurns implements RoomTurnsLike {
         }
         if (this.#generation(roomId) !== generation) return
         await setRoomBusy(this.#deps.store, owner, roomId, true)
-        await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
+        await setLivePresence(this.#deps.store, owner, botId, 'working')
         // The room shows a reply right after the user line it answers, so the late result goes after the latest line
         // the bot has been given, not after the one that started the work (that would put it above what came since).
         const replyTo = await this.#latestSentLine(owner, roomId) ?? chat.replyTo
@@ -673,7 +672,7 @@ export class RoomTurns implements RoomTurnsLike {
       } finally {
         wait?.dispose()
         if (this.#generation(roomId) === generation) {
-          if (wait?.needsYou === true && !failed) await updateBotProfile(this.#deps.store, owner, botId, { presence: 'needs_you' }).catch(() => undefined)
+          if (wait?.needsYou === true && !failed) await setLivePresence(this.#deps.store, owner, botId, 'needs_you').catch(() => undefined)
           // Nobody follows the chat: `#followFinished` will not reset the presence this capture set to working.
           else if (!this.#followUps.isFollowing(sessionId)) await this.#followFinished(chat)
           await setRoomBusy(this.#deps.store, owner, roomId, false).catch(() => undefined)
@@ -695,7 +694,7 @@ export class RoomTurns implements RoomTurnsLike {
   /** Set a followed bot's presence; a deleted bot has none to set. */
   async #presence(chat: FollowedChat, presence: 'needs_you' | 'working' | 'available'): Promise<void> {
     try {
-      if (await getBot(this.#deps.store, chat.owner, chat.botId) !== undefined) await updateBotProfile(this.#deps.store, chat.owner, chat.botId, { presence })
+      await setLivePresence(this.#deps.store, chat.owner, chat.botId, presence)
     } catch (error: unknown) {
       this.#deps.logger?.warn(`room ${chat.roomId} presence not set: ${String(error)}`)
     }
@@ -705,7 +704,7 @@ export class RoomTurns implements RoomTurnsLike {
   async #followFinished(chat: FollowedChat): Promise<void> {
     try {
       const bot = await getBot(this.#deps.store, chat.owner, chat.botId)
-      if (bot?.presence === 'working') await updateBotProfile(this.#deps.store, chat.owner, chat.botId, { presence: 'available' })
+      if (bot?.presence === 'working') await setLivePresence(this.#deps.store, chat.owner, chat.botId, 'available')
     } catch (error: unknown) {
       this.#deps.logger?.warn(`room ${chat.roomId} presence not reset: ${String(error)}`)
     }

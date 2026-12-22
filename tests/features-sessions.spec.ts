@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { buildAgentSetup, type AgentSetupHost } from '../src/agent-setup.ts'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
-import { createBlankBot } from '../src/bot-records.ts'
+import { createBlankBot, updateBotProfile } from '../src/bot-records.ts'
 import { builtinAgent, builtinAgents } from '../src/builtin-agents.ts'
 import type { BotMounters } from '../src/bots-seam.ts'
 import { handleChannelCommand, type ChannelRuntimeDeps } from '../src/channels/runtime.ts'
@@ -165,5 +165,20 @@ describe('old data with bots off', () => {
     await (api as unknown as { problems: { settled(): Promise<void> } }).problems.settled()
     expect(info).toHaveBeenCalledWith(expect.stringContaining('skipped, bots are off'))
     expect((await store.problems.list(owner, 'all')).filter(row => row.kind === 'schedule_failed')).toEqual([])
+  })
+
+  it('refuses a scheduled delivery to a paused bot and says so in the Inbox', async () => {
+    const ctx = { llm: fakeLlm(), logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() }, agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) } } as unknown as Context
+    const store = new MemoryStore()
+    await store.ensureOwner(owner)
+    const bot = await createBlankBot(store, owner, { model: 'm', name: 'Ada' })
+    await updateBotProfile(store, owner, bot.id, { presence: 'paused' })
+    const at = new Date(1_700_000_000_000)
+    const body = { agent: { model: 'm' }, environment: { type: 'none' }, metadata: { room_id: 'room_1', bot_id: bot.id, kind: 'room_schedule', schedule: 'true' }, vault_ids: [] }
+    await store.sessions.insert({ id: 'sess_sched', ownerId: owner, agentId: bot.id, environmentId: null, projectId: null, status: 'idle', lastError: null, model: 'm', reasoningEffort: null, createdAt: at, updatedAt: at, dshSessionId: 'sess_sched', body } as never)
+    const api = new AgentsGateway(ctx, header, '/v1', store, new SessionRegistry(), testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-features-sessions')), new FakeSessionQuery()))
+    await expect(api.agentForSchedule('sess_sched')).rejects.toThrow('Ada is paused')
+    await (api as unknown as { problems: { settled(): Promise<void> } }).problems.settled()
+    expect((await store.problems.list(owner, 'all')).map(row => row.kind)).toEqual(['schedule_failed'])
   })
 })

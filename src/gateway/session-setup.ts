@@ -51,7 +51,7 @@ import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
 import { detectHostTools, hostCodingTargets, hostCodingUnavailable, systemDetectDeps, type ChatBrowser, type HostTool } from '../coding/host-target.ts'
 import { isBotAgent } from '../agent-kind.ts'
-import { isCrownedBot } from '../bot-records.ts'
+import { isCrownedBot, pausedBotName } from '../bot-records.ts'
 import { createBotMounters } from '../bots-mounters.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
@@ -413,6 +413,7 @@ export class SessionSetup {
         sources.push(async () => botTargets({
           contacts: await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName()),
           ledger,
+          pausedName: id => pausedBotName(this.host.store, owner, id),
           // A bot's own chat goes on while the other bot works; schedules and kanban cards wait inside the call, as before.
           background: roomId !== undefined && metadata?.schedule !== 'true' && metadata?.kanban_card === undefined,
           start: (target, task, exec, delivery) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery })),
