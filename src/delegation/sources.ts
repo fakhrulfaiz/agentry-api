@@ -9,7 +9,7 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { DelegateTarget } from '../delegate-catalog.ts'
 import { startChild, subagentsOf, type DelegateExec, type DelegateStart } from '../mount-delegate-tools.ts'
 import type { DelegationLedger } from './ledger.ts'
-import type { Target } from './targets.ts'
+import { DelegationRefusal, type Target } from './targets.ts'
 
 /** A short card title from the task: its first line, cut. */
 export function taskLabel(task: string): string {
@@ -41,8 +41,11 @@ function track(agentCtx: Context, ledger: DelegationLedger, kind: Target['kind']
   }, started.result)
 }
 
-/** A fresh helper; it sees only the task. */
-export function helperTarget(agentCtx: Context, ledger: DelegationLedger): Target {
+/**
+ * A fresh helper; it sees only the task.
+ * @param refuseModel - why a model the caller named cannot run a helper.
+ */
+export function helperTarget(agentCtx: Context, ledger: DelegationLedger, refuseModel: (model: string) => string | undefined = () => undefined): Target {
   return {
     kind: 'helper',
     id: 'helper',
@@ -51,6 +54,8 @@ export function helperTarget(agentCtx: Context, ledger: DelegationLedger): Targe
     description: 'A fresh helper with your tools; it sees only the task. Takes a model.',
     acceptsModel: true,
     async start({ task, model, exec }) {
+      const refused = model === undefined ? undefined : refuseModel(model)
+      if (refused !== undefined) throw new DelegationRefusal(refused)
       const started = await startChild(agentCtx, { provider: 'spawn', label: taskLabel(task), ...(model === undefined ? {} : { model }), delivery: 'parent' }, task, exec)
       track(agentCtx, ledger, 'helper', 'helper', exec, started)
       return { id: started.childId }

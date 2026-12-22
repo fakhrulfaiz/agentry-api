@@ -16,6 +16,7 @@ import { cardWire, type CardCoding, type KanbanCard } from '../src/kanban/card.t
 import { codingTask, continuedRun, resultFromRun, type CodingCardDeps, type CodingCardResult } from '../src/kanban/coding.ts'
 import { KanbanDispatcher } from '../src/kanban/dispatcher.ts'
 import { moveCard } from '../src/kanban/machine.ts'
+import { SelfContained } from '../src/self-contained.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
 const ALICE = ownerId('alice')
@@ -350,7 +351,7 @@ describe('coding card routes', () => {
     await store.environments.create(ALICE, sandbox('env_1'))
     await store.environments.create(ownerId('bob'), sandbox('env_bob'))
     const stop = vi.fn(async () => undefined)
-    const routes = new KanbanRoutes({ store } as never, () => Promise.resolve([]), { tools: () => ['claude-code', 'codex'], stop }).routes()
+    const routes = new KanbanRoutes({ store, outside: new SelfContained([], () => undefined) } as never, () => Promise.resolve([]), { tools: () => ['claude-code', 'codex'], stop }).routes()
     const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       const url = new URL(req.url ?? '/', 'http://x')
       for (const route of routes) {

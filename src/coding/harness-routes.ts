@@ -1,7 +1,7 @@
 /**
  * Harnesses and custom ACP agents (Agentry extension, owner scoped).
  *
- * - `GET /agents/harnesses`: `HarnessEntry[]` as `{ object: 'list', data }`: Agentry's own loop (`api`, models from the model providers) and every coding tool, with where it runs, its models and whether it is available. Never a credential. No chat uses it yet.
+ * - `GET /agents/harnesses`: `HarnessEntry[]` as `{ object: 'list', data }`: Agentry's own loop (`api`, models from the model providers), every coding tool and every outside agent (`self_contained: true`; its id is the `runs_on` value), with where it runs, its models and whether it is available. Never a credential.
  * - `GET /agents/coding-agents`: `{ object: 'list', data: CustomAgent[], secrets_enabled }`, the owner's own ACP agents (never an environment value).
  * - `POST /agents/coding-agents` `{ name, command, args?, env? }`: add one (400 `bad_request`; 409 `too_many_agents`; 501 `secrets_disabled`).
  * - `POST /agents/coding-agents/{id}` `{ name?, command?, args?, env? }`: change one (`env` replaces all variables, a `null` value keeps the stored one).
@@ -22,6 +22,7 @@ import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from './acp-
 import { acpAgent } from './acp-agents.ts'
 import { CustomAgents, TooManyAgents, validateCustomAgent } from './custom-agents.ts'
 import { buildHarnesses, type CustomHarness, type HarnessModel, type ModelsState } from './harness.ts'
+import type { OutsideAgent } from '../self-contained.ts'
 import type { CodingTool } from './routes.ts'
 
 export interface HarnessDeps {
@@ -30,6 +31,8 @@ export interface HarnessDeps {
   tools(owner: OwnerId, refresh?: boolean): Promise<CodingTool[]>
   /** The models Agentry's own loop offers. */
   models(): Promise<Array<{ id: string; label: string; available: boolean; reason?: string }>>
+  /** The agents that run outside Agentry. */
+  outside?(): Promise<OutsideAgent[]>
   /** Starts the check (default: really start the program); tests pass a fake spawn. */
   check?(input: AcpCheckInput): Promise<AcpCheckResult>
   /** DSH's write-fence sandbox, if the host has one: the Check runs the agent under it, and says so when it is absent instead of running unconfined. */
@@ -60,7 +63,7 @@ export class HarnessApi {
 
   /** `refresh` looks again for the programs on this computer (one was just installed or signed in). */
   async harnesses(res: ServerResponse, owner: OwnerId, refresh = false): Promise<void> {
-    const [models, tools, agents] = await Promise.all([this.deps.models().catch(() => []), this.deps.tools(owner, refresh), this.deps.customAgents.list(owner)])
+    const [models, tools, agents, outside] = await Promise.all([this.deps.models().catch(() => []), this.deps.tools(owner, refresh), this.deps.customAgents.list(owner), this.deps.outside?.() ?? []])
     const custom: CustomHarness[] = agents.map(agent => ({
       id: agent.id,
       name: agent.name,
@@ -68,7 +71,7 @@ export class HarnessApi {
       models_state: agent.check?.models_state,
       found: agent.check === null ? undefined : !(agent.check.error ?? '').includes('was not found'),
     }))
-    json(res, 200, { object: 'list', data: buildHarnesses(models, tools, custom, this.#presetModels) })
+    json(res, 200, { object: 'list', data: buildHarnesses(models, tools, custom, this.#presetModels, outside) })
   }
 
   async presetModels(res: ServerResponse, toolId: string, refresh: boolean, owner: OwnerId): Promise<void> {

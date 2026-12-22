@@ -586,6 +586,15 @@ describe('room turns', () => {
     expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
   })
 
+  it('says why when the model call failed, which ends the turn without an answer', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    h.setDuringTurn(() => { h.emit({ type: 'agent.session.turn.failed', turn: { id: 'turn_1', error: { message: 'The service is not reachable' } } }) })
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'hello')).id)
+    expect((await listRoomMessages(h.store, h.owner, room.id)).at(-1)).toMatchObject({ role: 'activity', text: 'Ada could not finish this turn: The service is not reachable' })
+  })
+
   it('leaves the room idle and says why when a session cannot be created', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada')

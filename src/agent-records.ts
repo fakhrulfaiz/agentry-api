@@ -18,7 +18,7 @@ export function defaultDelegation(): AgentDelegation {
  * @param params - create or update fields.
  * @returns spreadable optional properties.
  */
-function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'approval_mode' | 'always_allow' | 'hand_over_coding' | 'brain' | 'browser' | 'learning'> {
+function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pick<OAIAgent, 'multi_agent' | 'delegation' | 'reasoning' | 'service_tier' | 'text' | 'host_tools' | 'skills' | 'apps' | 'send_policy' | 'approval_mode' | 'always_allow' | 'hand_over_coding' | 'brain' | 'runs_on' | 'browser' | 'learning'> {
   return {
     ...(params.multi_agent !== undefined ? { multi_agent: params.multi_agent } : {}),
     ...(params.delegation !== undefined ? { delegation: params.delegation } : {}),
@@ -33,6 +33,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.always_allow !== undefined ? { always_allow: cleanAlwaysAllow(params.always_allow) } : {}),
     ...(params.hand_over_coding !== undefined ? { hand_over_coding: params.hand_over_coding } : {}),
     ...(params.brain !== undefined && params.brain !== 'default' ? { brain: params.brain } : {}),
+    ...(params.runs_on !== undefined && params.runs_on !== 'default' ? { runs_on: params.runs_on } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
     ...(params.screen !== undefined ? { screen: params.screen } : {}),
     ...(params.learning !== undefined ? { learning: params.learning } : {}),
@@ -83,10 +84,11 @@ export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAI
   const preset = params.preset === undefined ? oldPreset : params.preset
   // A sent `mcp_servers` replaces the stored list (`[]` or `null` clears it); omitted keeps it.
   const servers = params.mcp_servers === undefined ? oldServers : params.mcp_servers === null ? undefined : [...params.mcp_servers]
-  // `brain: 'default'` drops the agent's own choice (see `UpdateAgentParams`); `rest` carries the old one.
-  const { brain: _oldBrain, ...restNoBrain } = rest
+  // `brain: 'default'` and `runs_on: 'default'` drop the agent's own choice (see `UpdateAgentParams`); `rest` carries the old one.
+  if (params.brain === 'default') delete rest.brain
+  if (params.runs_on === 'default') delete rest.runs_on
   return {
-    ...(params.brain === 'default' ? restNoBrain : rest),
+    ...rest,
     ...(servers != null && servers.length > 0 ? { mcp_servers: servers } : {}),
     ...(groups !== undefined && Object.keys(groups).length > 0 ? { tool_groups: groups } : {}),
     ...(preset != null ? { preset } : {}),

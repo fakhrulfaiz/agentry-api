@@ -64,6 +64,8 @@ export interface ChildSpec {
   /** The child's composition, including the inherited sandbox; omitted joins the parent's. */
   presetId?: string
   model?: string
+  /** The provider that serves `model`, when the caller knows it; otherwise it is looked up. */
+  modelProvider?: string
   delivery: 'parent' | 'caller'
 }
 
@@ -78,7 +80,7 @@ export async function startChild(agentCtx: Context, spec: ChildSpec, task: strin
   const parent = exec.agent as Agent | undefined
   if (parent === undefined) throw new Error('delegation needs a live parent agent')
   // Without a provider the child keeps the parent's, which may not serve its model.
-  const route = spec.model === undefined ? undefined : (await lookUpModel(agentCtx, spec.model, parent.options?.provider ?? '')).provider
+  const route = spec.model === undefined ? undefined : spec.modelProvider ?? (await lookUpModel(agentCtx, spec.model, parent.options?.provider ?? '')).provider
   const agentOptions = spec.model === undefined ? undefined : { ...(route ? { provider: route } : {}), model: spec.model }
   const activation = await subagentsOf(agentCtx).startActivation({
     provider: spec.provider,
@@ -101,7 +103,8 @@ export async function startChild(agentCtx: Context, spec: ChildSpec, task: strin
  * @param task - self-contained prompt.
  * @param exec - tool execution with the live parent and cancellation signal.
  * @param presetId - the target's composition, including the inherited sandbox.
+ * @param options - who gets the result, and the route of a target that runs outside Agentry.
  */
-export async function delegateActivation(agentCtx: Context, target: DelegateTarget, task: string, exec: DelegateExec, presetId: string, options: { delivery?: 'parent' | 'caller' } = {}): Promise<DelegateStart> {
-  return await startChild(agentCtx, { provider: 'spawn', label: target.name, presetId, model: target.model, delivery: options.delivery ?? 'parent' }, task, exec)
+export async function delegateActivation(agentCtx: Context, target: DelegateTarget, task: string, exec: DelegateExec, presetId: string, options: { delivery?: 'parent' | 'caller'; route?: { provider: string; model: string } | undefined } = {}): Promise<DelegateStart> {
+  return await startChild(agentCtx, { provider: 'spawn', label: target.name, presetId, ...(options.route === undefined ? target.model === null ? {} : { model: target.model } : { model: options.route.model, modelProvider: options.route.provider }), delivery: options.delivery ?? 'parent' }, task, exec)
 }

@@ -59,6 +59,7 @@ import type { RoomScheduleInput } from '../mount-bot-tools.ts'
 import { type SetupJob } from './types.ts'
 import type { DelegateSandbox, DelegatePresetLease } from '../delegate/presets.ts'
 import type { SandboxPresetLease } from '../sandbox/presets.ts'
+import type { OutsideDefault, SelfContained } from '../self-contained.ts'
 
 /** Services every gateway module reaches through; the gateway supplies closures over its own state. */
 export interface GatewayHost {
@@ -107,6 +108,12 @@ export interface GatewayHost {
   readonly connectWatcher: ConnectWatcher
   readonly ctx: Context
   readonly defaultModelName: () => string
+  /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
+  readonly outside: SelfContained
+  /** The outside agent the owner's default names, if it names one. */
+  readonly defaultRunsOn: (owner: OwnerId) => Promise<OutsideDefault | undefined>
+  /** The agent, on the owner's default when it is one that follows it and has not chosen where it runs. */
+  readonly withDefault: (owner: OwnerId, agent: OAIAgent) => Promise<OAIAgent>
   /** The owner's "This computer" environment, where the API runs on the person's own machine; else `undefined`. */
   readonly thisComputer: (owner: OwnerId) => Promise<string | undefined>
   /** A chat model that can run now, when the server's own route has no key; `undefined` when that route works or nothing else does. */

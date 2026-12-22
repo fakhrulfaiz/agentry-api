@@ -8,18 +8,24 @@ import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError,
 import { ensureAgentryBot } from '../agentry-bot.ts'
 import { listBotComputers } from '../bot-computer.ts'
 import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
-import { badRequest, errorMessage, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import { badRequest, errorMessage, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
 import { cleanAlwaysAllow, validateApprovalFields } from '../approvals/levels.ts'
 import { AgentInputError, updateSavedAgent } from '../agent-service.ts'
-import { validateHandOverField } from '../coding/hand-over.ts'
+import { validateBrainField, validateHandOverField } from '../coding/hand-over.ts'
+import { outsideDefault, toolBrain, type DefaultBrain } from '../coding/settings.ts'
+import { AgentsApiRequestError } from '../errors.ts'
+import { hasChosen } from '../self-contained.ts'
 import { validateToolFields } from '../tool-presets.ts'
 import { validateMcpServerIds } from '../mcp-servers.ts'
-import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate } from '../types.ts'
+import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate, UpdateAgentParams } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
+/** What decides where a bot runs; written to its agent row. */
+type RunsOnFields = Pick<UpdateAgentParams, 'brain' | 'runs_on' | 'model'>
+
 /** @returns the public bot shape, without the internal owner id. */
-function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding' | 'brain'>, defaultBrain?: OAIAgent['brain']): Omit<BotProfile, 'owner_id'> {
+function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding' | 'brain' | 'runs_on' | 'model'>, standard?: DefaultBrain): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   delete out.computer_kind
@@ -37,8 +43,12 @@ function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups
   out.tool_groups = agent?.tool_groups ?? {}
   out.mcp_servers = agent?.mcp_servers ?? []
   out.hand_over_coding = agent?.hand_over_coding ?? false
-  // The brain in effect: the bot's own (null: Agentry's loop on purpose), else the owner's default.
-  out.brain = (agent?.brain !== undefined ? agent.brain : defaultBrain) ?? null
+  // What is in effect: the bot's own choice (null: Agentry's loop on purpose), else the owner's default.
+  const chosen = agent !== undefined && hasChosen(agent)
+  const outside = chosen ? undefined : outsideDefault(standard)
+  out.brain = (chosen ? agent.brain : toolBrain(standard)) ?? null
+  out.runs_on = (chosen ? agent.runs_on : outside?.runs_on) ?? null
+  out.model = outside === undefined ? agent?.model ?? null : outside.model
   return out as Omit<BotProfile, 'owner_id'>
 }
 
@@ -132,11 +142,11 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 /** Bot profile CRUD. */
 export class BotRoutes {
   constructor(
-    private readonly host: Pick<GatewayHost, 'thisComputer' | 'store' | 'ctx' | 'sandboxes' | 'toolsConfig'>,
+    private readonly host: Pick<GatewayHost, 'thisComputer' | 'store' | 'ctx' | 'sandboxes' | 'toolsConfig' | 'outside'>,
     /** Called when a bot is deleted: its chats stop being followed and its open coding runs stop. */
     private readonly forgetBot: (owner: OwnerId, botId: string) => Promise<void> = () => Promise.resolve(),
     /** The owner's default brain, for a bot with none of its own. */
-    private readonly defaultBrain: (owner: OwnerId) => Promise<OAIAgent['brain']> = () => Promise.resolve(undefined),
+    private readonly defaultBrain: (owner: OwnerId) => Promise<DefaultBrain | undefined> = () => Promise.resolve(undefined),
   ) {}
 
   async list(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -166,10 +176,20 @@ export class BotRoutes {
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
-    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown }
-    const accessError = validateApprovalFields(body) ?? validateHandOverField(body.hand_over_coding) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? await validateMcpServerIds(this.host.store, owner, body.mcp_servers)
+    const body = await readBody(req) as unknown as { source_agent_id?: unknown; handle?: unknown; name?: unknown; greeting?: unknown; social_prompt?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown; brain?: unknown; runs_on?: unknown; model?: unknown }
+    const accessError = validateApprovalFields(body) ?? validateHandOverField(body.hand_over_coding) ?? validateBrainField(body.brain) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, body) ?? await validateMcpServerIds(this.host.store, owner, body.mcp_servers)
     if (accessError !== undefined) {
       badRequest(res, accessError)
+      return
+    }
+    // Checked before anything is made, so a refused choice leaves no bot behind.
+    const source = typeof body.source_agent_id === 'string' ? await this.host.store.agents.get(owner, body.source_agent_id) : undefined
+    let runs: RunsOnFields
+    try {
+      runs = await this.#runs(body, source === undefined ? undefined : { model: source.model, ...(source.runs_on === undefined ? {} : { runs_on: source.runs_on }) })
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
       return
     }
     if (body.source_agent_id === undefined || body.source_agent_id === null) {
@@ -178,7 +198,7 @@ export class BotRoutes {
           model: String(this.host.ctx.agentDefaultModel.currentSelection().model),
           ...(typeof body.name === 'string' ? { name: body.name } : {}),
         })
-        json(res, 200, await this.created(owner, bot, body))
+        json(res, 200, await this.created(owner, bot, body, runs))
       } catch (error) {
         rejectInput(res, error)
       }
@@ -196,26 +216,41 @@ export class BotRoutes {
         ...(typeof body.greeting === 'string' ? { greeting: body.greeting } : {}),
         ...(typeof body.social_prompt === 'string' ? { social_prompt: body.social_prompt } : {}),
       })
-      json(res, 200, await this.created(owner, bot, body))
+      json(res, 200, await this.created(owner, bot, body, runs))
     } catch (error) {
       rejectInput(res, error)
     }
   }
 
+  /**
+   * Where the bot runs, from a create or update body. A model named without `runs_on` or `brain` for a bot that has not
+   * chosen is a choice for Agentry's own loop: the owner's default would not use it.
+   * @throws AgentsApiRequestError 400 for a choice that cannot be.
+   */
+  async #runs(body: object, existing: Partial<Pick<OAIAgent, 'runs_on' | 'model' | 'brain'>> | undefined): Promise<RunsOnFields> {
+    const { brain, runs_on: runsOn, model } = body as RunsOnFields
+    if (brain === undefined && runsOn === undefined && model === undefined) return {}
+    if (model === '') throw new AgentsApiRequestError('model must not be empty', 400, 'bad_request')
+    const fields = await this.host.outside.settle({ ...(brain === undefined ? {} : { brain }), ...(runsOn === undefined ? {} : { runs_on: runsOn }), ...(model === undefined ? {} : { model }) }, existing, () => String(this.host.ctx.agentDefaultModel.currentSelection().model))
+    const chosen = fields.runs_on !== undefined || fields.brain !== undefined || (existing !== undefined && hasChosen(existing))
+    return chosen ? fields : { ...fields, runs_on: null }
+  }
+
   /** Apply a create body's tool settings to the bot's agent row, then answer with the bot. */
-  private async created(owner: OwnerId, bot: BotProfile, body: object): Promise<Omit<BotProfile, 'owner_id'>> {
+  private async created(owner: OwnerId, bot: BotProfile, body: object, runs: RunsOnFields): Promise<Omit<BotProfile, 'owner_id'>> {
     const done = await this.withAccess(owner, bot, body)
     const { preset, tool_groups: groups, mcp_servers: servers, hand_over_coding: handOver } = body as { preset?: unknown; tool_groups?: unknown; mcp_servers?: unknown; hand_over_coding?: unknown }
+    const standard = await this.defaultBrain(owner)
     let agent
     try {
-      agent = preset === undefined && groups === undefined && servers === undefined && handOver === undefined
+      agent = preset === undefined && groups === undefined && servers === undefined && handOver === undefined && Object.keys(runs).length === 0
         ? await this.host.store.agents.get(owner, bot.id)
-        : await updateSavedAgent(this.host.store, owner, bot.id, { ...(preset === undefined ? {} : { preset: preset as string | null }), ...(groups === undefined ? {} : { tool_groups: groups as never }), ...(servers === undefined ? {} : { mcp_servers: servers as string[] | null }), ...(handOver === undefined ? {} : { hand_over_coding: handOver as boolean }) })
+        : await updateSavedAgent(this.host.store, owner, bot.id, { ...runs, ...(preset === undefined ? {} : { preset: preset as string | null }), ...(groups === undefined ? {} : { tool_groups: groups as never }), ...(servers === undefined ? {} : { mcp_servers: servers as string[] | null }), ...(handOver === undefined ? {} : { hand_over_coding: handOver as boolean }) })
     } catch (error) {
       if (error instanceof AgentInputError) throw new BotInputError(error.message)
       throw error
     }
-    return botWire(done, agent)
+    return botWire(done, agent, standard)
   }
 
   /** Apply `approval_mode` and `always_allow` of a create body (they are validated before anything is made). */
@@ -231,15 +266,20 @@ export class BotRoutes {
     try {
       const raw = await readBody(req)
       const patch = parseBotUpdateBody(raw)
-      const toolError = validateHandOverField(raw['hand_over_coding']) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw) ?? await validateMcpServerIds(this.host.store, owner, raw['mcp_servers'])
+      const toolError = validateHandOverField(raw['hand_over_coding']) ?? validateBrainField(raw['brain']) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw) ?? await validateMcpServerIds(this.host.store, owner, raw['mcp_servers'])
       if (toolError !== undefined) throw new BotInputError(toolError)
+      const runs = await this.#runs(raw, await this.host.store.agents.get(owner, id))
       const bot = await updateBotProfile(this.host.store, owner, id, patch)
       if (bot === undefined) {
         notFound(res, `Bot "${id}" not found`)
         return
       }
-      json(res, 200, await this.created(owner, bot, { preset: raw['preset'], tool_groups: raw['tool_groups'], mcp_servers: raw['mcp_servers'], hand_over_coding: raw['hand_over_coding'] }))
+      json(res, 200, await this.created(owner, bot, { preset: raw['preset'], tool_groups: raw['tool_groups'], mcp_servers: raw['mcp_servers'], hand_over_coding: raw['hand_over_coding'] }, runs))
     } catch (error) {
+      if (error instanceof AgentsApiRequestError) {
+        writeRequestError(res, error)
+        return
+      }
       rejectInput(res, error)
     }
   }

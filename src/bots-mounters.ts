@@ -97,7 +97,7 @@ export function createBotMounters(host: BotMountersHost): BotMounters {
       mountBotSelfInstructions(agentCtx, agent.id, agent.name)
       const profile = await getBot(host.store, owner, agent.id)
       const departments = await listDepartments(host.store, owner)
-      const contacts = await resolveBotContacts(host.store, owner, agent.id, agent.model)
+      const contacts = await resolveBotContacts(host.store, owner, agent.id, agent.model ?? undefined)
       mountBotContacts(agentCtx, botContactsText({
         callerName: agent.name ?? 'a bot',
         callerDepartment: departments.find(row => row.id === profile?.department_id)?.name ?? null,
@@ -117,7 +117,7 @@ export function createBotMounters(host: BotMountersHost): BotMounters {
       mountBotTools(scopeCtx, {
         owner,
         store: host.store,
-        seedMemory: async (sourceAgentId, botId) => await seedBotMemory(host, owner, sourceAgentId, botId, sessionId, agent.model),
+        seedMemory: async (sourceAgentId, botId) => await seedBotMemory(host, owner, sourceAgentId, botId, sessionId, agent.model ?? ''),
         createRoomSchedule: async (roomInput) => {
           if (host.createRoomSchedule === undefined) throw new BotInputError('the schedule service is not available')
           return await host.createRoomSchedule(owner, roomInput)

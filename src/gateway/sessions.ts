@@ -34,7 +34,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -141,6 +141,7 @@ export class SessionRoutes {
     const projectId = sessionProjectId(body.project_id)
     if (projectId !== undefined && projectId !== null) await this.host.activeProject(owner, projectId)
     const current = configOf(row)
+    await this.#staysWhereItRuns(current.agent, body.agent)
     const next = applySessionUpdate(current, { ...body, ...(projectId === undefined ? {} : { project_id: projectId }) })
     if (next === undefined) {
       throw new AgentsApiRequestError('Field "agent.model" cannot be null or empty', 400, 'bad_request')
@@ -160,7 +161,7 @@ export class SessionRoutes {
       await this.applyLiveModel(row, next.agent, current.agent.model)
     }
     const updated = await this.host.store.sessions.update(row.id, owner, {
-      model: next.agent.model,
+      model: this.host.outside.modelId(next.agent),
       reasoningEffort: next.agent.reasoning?.effort ?? null,
       ...(projectId === undefined ? {} : { projectId }),
       body: next,
@@ -168,6 +169,29 @@ export class SessionRoutes {
     if (!updated) return undefined
     const settled = this.host.sessionRegistry.applyConfig(row.id, next) ?? sessionFromRow(updated)
     return merge === undefined ? settled : this.mergeSessionMetadata(row, owner, merge)
+  }
+
+  /**
+   * A chat stays where it runs: DSH summarises a chat when its model changes, which an outside agent cannot do. The
+   * agent's own model may change.
+   * @throws AgentsApiRequestError 400 `model_switch_unsupported`.
+   */
+  async #staysWhereItRuns(current: OAIAgent, patch: UpdateSessionParams['agent']): Promise<void> {
+    const outside = this.host.outside
+    const now = outside.split(current).runs_on ?? null
+    const wanted = outside.split(patch ?? {})
+    const moves = wanted.runs_on !== undefined && (wanted.runs_on ?? null) !== now
+    if (now === null) {
+      if (moves) throw new AgentsApiRequestError('This chat cannot move to another agent. Start a new chat with it.', 400, 'model_switch_unsupported')
+      return
+    }
+    const name = (await outside.list()).find(agent => agent.id === now)?.name ?? now
+    const refuse = (): AgentsApiRequestError => new AgentsApiRequestError(`This chat runs on ${name} and stays there. Start a new chat to use something else.`, 400, 'model_switch_unsupported')
+    if (moves) throw refuse()
+    if (typeof wanted.model === 'string' && wanted.model !== outside.split(current).model) {
+      const agent = await outside.check({ runs_on: now })
+      if (!agent.models.includes(wanted.model)) throw refuse()
+    }
   }
 
   /**
@@ -192,7 +216,7 @@ export class SessionRoutes {
    * @param modelBefore - the model before the update; a model that is not offered is refused only when it differs from this.
    * @throws AgentsApiRequestError 409 `session_setting_not_live` when no live agent exists, the model is not offered, the route or effort is unsupported, or the selection cannot be recorded.
    */
-  async applyLiveModel(row: SessionIndexRow, agent: OAIAgent, modelBefore: string): Promise<void> {
+  async applyLiveModel(row: SessionIndexRow, agent: OAIAgent, modelBefore: string | null): Promise<void> {
     const notLive = (message: string): AgentsApiRequestError => new AgentsApiRequestError(message, 409, 'session_setting_not_live')
     try {
       await this.host.ensureLive(row)
@@ -201,15 +225,17 @@ export class SessionRoutes {
     }
     const live = this.host.ctx.agents.get(SessionId(row.id))
     if (live === undefined) throw notLive(`Session "${row.id}" has no running agent`)
-    const found = await lookUpModel(
+    const outside = this.host.outside.route(agent)
+    const model = outside?.model ?? agent.model ?? this.host.defaultModelName()
+    const found = outside !== undefined ? { provider: outside.provider, known: true } : await lookUpModel(
       this.host.ctx,
-      agent.model,
+      model,
       live.model.current()?.provider ?? this.host.ctx.agentDefaultModel.currentSelection().provider,
     )
-    if (found.known === false && agent.model !== modelBefore) throw notLive(`Model "${agent.model}" is not offered by any configured provider`)
+    if (found.known === false && model !== modelBefore) throw notLive(`Model "${model}" is not offered by any configured provider`)
     const provider = found.provider
-    const effort = agent.reasoning?.effort
-    const route = { provider, model: agent.model, ...(effort == null ? {} : { reasoningEffort: ReasoningEffortId(effort) }) }
+    const effort = outside === undefined ? agent.reasoning?.effort : undefined
+    const route = { provider, model, ...(effort == null ? {} : { reasoningEffort: ReasoningEffortId(effort) }) }
     try {
       await this.host.ctx.llm.resolveCallConfig(route)
       live.model.select(route)

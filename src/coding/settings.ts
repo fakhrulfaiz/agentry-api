@@ -7,6 +7,7 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import type { OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { checkGitIdentity, type GitIdentity } from './git-identity.ts'
 import { CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
+import type { OutsideDefault } from '../self-contained.ts'
 import { mergeWindows, plain, readStoredWindow, settleWindows, type StoredWindow } from './usage.ts'
 
 const ROW = 'coding-settings'
@@ -23,19 +24,29 @@ export interface CodingPrefs {
   plan: Partial<Record<CodingToolId, StoredWindow[]>>
   /** The name and email coding runs commit as; `null` leaves git's own. */
   git: GitIdentity | null
-  /** Where a new chat or bot thinks unless it chose otherwise: an agent (`{ tool, model? }`, a null model is the agent's own), or `null` for Agentry's own loop. */
+  /** Where a new chat or bot thinks unless it chose otherwise: a coding agent, an outside agent (a null model is the agent's own), or `null` for Agentry's own loop. */
   default_brain: DefaultBrain | null
 }
 
-export interface DefaultBrain {
+/** The owner's default: a coding agent used as a brain (`tool`), or an outside agent (`runs_on`). */
+export type DefaultBrain = ToolBrain | OutsideDefault
+
+export interface ToolBrain {
   tool: string
   model?: string | null
 }
 
+/** The default as a brain, when it is a coding agent. */
+export const toolBrain = (brain: DefaultBrain | null | undefined): ToolBrain | undefined => brain != null && 'tool' in brain ? brain : undefined
+
+/** The default as an outside agent, when it is one. */
+export const outsideDefault = (brain: DefaultBrain | null | undefined): OutsideDefault | undefined => brain != null && 'runs_on' in brain ? brain : undefined
+
 /** @returns the brain stored in a settings row, or `null` when absent or malformed. */
 export function readDefaultBrain(value: unknown): DefaultBrain | null {
   if (typeof value !== 'object' || value === null) return null
-  const { tool, model } = value as { tool?: unknown; model?: unknown }
+  const { tool, model, runs_on: runsOn } = value as { tool?: unknown; model?: unknown; runs_on?: unknown }
+  if (runsOn !== undefined) return tool === undefined && typeof runsOn === 'string' && runsOn !== '' && runsOn.length <= 200 ? { runs_on: runsOn, model: typeof model === 'string' && model !== '' ? model : null } : null
   if (typeof tool !== 'string' || tool.trim() === '' || tool.length > 80) return null
   return typeof model === 'string' && MODEL_NAME.test(model) ? { tool, model } : { tool }
 }

@@ -86,7 +86,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -377,7 +377,7 @@ export class SessionSetup {
   private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>, hostChat?: HostChat): Promise<void> {
     const roomId = metadata?.room_id
     const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
-    const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
+    const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger, model => this.host.outside.providerOf(model) === undefined ? undefined : `"${model}" is an agent, not a model a helper can use. Delegate to a saved agent that runs on it.`), forkTarget(agentCtx, ledger)]]
     const presets = this.host.delegatePresets
     /** Hold a preset lease for as long as the child runs. */
     const withLease = async (agentId: string, run: (presetId: string) => Promise<DelegateStart>): Promise<DelegateStart> => {
@@ -407,7 +407,7 @@ export class SessionSetup {
         defaultModel: this.host.defaultModelName(),
         delegation: resolved.delegation,
         multiAgentEnabled: resolved.multi_agent?.enabled,
-      }), (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, target, task, exec, presetId))))
+      }), (target, task, exec) => withLease(target.id, async presetId => delegateActivation(agentCtx, target, task, exec, presetId, { route: this.host.outside.route(target) }))))
       // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
       if (isBotAgent(resolved) && this.host.features.enabled('bots')) {
         sources.push(async () => botTargets({
@@ -416,7 +416,11 @@ export class SessionSetup {
           pausedName: id => pausedBotName(this.host.store, owner, id),
           // A bot's own chat goes on while the other bot works; schedules and kanban cards wait inside the call, as before.
           background: roomId !== undefined && metadata?.schedule !== 'true' && metadata?.kanban_card === undefined,
-          start: (target, task, exec, delivery) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery })),
+          start: (target, task, exec, delivery) => withLease(target.id, async (presetId) => {
+            const agent = await this.host.store.agents.get(owner, target.id)
+            const route = agent === undefined ? undefined : this.host.outside.route(await this.host.withDefault(owner, agent))
+            return delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery, route })
+          }),
         }))
       }
     }
@@ -505,8 +509,9 @@ export class SessionSetup {
    */
   async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> {
     const owner = config.owner as OwnerId
-    const agent = builtinAgent(config.agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, config.agentId)
-    if (agent === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
+    const saved = builtinAgent(config.agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, config.agentId)
+    if (saved === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
+    const agent = await this.host.withDefault(owner, saved)
     const setup = buildAgentSetup(this.setupHost(agent, owner), {
       agent,
       owner,
@@ -552,9 +557,18 @@ export class SessionSetup {
       emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),
       schemasForAgent: (agent) => this.host.ctx.tools.getAll(agent as Parameters<Context['tools']['getAll']>[0]),
-      checkModel: async (model) => {
+      checkModel: async (model, target) => {
         try {
-          await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, model })) })
+          if (target !== undefined && this.host.outside.route(target) !== undefined) {
+            await this.host.outside.settle({ model }, target, () => model)
+            return undefined
+          }
+        } catch (error: unknown) {
+          return errorMessage(error)
+        }
+        if (this.host.outside.providerOf(model) !== undefined) return `"${model}" is an agent, not a model; the user chooses it with Runs on`
+        try {
+          await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, runs_on: null, model })) })
           return undefined
         } catch {
           return `model "${model}" is not available`

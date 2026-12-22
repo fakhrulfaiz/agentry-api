@@ -66,6 +66,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-08-keycloak-auth.md](changes/2026-11-08-keycloak-auth.md) | `apiKey` replaced by an `auth` block: Keycloak JWT verification in production, a fixed dev key in development |
 | [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |
+| [2026-12-22-runs-on.md](changes/2026-12-22-runs-on.md) | `runs_on`: agents, bots and chats on an agent outside Agentry, the owner's default, and two resume fixes |
 | [2026-12-19-local-edition-stage1.md](changes/2026-12-19-local-edition-stage1.md) | Local edition Stage 1: `database.file` (SQLite), channel state on SQLite, Telegram polling, local profile and key |
 | [2026-12-21-dsh-computer-use.md](changes/2026-12-21-dsh-computer-use.md) | This computer's screen on DSH's computer use, with Agentry's switch, approvals and Stop in front |
 | [2026-12-20-local-edition-stage3.md](changes/2026-12-20-local-edition-stage3.md) | Local edition Stage 3: This computer (`host` provider, refused folders, terminals, browser, coding tools on the person's own login) |

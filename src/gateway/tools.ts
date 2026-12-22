@@ -18,6 +18,7 @@ import { learningOf } from '../learning-settings.ts'
 import { groupToolRows, sizeToolList, type CatalogTool } from '../tool-catalog.ts'
 import { TOOL_GROUPS, TOOL_KINDS, type ToolGroupModes } from '../tool-groups.ts'
 import { planTools, withChatTools } from '../tool-plan.ts'
+import { runsOutside } from '../self-contained.ts'
 import { SANDBOX_TOOL_GROUPS } from '../sandbox-tool-cache.ts'
 import { BUILTIN_TEMPLATES } from '../environment/builtin-templates.ts'
 import { serversForMount, validateMcpServerIds } from '../mcp-servers.ts'
@@ -49,6 +50,8 @@ export class ToolRoutes {
   /** The modes and estimated tool size of a chat's agent (single-session reads). */
   async sessionSummary(owner: OwnerId, agent: OAIAgent): Promise<{ tool_groups: Record<string, 'loaded' | 'off'>; tool_tokens: number }> {
     const plan = await planTools(this.host.store, owner, this.host.toolsConfig, agent)
+    // An outside agent has its own tools: none of Agentry's reach it.
+    if (runsOutside(agent)) return { tool_groups: Object.fromEntries(TOOL_GROUPS.map(group => [group.id, 'off' as const])), tool_tokens: 0 }
     const sized = sizeToolList(plan.modes, await this.hostTools(), hiddenByAgent(agent))
     return { tool_groups: plan.modes, tool_tokens: sized.tokens }
   }
@@ -125,11 +128,12 @@ export class ToolRoutes {
     }
     const effective = withChatTools(agent, overrides)
     const plan = await planTools(this.host.store, owner, this.host.toolsConfig, effective)
-    const hostCatalog = await this.hostTools()
-    const sized = sizeToolList(plan.modes, hostCatalog, hiddenByAgent(effective))
+    // An outside agent has its own tools: none of Agentry's reach it.
+    const outside = runsOutside(effective)
+    const sized = outside ? { tools: [], tokens: 0 } : sizeToolList(plan.modes, await this.hostTools(), hiddenByAgent(effective))
     // The registry servers this chat would mount (a chat's own list replaces the agent's), in the mount order; their tools come
     // from the entry's last test or mount, so a server never started or tested lists none (`known: false`).
-    const servers = (await serversForMount(this.host.store, owner, overrides.mcp_servers ?? agent.mcp_servers)).records
+    const servers = outside ? [] : (await serversForMount(this.host.store, owner, overrides.mcp_servers ?? agent.mcp_servers)).records
     const serverGroups = servers.map((record) => {
       const group = `mcp:${record.server_label}`
       const allowed = record.allowed_tools === null ? undefined : new Set(record.allowed_tools)
@@ -149,7 +153,7 @@ export class ToolRoutes {
       preset: { id: plan.preset.id, name: plan.preset.name },
       groups: TOOL_GROUPS.map(group => ({
         id: group.id,
-        mode: plan.modes[group.id],
+        mode: outside ? 'off' : plan.modes[group.id],
         source: plan.sources[group.id],
         tokens: sized.tools.filter(tool => tool.group === group.id).reduce((sum, tool) => sum + (tool.tokens ?? 0), 0),
       })).concat(serverGroups.map(group => ({ id: group.id, mode: 'loaded' as const, source: 'agent' as const, tokens: group.tokens, server_id: group.server_id, known: group.known } as never))),

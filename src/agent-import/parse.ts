@@ -38,7 +38,7 @@ export class ImportError extends Error {
 }
 
 /** A draft agent: `CreateAgentParams` without a required model (the form uses the user's default). */
-export type AgentDraft = Omit<CreateAgentParams, 'model'> & { model?: string }
+export type AgentDraft = Omit<CreateAgentParams, 'model'> & { model?: string | null }
 
 export interface ParsedAgent {
   draft: AgentDraft
@@ -161,6 +161,11 @@ function fromJson(text: string, catalog: ReadonlySet<string>): ParsedAgent | und
     draft.instructions = agent['instructions']
   }
   if (typeof agent['model'] === 'string' && agent['model'] !== '') draft.model = agent['model']
+  // The other server's agent may be here too: creating it checks the name.
+  if (typeof agent['runs_on'] === 'string' && agent['runs_on'] !== '') {
+    draft.runs_on = agent['runs_on']
+    if (agent['model'] == null) draft.model = null
+  }
   const metadata = agent['metadata']
   if (metadata !== null && typeof metadata === 'object' && !Array.isArray(metadata)) {
     draft.metadata = Object.fromEntries(Object.entries(metadata as Record<string, unknown>).filter(([, v]) => typeof v === 'string')) as Record<string, string>

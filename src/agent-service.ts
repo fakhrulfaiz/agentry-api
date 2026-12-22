@@ -108,7 +108,7 @@ export function validateAgentInput(input: Partial<AgentInput>, visibleTools: Rea
  * @param input - validated input with the model already resolved by the caller.
  * @param existing - the stored agent being updated.
  */
-export function toAgentParams(input: AgentInput & { model: string }, existing?: OAIAgent): CreateAgentParams {
+export function toAgentParams(input: Omit<AgentInput, 'model'> & { model: string | null }, existing?: OAIAgent): CreateAgentParams {
   const allowed = existing?.host_tools?.allow ?? []
   const deny = [...new Set([...(existing?.host_tools?.deny ?? []), ...AGENT_WRITE_TOOLS.filter((t) => !allowed.includes(t))])]
   const allow = input.toolsAllow !== undefined && input.toolsAllow.length > 0 ? input.toolsAllow : existing?.host_tools?.allow
@@ -180,9 +180,9 @@ export async function updateSavedAgent(store: Store, owner: OwnerId, id: string,
   await validateAgentParams(params, owner, store)
   const existing = await store.agents.get(owner, id)
   if (existing === undefined) return undefined
-  // The crown's setup is Agentry's own; which model runs it is the owner's choice.
-  if (isCrownedAgent(existing) && Object.keys(params).some(key => key !== 'model')) {
-    throw new AgentInputError('Agentry is managed by Agentry: only its model can be changed')
+  // The crown's setup is Agentry's own; what runs it is the owner's choice.
+  if (isCrownedAgent(existing) && Object.keys(params).some(key => key !== 'model' && key !== 'runs_on')) {
+    throw new AgentInputError('Agentry is managed by Agentry: only what it runs on and its model can be changed')
   }
   const replacement = updatedAgent(existing, params)
   if (descriptionOf(replacement) === '') throw new AgentInputError('description must not be empty')

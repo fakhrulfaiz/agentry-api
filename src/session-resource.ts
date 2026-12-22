@@ -4,6 +4,7 @@
 
 import type { ProjectionBase } from './history/projector.ts'
 import { redactAgentSecrets } from './redact.ts'
+import { runsOutside } from './self-contained.ts'
 import type { SessionIndexRow } from './store/store.ts'
 import type { OAIAgentSession, ReasoningEffort, SessionConfig, UpdateSessionParams } from './types.ts'
 
@@ -85,11 +86,11 @@ export function sessionFromRow(row: SessionIndexRow): OAIAgentSession {
  * `service_tier`, `metadata`, and `project_id` change; `metadata: null` clears the map.
  * @param config - current setup.
  * @param params - update body.
- * @returns the new setup, or `undefined` when `agent.model` is null or empty.
+ * @returns the new setup, or `undefined` when `agent.model` is empty, or null for a chat that does not run on an outside agent.
  */
 export function applySessionUpdate(config: SessionConfig, params: UpdateSessionParams): SessionConfig | undefined {
   const patch = params.agent
-  if (patch?.model === '' || patch?.model === null) return undefined
+  if (patch?.model === '' || (patch?.model === null && !runsOutside(config.agent))) return undefined
   const now = Math.floor(Date.now() / 1000)
   let agent = config.agent
   if (patch?.model !== undefined) agent = { ...agent, model: patch.model, updated_at: now }

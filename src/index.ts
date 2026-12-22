@@ -287,6 +287,8 @@ export interface Config extends RuntimeConfigInput {
   }
   /** Optional areas, all on by default: `features: { bots: false }`. `AGENTRY_FEATURES_DISABLE` (comma list) wins. Unknown ids fail startup. */
   features?: Partial<Record<FeatureId, boolean>>
+  /** Model providers whose models are whole agents that run outside Agentry (default none). Agents choose one with `runs_on`; see `src/self-contained.ts`. */
+  selfContainedProviders?: string[]
   /** API path prefix (default `/v1`). */
   prefix?: string
   /** Agentry's database: exactly one of `url` (Postgres, the server edition) or `file` (SQLite, the local edition). */
@@ -429,6 +431,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   }).default({ maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }),
   prefix: z.string().default('/v1'),
   features: z.dict(z.boolean()).default(ABSENT),
+  selfContainedProviders: z.array(z.string()).default([]),
   database: z.object({
     url: z.string(),
     file: z.string(),
@@ -666,6 +669,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const baseAuth = createAuthenticator(config.auth, message => ctx.logger.warn(message))
   const gateway = new AgentsGateway(ctx, devices === undefined ? baseAuth : firstThen(baseAuth, devices.authenticator()), prefix, undefined, sessionRegistry, {
     features,
+    selfContainedProviders: config.selfContainedProviders,
     server,
     ...(devices === undefined ? {} : { devices }),
     channels: config.channels,

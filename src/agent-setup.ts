@@ -35,6 +35,7 @@ import { mountLearnTool } from './mount-learn-tool.ts'
 import { mountRememberTool } from './mount-remember-tool.ts'
 import { mountSessionSearchTool } from './self-learning-recall.ts'
 import { learningOf } from './learning-settings.ts'
+import { runsOutside } from './self-contained.ts'
 import type { OAILearningProposedEvent } from './types.ts'
 import { AGENT_TOOL_NAMES, mountAgentTools } from './mount-agent-tools.ts'
 import { DELEGATION_TOOL_NAMES } from './delegation/tool.ts'
@@ -120,7 +121,7 @@ export interface AgentSetupHost {
   emitLearning: (sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>) => void
   hostToolSchemas: () => Promise<readonly { name: string; description: string }[]>
   schemasForAgent: (agent: unknown) => readonly { name: string; description: string }[]
-  checkModel: (model: string) => Promise<string | undefined>
+  checkModel: (model: string, target?: OAIAgent) => Promise<string | undefined>
   builtinLibraryItems: () => Promise<BuiltinLibraryItem[]>
   librarySourceAgents: (owner: OwnerId) => Promise<Array<{ source: LibrarySource; candidates: ImportCandidate[]; error?: string }>>
   libraryDraft: (url: string) => Promise<AgentDraft>
@@ -186,6 +187,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     const sandbox = inheritedSandbox === undefined
       ? await host.mountSessionPreset(agentCtx, owner, environment)
       : { ...inheritedSandbox }
+    // An outside agent has its own instructions, tools and memory: nothing Agentry would mount reaches it.
+    if (runsOutside(agent)) return
     host.mountAgentrySkills(agentCtx, agent.id, owner, { sessionId, ...(environment?.type === 'sandbox' && environment.environment_id !== undefined ? { environmentId: environment.environment_id } : {}) })
     if (host.vault !== undefined) {
       await mountVaultSession(agentCtx, {
@@ -223,7 +226,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     mountAgentTools(scopeCtx, {
       owner,
       store: host.store,
-      defaultModel: agent.model,
+      defaultModel: agent.model ?? '',
       // What the agent can really call: its own scope (preset tools plus this session's MCP and wire tools).
       // Without the agent, the default preset's catalog (the model-facing tools are not in the global registry).
       // A built-in agent (the setup assistant) creates agents for other work: offer them the whole Host catalog, not its own few tools.
@@ -276,7 +279,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
       owner,
       store: host.store,
       sessionId: sessionId ?? '',
-      defaultModel: agent.model,
+      defaultModel: agent.model ?? '',
       callerGrants: agent.built_in === true ? null : effectiveGrants(agent),
       builtinAgentIds: new Set(host.builtinAgentIds()),
       library: {

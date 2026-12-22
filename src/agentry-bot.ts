@@ -53,7 +53,7 @@ export async function ensureAgentryBot(store: Store, owner: OwnerId, defaultMode
   const existing = await getBot(store, owner, AGENTRY_BOT_ID)
   if (agent !== undefined && existing !== undefined) {
     if (agent.metadata?.agentry_revision !== String(AGENTRY_BOT_REVISION)) {
-      const fresh = crownedAgentry(agent.model, agent.created_at)
+      const fresh: OAIAgent = { ...crownedAgentry(agent.model ?? defaultModel, agent.created_at), ...(agent.runs_on === undefined ? {} : { runs_on: agent.runs_on, model: agent.model }) }
       await store.agents.update(owner, AGENTRY_BOT_ID, fresh)
     }
     return existing

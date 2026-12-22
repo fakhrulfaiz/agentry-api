@@ -36,7 +36,7 @@ export interface CodingCards {
 /** Kanban card routes. */
 export class KanbanRoutes {
   constructor(
-    private readonly host: Pick<GatewayHost, 'store'>,
+    private readonly host: Pick<GatewayHost, 'store' | 'outside'>,
     private readonly dispatch: DispatchOnce = () => Promise.resolve([]),
     private readonly coding: CodingCards = { tools: () => [] },
     /** Whether a chat is waiting for the owner (an approval or a question). */
@@ -108,9 +108,11 @@ export class KanbanRoutes {
   }
 
   private async assertAssignee(owner: OwnerId, assignee: string | null | undefined): Promise<void> {
-    if (typeof assignee === 'string' && await this.host.store.agents.get(owner, assignee) === undefined) {
-      throw new KanbanError('assignee_missing', `Agent "${assignee}" does not exist`, 400)
-    }
+    if (typeof assignee !== 'string') return
+    const agent = await this.host.store.agents.get(owner, assignee)
+    if (agent === undefined) throw new KanbanError('assignee_missing', `Agent "${assignee}" does not exist`, 400)
+    const refusal = this.host.outside.refusal(agent, 'card')
+    if (refusal !== undefined) throw new KanbanError('runs_on_unsupported', refusal.message, 400)
   }
 
   /**

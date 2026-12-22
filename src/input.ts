@@ -108,6 +108,7 @@ export function overlayAgent(base: OAIAgent, overlay: SessionAgentParams): OAIAg
   return {
     ...base,
     ...(overlay.model !== undefined ? { model: overlay.model } : {}),
+    ...(overlay.runs_on !== undefined ? { runs_on: overlay.runs_on } : {}),
     name: overlay.name !== undefined ? overlay.name : base.name,
     instructions: overlay.instructions !== undefined ? overlay.instructions : base.instructions,
     metadata: overlay.metadata === undefined ? base.metadata : (overlay.metadata ?? {}),

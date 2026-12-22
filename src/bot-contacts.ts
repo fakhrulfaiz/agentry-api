@@ -17,7 +17,9 @@ export interface BotContact {
   department: string | null
   departmentId: string | null
   description: string
-  model: string
+  model: string | null
+  /** The outside agent it runs on, when it does. */
+  runs_on?: string | null | undefined
   crowned: boolean
 }
 
@@ -44,7 +46,8 @@ export async function resolveBotContacts(store: Store, owner: OwnerId, callerBot
       department: departmentId === null ? null : names.get(departmentId) ?? null,
       departmentId,
       description: bot.description ?? '',
-      model: agent?.model ?? '',
+      model: agent?.model ?? null,
+      runs_on: agent?.runs_on,
       crowned: bot.id === AGENTRY_BOT_ID,
     })
   }

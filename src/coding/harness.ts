@@ -1,11 +1,12 @@
 /**
- * What can drive a chat, as one list (`GET /agents/harnesses`): Agentry's own loop (`api`) and every coding tool, with
+ * What can drive a chat, as one list (`GET /agents/harnesses`): Agentry's own loop (`api`), every coding tool and every outside agent, with
  * where each can run and which models it offers. The web app reads only this. Nothing here changes how a chat runs.
  */
+import type { OutsideAgent } from '../self-contained.ts'
 import type { CodingTool } from './routes.ts'
 
-/** The loop that answers a chat: Agentry's own, or a coding tool (`coding:claude-code`, `coding:codex`, `coding:gemini`, `coding:custom:<id>`). */
-export type Harness = 'api' | `coding:${string}`
+/** The loop that answers a chat: Agentry's own, or a coding tool (`coding:claude-code`, `coding:codex`, `coding:gemini`, `coding:custom:<id>`), or an outside agent (its `runs_on` value). */
+export type Harness = 'api' | `coding:${string}` | (string & {})
 
 /** A harness with the model and thinking level it runs. `model` null is the harness's own default. */
 export interface Brain {
@@ -29,7 +30,10 @@ export type ModelsState = 'confirmed' | 'signedOut' | 'timedOut' | 'failed'
 export interface HarnessEntry {
   id: Harness
   name: string
-  kind: 'api' | 'coding'
+  kind: 'api' | 'coding' | 'agent'
+  /** A whole agent that runs outside Agentry: chosen with `runs_on`, and Agentry's instructions, tools, apps, skills, memory and reasoning effort do not reach it. */
+  self_contained?: true
+  description?: string
   available: boolean
   /** Why it is not available, in words for a person. */
   reason?: string
@@ -59,9 +63,10 @@ export const codingHarness = (toolId: string): Harness => `coding:${toolId}`
  * @param tools - the coding tools the deployment offers, as `GET /agents/coding-tools` lists them.
  * @param custom - the owner's own ACP agents.
  * @param discovered - the models found for preset ACP tools (by tool id), when known.
- * @returns the entries: `api` first, then each tool in the tools' order, then the custom agents.
+ * @param outside - the agents that run outside Agentry.
+ * @returns the entries: `api` first, then each tool in the tools' order, the custom agents, and the outside agents.
  */
-export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; available: boolean; reason?: string }>, tools: readonly CodingTool[], custom: readonly CustomHarness[], discovered: ReadonlyMap<string, { models: HarnessModel[]; models_state: ModelsState }> = new Map()): HarnessEntry[] {
+export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; available: boolean; reason?: string }>, tools: readonly CodingTool[], custom: readonly CustomHarness[], discovered: ReadonlyMap<string, { models: HarnessModel[]; models_state: ModelsState }> = new Map(), outside: readonly OutsideAgent[] = []): HarnessEntry[] {
   const out: HarnessEntry[] = []
   const usable = api.some(model => model.available)
   out.push({
@@ -102,6 +107,20 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
       ...(agent.models === undefined ? {} : { models: agent.models }),
       ...(agent.models_state === undefined ? {} : { models_state: agent.models_state }),
       source: 'custom',
+    })
+  }
+  for (const agent of outside) {
+    out.push({
+      id: agent.id,
+      name: agent.name,
+      kind: 'agent',
+      self_contained: true,
+      ...(agent.description === '' ? {} : { description: agent.description }),
+      available: agent.available,
+      ...(agent.reason === undefined ? {} : { reason: agent.reason }),
+      where: ['desktop', 'sandbox'],
+      models: agent.models.map(id => ({ id, label: id })),
+      models_state: 'confirmed',
     })
   }
   return out

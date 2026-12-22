@@ -59,11 +59,12 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'outside' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
-    const body = await readBody(req) as unknown as CreateAgentParams
-    if (typeof body.model !== 'string' || body.model === '') {
+    const body = await this.#settled(res, await readBody(req) as unknown as CreateAgentParams, undefined)
+    if (body === undefined) return
+    if (body.runs_on == null && (typeof body.model !== 'string' || body.model === '')) {
       badRequest(res, 'Field "model" is required')
       return
     }
@@ -176,7 +177,8 @@ export class AgentRoutes {
   async updateAgent(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
     if (this.refuseBuiltin(res, agentId)) return
-    const body = await readBody(req) as unknown as UpdateAgentParams
+    const body = await this.#settled(res, await readBody(req) as unknown as UpdateAgentParams, await this.host.store.agents.get(owner, agentId))
+    if (body === undefined) return
     if (body.tools !== undefined && body.tools !== null) {
       const toolError = validateMountableTools(body.tools)
       if (toolError) {
@@ -218,6 +220,17 @@ export class AgentRoutes {
     this.host.skillInvalidations.invalidate(owner)
     await this.host.delegatePresets?.evictAgent(agentId)
     json(res, 200, withPending(redactAgentSecrets(updated), await this.learningPending(owner)))
+  }
+
+  /** The fields with `runs_on` and `model` settled, or `undefined` after a 400 for a choice that cannot be. */
+  async #settled<T extends CreateAgentParams | UpdateAgentParams>(res: ServerResponse, body: T, existing: OAIAgent | undefined): Promise<T | undefined> {
+    try {
+      return await this.host.outside.settle(body, existing, () => this.defaultModelName())
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+      return undefined
+    }
   }
 
   /** The saved agent MCP servers may be added to or removed from, or an error answer (built-in agents and bots: 400). */

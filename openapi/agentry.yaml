@@ -3735,10 +3735,11 @@ paths:
                     - type: "null"
                     - $ref: "#/components/schemas/CodingGitIdentity"
                 default_brain:
-                  description: Where a new chat or a bot with no brain of its own thinks. An agent (`tool`, with an optional `model`; null model is the agent's own) or null for Agentry's own loop.
+                  description: Where a new chat or a bot with no brain of its own thinks. An agent (`tool`, with an optional `model`; null model is the agent's own), an outside agent (`runs_on`, with an optional `model`), or null for Agentry's own loop. An outside agent is checked against the list (400 `runs_on_not_found`, `runs_on_model_not_found`). Saved agents, Kanban cards and workflow steps do not follow an outside default.
                   oneOf:
                     - type: "null"
                     - $ref: "#/components/schemas/DefaultBrain"
+                    - $ref: "#/components/schemas/OutsideDefault"
               minProperties: 1
       responses:
         "200":
@@ -8831,7 +8832,7 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
       summary: What can drive a chat
-      description: "Agentry extension. Agentry's own loop (`api`, with the models the server's providers offer and whether each can be used now) and every coding tool the deployment offers plus the caller's own ACP agents, each with where it can run, whether it is available and why not, and its models. Reads the same data as `GET /agents/coding-tools`, which stays. No chat uses it yet. Never returns a credential."
+      description: "Agentry extension. Agentry's own loop (`api`, with the models the server's providers offer and whether each can be used now) and every coding tool the deployment offers plus the caller's own ACP agents, each with where it can run, whether it is available and why not, and its models. Agents that run outside Agentry come last (`kind: agent`, `self_contained: true`): their `id` is what `runs_on` takes, and they are not repeated among the models of `api`. Reads the same data as `GET /agents/coding-tools`, which stays. No chat uses it yet. Never returns a credential."
       tags:
         - Agents
       responses:
@@ -9796,6 +9797,7 @@ components:
           oneOf:
             - type: "null"
             - $ref: "#/components/schemas/DefaultBrain"
+            - $ref: "#/components/schemas/OutsideDefault"
       required: [object, data, preferred, secrets_enabled, git, default_brain]
     DefaultBrain:
       type: object
@@ -9806,6 +9808,16 @@ components:
         model:
           type: [string, "null"]
       required: [tool]
+    OutsideDefault:
+      type: object
+      properties:
+        runs_on:
+          type: string
+          description: An outside agent's id (`GET /agents/harnesses`, `kind` agent).
+        model:
+          type: [string, "null"]
+          description: The agent's own model; null is its default.
+      required: [runs_on]
     HarnessModel:
       type: object
       properties:
@@ -9827,12 +9839,18 @@ components:
       properties:
         id:
           type: string
-          description: "`api`, or `coding:<tool>` (`coding:claude-code`, `coding:gemini`, `coding:custom:<id>`)."
+          description: "`api`, or `coding:<tool>` (`coding:claude-code`, `coding:gemini`, `coding:custom:<id>`), or an outside agent's id, which is its `runs_on` value."
         name:
           type: string
+        description:
+          description: What an outside agent does, when it says.
+          type: string
+        self_contained:
+          description: True for an agent that brings its own tools and instructions; Agentry's do not reach it.
+          type: boolean
         kind:
           type: string
-          enum: [api, coding]
+          enum: [api, coding, agent]
         available:
           type: boolean
         reason:
@@ -10706,7 +10724,8 @@ components:
             - type: string
             - type: "null"
         model:
-          type: string
+          description: The model; null for an agent with `runs_on` that uses its own default.
+          type: [string, "null"]
         metadata:
           type: object
           additionalProperties:
@@ -10759,6 +10778,9 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
         brain:
           description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
           oneOf:
@@ -10899,6 +10921,9 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
         brain:
           description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
           oneOf:
@@ -10956,6 +10981,12 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). On update, the string `default` removes the choice. An unknown agent answers 400 `runs_on_not_found`, an unknown model 400 `runs_on_model_not_found`, one beside `brain` 400 `runs_on_conflict`. Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        model:
+          description: "Agentry extension: the bot's model. With `runs_on` it is that agent's own model (null: its default). Alone, for a bot that has not chosen where it runs, it chooses Agentry's own loop (`runs_on` null)."
+          type: [string, "null"]
         brain:
           description: "Agentry extension: the agent that is this agent's or bot's brain (`{ tool, model? }`); every plain message goes to it. null is Agentry's own loop on purpose; absent follows the owner's default brain. On update, the string `default` removes the choice."
           oneOf:
@@ -11018,6 +11049,12 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). On update, the string `default` removes the choice. An unknown agent answers 400 `runs_on_not_found`, an unknown model 400 `runs_on_model_not_found`, one beside `brain` 400 `runs_on_conflict`. Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        model:
+          description: "Agentry extension: the bot's model. With `runs_on` it is that agent's own model (null: its default). Alone, for a bot that has not chosen where it runs, it chooses Agentry's own loop (`runs_on` null)."
+          type: [string, "null"]
         brain:
           description: "Agentry extension: the agent that is this agent's or bot's brain (`{ tool, model? }`); every plain message goes to it. null is Agentry's own loop on purpose; absent follows the owner's default brain. On update, the string `default` removes the choice."
           oneOf:
@@ -11359,6 +11396,9 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
         brain:
           description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
           oneOf:
@@ -11405,15 +11445,16 @@ components:
             - $ref: "#/components/schemas/TextConfig"
             - type: "null"
     CreateAgentRequest:
-      description: Saved agent configuration. `model` is required.
+      description: Saved agent configuration. `model` is required unless `runs_on` is given.
       allOf:
         - $ref: "#/components/schemas/AgentFields"
         - type: object
           properties:
             model:
-              type: string
-          required:
-            - model
+              type: [string, "null"]
+          anyOf:
+            - required: [model]
+            - required: [runs_on]
     UpdateAgentRequest:
       description: Omitted fields keep their saved values.
       allOf:
@@ -11421,7 +11462,7 @@ components:
         - type: object
           properties:
             model:
-              type: string
+              type: [string, "null"]
     ToolMode:
       description: "How a tool group is loaded. `loaded`: its tools are in the prompt; `off`: they are not. (`listed` and `searchable` are planned and answer 400 until then.)"
       type: string
@@ -12632,13 +12673,13 @@ components:
       type: object
       properties:
         agent:
-          description: Inline agent, or overrides of `agent_id`. `model` is required when `agent_id` is omitted.
+          description: Inline agent, or overrides of `agent_id`. With neither `agent_id`, `model` nor `runs_on` the chat follows the owner's default (`default_brain`).
           allOf:
             - $ref: "#/components/schemas/AgentFields"
             - type: object
               properties:
                 model:
-                  type: string
+                  type: [string, "null"]
         agent_id:
           type: string
         environment:
@@ -12691,9 +12732,9 @@ components:
           type: object
           properties:
             model:
-              type: string
+              type: [string, "null"]
               minLength: 1
-              description: Retargets the live agent from the next model step. `null` and the empty string are rejected. A model that no configured provider offers answers 409 `session_setting_not_live` and nothing is stored.
+              description: Retargets the live agent from the next model step. The empty string is rejected, and `null` too, except in a chat on an outside agent, where it is that agent's default. A model that no configured provider offers answers 409 `session_setting_not_live` and nothing is stored. A chat stays on the outside agent it started with, or off one (400 `model_switch_unsupported`).
             reasoning:
               type: object
               properties:

@@ -19,7 +19,9 @@ export interface DelegateTarget {
   /** Exact qualified label the model passes to `delegate`. */
   label: string
   description: string
-  model: string
+  model: string | null
+  /** The outside agent it runs on, when it does. */
+  runs_on?: string | null | undefined
   builtIn: boolean
 }
 
@@ -64,7 +66,7 @@ export async function resolveDelegateTargets(deps: DelegateCatalogDeps): Promise
     let label = names.get(name)! > 1 ? `${name} (Yours ${shortId(row.id)})` : `${name} (Yours)`
     if (used.has(label)) label = `${name} (Yours ${row.id})`
     used.add(label)
-    return { id: row.id, name, label, description: descriptionOf(row), model: row.model, builtIn: false }
+    return { id: row.id, name, label, description: descriptionOf(row), model: row.model, runs_on: row.runs_on, builtIn: false }
   })
 
   if (selfId !== AGENTRY_AGENT_ID) {

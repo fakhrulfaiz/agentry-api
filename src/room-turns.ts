@@ -52,7 +52,10 @@ export interface RoomTurnEvent {
     }>
   }
   turn?: {
+    id?: string
     status?: string
+    /** Why a failed turn failed. */
+    error?: { message?: string } | null
   }
 }
 
@@ -68,7 +71,7 @@ export interface RoomTurnDeps {
   /** @returns the session's workspace folder, so delivered paths can be given relative to it. */
   workspaceOf?: (sessionId: string) => Promise<string | undefined>
   /** Moves a chat's stored and live setup to another model. */
-  retargetSession?: ((owner: OwnerId, sessionId: string, model: string) => Promise<void>) | undefined
+  retargetSession?: ((owner: OwnerId, sessionId: string, model: string | null) => Promise<void>) | undefined
   subscribe: (sessionId: string, listener: (event: RoomTurnEvent) => void) => () => void
   logger?: { warn: (message: string) => void } | undefined
   /**
@@ -126,6 +129,8 @@ export interface RoomTurnsLike {
 }
 
 interface Settled {
+  /** Why the turn failed, when it did. */
+  error?: string
   text: string
   itemId?: string
   approvals: Array<{ id: string; prompt: string }>
@@ -221,7 +226,7 @@ function presentedFiles(args: unknown, output: string, workspace: string | undef
  * @returns whether a session is an interactive room chat, not a schedule's
  * delivery session. Legacy `kind: 'room'` rows without `schedule` stay usable.
  */
-function isRoomChatSession(row: { body: { metadata: Record<string, string> } | null }): boolean {
+export function isRoomChatSession(row: { body: { metadata: Record<string, string> } | null }): boolean {
   const metadata = row.body?.metadata
   if (metadata === undefined) return false
   return metadata.schedule !== 'true' && (metadata.kind === undefined || metadata.kind === 'room' || metadata.kind === 'room_chat')
@@ -360,8 +365,9 @@ export class RoomTurns implements RoomTurnsLike {
           bot_roster_revision: metadata.bot_roster_revision,
         })
       }
-      // A chat keeps the model it was made with, so a bot's new model is applied to it here.
-      if (agent !== undefined && existing.body !== null && existing.body.agent.model !== agent.model) {
+      // A chat keeps the model it was made with, so a bot's new model is applied to it here. It also stays where it runs:
+      // a bot moved to or from an outside agent since keeps this chat as it is.
+      if (agent !== undefined && existing.body !== null && existing.body.agent.model !== agent.model && (existing.body.agent.runs_on ?? null) === (agent.runs_on ?? null)) {
         await this.#deps.retargetSession?.(owner, existing.id, agent.model)
       }
       return { id: existing.id } as OAIAgentSession
@@ -616,6 +622,8 @@ export class RoomTurns implements RoomTurnsLike {
           pending = 0
           return
         }
+        const error = event.type === 'agent.session.turn.failed' ? event.turn?.error?.message : undefined
+        if (error) result.error = error
         stopTimers()
         options.onSettle?.()
         dispose()
@@ -735,6 +743,17 @@ export class RoomTurns implements RoomTurnsLike {
       })
     }
     await this.#storeDeliveries(owner, roomId, botId, sessionId, result, triggerMessageId)
+    // A model call that failed ends the turn without an answer: the chat says why.
+    if (result.error !== undefined) {
+      const name = (await getBot(this.#deps.store, owner, botId))?.name ?? 'the bot'
+      await appendRoomMessage(this.#deps.store, owner, roomId, {
+        author: { kind: 'bot', bot_id: botId },
+        role: 'activity',
+        text: `${name} could not finish this turn: ${result.error}`,
+        session_id: sessionId,
+        reply_to: triggerMessageId,
+      })
+    }
   }
 
   /** Delivered files and published sites follow the reply that talks about them. */

@@ -62,7 +62,8 @@ import { CodingToolsApi } from './coding/routes.ts'
 import { CustomAgents } from './coding/custom-agents.ts'
 import type { AcpConfiner } from './coding/acp-confine.ts'
 import { HarnessApi } from './coding/harness-routes.ts'
-import { CodingSettings, effectivePreferred } from './coding/settings.ts'
+import { CodingSettings, effectivePreferred, outsideDefault, toolBrain } from './coding/settings.ts'
+import { hasChosen, runsOutside, SelfContained, type OutsideDefault } from './self-contained.ts'
 import { signInRegistry } from './coding/sign-in.ts'
 import { CodexSignIn } from './coding/codex-signin.ts'
 import { ClaudeSignIn } from './claude-code/signin.ts'
@@ -140,7 +141,7 @@ import { loadCatalogPrice } from './usage/catalog-price.ts'
 import { MachineRoutes } from './gateway/machines.ts'
 import { Vault } from './secrets/vault.ts'
 import { builtinAgent, builtinAgents } from './builtin-agents.ts'
-import { RoomTurns, type RoomTurnsLike } from './room-turns.ts'
+import { isRoomChatSession, RoomTurns, type RoomTurnsLike } from './room-turns.ts'
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
@@ -258,6 +259,8 @@ export class AgentsGateway {
   private readonly notificationRoutes: NotificationRoutes
   private readonly usageRoutes: UsageRoutes
   private readonly features: Features
+  /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
+  private readonly outside: SelfContained
   private readonly featureRoutes: FeatureRoutes
   private readonly screenRoutes: ScreenRoutes
   private readonly serverRoutes: ServerDescriptorRoutes
@@ -358,6 +361,7 @@ export class AgentsGateway {
     this.screenRoutes = new ScreenRoutes(this.ctx)
     this.deviceRoutes = options.devices === undefined ? undefined : new DeviceRoutes(options.devices)
     this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined, devices: this.deviceRoutes !== undefined }))
+    this.outside = new SelfContained(options.selfContainedProviders ?? [], () => { try { return this.ctx.get('llm') as never } catch { return undefined } })
     const host = this.makeHost()
     const botsEnabled = this.features.enabled('bots')
     this.botComputers = !botsEnabled ? undefined : new BotComputers({
@@ -407,7 +411,7 @@ export class AgentsGateway {
     const botsOn = this.features.enabled('bots')
     this.botRoutes = botsOn ? new BotRoutes(host, (owner, botId) => this.roomTurns?.forgetBot?.(owner, botId) ?? Promise.resolve(), async owner => {
       try {
-        return (await new CodingSettings(this.ownerSecrets).read(owner)).default_brain
+        return (await new CodingSettings(this.ownerSecrets).read(owner)).default_brain ?? undefined
       } catch {
         return undefined
       }
@@ -449,7 +453,11 @@ export class AgentsGateway {
               usage: { input: tokens.input_tokens, cached: tokens.input_tokens_details.cached_tokens, output: tokens.output_tokens, reasoning: tokens.output_tokens_details.reasoning_tokens },
             }).catch((error: unknown) => { g.ctx.logger.warn(`workflow step ${step.stepId} usage: ${String(error)}`) })
           },
-          provider: async (model, fallback) => (await lookUpModel(g.ctx, model, fallback)).provider,
+          provider: async (model, fallback) => {
+            const refusal = g.outside.refusal({ name: model, model }, 'workflow')
+            if (refusal !== undefined) throw refusal
+            return (await lookUpModel(g.ctx, model, fallback)).provider
+          },
           kind: async model => (await g.store.modelKinds.all())[model] ?? 'chat',
           decide: args => runDecision({ fetch, connection: provider => g.modelProviders.connection(provider) }, args),
           defaults: () => {
@@ -635,9 +643,9 @@ export class AgentsGateway {
         const agents = await this.store.agents.list(owner, { limit: 100, order: 'desc' })
         for (const agent of [...agents.data, ...builtinAgents(this.defaultModelName(), this.features)]) {
           try {
-            models.set(agent.model, (await this.agentOptionsFor(agent)).provider)
+            models.set(this.outside.modelId(agent), (await this.agentOptionsFor(agent)).provider)
           } catch {
-            models.set(agent.model, '')
+            models.set(this.outside.modelId(agent), '')
           }
         }
         return [...models].map(([model, provider]) => ({ model, provider }))
@@ -694,10 +702,14 @@ export class AgentsGateway {
       store: () => this.store,
       signedIn: owner => signedInTools(owner),
       // A bot's own brain wins (null: Agentry's loop on purpose); a bot with none follows the owner's default.
-      brainOf: async (owner, botId) => {
+      // A chat that already runs on an outside agent stays there, and so does a bot that chose one.
+      brainOf: async (owner, botId, roomId) => {
         const agent = await this.store.agents.get(owner, botId)
-        if (agent?.brain !== undefined) return agent.brain ?? undefined
-        return (await codingSettings.read(owner as OwnerId).catch(() => undefined))?.default_brain ?? undefined
+        const brain = agent !== undefined && hasChosen(agent) ? agent.brain ?? undefined : toolBrain((await codingSettings.read(owner as OwnerId).catch(() => undefined))?.default_brain)
+        if (brain === undefined) return undefined
+        const chats = await this.store.sessions.list({ owner, metadata: { room_id: roomId, bot_id: botId }, limit: 50 })
+        const chat = chats.data.find(isRoomChatSession)
+        return chat?.body != null && runsOutside(chat.body.agent) ? undefined : brain
       },
       notesOf: async (owner, botId) => {
         const agent = await this.store.agents.get(owner, botId)
@@ -720,6 +732,7 @@ export class AgentsGateway {
       ...(this.sandboxes.get('host') === undefined ? {} : { hostTools: () => this.sessionSetup.hostCodingTools() }),
       secrets: this.ownerSecrets,
       settings: codingSettings,
+      outside: this.outside,
       signIns,
       direct: directDeps,
       requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
@@ -737,6 +750,7 @@ export class AgentsGateway {
         return codingToolsApi.toolsFor(owner)
       },
       models: () => this.modelProviders.modelOptions(),
+      outside: () => this.outside.list(),
     })
     if (coding === undefined) {
       setCodingHost(undefined)
@@ -1127,6 +1141,9 @@ export class AgentsGateway {
       get ctx() { return g.ctx },
       thisComputer: owner => g.environmentRoutes.ensureDefaultComputer(owner),
       standInModel: () => g.modelProviders.standIn(),
+      get outside() { return g.outside },
+      defaultRunsOn: owner => g.defaultRunsOn(owner),
+      withDefault: (owner, agent) => g.withDefault(owner, agent),
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
       get delegatePresets() { return g.delegatePresets },
       get openDelegations() { return g.openDelegations },
@@ -1495,6 +1512,8 @@ export class AgentsGateway {
 
   /** Tells a resumed bot chat to carry on after a restart cut its turn off. */
   async continueAfterRestart(row: SessionIndexRow): Promise<void> {
+    // An outside agent would take "carry on" as new input: its chat waits for the person.
+    if (this.outside.route(configOf(row).agent) !== undefined) throw new Error('an outside agent does not carry on by itself')
     await this.assertNotPaused(row.ownerId, row.body?.metadata['bot_id'])
     return this.triggerTurn(row.id, CONTINUE_AFTER_RESTART)
   }
@@ -1600,7 +1619,10 @@ export class AgentsGateway {
   private async startCardSession(owner: OwnerId, card: KanbanCard, prompt: string): Promise<CardSession> {
     const agent = await this.store.agents.get(owner, card.assignee!)
     if (agent === undefined) throw new Error(`agent ${card.assignee!} not found`)
-    const session = await this.createIdleSession(owner, { agent_id: card.assignee!, metadata: cardChatMetadata(card, agent) })
+    const refusal = this.outside.refusal(agent, 'card')
+    if (refusal !== undefined) throw refusal
+    // A card does not follow the owner's default: only Agentry's own loop has the card tools.
+    const session = await this.createIdleSession(owner, { agent_id: card.assignee!, ...(agent.runs_on === undefined ? { agent: { runs_on: null } } : {}), metadata: cardChatMetadata(card, agent) })
     const row = await this.store.sessions.get(session.id, 'any')
     if (row === undefined) throw new Error(`session ${session.id} not found`)
     try {
@@ -1645,7 +1667,11 @@ export class AgentsGateway {
     return {
       createSession: async (owner, params) => {
         await this.assertNotPaused(owner, params.agent_id)
-        return (await this.createIdleSession(owner, params)).id
+        const agent = await this.store.agents.get(owner, params.agent_id)
+        const refusal = agent === undefined ? undefined : this.outside.refusal(agent, 'workflow')
+        if (refusal !== undefined) throw refusal
+        // A step does not follow the owner's default.
+        return (await this.createIdleSession(owner, { ...params, ...(agent !== undefined && agent.runs_on === undefined ? { agent: { runs_on: null } } : {}) })).id
       },
       send: async (sessionId, text) => {
         const row = await this.store.sessions.get(sessionId, 'any')
@@ -1681,10 +1707,23 @@ export class AgentsGateway {
 
   private async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> { return this.sessionSetup.applyDelegateSetup(agentCtx, config) }
 
-  async resumeSession(row: SessionIndexRow): Promise<void> { return this.sessionCreate.resumeSession(row) }
+  /** Brings a session back after a restart. A message that arrives meanwhile shares this resume instead of racing it for the log. */
+  async resumeSession(row: SessionIndexRow): Promise<void> { return this.sessionCreate.ensureLive(row) }
+
+  private async defaultRunsOn(owner: OwnerId): Promise<OutsideDefault | undefined> {
+    return this.outside.providers.length === 0 ? undefined : outsideDefault((await new CodingSettings(this.ownerSecrets).read(owner)).default_brain)
+  }
+
+  /** Bots follow the owner's default until they choose; saved agents do not. */
+  private async withDefault(owner: OwnerId, agent: OAIAgent): Promise<OAIAgent> {
+    if (!isBotAgent(agent) || hasChosen(agent)) return agent
+    const standard = await this.defaultRunsOn(owner)
+    return standard === undefined ? agent : { ...agent, ...standard }
+  }
 
   /** Brings a session's agent to life for a message; a live one that mounted an older view of the coding tools is first replaced when nothing is running in it. */
   private async ensureLive(row: SessionIndexRow): Promise<void> {
+    if (row.body !== null) this.outside.requireMounted(row.body.agent)
     await this.sessionRoutes.refreshIfStale(row)
     return this.sessionCreate.ensureLive(row)
   }

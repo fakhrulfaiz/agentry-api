@@ -366,10 +366,11 @@ describe('AgentsGateway', () => {
     const { base, store, agents } = gateway()
     const root = await base
     expect((await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: '{}' })).status).toBe(400)
-    expect((await fetch(`${root}/v1/agents/sessions`, {
+    const unnamed = await (await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
       body: JSON.stringify({ agent: { instructions: 'x' } }),
-    })).status).toBe(400)
+    })).json() as { agent: { model: string } }
+    expect(unnamed.agent.model).toBe('deepseek-flash')
     expect((await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
       body: JSON.stringify({ agent_id: 'missing' }),

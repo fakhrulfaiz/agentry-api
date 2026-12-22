@@ -579,10 +579,10 @@ describe('resume', () => {
     const first = await startProcess(store, new FakeSessionQuery())
     const id = await createSession(first.origin)
     const second = await startProcess(store, new FakeSessionQuery())
-    await expect(second.api.resumeSession((await store.sessions.get(id, 'any'))!)).rejects.toThrow(/no working directory/)
+    await expect(second.api.resumeSession((await store.sessions.get(id, 'any'))!)).rejects.toMatchObject({ code: 'session_not_resumable' })
   })
 
-  it('resumes lazily when an event is posted to a session that is not live, mounting its function tools', async () => {
+  it('resumes once for a restart and the messages that arrive meanwhile, mounting its function tools', async () => {
     const store = new MemoryStore()
     const query = new FakeSessionQuery()
     const first = await startProcess(store, query)
@@ -599,7 +599,9 @@ describe('resume', () => {
 
     const second = await startProcess(store, query)
     const post = (body: object) => fetch(`${second.origin}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(body) })
-    const posted = await Promise.all([
+    const row = (await store.sessions.get(id, 'any'))!
+    const [, ...posted] = await Promise.all([
+      second.api.resumeSession(row),
       post({ events: [{ type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text: 'again' }] }] }] }),
       post({ events: [] }),
     ])
@@ -633,6 +635,7 @@ describe('resume', () => {
     expect(await (await fetch(`${process.origin}/v1/agents/sessions/sess_legacy`)).json()).toMatchObject({ id: 'sess_legacy', agent: { model: 'deepseek-chat' } })
 
     const created = await createSession(process.origin)
+    process.feed(created, logEvent('turn/start', { turn: 1 }, 1))
     const failing = await startProcess(store, query, 'boom')
     query.crash()
     const failed = await fetch(`${failing.origin}/v1/agents/sessions/${created}/events`, { method: 'POST', body: '{"events":[]}' })

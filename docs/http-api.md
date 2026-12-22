@@ -90,6 +90,36 @@ While the Postgres store is opening, after it failed to start, or when a databas
 
 The agent always receives a complete selection built from the stored session settings plus the change: an effort alone keeps the session's model, a model alone keeps the session's stored effort. `service_tier` and `metadata` are stored without touching the agent. A model that no configured provider offers is refused the same way (409 `session_setting_not_live`). `reasoning: { effort: null }` clears the stored effort back to the agent's default. `metadata` replaces the whole map; `metadata_merge` (Agentry) sets or deletes single keys (`null` deletes) atomically. `GET /agents/sessions?metadata[key]=value` filters the list before paging. A change is validated against the provider before anything is stored. If the model or effort is unsupported, the session is not running and cannot be resumed, or the agent rejects the selection, the answer is 409 `session_setting_not_live` and nothing changes (for a message, nothing is queued). `reasoning.effort` on session create is passed to the agent as well; an unsupported effort answers 400.
 
+## Agents that run outside Agentry (`runs_on`)
+
+A DSH plugin can offer whole agents as the models of a provider (`selfContainedProviders` in the plugin config names those providers; the shipped profiles name `dock`). With such a plugin loaded, `GET /agents/harnesses` lists them after the others:
+
+```json
+{ "id": "dock/chat", "name": "Chat", "kind": "agent", "self_contained": true, "description": "Talks", "available": true,
+  "where": ["desktop", "sandbox"], "models": [{ "id": "fast", "label": "fast" }], "models_state": "confirmed" }
+```
+
+`available: false` comes with `reason`. `runs_on` takes the `id`, on a saved agent (`POST /agents`, `POST /agents/{id}`), a bot (`POST /bots`, `POST /bots/{id}/update`) and a chat's `agent`:
+
+```json
+{ "agent": { "runs_on": "dock/chat", "model": "fast" }, "input": "Hello" }
+```
+
+`model` is then that agent's own model; leave it out or send null for its default, which reads back as null. `runs_on: null` is Agentry's own loop on purpose; absent is "not chosen". On an update, `"default"` removes the choice. The owner's default (`default_brain` of `POST /agents/coding-tools`) takes `{ "runs_on": "dock/chat", "model": null }` too: chats and bots that chose nothing follow it; saved agents, Kanban cards and workflow steps do not, and existing chats stay where they are.
+
+Agentry's instructions, tools, apps, skills, memory and reasoning effort do not reach these agents, and no other model ever answers for them.
+
+| Answer | When |
+| --- | --- |
+| 400 `runs_on_not_found` | no such agent, or its provider is not there (also a message to a chat that runs on it) |
+| 400 `runs_on_model_not_found` | the agent does not offer the model |
+| 400 `runs_on_conflict` | `runs_on` beside `brain` |
+| 400 `model_switch_unsupported` | moving an existing chat to or from an outside agent |
+| 400 `model_takes_no_files` | files or images in a message |
+| 400 `runs_on_unsupported` | a Kanban card or workflow step for one |
+
+An agent that is listed but not `available` can be chosen; its turn fails with the reason.
+
 ## Approvals and user questions
 
 A sandbox escalation, a tool that needs approval, or an `ask_user_question` call parks the turn. The session status becomes `requires_action` and `required_actions` gains an `approval` entry next to any parked function calls:

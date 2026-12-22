@@ -241,7 +241,7 @@ export interface OAIAgent {
   /** One-line summary used by the Agents page and the delegation catalog. */
   description?: string
   instructions: string | null
-  model: string
+  model: string | null
   metadata: Record<string, string>
   tools: OAIToolConfig[]
   /** DSH extension: Host profile tool allow/deny mask. */
@@ -257,6 +257,8 @@ export interface OAIAgent {
   hand_over_coding?: boolean
   /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
   brain?: { tool: string; model?: string | null } | null
+  /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. Absent: not chosen. Not together with `brain`. */
+  runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -445,7 +447,8 @@ export interface RoomQueueEntry {
 
 /** Body for `POST /v1/agents`. */
 export interface CreateAgentParams {
-  model: string
+  /** Required unless `runs_on` names an outside agent, whose default model null (or absent) is. */
+  model: string | null
   name?: string | null
   description?: string
   instructions?: string | null
@@ -463,6 +466,8 @@ export interface CreateAgentParams {
   hand_over_coding?: boolean
   /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
   brain?: { tool: string; model?: string | null } | null
+  /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. Absent: not chosen. Not together with `brain`. */
+  runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -488,7 +493,7 @@ export interface CreateAgentParams {
 
 /** Body for `POST /v1/agents/{agent_id}`. Omitted fields keep their saved values. */
 export interface UpdateAgentParams {
-  model?: string
+  model?: string | null
   name?: string | null
   description?: string
   instructions?: string | null
@@ -507,6 +512,8 @@ export interface UpdateAgentParams {
   /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
   /** On update, the string `default` removes the agent's own choice, so it follows the owner's default brain again. */
   brain?: { tool: string; model?: string | null } | 'default' | null
+  /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. `'default'` removes the choice; omitted keeps it. Not together with `brain`. */
+  runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
@@ -645,10 +652,10 @@ export interface SessionConfig {
 }
 
 /**
- * Inline or overlay agent fields on session create.
- * `model` is required when `agent_id` is omitted.
+ * Inline or overlay agent fields on session create. With no `agent_id`, no `model` and no `runs_on`, the chat runs where
+ * the owner's default says, else on the server's default model.
  */
-export type SessionAgentParams = Omit<CreateAgentParams, 'model'> & { model?: string }
+export type SessionAgentParams = Omit<CreateAgentParams, 'model'> & { model?: string | null }
 
 /** Body for `POST /v1/agents/sessions`. */
 export interface CreateSessionParams {
@@ -681,6 +688,8 @@ export interface CreateSessionParams {
 export interface UpdateSessionParams {
   agent?: {
     model?: string | null
+    /** Only the value the chat already has: a chat stays where it runs. */
+    runs_on?: string | null
     reasoning?: { effort?: ReasoningEffort | null }
     service_tier?: ServiceTier | null
   }

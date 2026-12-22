@@ -14,6 +14,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from './auth/authenticator.ts'
 import { strToU8 } from 'fflate'
 import { createLedgerLearningStore } from './self-learning-ledger.ts'
+import { runsOutside } from './self-contained.ts'
 import type { LearningStore } from './self-learning/store.ts'
 import { skillDir } from './skills/disk.ts'
 import { applyLearnedSkillBody } from './skills/learned.ts'
@@ -78,6 +79,8 @@ export async function learningTargetFor(store: Store | undefined, sessionId: str
   if (store === undefined || row === undefined || row.agentId === null) return undefined
   const agent = await store.agents.get(row.ownerId, row.agentId)
   if (agent === undefined) return undefined
+  // An outside agent keeps its own memory, and cannot review its own chats.
+  if (row.body !== null && runsOutside(row.body.agent)) return undefined
   const learning = learningOf(agent)
   return learning.enabled ? { agentId: agent.id, memory: learning.memory, autoApprove: learning.auto_approve } : undefined
 }

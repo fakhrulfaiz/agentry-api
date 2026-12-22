@@ -50,7 +50,7 @@ function inputEventsFromBody(body: Record<string, unknown>): OAIInputEvent[] {
 
 /** Session input events, the event stream, commands, items and turns. */
 export class SessionEvents {
-  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'outside' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -141,7 +141,7 @@ export class SessionEvents {
     const input = await readBody(req)
     const batch = inputEventsFromBody(input)
     try {
-      await this.validateBatchFiles(owner, batch)
+      await this.validateBatchFiles(owner, batch, row)
     } catch (error: unknown) {
       if (error instanceof AgentsApiRequestError) {
         writeRequestError(res, error)
@@ -417,13 +417,16 @@ export class SessionEvents {
    * Check the file ids of every message event in a batch before any event is applied.
    * @param owner - authenticated caller.
    * @param batch - input events of one request.
-   * @throws AgentsApiRequestError as `AttachmentIngest.validate`, 400 `duplicate_file_id` when two events use one id, or 400 `unsupported_content_part`.
+   * @param row - the session they go to.
+   * @throws AgentsApiRequestError as `AttachmentIngest.validate`, 400 `duplicate_file_id` when two events use one id, 400 `unsupported_content_part`, or 400 `model_takes_no_files` when the chat runs on an outside agent.
    */
-  async validateBatchFiles(owner: OwnerId, batch: readonly OAIInputEvent[]): Promise<void> {
+  async validateBatchFiles(owner: OwnerId, batch: readonly OAIInputEvent[], row: SessionIndexRow): Promise<void> {
     const seen = new Set<string>()
     for (const evt of batch) {
       if (evt.type !== 'agent.session.input.message') continue
       const ids = fileIdsFromInput(evt.input)
+      const refusal = ids.length === 0 || row.body === null ? undefined : this.host.outside.refusal(row.body.agent, 'files')
+      if (refusal !== undefined) throw refusal
       for (const id of ids) {
         if (seen.has(id)) throw new AgentsApiRequestError('The same file id is used more than once', 400, 'duplicate_file_id')
         seen.add(id)

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
+import { SelfContained } from '../src/self-contained.ts'
 import { WorkflowRoutes } from '../src/gateway/workflows.ts'
 import type { WorkflowRunner } from '../src/workflows/runner.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -15,7 +16,7 @@ describe('a channel message and workflows', () => {
       graph: { nodes: [{ id: 't', kind: 'trigger', at: { x: 0, y: 0 }, fields: { triggerType: 'message', match: 'Deploy', channel: 'telegram' } }], edges: [] },
     })
     const start = vi.fn(async () => ({}))
-    const routes = new WorkflowRoutes({ store }, { start } as unknown as WorkflowRunner)
+    const routes = new WorkflowRoutes({ store, outside: new SelfContained([], () => undefined) }, { start } as unknown as WorkflowRunner)
     for (const text of ['deploy', ' deploy now', 'Deploy: web']) expect(await routes.message(A, 'telegram', text, undefined)).toEqual(['Deploy'])
     expect(await routes.message(A, 'telegram', 'deployment failed?', undefined)).toEqual([])
     expect(await routes.message(A, 'slack', 'deploy', undefined)).toEqual([])

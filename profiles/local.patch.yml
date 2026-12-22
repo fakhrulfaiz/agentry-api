@@ -26,6 +26,8 @@
           owner: local
           roles: [agentry-user, agentry-admin]
           hash: !!js process.env.AGENTRY_LOCAL_KEY_HASH
+    # Providers whose models are whole agents running outside Agentry (`runs_on`); without their plugin this does nothing.
+    selfContainedProviders: [dock]
     # Chat SDK channels are configured from the app (saved, sealed); the API starts them when one is saved.
     channels:
       enabled: false

@@ -54,6 +54,8 @@ export interface Route {
 export interface GatewayOptions {
   /** Which optional features are on (default: all). */
   features?: Features
+  /** Providers whose models are whole agents running outside Agentry (default none). */
+  selfContainedProviders?: readonly string[] | undefined
   /** This server's identity for the public `GET /agents/server` (without it the route answers 404). */
   server?: ServerIdentity
   /** Other computers paired with a one-time code (the local edition); absent: not offered. */

@@ -34,7 +34,7 @@ export class WorkflowRoutes {
   private readonly lock = new OwnerLock()
 
   constructor(
-    private readonly host: Pick<GatewayHost, 'store'>,
+    private readonly host: Pick<GatewayHost, 'store' | 'outside'>,
     private readonly runner: WorkflowRunner,
     /** `AGENTRY_PUBLIC_URL`, and the path the API is served under. */
     private readonly address: { publicUrl?: string | undefined; prefix: string } = { prefix: '/v1' },
@@ -492,7 +492,15 @@ export class WorkflowRoutes {
     const nodes = (value as { nodes?: unknown } | null)?.nodes
     for (const node of Array.isArray(nodes) ? nodes : []) {
       const id = (node as { fields?: { agentId?: unknown } } | null)?.fields?.agentId
-      if (typeof id === 'string' && (builtinAgent(id, '') !== undefined || await this.host.store.agents.get(owner, id) !== undefined)) known.add(id)
+      if (typeof id !== 'string') continue
+      const agent = builtinAgent(id, '') ?? await this.host.store.agents.get(owner, id)
+      if (agent === undefined) continue
+      const refusal = this.host.outside.refusal(agent, 'workflow')
+      if (refusal !== undefined) {
+        writeRequestError(res, refusal)
+        return undefined
+      }
+      known.add(id)
     }
     const check = validateGraph(value, id => known.has(id))
     if (!check.ok) {

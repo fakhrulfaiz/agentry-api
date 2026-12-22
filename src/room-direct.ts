@@ -21,7 +21,7 @@ export interface RoomDirectDeps {
   /** The room's current chat for the bot (made when there is none). */
   sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string>
   /** The coding tool the bot uses as its brain, when it has one. */
-  brainOf(owner: OwnerId, botId: string): Promise<{ tool: string; model?: string | null } | undefined>
+  brainOf(owner: OwnerId, botId: string, roomId: string): Promise<{ tool: string; model?: string | null } | undefined>
   /** What the bot remembers, to hand to an agent that starts a new session as its brain; undefined when it keeps no notes. */
   notesOf(owner: OwnerId, botId: string): Promise<string | undefined>
   /** Write what the bot's brain asks into the room while it works; returns what stops it. Absent: only the chat itself shows it. */
@@ -55,7 +55,7 @@ export class RoomDirect {
   async handle(owner: OwnerId, room: Room, message: RoomMessage): Promise<{ done: Promise<void> } | undefined> {
     const botId = room.member_bot_ids[0]
     if (botId === undefined) return undefined
-    const brain = await this.#deps.brainOf(owner, botId)
+    const brain = await this.#deps.brainOf(owner, botId, room.id)
     // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
     if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: message.text.trim(), ...(brain.model == null ? {} : { model: brain.model }) }, true) }
     const tools = await this.#deps.signedIn(owner)

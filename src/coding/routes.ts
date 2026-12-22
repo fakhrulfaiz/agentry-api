@@ -17,6 +17,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
+import { SelfContained } from '../self-contained.ts'
 import type { Route } from '../gateway/types.ts'
 import type { LoggedSubagent } from '../history/session-history.ts'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
@@ -33,7 +34,7 @@ import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
 import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
 import { runResource } from './runs.ts'
-import { effectivePreferred, MODEL_NAME, planOf, readDefaultBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
+import { effectivePreferred, MODEL_NAME, outsideDefault, planOf, readDefaultBrain, toolBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
 
 /** A coding tool as the web app sees it. */
@@ -72,6 +73,8 @@ export interface CodingToolsDeps {
   /** The owner's own ACP agents, listed after the tools above and run on This computer. Absent: none. */
   customAgents?: CustomAgents
   settings: CodingSettings
+  /** Checks a default that names an outside agent. Absent: none can be named. */
+  outside?: Pick<SelfContained, 'check'>
   signIns: SignInRegistry
   direct: DirectDeps
   requireSession(res: ServerResponse, owner: OwnerId, sessionId: string): Promise<SessionIndexRow | undefined>
@@ -206,8 +209,18 @@ export class CodingToolsApi {
     if (hasBrain) {
       brain = body['default_brain'] === null ? null : readDefaultBrain(body['default_brain'])
       if (brain === null && body['default_brain'] !== null) {
-        badRequest(res, 'default_brain must be null or { "tool": "<agent id>", "model": "<model id>" or null }')
+        badRequest(res, 'default_brain must be null, { "tool": "<agent id>", "model": "<model id>" or null } or { "runs_on": "<outside agent id>", "model": "<model id>" or null }')
         return
+      }
+      const outside = outsideDefault(brain)
+      if (outside !== undefined) {
+        try {
+          await (this.deps.outside ?? new SelfContained([], () => undefined)).check(outside)
+        } catch (error: unknown) {
+          if (!(error instanceof AgentsApiRequestError)) throw error
+          writeRequestError(res, error)
+          return
+        }
       }
     }
     if (hasPreferred && wanted !== null && (typeof wanted !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(wanted))) {
@@ -370,7 +383,7 @@ export class CodingToolsApi {
       }
     }
     // No model named: a run of the owner's default brain agent uses the model chosen there.
-    const defaultBrain = typeof model === 'string' ? undefined : (await this.deps.settings.read(owner).catch(() => undefined))?.default_brain
+    const defaultBrain = typeof model === 'string' ? undefined : toolBrain((await this.deps.settings.read(owner).catch(() => undefined))?.default_brain)
     const runModel = typeof model === 'string' ? model : defaultBrain?.tool === to && typeof defaultBrain.model === 'string' ? defaultBrain.model : undefined
     try {
       const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
