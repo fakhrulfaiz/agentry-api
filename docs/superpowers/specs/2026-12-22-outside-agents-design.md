@@ -123,6 +123,7 @@ The reply is the field `output` names, else the last assistant message, else the
 Small and generic:
 
 - **`runs_on`** on agents and bots: `dock/<id>`, or null for Agentry's own loop. `model` is then the agent's own model: one from its list, or its default. `agentOptionsFor` is the one place that turns the pair into a provider and model for DSH. `runs_on` and `brain` cannot both be set (400 `runs_on_conflict`).
+- **The default is configurable (user, 2026-12-22).** The owner's default brain setting also takes an outside agent and its model, so there is one default and not two. It starts as Agentry. New chats and bots that have not chosen follow it. As with `brain` today, a bot can choose Agentry on purpose (null), which is not the same as not having chosen. A choice on the bot or chat always wins. Existing chats keep what they run on. Saved agents, Kanban cards and workflow steps do not follow the default. If the default agent is gone or down, the message fails with that sentence and nothing else answers.
 
 - A provider can mark its models as **self-contained**: the model is a whole agent, and Agentry's instructions, tools, apps, skills and memory do not reach it. The mark is a list of provider ids in the plugin's config of `@agentry/api` (`selfContainedProviders`, default none).
 - `GET /agents/harnesses` lists those models with `self_contained: true` and their names. Today it reads only providers set up in the model settings, so this is new listing work. They are never picked as the stand-in for a default model without a key.
@@ -135,6 +136,7 @@ Small and generic:
 
 - Agents and bots get a Runs on picker with a Your agents group. The Model picker then offers that agent's models, and is hidden when it has none.
 - With one chosen, the settings that do not reach it (Tools, Apps, Skills, Reasoning effort, Instructions) are off and say `<name>'s own`, as they do for other brains.
+- Settings, Connect agents: the Default brain picker also lists Your agents, with the model beside it.
 - No new page.
 
 ### 5. Desktop
