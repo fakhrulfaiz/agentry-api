@@ -90,6 +90,16 @@ While the Postgres store is opening, after it failed to start, or when a databas
 
 The agent always receives a complete selection built from the stored session settings plus the change: an effort alone keeps the session's model, a model alone keeps the session's stored effort. `service_tier` and `metadata` are stored without touching the agent. A model that no configured provider offers is refused the same way (409 `session_setting_not_live`). `reasoning: { effort: null }` clears the stored effort back to the agent's default. `metadata` replaces the whole map; `metadata_merge` (Agentry) sets or deletes single keys (`null` deletes) atomically. `GET /agents/sessions?metadata[key]=value` filters the list before paging. A change is validated against the provider before anything is stored. If the model or effort is unsupported, the session is not running and cannot be resumed, or the agent rejects the selection, the answer is 409 `session_setting_not_live` and nothing changes (for a message, nothing is queued). `reasoning.effort` on session create is passed to the agent as well; an unsupported effort answers 400.
 
+## Models of an agent (`POST /agents/coding-tools/{tool}/models`)
+
+`{tool}` is `claude-code`, `codex`, `opencode` or `gemini`; the body is `{}`, and `?refresh=1` asks again. Agentry starts the agent once without a prompt and reads its list:
+
+```json
+{ "ok": true, "models_state": "confirmed", "default_model": "Opus", "models": [{ "id": "opus", "label": "Opus" }] }
+```
+
+It uses the program and sign-in a run would use: this computer's, or on a server the CLI there with the owner's stored sign-in in a folder that is removed after. `default_model` is what runs when no model is chosen, in words. A failed look answers `ok: false` with `error` and `models_state` (`signedOut`, `timedOut`, `failed`) and is not kept; Codex still returns its built-in list when it is signed out. A list that was read also appears on the agent's entry in `GET /agents/harnesses` (`models`, `models_state`, `default_model`).
+
 ## Agents that run outside Agentry (`runs_on`)
 
 A DSH plugin can offer whole agents as the models of a provider (`selfContainedProviders` in the plugin config names those providers; the shipped profiles name `dock`). With such a plugin loaded, `GET /agents/harnesses` lists them after the others:

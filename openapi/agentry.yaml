@@ -9054,7 +9054,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini]
       - name: refresh
         in: query
         required: false
@@ -9062,8 +9062,8 @@ paths:
           type: string
           enum: ["1"]
     post:
-      summary: Find the models of an installed ACP coding tool
-      description: "Agentry extension. Starts the tool like a Check (initialize and one promptless session in a temporary folder, under the write fence) and reads its model option. A successful answer is kept in memory per tool for the process (`refresh=1` looks again) and feeds `models` and `models_state` of the preset in `GET /agents/harnesses`. A tool that is not installed answers `ok: false`."
+      summary: Find the models a coding tool offers
+      description: "Agentry extension. Starts the tool without a prompt: an ACP tool like a Check (initialize and one promptless session in a temporary folder, under the write fence), Claude Code over its control channel and Codex over `codex app-server`, both with the login of this computer or, on a server, the owner's stored sign-in in a throwaway home. A successful answer is kept in memory per tool and sign-in for the process (`refresh=1` looks again) and feeds `models`, `models_state` and `default_model` in `GET /agents/harnesses`. A tool that is not installed or not signed in answers `ok: false`; a Codex login that ended answers Codex's built-in list with `ok: false` and `models_state: signedOut`."
       tags:
         - Agents
       responses:
@@ -9076,7 +9076,7 @@ paths:
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "404":
-          description: Not an ACP tool.
+          description: Not a tool this server offers.
           content:
             application/json:
               schema:
@@ -9867,6 +9867,9 @@ components:
             $ref: "#/components/schemas/HarnessModel"
         models_state:
           $ref: "#/components/schemas/ModelsState"
+        default_model:
+          type: string
+          description: The model used when none is chosen, in words, when it is known.
         efforts:
           type: array
           items:
@@ -9915,6 +9918,9 @@ components:
             $ref: "#/components/schemas/HarnessModel"
         models_state:
           $ref: "#/components/schemas/ModelsState"
+        default_model:
+          type: string
+          description: The model used when none is chosen, in words, when it is known.
         needs_sign_in:
           type: boolean
         error:

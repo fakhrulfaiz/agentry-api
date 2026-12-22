@@ -64,6 +64,12 @@ export function findOnPath(command: string, pathValue: string, platform: NodeJS.
   return undefined
 }
 
+/** @returns the program a command names: a file when it is an absolute path, else what the PATH has; `undefined` when absent. */
+export function resolveProgram(command: string, deps: Pick<DetectDeps, 'platform' | 'env' | 'exists'>): string | undefined {
+  if ((deps.platform === 'win32' ? win32 : posix).isAbsolute(command)) return deps.exists(command) ? command : undefined
+  return findOnPath(command, hostProcessEnv(deps.platform, deps.env)['PATH'] ?? '', deps.platform, deps.exists, deps.env['PATHEXT'])
+}
+
 export interface DetectDeps {
   platform: NodeJS.Platform
   env: Record<string, string | undefined>
@@ -93,8 +99,7 @@ export async function detectHostTools(deps: DetectDeps, only?: readonly CodingTo
     out.push({ tool: agent.id, name: agent.name, ...(path === undefined ? {} : { path }), signedIn: path !== undefined, protocol: 'acp' })
   }
   for (const agent of custom) {
-    const absolute = (deps.platform === 'win32' ? win32 : posix).isAbsolute(agent.command)
-    const path = absolute ? (deps.exists(agent.command) ? agent.command : undefined) : findOnPath(agent.command, env['PATH'] ?? '', deps.platform, deps.exists, deps.env['PATHEXT'])
+    const path = resolveProgram(agent.command, deps)
     out.push({ tool: agent.id as CodingToolId, name: agent.name, ...(path === undefined ? {} : { path }), signedIn: path !== undefined, protocol: 'acp', agent })
   }
   return out

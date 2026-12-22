@@ -40,6 +40,8 @@ export interface HarnessEntry {
   where: Array<'desktop' | 'sandbox'>
   models?: HarnessModel[]
   models_state?: ModelsState
+  /** The model used when none is chosen, in words, when it is known. */
+  default_model?: string
   efforts?: string[]
   install?: { command: string }
   source?: 'preset' | 'custom'
@@ -51,8 +53,16 @@ export interface CustomHarness {
   name: string
   models: HarnessModel[] | undefined
   models_state: ModelsState | undefined
+  default_model?: string | undefined
   /** Whether the program was found on the computer, `undefined` when not looked up. */
   found: boolean | undefined
+}
+
+/** The models found for a coding tool. */
+export interface FoundModels {
+  models: HarnessModel[]
+  models_state: ModelsState
+  default_model?: string
 }
 
 /** The harness id of a coding tool in the tools list. */
@@ -62,11 +72,11 @@ export const codingHarness = (toolId: string): Harness => `coding:${toolId}`
  * @param api - the models Agentry's own loop can use (empty when providers cannot be read).
  * @param tools - the coding tools the deployment offers, as `GET /agents/coding-tools` lists them.
  * @param custom - the owner's own ACP agents.
- * @param discovered - the models found for preset ACP tools (by tool id), when known.
+ * @param discovered - the models found for the coding tools (by tool id), when known.
  * @param outside - the agents that run outside Agentry.
  * @returns the entries: `api` first, then each tool in the tools' order, the custom agents, and the outside agents.
  */
-export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; available: boolean; reason?: string }>, tools: readonly CodingTool[], custom: readonly CustomHarness[], discovered: ReadonlyMap<string, { models: HarnessModel[]; models_state: ModelsState }> = new Map(), outside: readonly OutsideAgent[] = []): HarnessEntry[] {
+export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; available: boolean; reason?: string }>, tools: readonly CodingTool[], custom: readonly CustomHarness[], discovered: ReadonlyMap<string, FoundModels> = new Map(), outside: readonly OutsideAgent[] = []): HarnessEntry[] {
   const out: HarnessEntry[] = []
   const usable = api.some(model => model.available)
   out.push({
@@ -83,6 +93,8 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
     const acp = tool.protocol === 'acp'
     const available = tool.signed_in || tool.signed_in_here === true
     const found = discovered.get(tool.id)
+    // The owner's own default for the tool comes before the tool's (`CodingHost.defaultModel`).
+    const used = tool.model === null ? found?.default_model : found?.models.find(model => model.id === tool.model)?.label ?? tool.model
     out.push({
       id: codingHarness(tool.id),
       name: tool.name,
@@ -92,6 +104,7 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
       where: acp ? ['desktop'] : ['desktop', 'sandbox'],
       ...(acp && tool.install_command !== undefined ? { install: { command: tool.install_command } } : {}),
       ...(found === undefined ? {} : { models: found.models, models_state: found.models_state }),
+      ...(used === undefined ? {} : { default_model: used }),
       source: 'preset',
     })
   }
@@ -106,6 +119,7 @@ export function buildHarnesses(api: ReadonlyArray<{ id: string; label: string; a
       where: ['desktop'],
       ...(agent.models === undefined ? {} : { models: agent.models }),
       ...(agent.models_state === undefined ? {} : { models_state: agent.models_state }),
+      ...(agent.default_model === undefined ? {} : { default_model: agent.default_model }),
       source: 'custom',
     })
   }

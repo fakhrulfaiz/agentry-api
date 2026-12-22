@@ -420,6 +420,23 @@ describe('direct runs', () => {
     expect(stored.map(r => r.continues)).toEqual([undefined, first.body.id, undefined])
   })
 
+  it("runs with the model of the chat's own brain, before the owner's default", async () => {
+    const h = await harness()
+    await signInClaude(h)
+    await h.call('POST', '/agents/coding-tools', { default_brain: { tool: 'claude-code', model: 'sonnet' } })
+    const runOnce = async () => untilDirectEnds((await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'one' })).body.id)
+    await runOnce()
+    const get = h.store.sessions.get.bind(h.store.sessions)
+    vi.spyOn(h.store.sessions, 'get').mockImplementation(async (...args) => {
+      const row = await get(...args)
+      return row === undefined ? row : { ...row, body: { agent: { model: 'm', brain: { tool: 'claude-code', model: 'haiku' } } } as never }
+    })
+    await runOnce()
+    const [followed, own] = argvOfCalls()
+    expect(followed).toEqual(expect.arrayContaining(['--model', 'sonnet']))
+    expect(own).toEqual(expect.arrayContaining(['--model', 'haiku']))
+  })
+
   it('continues the run it is told to, not the last one', async () => {
     const h = await harness()
     await signInClaude(h)

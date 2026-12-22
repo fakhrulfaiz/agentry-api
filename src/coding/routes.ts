@@ -33,6 +33,7 @@ import { DirectError, startDirect, stopHostRun, type DirectDeps } from './direct
 import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
 import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
+import { configOf } from '../session-resource.ts'
 import { runResource } from './runs.ts'
 import { effectivePreferred, MODEL_NAME, outsideDefault, planOf, readDefaultBrain, toolBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
@@ -382,9 +383,10 @@ export class CodingToolsApi {
         return
       }
     }
-    // No model named: a run of the owner's default brain agent uses the model chosen there.
-    const defaultBrain = typeof model === 'string' ? undefined : toolBrain((await this.deps.settings.read(owner).catch(() => undefined))?.default_brain)
-    const runModel = typeof model === 'string' ? model : defaultBrain?.tool === to && typeof defaultBrain.model === 'string' ? defaultBrain.model : undefined
+    // No model named: a run of the chat's own brain (its saved agent's), else of the owner's default, uses the model chosen there.
+    const own = row.body === null || row.body === undefined ? undefined : configOf(row).agent.brain
+    const brain = typeof model === 'string' ? undefined : own ?? toolBrain((await this.deps.settings.read(owner).catch(() => undefined))?.default_brain)
+    const runModel = typeof model === 'string' ? model : brain?.tool === to && typeof brain.model === 'string' ? brain.model : undefined
     try {
       const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))

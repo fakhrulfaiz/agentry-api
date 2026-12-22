@@ -52,7 +52,7 @@ import { refreshSessionAgent } from './gateway/session-agent.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { isBotAgent } from './agent-kind.ts'
-import { browserCaller } from './coding/host-target.ts'
+import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-target.ts'
 import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
@@ -748,6 +748,12 @@ export class AgentsGateway {
           await this.sessionSetup.hostCodingTools(owner, true)
         }
         return codingToolsApi.toolsFor(owner)
+      },
+      cli: async (owner, tool, here) => {
+        if (here) return { path: (await this.sessionSetup.hostCodingTools(owner)).find(found => found.tool === tool)?.path }
+        // On a server the sandbox's program is not at hand: the one that signs people in answers, with the owner's sign-in.
+        const program = (tool === 'codex' ? coding?.codexLoginCli : coding?.loginCli) ?? ADAPTERS.get(tool)!.command
+        return { path: resolveProgram(program, systemDetectDeps()), credential: await this.ownerSecrets.get(owner, codingSecret(tool)) }
       },
       models: () => this.modelProviders.modelOptions(),
       outside: () => this.outside.list(),

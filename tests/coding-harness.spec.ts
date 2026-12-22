@@ -2,14 +2,17 @@
  * `GET /agents/harnesses` and the owner's own ACP agents: list, CRUD on the memory and SQLite stores (the secrets
  * contract covers Postgres), sealed environment, and the check against the fake ACP agent.
  */
+import { existsSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { fileURLToPath } from 'node:url'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { checkAcpCommand, type AcpCheckInput, type AcpCheckResult } from '../src/coding/acp-check.ts'
+import { realAcpSpawn } from '../src/coding/acp.ts'
 import { CustomAgents } from '../src/coding/custom-agents.ts'
-import { HarnessApi } from '../src/coding/harness-routes.ts'
+import { isCliTool, readCliModels, type CliModelsInput } from '../src/coding/cli-models.ts'
+import { HarnessApi, type HarnessDeps } from '../src/coding/harness-routes.ts'
 import { buildHarnesses } from '../src/coding/harness.ts'
 import type { CodingTool } from '../src/coding/routes.ts'
 import { matchRoute } from '../src/http.ts'
@@ -36,7 +39,7 @@ const tools: CodingTool[] = [
   { id: 'gemini', name: 'Gemini CLI', signed_in: false, sign_in: 'terminal', updated_at: null, model: null, plan: [], plan_seen_at: null, protocol: 'acp', installed: false, command: 'gemini', install_command: 'npm install -g @google/gemini-cli' },
 ]
 
-async function harness(store: Store, options: { key?: string | undefined; checkOptions?: object; noSandbox?: boolean; tools?: CodingTool[]; check?: (input: AcpCheckInput) => Promise<AcpCheckResult> } = {}) {
+async function harness(store: Store, options: { key?: string | undefined; checkOptions?: object; noSandbox?: boolean; tools?: CodingTool[]; check?: (input: AcpCheckInput) => Promise<AcpCheckResult> } & Pick<HarnessDeps, 'cli' | 'cliModels'> = {}) {
   for (const who of ['test', 'other']) await store.ensureOwner(ownerId(who))
   const secrets = new OwnerSecrets({ key: 'key' in options ? options.key : 'k'.repeat(32), store: () => store, warn: () => undefined })
   const customAgents = new CustomAgents(secrets)
@@ -44,6 +47,8 @@ async function harness(store: Store, options: { key?: string | undefined; checkO
     customAgents,
     tools: async () => options.tools ?? tools,
     ...(options.check === undefined ? {} : { check: options.check }),
+    ...(options.cli === undefined ? {} : { cli: options.cli }),
+    ...(options.cliModels === undefined ? {} : { cliModels: options.cliModels }),
     models: async () => [{ id: 'deepseek-chat', label: 'deepseek-chat', available: true }, { id: 'gpt-x', label: 'gpt-x', available: false, reason: 'No API key for OpenAI' }],
     confine: () => options.noSandbox === true ? undefined : passthrough,
     checkOptions: { timeoutMs: 5000, ...options.checkOptions },
@@ -219,7 +224,7 @@ describe('models of a preset ACP tool', () => {
     await h.call('POST', '/agents/coding-tools/opencode/models?refresh=1')
     expect(starts).toBe(2)
     const listed = await h.call('GET', '/agents/harnesses')
-    expect(listed.body.data.find((entry: { id: string }) => entry.id === 'coding:opencode')).toMatchObject({ models_state: 'confirmed', models: [{ id: 'fast' }, { id: 'smart' }] })
+    expect(listed.body.data.find((entry: { id: string }) => entry.id === 'coding:opencode')).toMatchObject({ models_state: 'confirmed', default_model: 'Fast', models: [{ id: 'fast' }, { id: 'smart' }] })
   })
 
   it('answers ok false when not installed or signed out, and 404 for another tool', async () => {
@@ -228,6 +233,63 @@ describe('models of a preset ACP tool', () => {
     const check = async (input: AcpCheckInput): Promise<AcpCheckResult> => await checkAcpCommand({ ...input, command: process.execPath, args: [FAKE, 'auth'] })
     const h = await harness(new MemoryStore(), { tools: [opencode(true)], check })
     expect((await h.call('POST', '/agents/coding-tools/opencode/models')).body).toMatchObject({ ok: false, needs_sign_in: true, models_state: 'signedOut', models: [] })
-    expect((await h.call('POST', '/agents/coding-tools/codex/models')).status).toBe(404)
+    expect((await h.call('POST', '/agents/coding-tools/nothing/models')).status).toBe(404)
+  })
+})
+
+const FAKE_CLI = fileURLToPath(new URL('./fixtures/fake-model-cli.mjs', import.meta.url))
+/** The real look, at a stand-in program that speaks both protocols (`mode` is its first argument). */
+const fakeCli = (mode: string, seen: CliModelsInput[] = []) => async (input: CliModelsInput): Promise<AcpCheckResult> => {
+  seen.push(input)
+  return await readCliModels({ timeoutMs: 1500, ...input, path: process.execPath, spawn: (path, args, options) => realAcpSpawn(path, [FAKE_CLI, mode, ...args], options) })
+}
+
+describe('models of Claude Code and Codex', () => {
+  const signedInHere = tools.filter(tool => isCliTool(tool.id)).map((tool): CodingTool => ({ ...tool, installed: true, signed_in_here: true }))
+  const cli: HarnessDeps['cli'] = async () => ({ path: 'the-program' })
+
+  it('lists them with the default in words, looks once, and feeds the harness list', async () => {
+    const seen: CliModelsInput[] = []
+    const h = await harness(new MemoryStore(), { tools: signedInHere, cli, cliModels: fakeCli('ok', seen) })
+    const [claude] = await Promise.all([h.call('POST', '/agents/coding-tools/claude-code/models'), h.call('POST', '/agents/coding-tools/claude-code/models')])
+    expect(claude.body).toEqual({ ok: true, models_state: 'confirmed', default_model: 'Haiku 9', models: [{ id: 'opus', label: 'Opus 9' }, { id: 'claude-haiku-9[1m]', label: 'Haiku 9' }] })
+    matches('POST', '/v1/agents/coding-tools/{tool}/models', claude)
+    const codex = await h.call('POST', '/agents/coding-tools/codex/models')
+    expect(codex.body).toMatchObject({ ok: true, default_model: 'GPT-9', models: [{ id: 'gpt-9', label: 'GPT-9' }, { id: 'gpt-9-mini', label: 'GPT-9 mini' }] })
+    expect(seen.map(input => [input.tool, input.credential])).toEqual([['claude-code', undefined], ['codex', undefined]])
+    const listed = await h.call('GET', '/agents/harnesses')
+    matches('GET', '/v1/agents/harnesses', listed)
+    expect(listed.body.data.find((entry: { id: string }) => entry.id === 'coding:claude-code')).toMatchObject({ default_model: 'Haiku 9', models: [{ id: 'opus' }, { id: 'claude-haiku-9[1m]' }] })
+  })
+
+  it('uses the stored sign-in on a server, in a home that is gone afterwards, and never gives Codex its refresh token', async () => {
+    const stored = [{ ...tools[0]! }, { ...tools[1]!, signed_in: true, updated_at: 5 }]
+    const credential = JSON.stringify({ tokens: { access_token: 'access', refresh_token: 'REFRESH_MUST_STAY' } })
+    const h = await harness(new MemoryStore(), { tools: stored, cli: async (_owner, tool) => ({ path: 'the-program', credential: tool === 'codex' ? credential : 'claude-token' }), cliModels: fakeCli('home') })
+    // The stand-in answers with what it was given: the token's variable, the sign-in file, and its home as the default model.
+    const claude = (await h.call('POST', '/agents/coding-tools/claude-code/models')).body
+    expect(claude.models.map((model: { id: string }) => model.id)).toContain('claude-token')
+    const codex = (await h.call('POST', '/agents/coding-tools/codex/models')).body
+    expect(codex.models[0].label).toBe(JSON.stringify({ tokens: { access_token: 'access', refresh_token: '' } }))
+    for (const home of [claude.default_model, codex.default_model]) {
+      expect(home).toContain('agentry-models-')
+      expect(existsSync(home)).toBe(false)
+    }
+  })
+
+  it('says signed out, failed and timed out, and looks again next time', async () => {
+    const seen: CliModelsInput[] = []
+    let mode = 'ended'
+    const h = await harness(new MemoryStore(), { tools: signedInHere, cli, cliModels: input => fakeCli(mode, seen)(input) })
+    const ended = await h.call('POST', '/agents/coding-tools/codex/models')
+    expect(ended.body).toMatchObject({ ok: false, needs_sign_in: true, models_state: 'signedOut', models: [{ id: 'gpt-9' }, { id: 'gpt-9-mini' }] })
+    mode = 'crash'
+    expect((await h.call('POST', '/agents/coding-tools/codex/models')).body).toMatchObject({ ok: false, models_state: 'failed', models: [] })
+    mode = 'hang'
+    expect((await h.call('POST', '/agents/coding-tools/codex/models')).body).toMatchObject({ ok: false, models_state: 'timedOut' })
+    expect(seen).toHaveLength(3)
+    const out = await harness(new MemoryStore(), { tools: [tools[1]!], cli, cliModels: fakeCli('ok', seen) })
+    expect((await out.call('POST', '/agents/coding-tools/codex/models')).body).toMatchObject({ ok: false, models_state: 'signedOut', needs_sign_in: true })
+    expect(seen).toHaveLength(3)
   })
 })

@@ -27,7 +27,7 @@ export interface CustomAgent {
   created_at: number
   updated_at: number
   /** The last Check, or `null` when it was never checked or changed since. */
-  check: { at: number; ok: boolean; name?: string; version?: string; models?: HarnessModel[]; models_state?: ModelsState; needs_sign_in?: boolean; error?: string } | null
+  check: { at: number; ok: boolean; name?: string; version?: string; models?: HarnessModel[]; models_state?: ModelsState; default_model?: string; needs_sign_in?: boolean; error?: string } | null
 }
 
 /** What may be saved. */
@@ -181,7 +181,7 @@ export class CustomAgents {
   async recordCheck(owner: OwnerId, id: string, result: AcpCheckResult): Promise<void> {
     const current = await this.get(owner, id)
     if (current === undefined) return
-    const check: NonNullable<CustomAgent['check']> = { at: Math.floor(Date.now() / 1000), ok: result.ok, ...(result.name === undefined ? {} : { name: result.name }), ...(result.version === undefined ? {} : { version: result.version }), ...(result.models === undefined ? {} : { models: result.models }), ...(result.models_state === undefined ? {} : { models_state: result.models_state }), ...(result.needs_sign_in === undefined ? {} : { needs_sign_in: result.needs_sign_in }), ...(result.error === undefined ? {} : { error: result.error }) }
+    const check: NonNullable<CustomAgent['check']> = { at: Math.floor(Date.now() / 1000), ok: result.ok, ...(result.name === undefined ? {} : { name: result.name }), ...(result.version === undefined ? {} : { version: result.version }), ...(result.models === undefined ? {} : { models: result.models }), ...(result.models_state === undefined ? {} : { models_state: result.models_state }), ...(result.default_model === undefined ? {} : { default_model: result.default_model }), ...(result.needs_sign_in === undefined ? {} : { needs_sign_in: result.needs_sign_in }), ...(result.error === undefined ? {} : { error: result.error }) }
     await this.secrets.setMeta(owner, rowName(id), { name: current.name, command: current.command, args: current.args, env_names: current.env_names, created_at: current.created_at, check })
   }
 

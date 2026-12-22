@@ -24,6 +24,8 @@ export interface AcpCheckResult {
   version?: string
   models?: HarnessModel[]
   models_state?: ModelsState
+  /** The model used when none is chosen, in words, when the agent says. */
+  default_model?: string
   needs_sign_in?: boolean
   error?: string
 }
@@ -57,7 +59,14 @@ export function modelsOf(options: readonly SessionConfigOption[] | null | undefi
   return []
 }
 
-function killGroup(pid: number | undefined, platform: NodeJS.Platform, kill: () => void): void {
+/** @returns the name of the model a new session starts on. */
+function defaultModelOf(options: readonly SessionConfigOption[] | null | undefined, models: readonly HarnessModel[]): string | undefined {
+  const option = (options ?? []).find(entry => entry.type === 'select' && (entry.category === 'model' || entry.id === 'model'))
+  return models.find(model => model.id === option?.currentValue)?.label
+}
+
+/** End the program and everything it started. */
+export function killGroup(pid: number | undefined, platform: NodeJS.Platform, kill: () => void): void {
   try {
     if (pid !== undefined && platform === 'win32') { spawn('taskkill', ['/pid', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }).once('error', () => undefined); return }
     if (pid !== undefined) { process.kill(-pid, 'SIGKILL'); return }
@@ -136,7 +145,8 @@ export async function checkAcpCommand(input: AcpCheckInput): Promise<AcpCheckRes
     try {
       const created = await Promise.race([connection.agent.request(methods.agent.session.new, { cwd: folder, mcpServers: [] }), gone, dropped, late])
       const models = modelsOf(created.configOptions)
-      return { ok: true, ...base, models, models_state: 'confirmed' }
+      const used = defaultModelOf(created.configOptions, models)
+      return { ok: true, ...base, models, models_state: 'confirmed', ...(used === undefined ? {} : { default_model: used }) }
     } catch (error: unknown) {
       if (isAuthRequired(error)) return { ok: false, ...base, needs_sign_in: true, models_state: 'signedOut', error: 'The agent needs you to sign in. Run it in a terminal once.' }
       throw error
