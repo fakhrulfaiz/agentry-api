@@ -4,23 +4,22 @@ A key is a password. Never put one in a chat, a picture or a repository.
 
 ## The key you sign in with
 
-It is `AGENTRY_DEV_KEY`, a value you made up yourself in `.env`. The same key opens [Agentry Web](https://github.com/fakhrulfaiz/agentry-web) and the HTTP API. It acts as the user `dev`, who is an admin.
+One command makes it when there is none, and prints it:
 
-1. Print it, in the folder with the `.env`:
+| Started with | Command |
+|---|---|
+| Docker | `sh token.sh`, in the folder `docker` |
+| `scripts/dev.sh` | `pnpm show-token`, at the top of this repository |
+| The Compose file of Agentry Web | `sh docker/token.sh path/to/.env`, with the `.env` beside that file |
 
-   ```sh
-   sed -n 's/^AGENTRY_DEV_KEY=//p' .env
-   ```
+1. Run the command, and copy the last line it prints.
+2. Did it say that it **made** the token? Then start the API, or start it again.
+3. Open Agentry Web, `http://localhost:3000` unless you changed it.
+4. Paste the token and sign in. A program sends it as `Authorization: Bearer <token>` instead.
 
-   | Started with | That folder |
-   |---|---|
-   | Docker | `docker/`, or where your `compose.yaml` is |
-   | `scripts/dev.sh` | The top of this repository |
-   | The Compose file of Agentry Web | Where that file is |
-2. Open Agentry Web, `http://localhost:3000` unless you changed it.
-3. Paste the key and sign in. A program sends it as `Authorization: Bearer <key>` instead.
+It is `AGENTRY_DEV_KEY` in the `.env`. The same token opens Agentry Web and the HTTP API, as the user `dev`, who is an admin. The command also makes the other passwords of the `.env` that are still empty.
 
-**Nothing is printed?** Make a key with `openssl rand -hex 32`, write it into `.env` as `AGENTRY_DEV_KEY=...`, and start the API again. To change the key, do the same with a new one; the old one stops working.
+Running it again changes nothing. **To get a new token**, empty the line `AGENTRY_DEV_KEY=`, run the command, and start the API again. The old one stops working.
 
 The development key is for you alone. For more people, use [named keys or Keycloak](configuration.md#auth-modes). A named key looks like `agk_...` and is shown once, when `pnpm keys:create` makes it.
 
@@ -45,11 +44,11 @@ Add them in Agentry Web under **Settings**, **Models**; you must be an admin. Th
 
 | Name | What it is | Where it comes from |
 |---|---|---|
-| `POSTGRES_PASSWORD` | The database's password | Make it up before the first start: `openssl rand -hex 24`. Keep it |
-| `AGENTRY_SECRETS_KEY` | Locks the keys people store | Make it up: `openssl rand -base64 48`. When you change it, stored keys are lost |
-| `AGENTRY_SANDBOX_KEY` | Lets the API use Agentry Sandbox | Make it up, and give both services the same one |
-| `AGENTRY_SANDBOX_ADMIN_KEY` | Opens the page of Agentry Sandbox | Make it up. [How to sign in there](https://github.com/fakhrulfaiz/agentry-sandbox/blob/develop/docs/keys.md#the-admin-key) |
-| `AGENTRY_SANDBOX_SECRET` | Locks what Agentry Sandbox stores | Make it up, at least 32 characters, and never change it |
+| `POSTGRES_PASSWORD` | The database's password | `token.sh` makes it before the first start. Keep it |
+| `AGENTRY_SECRETS_KEY` | Locks the keys people store | `token.sh` makes it. When you change it, stored keys are lost |
+| `AGENTRY_SANDBOX_KEY` | Lets the API use Agentry Sandbox | The same one as in the settings of Agentry Sandbox. With `COMPOSE_PROFILES=sandbox`, `token.sh` makes it |
+| `AGENTRY_SANDBOX_ADMIN_KEY` | Opens the page of Agentry Sandbox | `token.sh` makes it, with that profile. [How to sign in there](https://github.com/fakhrulfaiz/agentry-sandbox/blob/develop/docs/keys.md#the-admin-key) |
+| `AGENTRY_SANDBOX_SECRET` | Locks what Agentry Sandbox stores | `token.sh` makes it, with that profile. Never change it |
 | `COMPOSIO_API_KEY` | Connected apps such as Gmail, for everybody | Your account at Composio. Optional |
 
 ## When a key does not work

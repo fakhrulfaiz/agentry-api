@@ -16,16 +16,10 @@ You need [Docker](https://docs.docker.com/get-started/get-docker/) with Compose,
 
 ```sh
 git clone https://github.com/fakhrulfaiz/agentry-api.git && cd agentry-api/docker
-cp agentry-api.env.example .env
+sh token.sh
 ```
 
-Fill in three lines of `.env`:
-
-| Line | What to put there |
-|---|---|
-| `POSTGRES_PASSWORD` | A new password: `openssl rand -hex 24` |
-| `AGENTRY_DEV_KEY` | The key you will sign in with. Make one up: `openssl rand -hex 32` |
-| `DEEPSEEK_API_KEY` | Your [DeepSeek key](docs/keys.md#deepseek) |
+This makes `.env` with new passwords and keys, and prints **your token to sign in**. Write your DeepSeek key into `.env`, after `DEEPSEEK_API_KEY=`. Then:
 
 ```sh
 docker compose up -d
@@ -36,18 +30,18 @@ curl http://127.0.0.1:3080/health
 
 ## Sign in
 
-You sign in with your `AGENTRY_DEV_KEY`, in [Agentry Web](https://github.com/fakhrulfaiz/agentry-web) and in programs. Print it, in the folder with the `.env`, and paste it where the page asks:
+You need your token in [Agentry Web](https://github.com/fakhrulfaiz/agentry-web) and in programs. Print it again at any time, in the folder `docker`, and paste the last line:
 
 ```sh
-sed -n 's/^AGENTRY_DEV_KEY=//p' .env
+sh token.sh
 ```
 
-[Keys and tokens](docs/keys.md) tells what to do when it is empty or refused, and where to click to get the other keys.
+In development, with `scripts/dev.sh`, it is `pnpm show-token` at the top of the repository. [Keys and tokens](docs/keys.md) tells how to get a new one, what to do when it is refused, and where to click for the other keys.
 
 ## Use it
 
 ```sh
-KEY=$(sed -n 's/^AGENTRY_DEV_KEY=//p' .env)
+KEY=$(sh token.sh)
 curl -N http://127.0.0.1:3080/v1/agents/sessions \
   -H "Authorization: Bearer $KEY" -H "OpenAI-Beta: agents=v1" -H "Content-Type: application/json" \
   -d '{"agent": {"model": "deepseek-chat"}, "input": "Say hello in three languages.", "stream": true}'

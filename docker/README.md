@@ -14,11 +14,11 @@ built source tree instead made it 3.2 GB.
 ## Run the published image
 
 ```bash
-cp agentry-api.env.example .env      # fill in POSTGRES_PASSWORD, AGENTRY_DEV_KEY, DEEPSEEK_API_KEY
+sh token.sh                          # makes .env with new keys, prints your token to sign in; then add DEEPSEEK_API_KEY
 docker compose up -d                 # API on http://127.0.0.1:3080 (/v1, /health)
 ```
 
-`compose.yaml` and `agentry-api.env.example` are attached to every GitHub Release (the compose file
+`compose.yaml` and `agentry-api.env.example` are attached to every GitHub Release with `token.sh` (the compose file
 pinned to that version) and live in this folder. Compose reads `.env` for both services.
 
 | Setting | |
