@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-23: A new README, and [Keys and tokens](docs/keys.md): where the key you sign in with is, and where to click for the others. The fields, routes and developer notes that were in the README are in `docs/configuration.md`, `docs/routes.md` and `docs/development.md`.
 - 2026-12-22: `GET /agents/external/{provider}/{agent_id}/inside`: the graph or crew of an agent outside Agentry, with its prompts, tools and code, through an optional service its DSH plugin provides (`outside-agents:<provider id>`); checked, bounded, never a key or the token. `GET /agents/harnesses` gives such an agent's `framework` and `default_model`. [Details](docs/changes/2026-12-22-runs-on.md)
 - 2026-12-22: `POST /agents/coding-tools/{tool}/models` answers for Claude Code and Codex too, from the program and sign-in they would run with (this computer's own, or the owner's stored sign-in on a server). No prompt is sent, no session is kept, no hooks run and no MCP servers of the person start; the look ends after 20 seconds with everything it started. Successful lists are kept until the sign-in changes or `?refresh=1`; `GET /agents/harnesses` carries them once known. New `default_model` on both: the model used when none is chosen, in words.
 - 2026-12-22: Fix: a chat with a saved agent whose brain is Claude Code, Codex or another agent runs with the model chosen on that agent; the run used the tool's default.

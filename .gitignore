@@ -7,3 +7,6 @@ tsconfig.dsh.types.json
 
 # Local API log when started detached (scripts/dev.sh via nohup)
 .api-dev.log
+
+# Editors
+*.swp

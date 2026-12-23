@@ -6,6 +6,10 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Page | Summary |
 | --- | --- |
+| [keys.md](keys.md) | The key you sign in with, and every other key: where it is, where to click to get it |
+| [configuration.md](configuration.md) | Every field of the plugin, the ways to sign in, channels |
+| [routes.md](routes.md) | The main routes, optional features, the OpenAPI contract |
+| [development.md](development.md) | Installing into a DeepSeek Harness profile, building, testing, the code |
 | [2026-12-01-bot-mascot.md](changes/2026-12-01-bot-mascot.md) | Bot profile API fields for validated Agentry mascot body and face choices; no database migration |
 | [2026-12-01-chat-sdk-channels.md](changes/2026-12-01-chat-sdk-channels.md) | Chat SDK first-party adapter gateway, owner-scoped pairing, API setup and Agentry Web Channels page |
 | [2026-12-01-bots-are-agents.md](changes/2026-12-01-bots-are-agents.md) | Bots read and edit as agents, set themselves up, and can be created from nothing |
@@ -64,7 +68,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-08-postgres-store.md](changes/2026-11-08-postgres-store.md) | Agents, templates, environments, and the session index in Postgres with forward-only migrations; owner-scoped routes; local `EnvironmentProvider`; Codebox config rejected |
 | [2026-12-06-tool-groups-presets.md](changes/2026-12-06-tool-groups-presets.md) | Tool groups, Agentry presets, fixed tool order, Composio trim |
 | [2026-11-08-keycloak-auth.md](changes/2026-11-08-keycloak-auth.md) | `apiKey` replaced by an `auth` block: Keycloak JWT verification in production, a fixed dev key in development |
-| [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
+| 2026-09-23, sandbox rejected | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |
 | [2026-12-22-runs-on.md](changes/2026-12-22-runs-on.md) | `runs_on`: agents, bots and chats on an agent outside Agentry, the owner's default, and two resume fixes |
 | [2026-12-19-local-edition-stage1.md](changes/2026-12-19-local-edition-stage1.md) | Local edition Stage 1: `database.file` (SQLite), channel state on SQLite, Telegram polling, local profile and key |

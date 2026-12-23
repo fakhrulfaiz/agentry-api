@@ -57,7 +57,7 @@ Requests should send `OpenAI-Beta: agents=v1`. Paths below are relative to the c
 
 ## Authentication errors
 
-Every route under the prefix needs `Authorization: Bearer <token>`. The token is a Keycloak access token (`production`), an Agentry API key `agk_…` (`apiKeys`; hashes in config, see the README), or the development key (`development`). A missing or invalid credential returns 401 with error code `unauthenticated` and `WWW-Authenticate: Bearer`. A principal holding neither `agentry-user` nor `agentry-admin` returns 403 with error code `forbidden`. `/health` is unauthenticated.
+Every route under the prefix needs `Authorization: Bearer <token>`. The token is a Keycloak access token (`production`), an Agentry API key `agk_…` (`apiKeys`; hashes in config, see [Keys and tokens](keys.md)), or the development key (`development`). A missing or invalid credential returns 401 with error code `unauthenticated` and `WWW-Authenticate: Bearer`. A principal holding neither `agentry-user` nor `agentry-admin` returns 403 with error code `forbidden`. `/health` is unauthenticated.
 
 ## Owner scoping and store errors
 
@@ -243,7 +243,7 @@ POST /agents/sessions/{id}/events   (or `input` of POST /agents/sessions)
 - `GET /agents/files/{file_id}/content` streams the bytes. Another owner's id is `404`. Rasters are `Content-Disposition: inline`; everything else is an `attachment`, and SVG, HTML, and unknown types are `application/octet-stream`. Responses carry `X-Content-Type-Options: nosniff`, `Content-Security-Policy: sandbox; default-src 'none'`, and `Cache-Control: private, max-age=3600`.
 - `DELETE /agents/files/{file_id}` removes a staged file (`200` `{ id, object: "file.deleted", deleted: true }`); an attached file is `409` `file_attached`. Staged files that are never sent are removed after `uploads.stagedTtlMinutes` (default 1440).
 - Item parts: a user message item lists `input_text` (omitted when the message had no text) and then one part per file: `{ "type": "input_image" | "input_file", "file_id", "filename", "bytes", "media_type", "width"?, "height"? }`. `file_id` is absent for a file that was not uploaded through this API. The same parts appear after a restart, because they are derived from the Session log and the `files` table.
-- Limits and the staging directory come from the `uploads` config ([README](../README.md#configuration)). Without `uploads.dir` the upload route answers `501`.
+- Limits and the staging directory come from the `uploads` config ([Configuration](configuration.md)). Without `uploads.dir` the upload route answers `501`.
 
 ## Agent import
 
