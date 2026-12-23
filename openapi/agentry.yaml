@@ -2755,9 +2755,17 @@ paths:
           $ref: "#/components/responses/StoreUnavailable"
     delete:
       summary: Delete a project
-      description: Refuses with 409 `project_has_sessions` while any of the caller's chats still belongs to the project; archive it instead or move its chats first. The project's environment is not deleted.
+      description: Refuses with 409 `project_has_sessions` while any of the caller's chats still belongs to the project, unless `chats=unfile` keeps those chats in no project. The project's environment is not deleted.
       tags:
         - Projects
+      parameters:
+        - name: chats
+          in: query
+          description: "`unfile` keeps the project's chats, in no project; `unfiled` in the answer counts them."
+          schema:
+            type: string
+            enum:
+              - unfile
       responses:
         "200":
           description: OK
@@ -2772,6 +2780,8 @@ paths:
                     const: project.deleted
                   deleted:
                     const: true
+                  unfiled:
+                    type: integer
                 required:
                   - id
                   - object
@@ -7259,7 +7269,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
-      description: Posting to a session that is not live resumes it from its Session log first (409 `session_not_resumable` for sessions created before migration 0002, 500 `session_resume_failed`). Approval answers do not resume. Posting while a new session's agent is still being set up waits for it; 409 `session_setup_failed` when that setup failed.
+      description: Posting to a session that is not live resumes it from its Session log first (409 `session_not_resumable` for sessions created before migration 0002, 500 `session_resume_failed`). Approval answers do not resume. Posting while a new session's agent is still being set up waits for it; 409 `session_setup_failed` when that setup failed, 503 `session_start_timeout` when the agent is still not live after 200 s (the message is not sent later). A cancel sent before the agent is live answers at once and drops the messages waiting for it, which answer 409 `message_cancelled`.
     get:
       summary: Stream session events
       tags:

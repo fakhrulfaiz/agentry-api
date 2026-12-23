@@ -48,9 +48,31 @@ function inputEventsFromBody(body: Record<string, unknown>): OAIInputEvent[] {
   return []
 }
 
+/** Thrown when a chat's agent is still not live after `startWaitMs`. */
+class StartTimeout extends AgentsApiRequestError {
+  constructor() {
+    super('This chat is taking too long to start. Your message was not sent; try again.', 503, 'session_start_timeout')
+  }
+}
+
+/** Settles as `work` does, or rejects with `StartTimeout` after `ms`; `work` itself goes on. */
+async function withinStart(work: Promise<void>, ms: number): Promise<void> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    await Promise.race([work, new Promise<never>((_resolve, reject) => { timer = setTimeout(() => { reject(new StartTimeout()) }, ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 /** Session input events, the event stream, commands, items and turns. */
 export class SessionEvents {
-  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'outside' | 'pendingBySession' | 'requireSession' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
+  /** How long a message waits for its chat's agent: over the sandbox create budget (180 s), under the 300 s clients give up at. */
+  startWaitMs = 200_000
+  /** Per session, the message requests still waiting for its agent; a cancel marks them, and they are then refused. */
+  readonly #waiting = new Map<string, Set<{ cancelled: boolean }>>()
+
+  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -155,10 +177,25 @@ export class SessionEvents {
       writeRequestError(res, new AgentsApiRequestError('No pending approval: the session is not running', 404, 'approval_not_found'))
       return
     }
-    const setup = this.host.setups.get(sessionId)
-    if (setup !== undefined && batch.some(evt => evt.type === 'agent.session.input.cancel')) setup.dropQueued = true
+    if (batch.some(evt => evt.type === 'agent.session.input.cancel')) {
+      for (const request of this.#waiting.get(sessionId) ?? []) request.cancelled = true
+      const setup = this.host.setups.get(sessionId)
+      if (setup !== undefined) setup.dropQueued = true
+      // Nothing runs before the agent is live, so Stop never waits for a start (or causes one). A turn a restart cut off
+      // (still marked running, no agent) is the exception: only the resume below ends it.
+      const cutOff = row.status === 'in_progress' || row.status === 'requires_action'
+      const notLive = this.host.resuming.has(sessionId) || this.host.sessionRegistry.get(sessionId) === undefined
+      if (batch.every(evt => evt.type === 'agent.session.input.cancel') && (setup !== undefined || (notLive && !cutOff))) {
+        await this.#cancelBeforeLive(res, row, owner, setup !== undefined)
+        return
+      }
+    }
+    const request = { cancelled: false }
+    const waiting = this.#waiting.get(sessionId) ?? new Set()
+    this.#waiting.set(sessionId, waiting.add(request))
     try {
-      await this.host.ensureLive(row)
+      await withinStart(this.host.ensureLive(row), this.startWaitMs)
+      if (request.cancelled) throw new AgentsApiRequestError('The message was stopped before it was sent', 409, 'message_cancelled')
     } catch (error: unknown) {
       if (error instanceof AgentsApiRequestError) {
         json(res, error.status, { error: { type: 'invalid_request_error', message: error.message, code: error.code } })
@@ -166,6 +203,9 @@ export class SessionEvents {
       }
       json(res, 500, { error: { type: 'server_error', message: errorMessage(error), code: 'session_resume_failed' } })
       return
+    } finally {
+      waiting.delete(request)
+      if (waiting.size === 0 && this.#waiting.get(sessionId) === waiting) this.#waiting.delete(sessionId)
     }
     if (!this.host.ctx.sessions.get(SessionId(sessionId))) {
       notFound(res, `Session "${sessionId}" not found`)
@@ -190,6 +230,17 @@ export class SessionEvents {
       return
     }
     json(res, 200, await this.sessionPayload(this.host.sessionRegistry.getOAISession(sessionId) ?? sessionFromRow(row), baseOf(row), owner))
+  }
+
+  /** Answers a cancel for a chat whose agent is not live; one still being set up shows idle from now on. */
+  async #cancelBeforeLive(res: ServerResponse, row: SessionIndexRow, owner: OwnerId, settingUp: boolean): Promise<void> {
+    const projector = this.host.sessionRegistry.get(row.id)?.projector
+    if (settingUp && projector !== undefined) {
+      projector.status = 'idle'
+      this.host.recordStatus(row.id, 'idle', null)
+      this.host.sessionRegistry.emitEphemeral(row.id, { type: 'agent.session.idle', event_id: mintEventId(), session: projector.snapshot() })
+    }
+    json(res, 200, await this.sessionPayload(this.host.sessionRegistry.getOAISession(row.id) ?? sessionFromRow(row), baseOf(row), owner))
   }
 
   /** Session plus the items and turns CoreWork reads after create and follow-up. */

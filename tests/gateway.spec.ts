@@ -1618,6 +1618,7 @@ describe('session create answers before the agent setup finishes', () => {
   const message = (text: string) => ({
     events: [{ type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text }] }] }],
   })
+  const CANCEL = { events: [{ type: 'agent.session.input.cancel' }] }
   const texts = (agent: FakeAgent | undefined): string[] => (agent?.followup.mock.calls ?? [])
     .map(call => JSON.stringify(call[0]))
   const settled = async <T>(promise: Promise<T>): Promise<boolean> => {
@@ -1678,7 +1679,7 @@ describe('session create answers before the agent setup finishes', () => {
     expect(sent[1]).toContain('second')
   })
 
-  it('holds a cancel sent during setup, then drops the queued first message', async () => {
+  it('answers a cancel sent during setup at once, and drops the queued first message', async () => {
     const slow = gate()
     const { base, agents, store } = gateway('', { createGate: slow.promise })
     const root = await base
@@ -1686,15 +1687,51 @@ describe('session create answers before the agent setup finishes', () => {
       method: 'POST',
       body: JSON.stringify({ agent: { model: 'deepseek-chat' }, input: 'never mind' }),
     })).json() as { id: string }
-    const cancel = fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify({ events: [{ type: 'agent.session.input.cancel' }] }) })
-    expect(await settled(cancel)).toBe(false)
-    slow.open()
-    const answered = await cancel
+    // The setup never ends here: Stop must not wait for it.
+    const answered = await fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(CANCEL), signal: AbortSignal.timeout(2000) })
     expect(answered.status).toBe(200)
     expect(await answered.json()).toMatchObject({ status: 'idle' })
+    expect(await (await fetch(`${root}/v1/agents/sessions/${id}`)).json()).toMatchObject({ status: 'idle' })
+    slow.open()
+    await vi.waitFor(() => { expect(agents.get(id)).toBeDefined() })
+    await new Promise(resolve => setTimeout(resolve, 30))
     expect(agents.get(id)?.followup).not.toHaveBeenCalled()
-    expect(agents.get(id)?.cancel).toHaveBeenCalledOnce()
-    await vi.waitFor(async () => { expect((await store.sessions.get(id, TEST_OWNER))?.status).toBe('idle') })
+    expect((await store.sessions.get(id, TEST_OWNER))?.status).toBe('idle')
+  })
+
+  it('a cancel drops a message still waiting for the agent; a later message goes through', async () => {
+    const slow = gate()
+    const { base, agents } = gateway('', { createGate: slow.promise })
+    const root = await base
+    const events = (body: unknown) => fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(body) })
+    const { id } = await (await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent: { model: 'deepseek-chat' } }) })).json() as { id: string }
+    const waiting = events(message('taken back'))
+    expect(await settled(waiting)).toBe(false)
+    expect((await events(CANCEL)).status).toBe(200)
+    const later = events(message('sent after'))
+    expect(await settled(later)).toBe(false)
+    slow.open()
+    const refused = await waiting
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ error: { code: 'message_cancelled' } })
+    expect((await later).status).toBe(200)
+    expect(texts(agents.get(id))).toHaveLength(1)
+    expect(texts(agents.get(id))[0]).toContain('sent after')
+  })
+
+  it('answers 503 when a chat takes too long to start, and does not send the message later', async () => {
+    const slow = gate()
+    const { base, api, agents } = gateway('', { createGate: slow.promise })
+    const root = await base
+    ;(api as unknown as { sessionEvents: { startWaitMs: number } }).sessionEvents.startWaitMs = 40
+    const { id } = await (await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent: { model: 'deepseek-chat' } }) })).json() as { id: string }
+    const answered = await fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(message('too slow')), signal: AbortSignal.timeout(2000) })
+    expect(answered.status).toBe(503)
+    expect(await answered.json()).toMatchObject({ error: { code: 'session_start_timeout' } })
+    slow.open()
+    await vi.waitFor(() => { expect(agents.get(id)).toBeDefined() })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(agents.get(id)?.followup).not.toHaveBeenCalled()
   })
 
   it('marks the session failed and emits error and failed events when setup fails', async () => {

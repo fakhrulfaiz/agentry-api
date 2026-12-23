@@ -17,7 +17,7 @@ import type { GatewayHost } from './host.ts'
 
 /** Projects CRUD routes. */
 export class ProjectRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'skillInvalidations'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'skillInvalidations' | 'changeSettings'>) {}
 
   /**
    * Archive (or restore) a project's skills with the project, so they stop (or start again) applying to its chats.
@@ -109,9 +109,32 @@ export class ProjectRoutes {
     json(res, 200, updated)
   }
 
-  async deleteProject(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+  /** Move every chat of a project to no project. @returns how many moved. */
+  async #unfileChats(owner: OwnerId, projectId: string): Promise<number> {
+    let moved = 0
+    // A moved chat leaves the filter, so the first page is read again until it is empty.
+    for (;;) {
+      const { data } = await this.host.store.sessions.list({ owner, projectId, limit: 100 })
+      let progress = 0
+      for (const row of data) if (await this.host.changeSettings(row, owner, { project_id: null }) !== undefined) progress += 1
+      if (progress === 0) return moved
+      moved += progress
+    }
+  }
+
+  /**
+   * `DELETE /agents/projects/:project_id`. A project with chats is refused (409 `project_has_sessions`) unless
+   * `?chats=unfile` says to keep its chats, in no project.
+   */
+  async deleteProject(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const chats = url.searchParams.get('chats')
+    if (chats !== null && chats !== 'unfile') {
+      badRequest(res, 'Query "chats" must be "unfile"')
+      return
+    }
     const project = await this.projectFor(res, owner, params)
     if (project === undefined) return
+    const unfiled = chats === 'unfile' ? await this.#unfileChats(owner, project.id) : undefined
     const sessions = await this.host.store.projects.countSessions(owner, project.id)
     if (sessions > 0) {
       writeRequestError(res, new AgentsApiRequestError(
@@ -123,6 +146,6 @@ export class ProjectRoutes {
     }
     await this.host.store.projects.delete(owner, project.id)
     await this.setSkillsArchived(owner, project.id, true)
-    json(res, 200, { id: project.id, object: 'project.deleted', deleted: true })
+    json(res, 200, { id: project.id, object: 'project.deleted', deleted: true, ...(unfiled === undefined ? {} : { unfiled }) })
   }
 }

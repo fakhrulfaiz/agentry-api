@@ -219,6 +219,28 @@ describe('/agents/projects', () => {
     expect(body.error.code).toBe('project_has_sessions')
     expect(await store.projects.get(ALICE, created.id)).toBeDefined()
   })
+
+  it('deletes a project with `chats=unfile`: its chats stay, in no project', async () => {
+    const { call, store } = await start()
+    const agent = await seedAgent(store, 'deepseek-chat', 'x')
+    const project = await createProject(call, { agent_id: agent.id })
+    const other = await createProject(call, { agent_id: agent.id })
+    const inside = await Promise.all([1, 2, 3].map(() => call('alice', 'POST', '/agents/sessions', { project_id: project.id })))
+    const elsewhere = await call('alice', 'POST', '/agents/sessions', { project_id: other.id })
+
+    expect((await call('bob', 'DELETE', `/agents/projects/${project.id}?chats=unfile`)).status).toBe(404)
+    expect((await call('alice', 'DELETE', `/agents/projects/${project.id}?chats=nonsense`)).status).toBe(400)
+    const { status, body } = await call('alice', 'DELETE', `/agents/projects/${project.id}?chats=unfile`)
+    expect(status).toBe(200)
+    expect(body).toEqual({ id: project.id, object: 'project.deleted', deleted: true, unfiled: 3 })
+    expect(await store.projects.get(ALICE, project.id)).toBeUndefined()
+    for (const { body: chat } of inside) {
+      const row = await store.sessions.get(chat.id, ALICE)
+      expect(row?.projectId).toBeNull()
+      expect((await call('alice', 'GET', `/agents/sessions/${chat.id}`)).body.project_id).toBeNull()
+    }
+    expect((await store.sessions.get(elsewhere.body.id, ALICE))?.projectId).toBe(other.id)
+  })
 })
 
 describe('/agents/sessions on projects', () => {

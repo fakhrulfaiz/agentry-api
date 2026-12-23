@@ -5,6 +5,9 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-23: `DELETE /agents/projects/{id}?chats=unfile` deletes a project that still has chats and keeps the chats, in no project. Without it such a project is refused as before (409 `project_has_sessions`).
+- 2026-12-23: Fix: Stop no longer waits for a chat that is still starting. A cancel sent before the agent is live answers at once, and a message still waiting for that agent is refused with 409 `message_cancelled` instead of being sent later.
+- 2026-12-23: A message waits at most 200 s for its chat to start, then answers 503 `session_start_timeout`; it waited without a limit.
 - 2026-12-23: `sh docker/token.sh` makes `.env` with new keys and prints the token to sign in with; `pnpm show-token` does the same in development. Each release has the file too.
 - 2026-12-23: A new README, and [Keys and tokens](docs/keys.md): where the key you sign in with is, and where to click for the others. The fields, routes and developer notes that were in the README are in `docs/configuration.md`, `docs/routes.md` and `docs/development.md`.
 - 2026-12-22: `GET /agents/external/{provider}/{agent_id}/inside`: the graph or crew of an agent outside Agentry, with its prompts, tools and code, through an optional service its DSH plugin provides (`outside-agents:<provider id>`); checked, bounded, never a key or the token. `GET /agents/harnesses` gives such an agent's `framework` and `default_model`. [Details](docs/changes/2026-12-22-runs-on.md)

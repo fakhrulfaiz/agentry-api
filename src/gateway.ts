@@ -999,7 +999,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/projects/:project_id/unarchive', handler: (_req, res, _url, params, p) => this.projectRoutes.setProjectStatus(res, params, p.owner, false) },
       { method: 'GET', pattern: '/agents/projects/:project_id', handler: (_req, res, _url, params, p) => this.projectRoutes.getProject(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/projects/:project_id', handler: (req, res, _url, params, p) => this.projectRoutes.updateProject(req, res, params, p.owner) },
-      { method: 'DELETE', pattern: '/agents/projects/:project_id', handler: (_req, res, _url, params, p) => this.projectRoutes.deleteProject(res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/projects/:project_id', handler: (_req, res, url, params, p) => this.projectRoutes.deleteProject(res, url, params, p.owner) },
       { method: 'POST', pattern: '/agents/environments/templates', handler: (req, res, _url, _params, p) => this.environmentRoutes.createTemplate(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/environments/templates', handler: (_req, res, url, _params, p) => this.environmentRoutes.listTemplates(res, url, p.owner) },
       { method: 'GET', pattern: '/agents/environments/templates/:template_id', handler: (_req, res, _url, params, p) => this.environmentRoutes.getTemplate(res, params, p.owner) },
