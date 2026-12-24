@@ -13,6 +13,8 @@ export interface CreateEnvironmentInput {
   image?: string
   /** Extension: the Agentry Sandbox place to create on. */
   place?: string
+  /** Extension: the sandbox service to create on (`sbs_...`, or `default` for the server's own); absent means the default one. */
+  service_id?: string
   /** Extension: a display name (at most 80 characters). */
   name?: string
   /** Extension: start from this Agentry Sandbox snapshot (`snap_...`; the provider's own, owner-scoped). */

@@ -5,6 +5,12 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-24: Several sandbox services. `GET/POST /agents/sandbox-services` (and `/{id}`, `/{id}/check`, `/test`) list, add, change and remove them while the API runs; `POST /agents/sandbox-default` chooses where new sandboxes go, null for this machine. Only an admin changes them (the owner, in the desktop app). Keys are sealed with the secrets key and never answered; one service's key is never sent to another. `AGENTRY_SANDBOX_URL` keeps working as a service that is shown but not changed. An environment, a snapshot and a bot's computer say their `service_id`, and `POST /agents/environments` takes one. New table `sandbox_services` (Postgres migration `0039`, SQLite version 3).
+- 2026-12-24: On the person's own computer new work runs there unless they choose a service as the default. On a server with `AGENTRY_SANDBOX_URL` the default stays that service.
+- 2026-12-24: Security: a bot whose sandbox service is down or removed says so. It no longer works on this machine instead. A bot that never had a sandbox works on this computer and stays there when a service is added later.
+- 2026-12-24: A chat, terminal or file of a sandbox on a removed service answers 409 `sandbox_service_not_connected` with the service's name.
+- 2026-12-24: Fix: a bot's answer was lost when it also wrote something before a tool call; every answer of a turn is now kept as its own message.
+- 2026-12-24: A workflow's code step on this computer says that it needs an isolated sandbox.
 - 2026-12-24: Security fix, Windows: "Always allow" for a PowerShell command that leaves the folder remembers that command only. It allowed every later one. Entries saved before (`tool:pwsh@danger-full-access`) no longer count.
 - 2026-12-24: A new "This computer" sandbox without a chosen folder gets its own, `this-computer/sandboxes/<name>-<id>`; before, all of them shared one folder.
 - 2026-12-24: Three tools that each stand for a family: `agentry_workflows` (build, change, run, test and repair workflows), `agentry_kanban` (the board and its cards) and `agentry_bots` (bots' settings; never approval levels). Called with nothing one lists its tools; what is not a read asks first, and "Always allow" is kept per inner tool. New tool groups `workflows` and `kanban`, off for agents and bots by default; the Manager preset has both.

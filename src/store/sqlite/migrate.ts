@@ -26,6 +26,15 @@ export const UPGRADES: SqliteUpgrade[] = [
 );
 create index addons_owner_idx on addons (owner_id, created_at);`,
   },
+  {
+    version: 3,
+    sql: `create table sandbox_services (
+  id text primary key,
+  body jsonb not null,
+  sealed text,
+  created_at timestamptz not null default current_timestamp
+);`,
+  },
 ]
 
 /** The schema version this build writes and understands. */

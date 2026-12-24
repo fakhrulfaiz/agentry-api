@@ -90,7 +90,9 @@ describe('Agentry itself', () => {
     expect((await use(BOT_SETTINGS, 'change_bot', { bot_id: AGENTRY_BOT_ID, instructions: 'x' })).error).toMatch(/fixed/u)
     const done = await use(BOT_SETTINGS, 'change_bot', { bot_id: AGENTRY_BOT_ID, computer: { kind: 'own' }, tool_groups: { apps: 'off' } })
     expect(done.error).toBeUndefined()
-    expect(done.bot).toMatchObject({ id: AGENTRY_BOT_ID, computer: { kind: 'own' } })
+    expect(done.bot.id).toBe(AGENTRY_BOT_ID)
+    // Kept as asked; with no sandbox service here, the answer above says where it works for now.
+    expect(await store.bots.get(A, AGENTRY_BOT_ID)).toMatchObject({ computer_kind: 'own' })
     // Not picked yet (every add-on) and picked none are different things.
     const servers = async () => (await use(BOT_SETTINGS, 'get_bot', { bot_id: AGENTRY_BOT_ID })).mcp_servers
     expect(await servers()).toBeNull()

@@ -48,7 +48,7 @@ export interface AgentrySandboxProvider extends SandboxProvider {
    */
   proxyPort(owner: string, sandboxId: string, port: number, target: string, init: { method: string; headers: Record<string, string>; body?: Readable; signal?: AbortSignal }): Promise<Response>
   /** Streams an archive to the service as a new files-only snapshot; answers the snapshot. Throws SandboxApiError on a refusal. */
-  importSnapshot(owner: string, body: Readable, opts: { name?: string; contentLength?: number; signal?: AbortSignal }): Promise<WireSnapshot>
+  importSnapshot(owner: string, body: Readable, opts: { name?: string; contentLength?: number; signal?: AbortSignal; service_id?: string }): Promise<WireSnapshot>
   /** Workspace files with size and modification time, skipping `.git` and `node_modules` (at most 5000). */
   listEntries(record: EnvironmentRecord): Promise<WorkspaceEntry[]>
   /** Watch workspace changes; yields batches of workspace-relative paths. */
@@ -83,6 +83,8 @@ export interface AgentrySandboxProvider extends SandboxProvider {
 
 /** One Agentry Sandbox place as listed on the `sandbox` provider row. */
 export interface SandboxPlaceRow {
+  /** The sandbox service this place is on (set when the API is connected to services by id). */
+  service_id?: string
   id: string
   name: string
   kind: string

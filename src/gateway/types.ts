@@ -89,6 +89,8 @@ export interface GatewayOptions {
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */
   sandboxPresets?: SandboxPresets
+  /** The connected sandbox services; absent: none can be added and the `sandbox` provider, if any, is the only one. */
+  sandboxServices?: import('../sandbox/services.ts').SandboxServices
   /** Per-target presets for delegated children; absent means delegation cannot start a child. */
   delegatePresets?: DelegatePresets
   /** Owner ids that are admins (`resolveAdmins`); absent means nobody. */

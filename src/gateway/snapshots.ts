@@ -191,7 +191,8 @@ export class SnapshotRoutes {
     const abort = new AbortController()
     req.on('aborted', () => abort.abort())
     try {
-      const snap = await provider.importSnapshot(owner, req, { ...(name ? { name } : {}), ...(typeof len === 'string' && /^\d+$/.test(len) ? { contentLength: Number(len) } : {}), signal: abort.signal })
+      const service = url.searchParams.get('service_id')
+      const snap = await provider.importSnapshot(owner, req, { ...(name ? { name } : {}), ...(service ? { service_id: service } : {}), ...(typeof len === 'string' && /^\d+$/.test(len) ? { contentLength: Number(len) } : {}), signal: abort.signal })
       json(res, 201, snapshotJson(snap, null))
     } catch (e: unknown) {
       this.sandboxFailure(res, e)

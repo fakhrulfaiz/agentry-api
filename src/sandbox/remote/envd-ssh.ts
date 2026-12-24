@@ -128,7 +128,7 @@ export class EnvdSshConnection extends Service {
 
   constructor(ctx: Context, config: EnvdSshConfig) {
     super(ctx, 'ssh')
-    const credentials = (globalThis as Record<symbol, unknown>)[Symbol.for('agentry.sandbox.credentials')] as { url: string; key: string } | undefined
+    const credentials = ((globalThis as Record<symbol, unknown>)[Symbol.for('agentry.sandbox.credentials')] as ((sandboxId: string) => { url: string; key: string } | undefined) | undefined)?.(config.sandboxId)
     const url = config.url ?? credentials?.url
     const key = config.key ?? credentials?.key
     if (!url || !key) throw new Error('Agentry Sandbox is not configured (sandbox.url / sandbox.key)')

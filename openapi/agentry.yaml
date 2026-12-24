@@ -958,6 +958,78 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The ids started. }
+  /v1/agents/sandbox-services:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the sandbox services
+      description: "Extension. The Agentry Sandbox services this Agentry uses, oldest first, each asked whether it answers (at most every 20 seconds). `here` says what this machine is to the person: their own `computer` (the desktop app) or the `server`. `default_id` is the service new sandboxes go to; null means this machine. `address` and `sandboxes` are there for an admin only. A key is never answered."
+      tags: [Environments]
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+    post:
+      summary: Add a sandbox service
+      description: "Extension. Admin only. The address must be https, or http on this machine, a private network name or Tailscale; the service has to answer with the key first. At most 20. With `holds_old: true` it is also the service that holds the sandboxes made before services had ids (the desktop app hands its one saved service over this way), and it is not tried first. Answers the list."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, address, key], properties: { name: { type: string }, address: { type: string }, key: { type: string, writeOnly: true }, holds_old: { type: boolean } } } } } }
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/sandbox-services/test:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Try the address and key of a sandbox service
+      description: "Extension. Admin only. Saves nothing. `chat_helper` says whether Agentry chats can run in its sandboxes; `unknown` is an older service."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [address, key], properties: { address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: What it answered., content: { application/json: { schema: { type: object, required: [object, ok], properties: { object: { const: agent.sandbox_service.test }, ok: { type: boolean }, chat_helper: { type: string, enum: [ready, missing, unknown] }, code: { type: string, enum: [invalid-url, insecure, key-empty, refused, timeout, key-rejected, not-sandbox, server-error] }, message: { type: string } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/sandbox-services/{service_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: service_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Rename a sandbox service, or change its address or key
+      description: "Extension. Admin only. A new address needs the key again, so a saved key is never sent to another address. The service set with `AGENTRY_SANDBOX_URL` (`managed: true`) cannot be changed here. Answers the list."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Remove a sandbox service
+      description: "Extension. Admin only. Its sandboxes stay on the service and in the list here, not reachable until the service is added again. Answers the list."
+      tags: [Environments]
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/sandbox-services/{service_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: service_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Ask a sandbox service again whether it answers
+      tags: [Environments]
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+  /v1/agents/sandbox-default:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Choose where new sandboxes go
+      description: "Extension. Admin only. Null is this machine. Only what is made afterwards follows; nothing moves. Answers the list."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [service_id], properties: { service_id: { type: [string, "null"] } } } } } }
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/addons:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -6302,6 +6374,7 @@ paths:
       tags: [Environments]
       parameters:
         - { name: name, in: query, required: false, schema: { type: string, maxLength: 200 }, description: A name for the snapshot. }
+        - { name: service_id, in: query, required: false, schema: { type: string }, description: The sandbox service to put it on; the default one without it. }
       requestBody:
         required: true
         content:
@@ -9503,6 +9576,30 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    SandboxServiceList:
+      type: object
+      required: [object, here, default_id, can_manage, data]
+      properties:
+        object: { const: list }
+        here: { type: string, enum: [computer, server] }
+        default_id: { type: [string, "null"] }
+        can_manage: { type: boolean, description: Whether the caller may add, change and remove services. }
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, object, name, managed, is_default, state]
+            properties:
+              id: { type: string }
+              object: { const: agent.sandbox_service }
+              name: { type: string }
+              managed: { type: boolean, description: "Set with `AGENTRY_SANDBOX_URL` on the server; cannot be changed here." }
+              is_default: { type: boolean }
+              state: { type: string, enum: [ready, down, no_chat_helper], description: "`no_chat_helper`: sandboxes start, but Agentry chats cannot run in them." }
+              code: { type: string }
+              message: { type: string }
+              address: { type: string, description: Admins only. }
+              sandboxes: { type: integer, description: Admins only. }
     Addon:
       type: object
       required: [id, object, address, enabled, manifest, servers, last_check, open_url, created_at, updated_at]
@@ -11401,6 +11498,7 @@ components:
           $ref: "#/components/schemas/BotComputerKind"
         environment_id:
           type: [string, "null"]
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
       required: [kind, environment_id]
     RoomComputer:
       type: object
@@ -11411,10 +11509,12 @@ components:
           enum: [shared, sandbox, server]
         environment_id:
           type: [string, "null"]
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
       required: [kind]
     BotComputerRow:
       type: object
       properties:
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
         bot_id:
           type: string
         room_id:
@@ -12536,6 +12636,7 @@ components:
         id: { type: string }
         object: { const: snapshot }
         environment_id: { type: [string, "null"], description: "The environment it was taken from; null once that environment was deleted, and for an uploaded snapshot." }
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
         place: { type: string, description: "`service` for files kept on the sandbox service host, else the place that holds it." }
         level: { $ref: "#/components/schemas/SnapshotLevel" }
         name: { type: string }
@@ -12563,6 +12664,9 @@ components:
         place:
           type: string
           description: Extension. Id of the Agentry Sandbox place to create on (see `places` in `GET /agents/environments/providers`). Sandbox provider only; 400 for any other. Overrides the template's `place`.
+        service_id:
+          type: string
+          description: Extension. The sandbox service to create on (`GET /agents/sandbox-services`); the default one without it. Implies the `sandbox` provider. A snapshot starts only on its own service.
         snapshot_id:
           type: string
           description: Extension. Start from this snapshot (`snap_...`, the caller's, `ready`). Sandbox provider only. A `workspace` snapshot unpacks over the template's files on any place; a `disk` or `memory` one needs the place that took it (defaults to it).

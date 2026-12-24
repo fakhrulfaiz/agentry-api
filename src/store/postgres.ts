@@ -24,6 +24,7 @@ import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
 import { externalRunCollection } from './postgres-external-runs.ts'
 import type { AddonRecord } from '../addons/types.ts'
+import { sandboxServiceStore } from './postgres-sandbox-services.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -461,6 +462,7 @@ export function storeOverPool(pool: pg.Pool, end: () => Promise<void>): Store {
     channelBindings: channelBindingStore(pool),
     channelCodes: channelCodeStore(pool),
     channelConfigs: channelConfigStore(pool),
+    sandboxServices: sandboxServiceStore(pool),
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),

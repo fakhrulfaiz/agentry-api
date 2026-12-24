@@ -322,6 +322,8 @@ export interface BotProfile {
   environment_id?: string | null
   /** How the bot gets its computer. Absent on bots made before computers: `sandbox` when `environment_id` is set, else `server`. */
   computer_kind?: BotComputerKind
+  /** The sandbox service its `shared`, `own` or `desktop` computer is on; set by the owner's choice, or when that computer is first made. */
+  computer_service?: string
   /** Folder under `/workspace/bots/` the bot works in on the shared computer; set when first used, then never changed. */
   computer_folder?: string
   /** Department folder; `null` or absent means the Bots section. */
@@ -355,18 +357,22 @@ export type BotComputerKind = 'own' | 'desktop' | 'shared' | 'sandbox' | 'server
 export interface BotComputer {
   kind: BotComputerKind
   environment_id: string | null
+  /** The sandbox service of a `shared`, `own` or `desktop` computer. */
+  service_id?: string
 }
 
 /** A chat's computer override: the owner's shared computer, a sandbox or the server. */
 export interface RoomComputer {
   kind: 'shared' | 'sandbox' | 'server'
   environment_id: string | null
+  /** The sandbox service of the `shared` computer; absent: the bot's. */
+  service_id?: string
 }
 
 /** Fields of `BotProfile` a caller may change. */
 export interface BotUpdate {
   /** Sets the computer; `environment_id` is read only for `sandbox`. */
-  computer?: { kind: BotComputerKind; environment_id?: string | null }
+  computer?: { kind: BotComputerKind; environment_id?: string | null; service_id?: string }
   environment_id?: string | null
   department_id?: string | null
   record_screen?: boolean

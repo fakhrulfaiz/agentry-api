@@ -12,6 +12,7 @@ import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-att
 import type { AppToolRecord } from '../app-tools.ts'
 import type { ExternalRun } from '../coding/runs.ts'
 import type { AddonRecord } from '../addons/types.ts'
+import type { SandboxServiceStore } from '../sandbox/services.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -662,6 +663,8 @@ export interface Store {
   channelBindings: ChannelBindingStore
   channelCodes: ChannelCodeStore
   channelConfigs: ChannelConfigStore
+  /** The sandbox services this server is connected to, and which sandbox is on which. */
+  sandboxServices: SandboxServiceStore
   /**
    * Chat SDK state adapter kept by this store itself (the SQLite store); `undefined` for Postgres, whose channel
    * runtime opens its own pool state. Typed `unknown` so this file does not import the Chat SDK.
@@ -939,6 +942,12 @@ export function guardStore(store: Store): Store {
       create: guard(store.channelCodes.create.bind(store.channelCodes)),
       consume: guard(store.channelCodes.consume.bind(store.channelCodes)),
       deleteForOwner: guard(store.channelCodes.deleteForOwner.bind(store.channelCodes)),
+    },
+    sandboxServices: {
+      list: guard(store.sandboxServices.list.bind(store.sandboxServices)),
+      put: guard(store.sandboxServices.put.bind(store.sandboxServices)),
+      delete: guard(store.sandboxServices.delete.bind(store.sandboxServices)),
+      sandboxes: guard(store.sandboxServices.sandboxes.bind(store.sandboxServices)),
     },
     channelConfigs: {
       list: guard(store.channelConfigs.list.bind(store.channelConfigs)),

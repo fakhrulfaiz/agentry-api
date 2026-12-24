@@ -120,7 +120,7 @@ import { AgentRoutes } from './gateway/agents.ts'
 import { ToolRoutes } from './gateway/tools.ts'
 import { SandboxToolCache } from './sandbox-tool-cache.ts'
 import { BotRoutes } from './gateway/bots.ts'
-import { BotComputers } from './bot-computer.ts'
+import { BotComputers, type ComputerServices } from './bot-computer.ts'
 import { BotDepartmentRoutes } from './gateway/bot-departments.ts'
 import { RoomRoutes } from './gateway/rooms.ts'
 import { ChannelRoutes } from './gateway/channel-routes.ts'
@@ -153,6 +153,7 @@ import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { addonRoutes } from './gateway/addons.ts'
+import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
 import { Addons } from './addons/addons.ts'
 import { runAddonStep, runToolStep } from './workflows/addon.ts'
 import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
@@ -221,6 +222,7 @@ export class AgentsGateway {
   private readonly setupFailures = new Map<string, string>()
   private readonly sandboxes: SandboxRegistry
   private readonly sandboxPresets: SandboxPresets | undefined
+  private readonly sandboxServices: import('./sandbox/services.ts').SandboxServices | undefined
   private readonly delegatePresets: DelegatePresets | undefined
   private readonly runtimeInfoPath: string | undefined
   private readonly workspacesRoot: string
@@ -383,7 +385,7 @@ export class AgentsGateway {
     this.botComputers = !botsEnabled ? undefined : new BotComputers({
       get store() { return g.store },
       provision: (owner, body, metadata) => g.provisionEnvironment(owner, body, undefined, { metadata }),
-      sandboxes: () => g.sandboxes.get('sandbox') !== undefined,
+      get services() { return g.computerServices },
       thisComputer: owner => g.environmentRoutes.ensureDefaultComputer(owner),
       logger: g.ctx.logger,
     })
@@ -534,6 +536,7 @@ export class AgentsGateway {
     if (store !== undefined) this.attachStore(store)
     this.sandboxes = options.sandboxes
     this.sandboxPresets = options.sandboxPresets
+    this.sandboxServices = options.sandboxServices
     this.delegatePresets = options.delegatePresets
     setDelegateRuntimeHost({ applySetup: (agentCtx, config) => this.applyDelegateSetup(agentCtx, config) })
     this.runtimeInfoPath = options.runtimeInfoPath
@@ -1140,6 +1143,12 @@ export class AgentsGateway {
       ...filesApi.routes(),
       ...learningApi.routes(),
       ...addonRoutes(this.addons),
+      ...sandboxServiceRoutes({
+        services: this.sandboxServices,
+        // The local edition has one person, and it is theirs.
+        isAdmin: owner => options.devices !== undefined || (options.admins ?? []).includes(owner),
+        here: () => this.sandboxes.get('host') !== undefined,
+      }),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
@@ -1240,6 +1249,9 @@ export class AgentsGateway {
       get sandboxHasBrowser() { return g.sandboxHasBrowser },
       sandboxOfSession: ((...args: unknown[]) => Reflect.apply(g.sandboxOfSession, g, args)) as GatewayHost['sandboxOfSession'],
       get sandboxPresets() { return g.sandboxPresets },
+      get sandboxServices() { return g.sandboxServices },
+      get computerServices() { return g.computerServices },
+      requireService: record => g.requireService(record),
       get sandboxes() { return g.sandboxes },
       get schedule() { return g.schedule },
       createRoomSchedule: ((...args: unknown[]) => Reflect.apply(g.createRoomSchedule, g, args)) as GatewayHost['createRoomSchedule'],
@@ -1316,6 +1328,20 @@ export class AgentsGateway {
   }
 
   /** The attached store; a detach during a request surfaces as a store outage. */
+  private requireService(record: EnvironmentRecord): void {
+    const services = this.sandboxServices
+    if (services === undefined || record.provider !== 'sandbox') return
+    const id = record.provider_metadata['service_id'] ?? services.serviceOf(record.provider_metadata['sandbox_id'] ?? '')
+    if (id === undefined || services.get(id) === undefined) throw new AgentsApiRequestError(`${services.notConnected(id).message}. This chat cannot run until it is connected again.`, 409, 'sandbox_service_not_connected')
+  }
+
+  /** What bots ask of the sandbox services. Without a list of them there is the one provider, or none. */
+  private get computerServices(): ComputerServices | undefined {
+    if (this.sandboxServices !== undefined) return this.sandboxServices
+    if (this.sandboxes.get('sandbox') !== undefined) return undefined
+    return { defaultFor: () => null, serviceOf: () => undefined, get: () => undefined, notConnected: () => new Error('No sandbox service is connected') }
+  }
+
   private get store(): Store {
     if (this.#store === undefined) throw new StoreUnavailableError(this.#storeError ?? 'agents store is not attached')
     return this.#store
@@ -1711,7 +1737,8 @@ export class AgentsGateway {
     }
     const record = await this.store.environments.get(owner, sandboxId)
     // `local` environments run on this server: code only ever runs in an isolated sandbox.
-    if (record === undefined || record.provider !== 'sandbox') throw new Error('that sandbox does not exist')
+    if (record === undefined) throw new Error('that sandbox does not exist')
+    if (record.provider !== 'sandbox') throw new Error('a code step runs only in an isolated sandbox, and this is not one; choose a sandbox on a sandbox service')
     if (!record.provider_metadata['sandbox_id']) throw new Error(`that sandbox failed to set up${record.error ? `: ${record.error}` : ''}`)
     const provider = this.sandboxes.require(record.provider) as AgentrySandboxProvider
     const directory = `.agentry/steps/${opts.stepId}`

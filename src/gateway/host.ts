@@ -157,6 +157,10 @@ export interface GatewayHost {
   readonly sandboxFailure: (res: ServerResponse, e: unknown) => void
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
   readonly sandboxOfSession: (owner: OwnerId, sessionId: string) => Promise<{ provider: AgentrySandboxProvider; record: EnvironmentRecord; } | undefined>
+  readonly sandboxServices: import('../sandbox/services.ts').SandboxServices | undefined
+  /** @throws AgentsApiRequestError 409 when the sandbox service of an environment is not connected (any more). */
+  readonly requireService: (record: EnvironmentRecord) => void
+  readonly computerServices: import('../bot-computer.ts').ComputerServices | undefined
   readonly sandboxPresets: { acquire(owner: string, sandboxId: string, workspace: string): Promise<SandboxPresetLease>; evict(sandboxId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
   readonly sandboxes: SandboxRegistry
   readonly schedule: () => ScheduleService | undefined

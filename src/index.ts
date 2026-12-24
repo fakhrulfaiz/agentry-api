@@ -26,7 +26,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createHostBrowserProvider, resolvePlaywrightMcp } from './browser/host-browser.ts'
-import { createHostProvider, defaultThisComputerFolder } from './local/computer.ts'
+import { createHostProvider, defaultThisComputerFolder, HOST_PROVIDER } from './local/computer.ts'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
@@ -58,16 +58,17 @@ import { CallTracker } from './approvals/levels.ts'
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { resolveAdmins } from './gateway/machines.ts'
-import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
+import { createRoutedSandboxProvider } from './sandbox/routed-provider.ts'
+import { SandboxServices } from './sandbox/services.ts'
 import { setCodingHost } from './coding/host.ts'
 import { collectSandboxLeftover } from './sandbox/leftover.ts'
 import { codingConfig } from './coding/service.ts'
-import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { helperAgentOf, setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
 import { invalidateSandbox, setVaultSandboxRunner } from './secrets/vault-session.ts'
-import { createSandboxApi, runInEnvd } from '@agentry/sandbox/client'
+import { runInEnvd } from '@agentry/sandbox/client'
 import { SandboxRegistry } from './sandbox/registry.ts'
 import { DEFAULT_ALLOWED_MEDIA_TYPES, stagingDirectory, validateUploads, type UploadsConfig } from './files/config.ts'
 import { createFilesystemFileStore, type FileStore } from './files/file-store.ts'
@@ -619,33 +620,49 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     rows: () => presetRows,
   })
   ctx.effect(() => () => { void delegatePresets.dispose(); setDelegateRuntimeHost(undefined) })
-  let sandboxPresets: SandboxPresets | undefined
-  if (runtime.sandbox !== undefined) {
-    const sandboxConfig = runtime.sandbox
-    sandboxes.register(createAgentrySandboxProvider({ ...sandboxConfig, workspacesRoot: runtime.workspacesRoot }))
-    setSandboxCredentials(sandboxConfig)
-    ctx.effect(() => () => { setSandboxCredentials(undefined) })
-    // Vault files are written through envd; values travel in the process environment, never in the script.
-    setVaultSandboxRunner(async (owner, sandboxId, user, script, env) => await runInEnvd(createSandboxApi({ ...sandboxConfig, owner }).envd(sandboxId), user, script, { env, timeoutMs: 30_000 }))
-    ctx.effect(() => () => { setVaultSandboxRunner(undefined) })
-    // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
-    setSandboxPrepare(async (owner, sandboxId) => {
-      invalidateSandbox(sandboxId)
-      const api = createSandboxApi({ ...sandboxConfig, owner })
-      const copied = await copySkillsInto(api, sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
-      ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
-      // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
-      await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
-    })
-    ctx.effect(() => () => { setSandboxPrepare(undefined) })
-    sandboxPresets = createSandboxPresets({
-      presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
-      rows: () => presetRows,
-      // The coding provider in sandbox chats, only with AGENTRY_CODING_TOOLS (or AGENTRY_CLAUDE_CODE=1).
-      ...(coding === undefined ? {} : { extraRows: codingRows }),
-    })
-    ctx.effect(() => () => { void sandboxPresets?.dispose() })
+  // The store is attached asynchronously.
+  let sessionStore: Store | undefined
+  // The connected sandbox services; the `sandbox` provider is there while at least one is.
+  const sandboxServices = new SandboxServices({
+    env: runtime.sandbox,
+    store: () => sessionStore!.sandboxServices,
+    secretsKey: config.secrets?.key ?? undefined,
+    workspacesRoot: runtime.workspacesRoot,
+    here: sandboxes.get(HOST_PROVIDER) !== undefined,
+    warn: message => ctx.logger.warn(message),
+  })
+  const routedSandbox = createRoutedSandboxProvider(sandboxServices)
+  let unregisterSandbox: (() => void) | undefined
+  const syncSandboxProvider = () => {
+    if (sandboxServices.size > 0) unregisterSandbox ??= sandboxes.register(routedSandbox)
+    else {
+      unregisterSandbox?.()
+      unregisterSandbox = undefined
+    }
   }
+  syncSandboxProvider()
+  sandboxServices.onChange(syncSandboxProvider)
+  setSandboxCredentials(sandboxId => sandboxServices.credentials(sandboxId))
+  ctx.effect(() => () => { setSandboxCredentials(undefined) })
+  // Vault files are written through envd; values travel in the process environment, never in the script.
+  setVaultSandboxRunner(async (owner, sandboxId, user, script, env) => await runInEnvd(routedSandbox.api(owner).envd(sandboxId), user, script, { env, timeoutMs: 30_000 }))
+  ctx.effect(() => () => { setVaultSandboxRunner(undefined) })
+  // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
+  setSandboxPrepare(async (owner, sandboxId) => {
+    invalidateSandbox(sandboxId)
+    const copied = await copySkillsInto(routedSandbox.api(owner), sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
+    ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
+    // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
+    await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
+  })
+  ctx.effect(() => () => { setSandboxPrepare(undefined) })
+  const sandboxPresets = createSandboxPresets({
+    presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
+    rows: () => presetRows,
+    // The coding provider in sandbox chats, only with AGENTRY_CODING_TOOLS (or AGENTRY_CLAUDE_CODE=1).
+    ...(coding === undefined ? {} : { extraRows: codingRows }),
+  })
+  ctx.effect(() => () => { void sandboxPresets.dispose() })
   const relay = relayEnabled()
     ? new ComposioRelay({
       serverLabel: config.composio.serverLabel,
@@ -682,7 +699,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     restartChannelRuntime: async () => { await restartChannelRuntime?.() },
     channelHealth: () => channelHealth,
     sandboxes,
-    ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
+    sandboxPresets,
+    sandboxServices,
     delegatePresets,
     admins: resolveAdmins(config.auth),
     ...(runtime.sandbox === undefined ? {} : { sandboxService: { url: runtime.sandbox.url, ...(runtime.sandbox.adminKey === undefined ? {} : { adminKey: runtime.sandbox.adminKey }) } }),
@@ -742,10 +760,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const sweep = staging === undefined
     ? undefined
     : { staging, ttlMs: config.uploads.stagedTtlMinutes * 60_000, intervalMs: config.uploads.sweepIntervalMinutes * 60_000 }
-  // The self-learning adapter resolves session owners from this index; the store is attached asynchronously.
-  let sessionStore: Store | undefined
   ctx.effect(() => openStore(ctx, config.database, gateway, sweep, async (attached) => {
     sessionStore = attached
+    await sandboxServices.load()
     // DSH's computer use stays off while no agent or bot has the screen switch on (src/screen/host-switch.ts).
     const stopWatching = hostComputerUse.attach(ctx, attached, [LOCAL_OWNER as OwnerId])
     let stopChannels: () => Promise<void> = async () => undefined

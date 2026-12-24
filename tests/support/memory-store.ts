@@ -5,6 +5,7 @@
 
 import type { KanbanCard } from '../../src/kanban/card.ts'
 import type { AddonRecord } from '../../src/addons/types.ts'
+import type { SandboxServiceRow, SandboxServiceStore } from '../../src/sandbox/services.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowRunRecord, type WorkflowStepRecord, type WorkflowVersionRecord } from '../../src/workflows/types.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
 import type { ExternalRun } from '../../src/coding/runs.ts'
@@ -302,6 +303,23 @@ export class MemoryStore implements Store {
       this.#channelBindings.set(row.id, row); return structuredClone(row)
     },
     deleteForOwner: async (owner: OwnerId, id: string) => { this.#check(); const row = this.#channelCodes.get(id); return row?.ownerId === owner && row.consumedAt === null ? this.#channelCodes.delete(id) : false },
+  }
+  readonly #sandboxServices = new Map<string, SandboxServiceRow>()
+  readonly sandboxServices: SandboxServiceStore = {
+    list: async () => { this.#check(); return [...this.#sandboxServices.values()].map(row => structuredClone(row)) },
+    put: async (row) => { this.#check(); this.#sandboxServices.set(row.id, structuredClone(row)) },
+    delete: async (id) => { this.#check(); this.#sandboxServices.delete(id) },
+    sandboxes: async () => {
+      this.#check()
+      const rows = [] as Array<{ sandbox_id: string; service_id: string | null }>
+      for (const owner of this.#owners) {
+        for (const env of (await this.environments.list(owner as OwnerId, { limit: 100 })).data) {
+          const { sandbox_id, service_id } = env.provider_metadata
+          if (sandbox_id !== undefined) rows.push({ sandbox_id, service_id: service_id ?? null })
+        }
+      }
+      return rows
+    },
   }
   readonly channelConfigs = {
     list: async () => { this.#check(); return [...this.#channelConfigs.values()].map(row => structuredClone(row)) },

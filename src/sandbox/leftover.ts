@@ -5,7 +5,7 @@ import { sandboxCredentials } from './presets.ts'
 
 /** Collect a coding tool's leftover sign-in file in a running sandbox; a stopped one is not woken for it. */
 export async function collectSandboxLeftover(owner: string, sandboxId: string, warn: (message: string) => void): Promise<void> {
-  const credentials = sandboxCredentials()
+  const credentials = sandboxCredentials(sandboxId)
   if (credentials === undefined) return
   const api = createSandboxApi({ ...credentials, owner })
   if ((await api.get(sandboxId)).state !== 'running') return

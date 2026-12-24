@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, botComputerOf, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
 import { ensureAgentryBot } from '../agentry-bot.ts'
-import { listBotComputers } from '../bot-computer.ts'
+import { listBotComputers, locateComputer } from '../bot-computer.ts'
 import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
 import { badRequest, errorMessage, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { removeBotFromRooms } from '../room-routing.ts'
@@ -18,19 +18,19 @@ import { AgentsApiRequestError } from '../errors.ts'
 import { hasChosen } from '../self-contained.ts'
 import { validateToolFields } from '../tool-presets.ts'
 import { validateMcpServerIds } from '../mcp-servers.ts'
-import type { OAIAgent, ApprovalMode, BotComputerKind, BotPresence, BotProfile, BotUpdate, UpdateAgentParams } from '../types.ts'
+import type { OAIAgent, ApprovalMode, BotComputer, BotComputerKind, BotPresence, BotProfile, BotUpdate, UpdateAgentParams } from '../types.ts'
 import type { GatewayHost } from './host.ts'
 
 /** What decides where a bot runs; written to its agent row. */
 type RunsOnFields = Pick<UpdateAgentParams, 'brain' | 'runs_on' | 'model'>
 
 /** @returns the public bot shape, without the internal owner id. */
-function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding' | 'brain' | 'runs_on' | 'model'>, standard?: DefaultBrain): Omit<BotProfile, 'owner_id'> {
+function botWire(bot: BotProfile, computer: BotComputer, agent?: Pick<OAIAgent, 'preset' | 'tool_groups' | 'mcp_servers' | 'hand_over_coding' | 'brain' | 'runs_on' | 'model'>, standard?: DefaultBrain): Omit<BotProfile, 'owner_id'> {
   const out: Record<string, unknown> = { ...bot }
   delete out.owner_id
   delete out.computer_kind
   delete out.computer_folder
-  const computer = botComputerOf(bot)
+  delete out.computer_service
   out.computer = computer
   out.environment_id = computer.environment_id
   out.department_id = bot.department_id ?? null
@@ -112,7 +112,7 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     patch.department_id = body.department_id
   }
   if (body.computer !== undefined) {
-    const computer = body.computer as { kind?: unknown; environment_id?: unknown } | null
+    const computer = body.computer as { kind?: unknown; environment_id?: unknown; service_id?: unknown } | null
     if (typeof computer !== 'object' || computer === null || Array.isArray(computer)) throw new BotInputError('computer must be an object')
     if (typeof computer.kind !== 'string' || !BOT_COMPUTER_KINDS.some(kind => kind === computer.kind)) {
       throw new BotInputError(`computer.kind must be one of: ${BOT_COMPUTER_KINDS.join(', ')}`)
@@ -120,7 +120,8 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     if (computer.environment_id !== undefined && computer.environment_id !== null && typeof computer.environment_id !== 'string') {
       throw new BotInputError('computer.environment_id must be a string or null')
     }
-    patch.computer = { kind: computer.kind as BotComputerKind, ...(computer.environment_id !== undefined ? { environment_id: computer.environment_id } : {}) }
+    if (computer.service_id !== undefined && typeof computer.service_id !== 'string') throw new BotInputError('computer.service_id must be a string')
+    patch.computer = { kind: computer.kind as BotComputerKind, ...(computer.environment_id !== undefined ? { environment_id: computer.environment_id } : {}), ...(computer.service_id !== undefined ? { service_id: computer.service_id } : {}) }
   }
   if (body.record_screen !== undefined) {
     if (typeof body.record_screen !== 'boolean') throw new BotInputError('record_screen must be true or false')
@@ -142,7 +143,7 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
 /** Bot profile CRUD. */
 export class BotRoutes {
   constructor(
-    private readonly host: Pick<GatewayHost, 'thisComputer' | 'store' | 'ctx' | 'sandboxes' | 'toolsConfig' | 'outside'>,
+    private readonly host: Pick<GatewayHost, 'computerServices' | 'sandboxServices' | 'thisComputer' | 'store' | 'ctx' | 'sandboxes' | 'toolsConfig' | 'outside'>,
     /** Called when a bot is deleted: its chats stop being followed and its open coding runs stop. */
     private readonly forgetBot: (owner: OwnerId, botId: string) => Promise<void> = () => Promise.resolve(),
     /** The owner's default brain, for a bot with none of its own. */
@@ -155,13 +156,35 @@ export class BotRoutes {
     const bots = await listBots(this.host.store, owner)
     bots.sort((a, b) => Number(isCrownedBot(b.id)) - Number(isCrownedBot(a.id)))
     const fallback = await this.defaultBrain(owner)
-    json(res, 200, { object: 'list', data: await Promise.all(bots.map(async bot => botWire(bot, await this.host.store.agents.get(owner, bot.id), fallback))) })
+    json(res, 200, { object: 'list', data: await Promise.all(bots.map(async bot => botWire(bot, await this.#computer(owner, bot), await this.host.store.agents.get(owner, bot.id), fallback))) })
+  }
+
+  /** Where the bot works as things are: a computer nobody made or chose yet is on the default location. */
+  async #computer(owner: OwnerId, bot: BotProfile): Promise<BotComputer> {
+    const computer = botComputerOf(bot)
+    if (computer.kind === 'server' || computer.kind === 'sandbox') return computer
+    const at = await locateComputer(this.host.store, owner, bot, this.host.computerServices).catch(() => ({ service: undefined }))
+    if (at === null) return { kind: 'server', environment_id: null }
+    return { ...computer, ...(at.service === undefined ? {} : { service_id: at.service }) }
+  }
+
+  /** A choice of computer names its service: the one given, else the bot's, else the one new sandboxes go to. */
+  async #nameService(owner: OwnerId, id: string, patch: BotUpdate): Promise<void> {
+    const { computer } = patch
+    const services = this.host.sandboxServices
+    if (computer === undefined || services === undefined || computer.kind === 'server' || computer.kind === 'sandbox') return
+    if (computer.service_id === undefined) {
+      const bot = await getBot(this.host.store, owner, id)
+      const service = (bot === undefined ? undefined : (await this.#computer(owner, bot)).service_id) ?? services.forNew()
+      if (service !== undefined) computer.service_id = service
+    }
+    if (computer.service_id === undefined || services.get(computer.service_id) === undefined) throw new BotInputError('That sandbox service is not connected')
   }
 
   /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */
   async computers(res: ServerResponse, owner: OwnerId): Promise<void> {
     const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
-    const data = await listBotComputers(this.host.store, owner, async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined, { environmentId: await this.host.thisComputer(owner), sandboxes: provider !== undefined })
+    const data = await listBotComputers(this.host.store, owner, async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined, { environmentId: await this.host.thisComputer(owner), services: this.host.computerServices })
     json(res, 200, { object: 'list', now: Math.floor(Date.now() / 1000), data })
   }
 
@@ -172,7 +195,7 @@ export class BotRoutes {
       notFound(res, `Bot "${id}" not found`)
       return
     }
-    json(res, 200, botWire(bot, await this.host.store.agents.get(owner, id), await this.defaultBrain(owner)))
+    json(res, 200, botWire(bot, await this.#computer(owner, bot), await this.host.store.agents.get(owner, id), await this.defaultBrain(owner)))
   }
 
   async create(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
@@ -250,7 +273,7 @@ export class BotRoutes {
       if (error instanceof AgentInputError) throw new BotInputError(error.message)
       throw error
     }
-    return botWire(done, agent, standard)
+    return botWire(done, await this.#computer(owner, done), agent, standard)
   }
 
   /** Apply `approval_mode` and `always_allow` of a create body (they are validated before anything is made). */
@@ -266,6 +289,7 @@ export class BotRoutes {
     try {
       const raw = await readBody(req)
       const patch = parseBotUpdateBody(raw)
+      await this.#nameService(owner, id, patch)
       const toolError = validateHandOverField(raw['hand_over_coding']) ?? validateBrainField(raw['brain']) ?? await validateToolFields(this.host.store, owner, this.host.toolsConfig, raw) ?? await validateMcpServerIds(this.host.store, owner, raw['mcp_servers'])
       if (toolError !== undefined) throw new BotInputError(toolError)
       const runs = await this.#runs(raw, await this.host.store.agents.get(owner, id))
