@@ -61,7 +61,7 @@ describe('who may see it', () => {
     }
     expect((await call('GET', '/storage', undefined, 'bob')).json()['server']).toBeNull()
     expect((await call('GET', '/storage')).json()['server']).toMatchObject({ log_bytes: 0 })
-    expect((await call('GET', '/monitoring/health')).json()).toMatchObject({ object: 'health', turns: { day: { total: 0 } } })
+    expect((await call('GET', '/monitoring/health')).json()).toMatchObject({ object: 'health', turns: { day: { total: 0 } }, checks: expect.arrayContaining([{ id: 'answers', status: 'ok', detail: '0 of 0 failed in the last hour' }]) })
   })
 })
 

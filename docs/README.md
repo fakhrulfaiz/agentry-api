@@ -9,6 +9,7 @@ Package-local reference and change notes for `@agentry/api`.
 | [keys.md](keys.md) | The key you sign in with, and every other key: where it is, where to click to get it |
 | [configuration.md](configuration.md) | Every field of the plugin, the ways to sign in, channels |
 | [add-ons.md](add-ons.md) | Programs that bring chat tools and workflow steps, and how to write one |
+| [operations.md](operations.md) | Storage and auto-delete, logs, health, tracing, Prometheus metrics |
 | [routes.md](routes.md) | The main routes, optional features, the OpenAPI contract |
 | [development.md](development.md) | Installing into a DeepSeek Harness profile, building, testing, the code |
 | [2026-12-01-bot-mascot.md](changes/2026-12-01-bot-mascot.md) | Bot profile API fields for validated Agentry mascot body and face choices; no database migration |

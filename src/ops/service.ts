@@ -154,7 +154,7 @@ export class Operations {
   // ----- health -----
 
   async health(): Promise<Record<string, unknown>> {
-    const checks = await Promise.all([this.#database(), this.#disk(), ...this.#sandboxes(), ...this.#tracing()])
+    const checks = await Promise.all([this.#database(), this.#disk(), this.#answers(), ...this.#sandboxes(), ...this.#tracing()])
     const worst = (['failed', 'warning'] as const).find(status => checks.some(check => check.status === status)) ?? 'ok'
     const [hour, day] = [this.metrics.recent(3_600_000), this.metrics.day()]
     return {
@@ -182,6 +182,12 @@ export class Operations {
     const disk = await this.storage.disk()
     if (disk === undefined) return { id: 'disk', status: 'warning', detail: 'The free space could not be read' }
     return { id: 'disk', status: disk.free < 0.5 * GB ? 'failed' : disk.free < 5 * GB ? 'warning' : 'ok', detail: `${(disk.free / GB).toFixed(1)} GB free of ${(disk.total / GB).toFixed(0)} GB` }
+  }
+
+  /** One failed answer is no illness; several, and more than one in five, are. */
+  #answers(): { id: string; status: Status; detail: string } {
+    const { total, failed } = this.metrics.recent(3_600_000)
+    return { id: 'answers', status: failed >= 3 && failed / total > 0.2 ? 'warning' : 'ok', detail: `${String(failed)} of ${String(total)} failed in the last hour` }
   }
 
   #sandboxes(): Array<Promise<{ id: string; status: Status; detail: string }>> {
