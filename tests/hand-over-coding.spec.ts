@@ -141,6 +141,19 @@ describe('a coding mention in a bot chat', () => {
     expect(await t.direct.handle(owner, t.room, t.message('/compact'))).toBeUndefined()
   })
 
+  it('names the files of a message in the task of the brain, and gives them back when it cannot start', async () => {
+    const t = await setup([], { tool: 'codex' })
+    const attached = { blocks: [], note: 'Attached files: uploads/a.txt (text/plain, 1 B)', commit: vi.fn(async () => {}), rollback: vi.fn(async () => {}) }
+    const files = [{ id: 'file_1', name: 'a.txt', media_type: 'text/plain', bytes: 1 }]
+    const with_ = (start: () => Promise<ExternalRun>) => new RoomDirect({ store: () => t.store, signedIn: async () => [], brainOf: async () => ({ tool: 'codex' }), notesOf: async () => undefined, sessionOf: async () => 'sess_room', attach: async () => attached, start: async (input) => { t.started.push(input); return start() }, reread: async () => doneRun(), warn: vi.fn() })
+    await (await with_(async () => doneRun()).handle(owner, t.room, { ...t.message(''), files }))!.done
+    expect(t.started[0]).toMatchObject({ task: attached.note })
+    expect(attached.commit).toHaveBeenCalledOnce()
+    await (await with_(async () => { throw new Error('boom') }).handle(owner, t.room, { ...t.message('read it'), files }))!.done
+    expect(t.started[1]).toMatchObject({ task: `read it\n\n${attached.note}` })
+    expect(attached.rollback).toHaveBeenCalledOnce()
+  })
+
   it('hands the bot its notes with the first task of its brain, not with later ones', async () => {
     const t = await setup([], { tool: 'codex' }, 'What you remember: the user likes small commits')
     await (await t.direct.handle(owner, t.room, t.message('fix login')))!.done

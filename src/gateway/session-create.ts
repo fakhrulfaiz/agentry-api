@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { agentryAt } from '../agentry-bot.ts'
 import { materializeAgent } from '../agent-records.ts'
 import { mintEventId } from '../bridge.ts'
 import { AgentsApiRequestError, SessionCreateError } from '../errors.ts'
@@ -561,8 +562,9 @@ export class SessionCreate {
     const defaultModel = this.host.defaultModelName()
     if (body.agent?.runs_on === 'default') throw new AgentsApiRequestError('Leave "agent.runs_on" out to follow the default', 400, 'bad_request')
     if (typeof body.agent_id === 'string' && body.agent_id !== '') {
-      const saved = builtinAgent(body.agent_id, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, body.agent_id)
-      if (!saved) throw new AgentsApiRequestError(`Agent "${body.agent_id}" not found`, 404, 'resource_not_found')
+      const found = builtinAgent(body.agent_id, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, body.agent_id)
+      if (!found) throw new AgentsApiRequestError(`Agent "${body.agent_id}" not found`, 404, 'resource_not_found')
+      const saved = agentryAt(found, body.metadata?.['bot_place'])
       if (body.agent === undefined || (body.agent.model === undefined && body.agent.runs_on === undefined)) {
         const own = outside.split(body.agent === undefined ? saved : overlayAgent(saved, body.agent))
         const placed = await this.host.withDefault(owner, own)

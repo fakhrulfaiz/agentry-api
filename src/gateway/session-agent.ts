@@ -1,3 +1,4 @@
+import { agentryAt } from '../agentry-bot.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Store } from '../store/store.ts'
 
@@ -9,8 +10,9 @@ import type { Store } from '../store/store.ts'
 export async function refreshSessionAgent(store: Pick<Store, 'sessions' | 'agents'>, owner: OwnerId, sessionId: string): Promise<void> {
   const row = await store.sessions.get(sessionId, owner)
   if (row?.body == null || row.agentId == null) return
-  const agent = await store.agents.get(owner, row.agentId)
-  if (agent === undefined) return
+  const saved = await store.agents.get(owner, row.agentId)
+  if (saved === undefined) return
+  const agent = agentryAt(saved, row.body.metadata?.['bot_place'])
   const { model, reasoning, runs_on: runsOn } = row.body.agent
   const { reasoning: _own, runs_on: _now, ...current } = agent
   await store.sessions.update(sessionId, owner, { body: { ...row.body, agent: { ...current, model, ...(runsOn === undefined ? {} : { runs_on: runsOn }), ...(reasoning === undefined ? {} : { reasoning }) } } })

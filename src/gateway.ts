@@ -62,6 +62,7 @@ import { CodingToolsApi } from './coding/routes.ts'
 import { CustomAgents } from './coding/custom-agents.ts'
 import type { AcpConfiner } from './coding/acp-confine.ts'
 import { HarnessApi } from './coding/harness-routes.ts'
+import { ChannelBotChats } from './channels/bot-chat.ts'
 import { CodingSettings, effectivePreferred, outsideDefault, toolBrain } from './coding/settings.ts'
 import { hasChosen, runsOutside, SelfContained, type OutsideDefault } from './self-contained.ts'
 import { signInRegistry } from './coding/sign-in.ts'
@@ -379,7 +380,7 @@ export class AgentsGateway {
         if (row === undefined) throw new Error(`session ${sessionId} not found`)
         await g.ensureLive(row)
       },
-      triggerTurn: (sessionId, text) => g.triggerTurn(sessionId, text),
+      triggerTurn: async (sessionId, text, files = []) => g.triggerTurn(sessionId, text, files.length === 0 ? undefined : await g.attachToChat(sessionId, files)),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       botEnvironment: (owner, botId, roomId) => g.botComputers?.environmentFor(owner, botId, roomId) ?? Promise.resolve(undefined),
       botDirectory: (owner, botId, environmentId) => g.botComputers?.directoryFor(owner, botId, environmentId) ?? Promise.resolve(undefined),
@@ -720,6 +721,7 @@ export class AgentsGateway {
         return this.roomTurns.sessionOf(owner, roomId, botId)
       },
       watch: chat => this.roomTurns?.watchRun?.(chat) ?? (() => undefined),
+      attach: (_owner, sessionId, files) => this.attachToChat(sessionId, files),
       start: input => startDirect(directDeps, input),
       reread: async (owner, sessionId, runId) => (await this.store.externalRuns.list(owner, sessionId)).find(run => run.id === runId),
       warn: message => this.ctx.logger.warn(message),
@@ -1502,6 +1504,14 @@ export class AgentsGateway {
     return this.createIdleSession(owner, { agent_id: agentId ?? 'agentry', metadata })
   }
 
+  /** Channel accounts paired with a bot talk in its own chat. */
+  readonly channelBots = new ChannelBotChats({
+    store: () => this.store,
+    turns: () => this.roomTurns,
+    direct: () => this.roomDirect,
+    defaultModel: () => String(this.ctx.agentDefaultModel.currentSelection().model),
+  })
+
   subscribeChannelSession(sessionId: string, listener: SessionListener): () => void {
     return this.sessionRegistry.subscribe(sessionId, listener)
   }
@@ -1932,6 +1942,16 @@ export class AgentsGateway {
       this.ctx.logger.warn(`agents-api: could not resolve model modalities: ${errorMessage(error)}`)
       return false
     }
+  }
+
+  /** Attaches staged files to a chat's next message, or says why the agent it runs on takes none. */
+  private async attachToChat(sessionId: string, files: readonly string[]): Promise<AttachedFiles> {
+    const row = await this.store.sessions.get(sessionId, 'any')
+    if (row === undefined) throw new AgentsApiRequestError(`Session "${sessionId}" not found`, 404, 'resource_not_found')
+    const agent = configOf(row).agent
+    const refusal = this.outside.refusal(agent, 'files')
+    if (refusal !== undefined) throw refusal
+    return this.sessionEvents.attachFiles(row.ownerId, sessionId, files, agent)
   }
 
   private triggerTurn(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> { return this.sessionEvents.triggerTurn(sessionId, userText, attached) }

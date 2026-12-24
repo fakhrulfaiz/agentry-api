@@ -116,7 +116,7 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
   }
 
   return {
-    store, owner, turns, bot, prompts, sent, refresh,
+    store, owner, turns, bot, prompts, sent, refresh, deps,
     setReply: (text: string) => { reply = text },
     setApproval: (value: boolean) => { approval = value },
     setDuringTurn: (fn: (() => void | Promise<void>) | undefined) => { duringTurn = fn },
@@ -176,6 +176,25 @@ describe('room turns', () => {
     expect(during).toBe('paused')
     expect((await getBot(h.store, h.owner, profile.id))?.presence).toBe('paused')
     expect(h.sent).toHaveLength(1)
+  })
+
+  it('gives a queued line with files a turn of its own, so its files stay with its words', async () => {
+    const files: Array<readonly string[] | undefined> = []
+    const h = await harness()
+    const own = h.deps.triggerTurn
+    h.deps.triggerTurn = async (sessionId, text, ids) => { files.push(ids); await own(sessionId, text, ids) }
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const file = { id: 'file_1', name: 'a.txt', media_type: 'text/plain', bytes: 1 }
+    const queued = await appendRoomMessage(h.store, h.owner, room.id, { author: { kind: 'you' }, text: 'read this', files: [file] })
+    await queueRoomLine(h.store, h.owner, room.id, queued!.id)
+    const trigger = await line(h.store, h.owner, room.id, 'now answer')
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2))
+
+    expect(h.sent).toEqual(['now answer', 'read this'])
+    expect(files).toEqual([undefined, ['file_1']])
   })
 
   it('feeds queued lines into the next prompt and stores the bot reply with the session id', async () => {

@@ -400,15 +400,34 @@ export interface Room {
   busy: boolean
   /** The computer this chat uses instead of the bot's; absent or `null` uses the bot's. */
   computer?: RoomComputer | null
+  /** `app`: a chat of the Ask Agentry button, over the app's own pages. Absent: a chat in Bot mode or a channel. */
+  place?: RoomPlace
   created_at: string
   updated_at: string
 }
+
+/** Where a bot chat lives when it is not in Bot mode. The Agentry bot's tools depend on it. */
+export type RoomPlace = 'app'
 
 /** Who wrote a room line. The human owner is not a member row. */
 export type RoomMessageAuthor = { kind: 'you' } | { kind: 'bot'; bot_id: string }
 
 /** Kinds of line kept in a room transcript. */
 export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval' | 'app' | 'files' | 'site'
+
+/** A file the user sent with a room line. */
+export interface RoomFile {
+  id: string
+  name: string
+  media_type: string
+  bytes: number
+}
+
+/** The Agentry page a room line was sent from; `path` is the address inside the app. */
+export interface RoomPage {
+  path: string
+  title?: string
+}
 
 /** One durable line in a room transcript. */
 export interface RoomMessage {
@@ -430,6 +449,10 @@ export interface RoomMessage {
   reply_to?: string
   /** On an `approval` line: the action asked, and how it ended once it has. */
   action?: { id: string; status?: 'approved' | 'denied' | 'answered' | 'skipped' | 'cancelled'; answer?: string }
+  /** On a user line: the files sent with it (`text` may then be empty). */
+  files?: RoomFile[]
+  /** On a user line: the page it was sent from. */
+  page?: RoomPage
   /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
   queued?: boolean
   created_at: string

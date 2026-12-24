@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { textFromContent } from './input.ts'
 import { runShowApp, ShowAppError, SHOW_APP_TOOL, type ShowAppKind } from './mount-show-app.ts'
+import { pageNote } from './room-page.ts'
 import { drainRoomQueue, queueRoomLine } from './room-queue.ts'
 import {
   appendRoomMessage,
@@ -64,7 +65,8 @@ export interface RoomTurnDeps {
   store: Store
   createSession: (owner: OwnerId, params: CreateSessionParams) => Promise<OAIAgentSession>
   ensureLive: (sessionId: string) => Promise<void>
-  triggerTurn: (sessionId: string, text: string) => Promise<void>
+  /** `files`: staged file ids that go with the message. */
+  triggerTurn: (sessionId: string, text: string, files?: readonly string[]) => Promise<void>
   cancelTurn?: ((sessionId: string) => void | Promise<void>) | undefined
   /** Stops a live agent without deleting its log, so setup can be remounted on resume. */
   refreshSession?: ((owner: OwnerId, sessionId: string) => void | Promise<void>) | undefined
@@ -336,9 +338,11 @@ export class RoomTurns implements RoomTurnsLike {
     const profile = await getBot(this.#deps.store, owner, botId)
     const agent = await this.#deps.store.agents.get(owner, botId)
     const environment = this.#deps.botEnvironment === undefined ? profile?.environment_id : await this.#deps.botEnvironment(owner, botId, roomId)
+    const place = (await getRoom(this.#deps.store, owner, roomId))?.place
     const metadata = {
       room_id: roomId,
       bot_id: botId,
+      ...(place === undefined ? {} : { bot_place: place }),
       kind: 'room_chat',
       bot_agent_revision: String(agent?.updated_at ?? ''),
       bot_social_revision: socialRevision(profile?.social_prompt),
@@ -418,8 +422,12 @@ export class RoomTurns implements RoomTurnsLike {
     let failed = false
     try {
       await setLivePresence(this.#deps.store, owner, botId, 'working')
-      const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
-      const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
+      const drained = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
+      // A line with files keeps a turn of its own: its files stay with its words and under the limit per message.
+      const own = drained.findIndex(message => message.files !== undefined && message.id !== triggerMessageId)
+      const queued = own === -1 ? drained : drained.slice(0, own)
+      for (const message of own === -1 ? [] : drained.slice(own)) await queueRoomLine(this.#deps.store, owner, roomId, message.id)
+      const { text: prompt, files } = await this.#promptFor(owner, roomId, queued, triggerMessageId)
       const started = await this.#sessionFor(owner, roomId, botId)
       session = started
       const sessionId = started.id
@@ -435,7 +443,7 @@ export class RoomTurns implements RoomTurnsLike {
         // A turn the room did not send, ended while this one waited: someone has to store it.
         onForeign: (feed) => { if (!this.#followUps.isFollowing(sessionId) && this.#followUps.claim(sessionId, feed.turnId)) void this.#capture(chat, feed).catch(() => undefined) },
       })
-      await this.#deps.triggerTurn(sessionId, prompt)
+      await (files.length === 0 ? this.#deps.triggerTurn(sessionId, prompt) : this.#deps.triggerTurn(sessionId, prompt, files))
       const result = await settled.promise
       if (this.#generation(roomId) !== generation) return
       await this.#storeTurn(owner, roomId, botId, sessionId, result, triggerMessageId)
@@ -480,19 +488,22 @@ export class RoomTurns implements RoomTurnsLike {
     }
   }
 
-  /** Builds one prompt from queued lines and the line that woke the room. */
-  async #promptFor(owner: OwnerId, roomId: string, queued: RoomMessage[], triggerMessageId: string): Promise<string> {
+  /** Builds one prompt from queued lines and the line that woke the room, with the files that line carries. */
+  async #promptFor(owner: OwnerId, roomId: string, queued: RoomMessage[], triggerMessageId: string): Promise<{ text: string; files: string[] }> {
     const messages = await listRoomMessages(this.#deps.store, owner, roomId)
     const byId = new Map(messages.map(message => [message.id, message]))
     const ids = queued.map(message => message.id)
     if (!ids.includes(triggerMessageId)) ids.push(triggerMessageId)
-    const lines = ids
+    const sent = ids
       .map(id => byId.get(id))
       .filter((message): message is RoomMessage => message !== undefined && message.role === 'user')
-      .map(message => message.text)
-    const text = lines.join('\n')
+    const lines = sent.map(message => message.text)
+    // Only the newest page counts: the notes go before all the lines, so the prompt still ends with what was typed.
+    // A slash command must stay first in its message.
+    const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : pageNote(sent.at(-1)?.page)}${lines.join('\n')}`
+    const files = sent.flatMap(message => (message.files ?? []).map(file => file.id))
     const botId = (await getRoom(this.#deps.store, owner, roomId))?.member_bot_ids[0]
-    return botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`
+    return { text: botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`, files }
   }
 
   /** A bracketed note when the newest line starts an `@handle` of a bot the caller can reach (or cannot). */

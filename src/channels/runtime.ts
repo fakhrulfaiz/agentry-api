@@ -11,7 +11,9 @@ import { listDepartments } from '../bot-departments.ts'
 import { getBot, listBots } from '../bot-records.ts'
 import type { ResolvedChannelsConfig } from './config.ts'
 import { ChannelDependencyError, worksWithoutWebhook } from './config.ts'
+import type { SessionListener } from '../session-registry.ts'
 import type { Store } from '../store/store.ts'
+import type { ChannelBinding } from './types.ts'
 import type { AgentsGateway } from '../gateway.ts'
 import { NOTIFY_ACTION_ID, type NotifyMessage } from '../notify/types.ts'
 
@@ -51,6 +53,40 @@ function providerFrom(channel: ChatChannel, thread: ChatThread): string {
   return channel.id.split(':', 1)[0] || thread.id.split(':', 1)[0] || ''
 }
 
+/** @returns a session listener that posts each approval a turn asks for once, as a card with Approve and Deny. */
+function approvalCards(deps: ChannelRuntimeDeps, provider: string, thread: ChatThread): SessionListener {
+  const posted = new Set<string>()
+  return (event) => {
+    if (event.type !== 'agent.session.requires_action') return
+    for (const action of event.session.required_actions) {
+      if (action.type !== 'approval' || posted.has(action.id)) continue
+      posted.add(action.id)
+      void (async () => {
+        const mod = await import('chat')
+        const card = mod.Card({ title: 'Approval required', subtitle: action.prompt, children: [mod.CardText(`${action.tool_name ?? 'Agentry tool'} · ${action.kind}`), mod.Actions([mod.Button({ id: 'agentry_approve', label: 'Approve', style: 'primary', value: action.id }), mod.Button({ id: 'agentry_deny', label: 'Deny', style: 'danger', value: action.id })])] })
+        await thread.post(card)
+      })().catch(error => deps.ctx.logger.warn(`agents-api: channel approval card failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`))
+    }
+  }
+}
+
+/** Answers in the bot's own chat, the one the web app shows; the binding keeps its session so approvals reach it. */
+async function answerAsBot(deps: ChannelRuntimeDeps, store: Store, thread: ChatThread, provider: string, binding: ChannelBinding, botId: string, text: string): Promise<void> {
+  let unsubscribe: (() => void) | undefined
+  try {
+    const answers = await deps.gateway.channelBots.send(binding.ownerId, botId, text, async (sessionId) => {
+      await store.channelBindings.setSession(binding.ownerId, binding.id, sessionId)
+      unsubscribe = deps.gateway.subscribeChannelSession(sessionId, approvalCards(deps, provider, thread))
+    })
+    for (const answer of answers.length === 0 ? ['That turn ended without an answer.'] : answers) await thread.post(answer)
+  } catch (error) {
+    deps.ctx.logger.error(`agents-api: channel turn failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`)
+    await thread.post('Sorry, I could not start that turn.')
+  } finally {
+    unsubscribe?.()
+  }
+}
+
 async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: ChatThread, message: ChatMessage, channel: ChatChannel): Promise<void> {
   if ((message as ChatMessage & { author: { isMe?: boolean } }).author.isMe) return
   const provider = providerFrom(channel, thread)
@@ -68,6 +104,11 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
   // A message a workflow waits for starts it and stays out of the chat.
   const started = await deps.gateway.channelWorkflows(binding.ownerId, provider, message.text, (message as { id?: string }).id)
   if (started.length > 0) { await thread.post(`Started ${started.join(', ')}.`); return }
+  const botId = await deps.gateway.channelBots.botOf(binding.ownerId, binding.agentId)
+  if (botId !== undefined) {
+    await answerAsBot(deps, store, thread, provider, binding, botId, message.text)
+    return
+  }
   let sessionId = binding.sessionId
   if (!sessionId || !(await store.sessions.get(sessionId, binding.ownerId))) {
     const created = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
@@ -79,22 +120,14 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
   let wake: (() => void) | undefined
   let ended = false
   let failure = false
-  const postedApprovals = new Set<string>()
+  const approvals = approvalCards(deps, provider, thread)
   const finish = (failed = false) => { ended = true; failure ||= failed; wake?.(); wake = undefined }
   const unsubscribe = deps.gateway.subscribeChannelSession(sessionId, event => {
     if (event.type === 'agent.session.turn.output_text.delta') {
       const delta = 'delta' in event ? event.delta : undefined
       if (typeof delta === 'string' && delta) { chunks.push(delta); wake?.(); wake = undefined }
     } else if (event.type === 'agent.session.requires_action') {
-      for (const action of event.session.required_actions) {
-        if (action.type !== 'approval' || postedApprovals.has(action.id)) continue
-        postedApprovals.add(action.id)
-        void (async () => {
-          const mod = await import('chat')
-          const card = mod.Card({ title: 'Approval required', subtitle: action.prompt, children: [mod.CardText(`${action.tool_name ?? 'Agentry tool'} · ${action.kind}`), mod.Actions([mod.Button({ id: 'agentry_approve', label: 'Approve', style: 'primary', value: action.id }), mod.Button({ id: 'agentry_deny', label: 'Deny', style: 'danger', value: action.id })])] })
-          await thread.post(card)
-        })().catch(error => deps.ctx.logger.warn(`agents-api: channel approval card failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`))
-      }
+      approvals(event, undefined)
     } else if (event.type === 'agent.session.turn.failed' || event.type === 'agent.session.failed') finish(true)
     else if (event.type === 'agent.session.turn.completed' || event.type === 'agent.session.turn.cancelled' || event.type === 'agent.session.idle') finish()
   })
@@ -238,8 +271,11 @@ export async function handleChannelCommand(
     await post(`Paired with ${agentName}. Chat status: ${row?.status ?? 'not started'}${binding.sessionId ? ` · session ${binding.sessionId}` : ''}.`)
     return true
   }
-  const session = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
-  await deps.store.channelBindings.setSession(binding.ownerId, binding.id, session.id)
+  const botId = await deps.gateway.channelBots.botOf(binding.ownerId, binding.agentId)
+  if (botId === undefined) {
+    const session = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
+    await deps.store.channelBindings.setSession(binding.ownerId, binding.id, session.id)
+  } else await deps.gateway.channelBots.startNew(binding.ownerId, botId)
   const agent = binding.agentId ? builtinAgent(binding.agentId, '') ?? await deps.store.agents.get(binding.ownerId, binding.agentId) : undefined
   await post(`Started a new chat with ${agent?.name ?? (binding.agentId === null || binding.agentId === 'agentry' ? 'Agentry' : binding.agentId)}. Your previous chat remains in Agentry history.`)
   return true

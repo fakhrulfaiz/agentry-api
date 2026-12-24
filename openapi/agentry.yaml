@@ -11392,6 +11392,10 @@ components:
           oneOf:
             - $ref: "#/components/schemas/RoomComputer"
             - type: "null"
+        place:
+          description: "`app`: a chat of the Ask Agentry button. Absent: a chat in Bot mode or a channel. The Agentry bot has other tools in each."
+          type: string
+          enum: [app]
         created_at:
           type: string
           format: date-time
@@ -11451,6 +11455,13 @@ components:
               type: string
           required:
             - id
+        files:
+          type: array
+          description: On a user line, the files sent with it.
+          items:
+            $ref: "#/components/schemas/RoomFile"
+        page:
+          $ref: "#/components/schemas/RoomPage"
         created_at:
           type: string
           format: date-time
@@ -11483,6 +11494,10 @@ components:
         lead_bot_id:
           description: Defaults to the first member. It must be one of `member_bot_ids`.
           type: string
+        place:
+          description: "`app`: a chat of the Ask Agentry button. Absent: a chat in Bot mode or a channel. The Agentry bot has other tools in each."
+          type: string
+          enum: [app]
       required:
         - member_bot_ids
     PostRoomMessageRequest:
@@ -11490,9 +11505,43 @@ components:
       properties:
         text:
           type: string
-          minLength: 1
+          description: May be empty when `files` is given.
+        files:
+          type: array
+          items:
+            type: string
+          description: Ids of uploaded files (`POST /v1/agents/files`) that go with this line; the same limits as a chat message.
+        page:
+          $ref: "#/components/schemas/RoomPage"
       required:
         - text
+    RoomFile:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        media_type:
+          type: string
+        bytes:
+          type: integer
+      required:
+        - id
+        - name
+        - media_type
+        - bytes
+    RoomPage:
+      type: object
+      description: The page of the app a line was sent from. The bot is told it as background.
+      properties:
+        path:
+          type: string
+          description: Starts with `/`.
+        title:
+          type: string
+      required:
+        - path
     RoomMessageResponse:
       type: object
       properties:
