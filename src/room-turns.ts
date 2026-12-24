@@ -133,8 +133,11 @@ export interface RoomTurnsLike {
 interface Settled {
   /** Why the turn failed, when it did. */
   error?: string
-  text: string
-  itemId?: string
+  /**
+   * What the bot said, in order. A result that arrives while the turn still runs makes it speak again, so there can be
+   * more than one answer. `working`: a tool call followed it, so the next text takes its place.
+   */
+  replies: Array<{ text: string; itemId?: string; working?: boolean }>
   approvals: Array<{ id: string; prompt: string }>
   /** `show_app` calls of the turn, in order (`appId` once the tool's result named it). */
   apps: Array<{ itemId?: string; callId: string; title: string; kind: ShowAppKind; html: string; appId?: string }>
@@ -545,7 +548,7 @@ export class RoomTurns implements RoomTurnsLike {
     onApproval: (approval: { id: string; prompt: string }) => Promise<void>,
     options: { mode: 'room' | 'follow'; sessionId: string; onSettle?: () => void; onForeign?: (feed: TurnFeed) => void },
   ): TurnWait {
-    const fresh = (): Settled => ({ text: '', approvals: [], apps: [], deliveries: [] })
+    const fresh = (): Settled => ({ replies: [], approvals: [], apps: [], deliveries: [] })
     let result = fresh()
     let pending = 0
     /** The turn being read, once its `turn.created` was seen; without one (a stream that never names turns) everything counts. */
@@ -593,14 +596,17 @@ export class RoomTurns implements RoomTurnsLike {
       if (event.type === 'agent.session.turn.item.added') {
         collectApp(result, event)
         collectDelivery(result, event)
+        const last = result.replies.at(-1)
+        if (event.item?.type === 'function_call' && last !== undefined) last.working = true
       }
       if (event.type === 'agent.session.item.done' || event.type === 'agent.session.turn.item.done') {
         collectApp(result, event)
         collectDelivery(result, event)
         const item = assistantItem(event)
         if (item !== undefined && item.text.length > 0) {
-          result.text = item.text
-          if (item.itemId !== undefined) result.itemId = item.itemId
+          const last = result.replies.at(-1)
+          if (last?.working === true || (last !== undefined && last.itemId === item.itemId)) result.replies.pop()
+          result.replies.push({ text: item.text, ...(item.itemId === undefined ? {} : { itemId: item.itemId }) })
         }
       }
       // Every status frame carries the session's current actions. An answered card
@@ -743,14 +749,14 @@ export class RoomTurns implements RoomTurnsLike {
         ...(app.itemId !== undefined ? { item_id: app.itemId } : {}),
       })
     }
-    if (result.text.length > 0) {
+    for (const reply of result.replies) {
       await appendRoomMessage(this.#deps.store, owner, roomId, {
         author: { kind: 'bot', bot_id: botId },
         role: 'assistant',
-        text: result.text,
+        text: reply.text,
         session_id: sessionId,
         reply_to: triggerMessageId,
-        ...(result.itemId !== undefined ? { item_id: result.itemId } : {}),
+        ...(reply.itemId !== undefined ? { item_id: reply.itemId } : {}),
       })
     }
     await this.#storeDeliveries(owner, roomId, botId, sessionId, result, triggerMessageId)

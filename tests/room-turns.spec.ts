@@ -324,6 +324,26 @@ describe('room turns', () => {
     expect(app).toMatchObject({ item_id: 'item_call_1', reply_to: trigger.id })
   })
 
+  it('keeps every answer of a turn, but not the words before a tool call', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'two jobs')
+    const say = (id: string, text: string) => h.emit({ type: 'agent.session.turn.item.done', item: { id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
+    h.setDuringTurn(() => {
+      say('item_1', 'Let me see')
+      h.emit({ type: 'agent.session.turn.item.added', item: { id: 'item_2', type: 'function_call', call_id: 'c1', name: 'delegate', arguments: '{}' } })
+      say('item_3', 'Two helpers are on it')
+      say('item_4', 'The primes are 2, 3 and 5')
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const said = (await listRoomMessages(h.store, h.owner, room.id)).filter(message => message.role === 'assistant')
+    expect(said.map(message => message.text)).toEqual(['A reply from the bot', 'Two helpers are on it', 'The primes are 2, 3 and 5'])
+    expect(said.slice(1).map(message => message.item_id)).toEqual(['item_3', 'item_4'])
+  })
+
   it('keeps delivered files and published sites as their own lines', async () => {
     const h = await harness({ workspaceOf: async () => '/work/sess_1' })
     const { profile } = await h.bot('Ada', 'ada')
