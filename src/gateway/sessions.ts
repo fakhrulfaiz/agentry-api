@@ -34,7 +34,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -260,8 +260,6 @@ export class SessionRoutes {
       return
     }
     await this.discardSession(owner, sessionId)
-    this.host.deliverablesCache.delete(sessionId)
-    this.host.appsCache.delete(sessionId)
     json(res, 200, { id: sessionId, object: 'agent.session.deleted', deleted: true })
   }
 
@@ -282,11 +280,16 @@ export class SessionRoutes {
     await this.host.keptFiles.remove(sessionId).catch((error: unknown) => {
       this.host.ctx.logger.warn(`agents-api: could not remove the kept files of ${sessionId}: ${errorMessage(error)}`)
     })
+    await this.host.store.learningData.deleteSession(owner, sessionId)
     await this.host.store.sessions.delete(sessionId, owner)
     this.host.sessionRegistry.delete(sessionId)
     this.host.statusWrites.delete(sessionId)
     this.host.vault.clearTemp(sessionId)
     await this.stopLiveAgent(sessionId)
+    this.host.deliverablesCache.delete(sessionId)
+    this.host.appsCache.delete(sessionId)
+    // Its working folder and DSH's log of it, once nothing writes to them.
+    this.host.ops.files.forget(owner, sessionId)
   }
 
   /**
@@ -465,7 +468,10 @@ export class SessionRoutes {
     if (turn === undefined || state === undefined) return
     const items = state.projector.items
     this.host.problems.turnEnded(sessionId, turn, items)
-    this.host.usage.recordInBackground(this.#usageOf(sessionId, turn, items))
+    const usage = this.#usageOf(sessionId, turn, items)
+    this.host.usage.recordInBackground(usage)
+    const { agent } = state.projector.base
+    this.host.ops.turnEnded(sessionId, { id: agent.id, name: agent.name ?? undefined, model: agent.model ?? '' }, turn, items, usage)
   }
 
   /** @returns what the ledger records for `turn`: tokens summed over its steps (each step re-sends the conversation), model, provider and source. */

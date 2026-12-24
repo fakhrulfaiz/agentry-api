@@ -70,6 +70,8 @@ export interface GatewayHost {
   readonly usage: UsageService
   /** Problems for the Inbox. */
   readonly problems: ProblemsService
+  /** Storage, logs, tracing and metrics. */
+  readonly ops: import('../ops/service.ts').Operations
   /** Sites published with `publish_site`. */
   readonly publish: PublishService
   /** Screen recordings of a bot's desktop turns. */

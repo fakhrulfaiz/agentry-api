@@ -34,8 +34,10 @@ import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { validateSecretsKey } from './secrets/owner-secrets.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
+import { LogBook } from './ops/logs.ts'
+import type { SessionLogs } from './ops/session-files.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Logger } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -560,6 +562,28 @@ export function createAuthenticator(auth: ResolvedAuthConfig, warn: (message: st
 export function apply(ctx: Context, config: ResolvedConfig): void {
   const prefix = config.prefix
   const runtime = resolveRuntimeConfig(config)
+  // Private to the service: not below the folders agents work in.
+  const identityDir = 'file' in config.database
+    ? dirname(config.database.file)
+    : (config.uploads.dir?.trim() || join(process.env['DSH_HOME']?.trim() || join(process.env['HOME'] ?? '', '.dsh'), 'agentry'))
+  // First, so the log on disk has the whole start.
+  const logs = new LogBook(join(identityDir, 'logs'))
+  const logFormat = { colors: false as const, maxLength: 8000 }
+  ctx.logger.exporter({
+    ...logFormat,
+    levels: logs.levels,
+    export: (message) => {
+      let text: string
+      try {
+        text = Logger.format(logFormat as never, message)
+      } catch {
+        // A value that cannot be written as JSON.
+        text = message.args.map(String).join(' ')
+      }
+      logs.write({ at_ms: message.ts, level: message.type, source: message.name, text })
+    },
+  })
+  ctx.effect(() => () => { void logs.close() }, 'agents-api: log files')
   const stagingDir = stagingDirectory(config.uploads, runtime.workspacesRoot)
   const staging = stagingDir === undefined ? undefined : createFilesystemFileStore(stagingDir)
   const sessionRegistry = new SessionRegistry()
@@ -676,9 +700,6 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const features = resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] })
   // Platforms post to a public address; the local edition has none, so only polling channels run there (`AGENTRY_PUBLIC_WEBHOOKS=1` overrides).
   const publicWebhooks = process.env['AGENTRY_PUBLIC_WEBHOOKS'] === undefined || process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '' ? 'url' in config.database : process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '1'
-  const identityDir = 'file' in config.database
-    ? dirname(config.database.file)
-    : (config.uploads.dir?.trim() || join(process.env['DSH_HOME']?.trim() || join(process.env['HOME'] ?? '', '.dsh'), 'agentry'))
   const server = resolveServerIdentity({ env: { id: process.env['AGENTRY_SERVER_ID'], label: process.env['AGENTRY_SERVER_LABEL'] }, dir: identityDir, version: packageVersion() })
   server.apiKeys = config.auth.mode !== 'production'
   // The local edition lets other computers pair with a one-time code; each gets its own key (see devices/devices.ts).
@@ -743,6 +764,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
     learningLimits: () => selfLearningLimits(ctx),
+    logs,
+    sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
   })
 
   ctx.effect(() => () => {
@@ -763,6 +786,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   ctx.effect(() => openStore(ctx, config.database, gateway, sweep, async (attached) => {
     sessionStore = attached
     await sandboxServices.load()
+    await gateway.ops.load()
     // DSH's computer use stays off while no agent or bot has the screen switch on (src/screen/host-switch.ts).
     const stopWatching = hostComputerUse.attach(ctx, attached, [LOCAL_OWNER as OwnerId])
     let stopChannels: () => Promise<void> = async () => undefined
@@ -864,6 +888,19 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     return () => { clearInterval(timer) }
   }, 'agents-api: problem sweep')
 
+  ctx.effect(() => {
+    // Chats and workflow runs past the days their owner chose, and old log files.
+    const run = () => { void gateway.ops.sweep() }
+    const first = setTimeout(run, 300_000)
+    const timer = setInterval(run, 3_600_000)
+    first.unref()
+    timer.unref()
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, 'agents-api: auto-delete')
+
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
     const parent = session.header?.parentSession
     if (session.header?.origin === 'subagent' && parent && sessionRegistry.get(parent)) {
@@ -955,6 +992,21 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       },
     }),
     'agents-api: /health',
+  )
+
+  // Numbers for Prometheus: 404 until an admin turns them on, then with a token of their own.
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: '/metrics',
+      auth: 'anonymous',
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        const { status, text } = req.method === 'GET' ? await gateway.ops.scrape(req.headers.authorization) : { status: 405, text: 'Send GET\n' }
+        res.writeHead(status, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(text)
+      },
+    }),
+    'agents-api: /metrics',
   )
 
   if (relay !== undefined) {

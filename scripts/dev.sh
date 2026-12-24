@@ -17,6 +17,8 @@ if [ -z "${AGENTRY_DATABASE_URL:-}" ]; then
   PGPASS=$(docker inspect agentry-postgres --format '{{range .Config.Env}}{{println .}}{{end}}' | sed -n 's/^POSTGRES_PASSWORD=//p')
   export AGENTRY_DATABASE_URL="postgres://agentry:${PGPASS}@127.0.0.1:55432/agentry"
 fi
+# DSH sends nothing to its makers (the Docker image has the same).
+export DSH_TELEMETRY_DISABLED=${DSH_TELEMETRY_DISABLED:-1}
 export AGENTRY_DEBUG_ERRORS=${AGENTRY_DEBUG_ERRORS:-1}
 
 cd "$ROOT"

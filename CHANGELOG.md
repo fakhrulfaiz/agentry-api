@@ -5,6 +5,14 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-24: Deleting a chat also removes the working folder Agentry made for it, DSH's log of it and of its subagents, and its lines in the learning index. They stayed on disk before. A folder the person chose, or one another chat works in, is never removed.
+- 2026-12-24: `GET /agents/storage`: what the owner's chats use, the largest chats, and what chats deleted earlier left behind; `POST /agents/storage/clear` removes that.
+- 2026-12-24: `GET/PUT /agents/storage/auto-delete`: delete chats and finished workflow runs not used for a number of days. Off by default. Starred, running, waiting and scheduled chats and those of bots and Kanban cards stay.
+- 2026-12-24: For admins, `/agents/monitoring`: health, the log (search, download, how much is kept), tracing (each turn as OTLP to an address, chat text only when turned on) and `/metrics` for Prometheus (off until turned on, with its own token). `GET /agents/me` says `can_monitor`. See [Storage, logs and monitoring](docs/operations.md).
+- 2026-12-24: The API keeps a log on disk with keys masked, 14 days and 100 MB by default, in `logs/` beside its server id.
+- 2026-12-24: New table `ops_settings` (Postgres migration `0040`, SQLite version 4). An older version does not open a SQLite file once this one did.
+- 2026-12-24: `docker/compose.yaml` limits each container's log to five files of 10 MB. `scripts/dev.sh` turns DSH's telemetry off, as the Docker image does.
+
 ## 0.8.0 - 2026-12-24
 
 - 2026-12-24: Fix: on Windows a chat in a Linux sandbox was given the PowerShell tool, so its commands failed there. It gets bash now.

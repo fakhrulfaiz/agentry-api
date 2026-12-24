@@ -18,6 +18,7 @@ tags:
   - name: Workflows
   - name: Agents
   - name: Environments
+  - name: Operations
   - name: Sessions
   - name: Subagents
   - name: Jobs
@@ -260,6 +261,7 @@ paths:
                   id: { type: string }
                   is_admin: { type: boolean }
                   can_manage_machines: { type: boolean }
+                  can_monitor: { type: boolean, description: Whether the owner sees `/v1/agents/monitoring`. }
   /v1/agents/admin/machines:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -1030,6 +1032,170 @@ paths:
         "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/storage:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show what the owner's chats use on disk
+      description: "Extension. Measured at most every 10 minutes unless `fresh=1`. `measuring` is true while it still runs: ask again after two seconds. `server` is null for a person who is not an admin."
+      tags: [Operations]
+      parameters:
+        - { name: fresh, in: query, schema: { type: string, enum: ["1"] } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Storage" } } } }
+  /v1/agents/storage/clear:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Remove the files of chats deleted earlier
+      description: "Extension. Working folders and logs whose chat is gone. Anything changed in the last 24 hours stays."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [what], properties: { what: { const: leftovers } } } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [removed, freed_bytes, failed], properties: { removed: { type: integer }, freed_bytes: { type: integer }, failed: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/storage/auto-delete:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show when old chats and workflow runs are deleted
+      description: "Extension. `preview` counts what would be deleted now, for the days in the query or for the saved ones."
+      tags: [Operations]
+      parameters:
+        - { name: chat_days, in: query, schema: { type: integer, minimum: 1, maximum: 3650 } }
+        - { name: run_days, in: query, schema: { type: integer, minimum: 1, maximum: 3650 } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/AutoDelete" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    put:
+      summary: Choose when old chats and workflow runs are deleted
+      description: "Extension. Null is never, the default; a missing field stays. Checked every hour. Starred, running and waiting chats, chats of bots and Kanban cards, and chats with a scheduled task are never deleted."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { chat_days: { type: [integer, "null"], minimum: 1, maximum: 3650 }, run_days: { type: [integer, "null"], minimum: 1, maximum: 3650 } } } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/AutoDelete" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/monitoring/health:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show how the service is doing
+      description: "Extension. Admin only. Turn numbers count from the start of the service, at most a day."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/logs:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Search the log
+      description: "Extension. Admin only. Newest first; `level` is the least serious one shown. Keys and tokens are masked before a line is written."
+      tags: [Operations]
+      parameters:
+        - { name: level, in: query, schema: { $ref: "#/components/schemas/LogLevel" } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: before, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [data, next], properties: { data: { type: array, items: { $ref: "#/components/schemas/LogLine" } }, next: { type: [string, "null"] } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      summary: Delete the log
+      description: "Extension. Admin only."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [freed_bytes], properties: { freed_bytes: { type: integer } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/logs/download:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Download the whole log
+      description: "Extension. Admin only. One JSON object per line, oldest first."
+      tags: [Operations]
+      responses:
+        "200": { description: The file., content: { application/x-ndjson: { schema: { type: string } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/logs/settings:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show how much log is kept
+      description: "Extension. Admin only."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/LogSettings" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      summary: Choose how much log is kept
+      description: "Extension. Admin only. A missing field stays."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LogSettings" } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/LogSettings" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/tracing:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show where traces go
+      description: "Extension. Admin only. The values of headers are never answered."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Tracing" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      summary: Choose where traces go
+      description: "Extension. Admin only. OTLP over HTTP (JSON). `headers` replaces the saved ones, `{}` removes them; without it they stay, unless the address moved to another host."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TracingUpdate" } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Tracing" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/tracing/test:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Send one test trace
+      description: "Extension. Admin only. Saves nothing."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TracingUpdate" } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [ok, status, error], properties: { ok: { type: boolean }, status: { type: [integer, "null"] }, error: { type: [string, "null"] } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/metrics:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show whether /metrics is on
+      description: "Extension. Admin only."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [enabled, path], properties: { enabled: { type: boolean }, path: { type: string }, token: { type: string, description: Only in the answer that turns it on. } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      summary: Turn /metrics on or off
+      description: "Extension. Admin only. Turning it on makes a new token, answered once."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [enabled], properties: { enabled: { type: boolean } } } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [enabled, path], properties: { enabled: { type: boolean }, path: { type: string }, token: { type: string, description: Only in the answer that turns it on. } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /metrics:
+    get:
+      summary: Numbers for Prometheus
+      description: "Outside `/v1`. 404 until an admin turns it on; then with `Authorization: Bearer <token>` from there. Has no names of people, chats or agents."
+      tags: [Operations]
+      responses:
+        "200": { description: Prometheus text format., content: { text/plain: { schema: { type: string } } } }
+        "401": { description: The token is missing or wrong. }
+        "404": { description: Metrics are off. }
   /v1/agents/addons:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -9476,6 +9642,45 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    LogLevel: { type: string, enum: [error, warn, info, debug] }
+    Storage:
+      type: object
+      required: [object, measured_at, measuring, parts, largest_chats, leftovers, server]
+      properties:
+        object: { const: storage }
+        measured_at: { type: [integer, "null"] }
+        measuring: { type: boolean }
+        parts: { type: array, items: { type: object, required: [id, bytes, count], properties: { id: { type: string, enum: [folders, history, files] }, bytes: { type: integer }, count: { type: integer } } } }
+        largest_chats: { type: array, maxItems: 10, items: { type: object, required: [session_id, title, bytes], properties: { session_id: { type: string }, title: { type: string }, bytes: { type: integer } } } }
+        leftovers: { type: object, required: [bytes, count, newest_at], properties: { bytes: { type: integer }, count: { type: integer }, newest_at: { type: [integer, "null"] } } }
+        server: { type: [object, "null"], properties: { disk_free_bytes: { type: [integer, "null"] }, disk_total_bytes: { type: [integer, "null"] }, database_bytes: { type: integer }, log_bytes: { type: integer } } }
+    AutoDelete:
+      type: object
+      required: [chat_days, run_days, preview, last_run]
+      properties:
+        chat_days: { type: [integer, "null"] }
+        run_days: { type: [integer, "null"] }
+        preview: { type: object, required: [chats, runs], properties: { chats: { type: integer }, runs: { type: integer } } }
+        last_run: { type: [object, "null"], properties: { at: { type: integer }, chats: { type: integer }, runs: { type: integer } } }
+    Health:
+      type: object
+      required: [object, version, started_at, status, checks, turns, turn_seconds, errors_day, running, waiting, memory_bytes]
+      properties:
+        object: { const: health }
+        version: { type: string }
+        started_at: { type: integer }
+        status: { type: string, enum: [ok, warning, failed] }
+        checks: { type: array, items: { type: object, required: [id, status, detail], properties: { id: { type: string }, status: { type: string, enum: [ok, warning, failed] }, detail: { type: string } } } }
+        turns: { type: object, properties: { hour: { type: object, properties: { total: { type: integer }, failed: { type: integer } } }, day: { type: object, properties: { total: { type: integer }, failed: { type: integer } } } } }
+        turn_seconds: { type: object, properties: { p50: { type: [number, "null"] }, p95: { type: [number, "null"] } } }
+        errors_day: { type: integer }
+        running: { type: integer }
+        waiting: { type: integer }
+        memory_bytes: { type: integer }
+    LogLine: { type: object, required: [id, at_ms, level, source, text], properties: { id: { type: string }, at_ms: { type: integer }, level: { $ref: "#/components/schemas/LogLevel" }, source: { type: string }, text: { type: string } } }
+    LogSettings: { type: object, properties: { level: { $ref: "#/components/schemas/LogLevel" }, keep_days: { type: integer, minimum: 1, maximum: 365 }, max_mb: { type: integer, minimum: 10, maximum: 5000 }, bytes: { type: integer, readOnly: true } } }
+    Tracing: { type: object, required: [enabled, url, header_names, include_text, last_sent_at, last_error], properties: { enabled: { type: boolean }, url: { type: string }, header_names: { type: array, items: { type: string } }, include_text: { type: boolean }, last_sent_at: { type: [integer, "null"] }, last_error: { type: [string, "null"] } } }
+    TracingUpdate: { type: object, properties: { enabled: { type: boolean }, url: { type: string }, include_text: { type: boolean }, headers: { type: object, writeOnly: true, additionalProperties: { type: string } } } }
     ModelCheckResult:
       type: object
       properties:

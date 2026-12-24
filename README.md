@@ -61,6 +61,7 @@ The answer comes as a stream of events. For an OpenAI SDK, set `baseURL` to `htt
 | [Configuration](docs/configuration.md) | Every field of the plugin, and the ways to sign in |
 | [Sandboxes](docs/sandbox.md) | Giving chats a sandbox |
 | [Backup](docs/backup.md) | Saving and restoring |
+| [Storage, logs and monitoring](docs/operations.md) | What is kept, deleting old chats, logs, tracing, Prometheus |
 | [Development](docs/development.md) | Running it in a DeepSeek Harness of your own, building, testing, the code |
 | [All documents](docs/README.md) and [changes](CHANGELOG.md) | Notes on each change |
 

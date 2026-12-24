@@ -665,6 +665,7 @@ describe('AgentsGateway', () => {
     const chunks: Buffer[] = []
     const res = {
       setHeader() {},
+      once() {},
       writeHead(_status: number, _headers?: unknown) {},
       write(chunk: string | Buffer) {
         chunks.push(Buffer.from(chunk))
@@ -685,6 +686,7 @@ describe('AgentsGateway', () => {
     const prefixChunks: Buffer[] = []
     const prefixRes = {
       setHeader() {},
+      once() {},
       writeHead() {},
       write(chunk: string | Buffer) {
         prefixChunks.push(Buffer.from(chunk))
@@ -714,6 +716,7 @@ describe('AgentsGateway', () => {
     const streamChunks: Buffer[] = []
     const streamRes = {
       setHeader() {},
+      once() {},
       writeHead() {},
       flushHeaders() {},
       write(chunk: string | Buffer) {
@@ -739,6 +742,7 @@ describe('AgentsGateway', () => {
     const jsonChunks: Buffer[] = []
     const jsonRes = {
       setHeader() {},
+      once() {},
       writeHead() {},
       write(chunk: string | Buffer) {
         jsonChunks.push(Buffer.from(chunk))

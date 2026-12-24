@@ -78,6 +78,9 @@ import { BROWSER_PROBE_COMMAND, browserMode, browserPorts, normalizeBrowserDefau
 import { PendingFunctionCalls } from './pending-function-calls.ts'
 import type { DelegatePresets } from './delegate/presets.ts'
 import { setDelegateRuntimeHost } from './delegate/host.ts'
+import { operationsRoutes } from './ops/routes.ts'
+import { Operations } from './ops/service.ts'
+import { SessionFiles } from './ops/session-files.ts'
 import { ScheduleApi } from './schedules.ts'
 import { CommandsApi, type CommandService, type CommandTarget } from './commands.ts'
 import { toolImageSource } from './files/tool-images.ts'
@@ -200,6 +203,8 @@ function need<T>(value: T | undefined): T {
 
 /** One tool call of a workflow; longer than a test, since tools may work for a while. */
 const WORKFLOW_TOOL_TIMEOUT_MS = 300_000
+
+const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
 
 /**
  * Request dispatcher registered on `ctx.webServer`.
@@ -332,6 +337,8 @@ export class AgentsGateway {
     return composioActions({ key: owner => this.ownerSecrets.get(owner, COMPOSIO_SECRET), url: this.composio.mcpUrl ?? DEFAULT_COMPOSIO_MCP_URL })
   }
   readonly workflowRunner: WorkflowRunner
+  /** Storage, auto-delete, logs, tracing, metrics and health. */
+  readonly ops: Operations
   private readonly kanbanDispatcher: KanbanDispatcher
   private readonly sessionCreate: SessionCreate
   private readonly sessionRoutes: SessionRoutes
@@ -546,6 +553,27 @@ export class AgentsGateway {
     this.schedule = options.schedule
     this.artifacts = options.artifacts
     this.keptFiles = options.artifacts === undefined ? folderKeptFiles(join(options.workspacesRoot, '.kept')) : s3KeptFiles(options.artifacts)
+    this.ops = new Operations({
+      store: () => this.store,
+      attached: () => this.#store,
+      files: new SessionFiles({ logs: () => options.sessionLogs?.(), workspacesRoot: options.workspacesRoot, warn: message => this.ctx.logger.warn(message) }),
+      keptRoot: options.artifacts === undefined ? join(options.workspacesRoot, '.kept') : undefined,
+      workspacesRoot: options.workspacesRoot,
+      scheduledSessions: async () => new Set((await this.schedule()?.catalog() ?? []).flatMap(entry => ['sessionId' in entry.target ? String(entry.target.sessionId) : '', ...entry.involvedSessionIds.map(String)])),
+      isBusy: (sessionId) => {
+        const live = this.sessionRegistry.get(sessionId)?.projector.status
+        const agent = (this.handles.get(sessionId)?.agent as { status?: string } | undefined)?.status
+        return live === 'in_progress' || live === 'requires_action' || (agent !== undefined && agent !== 'idle') || this.setups.has(sessionId) || this.openDelegations.isOpen(sessionId)
+      },
+      discard: (owner, sessionId) => this.discardSession(owner, sessionId),
+      logs: options.logs,
+      sandboxServices: this.sandboxServices,
+      activity: () => this.sessionRegistry.activity(),
+      secretsKey: options.secretsKey,
+      version: options.server?.version ?? '',
+      info: message => this.ctx.logger.info(message),
+      warn: message => this.ctx.logger.warn(message),
+    })
     const scheduleApi = new ScheduleApi({
       schedule: options.schedule,
       store: () => this.store,
@@ -696,7 +724,9 @@ export class AgentsGateway {
         return [...models].map(([model, provider]) => ({ model, provider }))
       },
     })
-    this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch })
+    // The local edition has one person, and it is theirs.
+    const isAdmin = (owner: OwnerId): boolean => options.devices !== undefined || (options.admins ?? []).includes(owner)
+    this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch, canMonitor: isAdmin })
     const coding = options.coding
     const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
     const signIns = signInRegistry(claudeSignIn, new CodexSignIn({ cli: coding?.codexLoginCli ?? 'codex', log: message => this.ctx.logger.warn(message) }))
@@ -1145,10 +1175,10 @@ export class AgentsGateway {
       ...addonRoutes(this.addons),
       ...sandboxServiceRoutes({
         services: this.sandboxServices,
-        // The local edition has one person, and it is theirs.
-        isAdmin: owner => options.devices !== undefined || (options.admins ?? []).includes(owner),
+        isAdmin,
         here: () => this.sandboxes.get('host') !== undefined,
       }),
+      ...operationsRoutes(() => this.ops, isAdmin),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
@@ -1231,6 +1261,7 @@ export class AgentsGateway {
       get toolRoutes() { return g.toolRoutes },
       get usage() { return g.usage },
       get problems() { return g.problems },
+      get ops() { return g.ops },
       get notifier() { return g.notifier },
       get publish() { return g.publish },
       get replays() { return g.replays },
@@ -1353,6 +1384,16 @@ export class AgentsGateway {
    * @param res - outgoing response.
    */
   async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const began = performance.now()
+    let pattern = 'other'
+    // `close` also comes when the client goes away first.
+    res.once('close', () => {
+      this.ops.metrics.request(METHODS.has(req.method ?? '') ? req.method! : 'other', pattern, res.statusCode, (performance.now() - began) / 1000, String(res.getHeader('content-type') ?? '').startsWith('text/event-stream'))
+    })
+    await this.answer(req, res, (found) => { pattern = found })
+  }
+
+  private async answer(req: IncomingMessage, res: ServerResponse, matched: (pattern: string) => void): Promise<void> {
     // The one route without a bearer token: a workflow's webhook address carries its own secret.
     const hook = req.method === 'POST' ? /\/agents\/workflows\/hooks\/([\w-]+)\/([\w-]+)\/?$/.exec(new URL(req.url ?? '/', 'http://localhost').pathname) : null
     if (hook !== null) {
@@ -1381,7 +1422,7 @@ export class AgentsGateway {
       return
     }
     try {
-      await this.dispatch(req, res, principal)
+      await this.dispatch(req, res, principal, matched)
     } catch (error: unknown) {
       if (error instanceof StoreUnavailableError) {
         if (res.headersSent) res.end()
@@ -1392,7 +1433,7 @@ export class AgentsGateway {
     }
   }
 
-  private async dispatch(req: IncomingMessage, res: ServerResponse, principal: Principal): Promise<void> {
+  private async dispatch(req: IncomingMessage, res: ServerResponse, principal: Principal, matched?: (pattern: string) => void): Promise<void> {
     if (!this.#knownOwners.has(principal.owner)) {
       await this.store.ensureOwner(principal.owner)
       this.#knownOwners.add(principal.owner)
@@ -1408,6 +1449,7 @@ export class AgentsGateway {
       if (route.method !== method) continue
       if (!route.pattern.includes(':') && !route.pattern.includes('*')) {
         if (subpath === route.pattern) {
+          matched?.(route.pattern)
           await route.handler(req, res, url, {}, principal)
           return
         }
@@ -1415,6 +1457,7 @@ export class AgentsGateway {
       }
       const params = matchRoute(route.pattern, subpath)
       if (params) {
+        matched?.(route.pattern)
         await route.handler(req, res, url, params, principal)
         return
       }

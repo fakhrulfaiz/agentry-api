@@ -104,6 +104,17 @@ export class SessionRegistry {
     return this.sessions.get(id)
   }
 
+  /** @returns how many live sessions have a turn in the making, and how many wait for a person. */
+  activity(): { running: number; waiting: number } {
+    let running = 0
+    let waiting = 0
+    for (const { projector } of this.sessions.values()) {
+      if (projector.status === 'in_progress') running += 1
+      else if (projector.status === 'requires_action') waiting += 1
+    }
+    return { running, waiting }
+  }
+
   /**
    * Wire resource of a live session.
    * @param id - session id.

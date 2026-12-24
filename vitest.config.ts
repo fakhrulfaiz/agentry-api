@@ -1,4 +1,5 @@
-import { resolve } from 'node:path'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import tsconfigPaths from 'vite-tsconfig-paths'
 import { defineConfig, type Plugin } from 'vitest/config'
@@ -16,5 +17,6 @@ export default defineConfig({
   // `tsconfig.dsh.json` extends DSH's tsconfig.base.json, which has no `include`:
   // the plugin applies its `paths` to every file, including this repository's tests.
   plugins: [standardDecoratorPlugin(), tsconfigPaths({ projects: ['./tsconfig.dsh.json'] })],
-  test: { include: ['tests/**/*.spec.ts'] },
+  // The service keeps its id and log in DSH's home; a test must not write in the person's own.
+  test: { include: ['tests/**/*.spec.ts'], env: { DSH_HOME: process.env['DSH_HOME'] ?? join(tmpdir(), 'agentry-api-tests-home') } },
 })

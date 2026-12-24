@@ -32,6 +32,8 @@ npx openapi-typescript openapi/agentry.yaml -o src/api/agentry.d.ts
 | `DELETE` | `/agents/environments/templates/{id}` | Delete one template. |
 | `GET` | `/agents/environments/providers` | List sandbox providers, their capabilities, the default, and `available` / `reason` / `version` ([docs/sandbox.md](sandbox.md)). |
 | `GET` `POST` | `/agents/sandbox-services` · `/{id}` · `/{id}/check` · `/test` · `/agents/sandbox-default` | Sandbox services: list with state, add, change, remove, ask again, try before adding, and where new work runs. Changes are for admins ([docs/sandbox.md](sandbox.md)). |
+| `GET` `POST` `PUT` | `/agents/storage` · `/clear` · `/auto-delete` | What the owner's chats use, clearing leftovers, deleting old chats ([Storage, logs and monitoring](operations.md)) |
+| `GET` `PUT` `POST` `DELETE` | `/agents/monitoring/health` · `/logs` · `/tracing` · `/metrics` | For admins: health, log, traces, Prometheus |
 | `POST` | `/agents/environments/{id}/start` · `/stop` · `/reset` | Agentry Sandbox lifecycle (`reset` takes `keep_workspace`); `local` answers 409 `environment_not_startable` ([docs/sandbox.md](sandbox.md#agentry-sandbox-sandbox-provider)). |
 | `POST` | `/agents/environments` | Create an environment. The `local` provider makes the directory `<workspaces>/<owner>/<environment_id>/`; `template_id` and `provider` select a template and provider. `template_id` and `session_id` must name the caller's records. |
 | `GET` | `/agents/environments` | List the caller's environments. |

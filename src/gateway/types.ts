@@ -99,6 +99,10 @@ export interface GatewayOptions {
   sandboxService?: { url: string; adminKey?: string }
   /** Fetch for the sandbox service's admin routes (tests point it at a fake). */
   adminFetch?: typeof fetch
+  /** The log on disk; absent: the log routes answer 501. */
+  logs?: import('../ops/logs.ts').LogBook
+  /** DSH's stored sessions, read at call time, so a deleted chat's log goes too; absent leaves them. */
+  sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** The bundled runtime payload's `runtime.json`, for `GET /agents/environments/runtimes`; absent means none. */
