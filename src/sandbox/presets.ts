@@ -63,6 +63,9 @@ export function agentryPresetRows(patchPath: string): PresetRow[] {
   throw new Error(`no preset-agentry rows in ${patchPath}`)
 }
 
+/** The shell of a sandbox is always bash, also when the API runs on Windows and its own chats get PowerShell. */
+const SHELL_OFF: Record<string, boolean> = { 'tool-bash': false, 'tool-pwsh': true }
+
 /** The sandbox preset's rows: the agentry rows inside one isolated group with the sandbox runtime. */
 export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: string; sandboxId: string; workspace: string }, extra: readonly PresetRow[] = []): PresetRow[] {
   return [{
@@ -75,7 +78,7 @@ export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: 
       { id: 'agentry-sbx-runtime', name: '@agentry/api/sandbox-runtime', config: { owner: sandbox.owner, sandboxId: sandbox.sandboxId, workspace: sandbox.workspace } },
       { id: 'agentry-sbx-working-directory', name: '@deepseek-ai/dsh-working-directory' },
       { id: 'agentry-sbx-bash', name: '@deepseek-ai/dsh-bash-sandbox', config: { timeoutMs: 60000 } },
-      ...base,
+      ...base.map(row => typeof row['id'] === 'string' && row['id'] in SHELL_OFF ? { ...row, disabled: SHELL_OFF[row['id']] } : row),
       ...extra,
     ],
   }]

@@ -80,6 +80,15 @@ describe('sandbox presets', () => {
     expect(presets.registered()).toEqual([])
   })
 
+  it('a sandbox gets bash and never PowerShell, whatever this machine runs', () => {
+    const base = agentryPresetRows(PATCH)
+    expect(base.find(row => row['id'] === 'tool-bash')).toHaveProperty('disabled')
+    const inside = sandboxPresetRows(base, { owner: 'o', sandboxId: 'sbx_9', workspace: '/w' })[0]!['config'] as PresetRow[]
+    expect(inside.filter(row => row['disabled'] !== true).map(row => row['id'])).toContain('tool-bash')
+    expect(inside.find(row => row['id'] === 'tool-bash')).toMatchObject({ disabled: false })
+    expect(inside.find(row => row['id'] === 'tool-pwsh')).toMatchObject({ disabled: true })
+  })
+
   it('rows: exactly one isolated group holding the runtime and every execution consumer; no credentials', () => {
     const base = agentryPresetRows(PATCH)
     const rows = sandboxPresetRows(base, { owner: 'o', sandboxId: 'sbx_9', workspace: '/w/o/sandbox-env_9' })

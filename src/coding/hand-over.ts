@@ -7,7 +7,7 @@
 import type { CodingToolId } from './adapter.ts'
 
 /** The tools that write code or run commands; the switch removes them from the agent. */
-export const CODE_WRITING_TOOLS = ['write', 'edit', 'bash', 'workflow', 'sandbox_exec', 'sandbox_push', 'load_workspace_dependencies']
+export const CODE_WRITING_TOOLS = ['write', 'edit', 'bash', 'pwsh', 'workflow', 'sandbox_exec', 'sandbox_push', 'load_workspace_dependencies']
 
 /** What the switch hides: the list above, plus `apply_patch`, which writes files too (a name a setup may lack, dropped quietly). */
 export const HAND_OVER_HIDDEN_TOOLS: readonly string[] = [...CODE_WRITING_TOOLS, 'apply_patch']
