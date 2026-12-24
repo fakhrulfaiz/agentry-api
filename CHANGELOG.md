@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+## 0.8.0 - 2026-12-24
+
 - 2026-12-24: Fix: on Windows a chat in a Linux sandbox was given the PowerShell tool, so its commands failed there. It gets bash now.
 - 2026-12-24: Fix: on Windows, Hand over all coding also takes the PowerShell tool away, like bash elsewhere.
 - 2026-12-24: Several sandbox services. `GET/POST /agents/sandbox-services` (and `/{id}`, `/{id}/check`, `/test`) list, add, change and remove them while the API runs; `POST /agents/sandbox-default` chooses where new sandboxes go, null for this machine. Only an admin changes them (the owner, in the desktop app). Keys are sealed with the secrets key and never answered; one service's key is never sent to another. `AGENTRY_SANDBOX_URL` keeps working as a service that is shown but not changed. An environment, a snapshot and a bot's computer say their `service_id`, and `POST /agents/environments` takes one. New table `sandbox_services` (Postgres migration `0039`, SQLite version 3).
