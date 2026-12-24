@@ -41,6 +41,14 @@ export function workflowVersionCollection(pool: pg.Pool): WorkflowVersionCollect
 export function workflowRunCollection(pool: pg.Pool): WorkflowRunCollection {
   const one = async (sql: string, values: unknown[]) => (await pool.query<{ body: WorkflowRunRecord }>(sql, values)).rows[0]?.body
   const get = (owner: OwnerId, id: string) => one('select body from workflow_runs where id = $1 and owner_id = $2', [id, owner])
+  const finished = async (owner: OwnerId, before: Date) => (await pool.query<{ id: string }>(
+    `select r.id from workflow_runs r where r.owner_id = $1 and r.created_at < $2 and not (r.status = any($3::text[]))
+       and not (r.source = 'schedule' and not exists (
+         select 1 from workflow_runs n where n.owner_id = r.owner_id and n.workflow_id = r.workflow_id and n.source = 'schedule'
+           and n.trigger_node_id = r.trigger_node_id and (n.created_at, n.id) > (r.created_at, r.id)))
+     order by r.created_at`,
+    [owner, before, ACTIVE_RUN_STATUSES],
+  )).rows.map(row => row.id)
   return {
     get,
     async insert(owner, run) {
@@ -84,6 +92,19 @@ export function workflowRunCollection(pool: pg.Pool): WorkflowRunCollection {
          order by created_at desc, id desc limit 1`,
         [owner, workflowId, triggerNodeId],
       )
+    },
+    async countFinished(owner, before) {
+      return (await finished(owner, before)).length
+    },
+    async deleteFinished(owner, before) {
+      const ids = await finished(owner, before)
+      for (let at = 0; at < ids.length; at += 500) {
+        const some = ids.slice(at, at + 500)
+        // Steps first: a crash part way leaves the run, so the next sweep finishes it.
+        await pool.query('delete from workflow_steps where owner_id = $1 and run_id = any($2::text[])', [owner, some])
+        await pool.query('delete from workflow_runs where owner_id = $1 and id = any($2::text[])', [owner, some])
+      }
+      return ids.length
     },
   }
 }

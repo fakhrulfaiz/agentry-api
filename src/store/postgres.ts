@@ -25,6 +25,7 @@ import type { AppToolRecord } from '../app-tools.ts'
 import { externalRunCollection } from './postgres-external-runs.ts'
 import type { AddonRecord } from '../addons/types.ts'
 import { sandboxServiceStore } from './postgres-sandbox-services.ts'
+import { opsSettingsStore } from './postgres-ops.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -463,6 +464,11 @@ export function storeOverPool(pool: pg.Pool, end: () => Promise<void>): Store {
     channelCodes: channelCodeStore(pool),
     channelConfigs: channelConfigStore(pool),
     sandboxServices: sandboxServiceStore(pool),
+    opsSettings: opsSettingsStore(pool),
+    async databaseInfo() {
+      const result = await pool.query<{ bytes: string }>('select pg_database_size(current_database())::text as bytes')
+      return { name: 'Postgres', bytes: Number(result.rows[0]?.bytes ?? 0) }
+    },
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),
@@ -580,6 +586,14 @@ export function storeOverPool(pool: pg.Pool, end: () => Promise<void>): Store {
           [RESUMABLE_STATUSES],
         )
         return result.rows.map(sessionFromDb)
+      },
+      async unused(owner, before) {
+        const result = await pool.query<{ id: string; body: { metadata?: Record<string, string> } }>(
+          'select id, body from sessions where owner_id = $1 and updated_at < $2 and not (status = any($3::text[])) order by updated_at, id',
+          [owner, before, RESUMABLE_STATUSES],
+        )
+        // Without a setup nothing says what kind of chat it is, so it is not offered.
+        return result.rows.flatMap(row => Object.keys(row.body).length === 0 ? [] : [{ id: row.id, metadata: row.body.metadata ?? {} }])
       },
       async ownersOf(ids) {
         const owners = new Map<string, OwnerId>()

@@ -21,11 +21,11 @@ describe('SQLite file lifecycle', () => {
     const db = new DatabaseSync(file)
     expect(db.prepare('select version from schema_version').all()).toEqual([{ version: SQLITE_SCHEMA_VERSION }])
     expect(db.prepare("select count(*) as n from sqlite_master where name in ('agents', 'addons')").get()).toEqual({ n: 2 })
-    db.exec('drop table sandbox_services; drop table addons; update schema_version set version = 1')
+    db.exec('drop index sessions_owner_updated_idx; drop table ops_settings; drop table sandbox_services; drop table addons; update schema_version set version = 1')
     db.close()
     await (await openSqliteStore(file)).close()
     const again = new DatabaseSync(file)
-    expect(again.prepare("select count(*) as n from sqlite_master where name = 'addons'").get()).toEqual({ n: 1 })
+    expect(again.prepare("select count(*) as n from sqlite_master where name in ('addons', 'ops_settings')").get()).toEqual({ n: 2 })
     again.close()
   })
 

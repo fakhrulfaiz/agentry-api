@@ -35,6 +35,16 @@ create index addons_owner_idx on addons (owner_id, created_at);`,
   created_at timestamptz not null default current_timestamp
 );`,
   },
+  {
+    version: 4,
+    sql: `create table ops_settings (
+  key text primary key,
+  body jsonb not null,
+  sealed text,
+  updated_at timestamptz not null default current_timestamp
+);
+create index sessions_owner_updated_idx on sessions (owner_id, updated_at);`,
+  },
 ]
 
 /** The schema version this build writes and understands. */

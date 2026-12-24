@@ -23,6 +23,10 @@ export function storeOnDatabase(db: DatabaseSync): Store {
   const base = storeOverPool(pool as unknown as pg.Pool, () => { close(); return Promise.resolve() })
   return {
     ...base,
+    databaseInfo: () => {
+      const one = (name: string): number => Number(Object.values(db.prepare(`pragma ${name}`).get() ?? {})[0] ?? 0)
+      return Promise.resolve({ name: 'SQLite', bytes: one('page_count') * one('page_size') })
+    },
     learningData: sqliteLearningData(base.learningData, pool),
     usage: sqliteUsage(base.usage, pool),
     channelState: keyPrefix => createSqliteState(db, keyPrefix),
