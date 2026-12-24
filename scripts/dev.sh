@@ -25,5 +25,9 @@ cd "$ROOT"
 echo "Building @agentry/api ..."
 pnpm build
 cd "$DSH_ROOT"
+# Names it answers to besides this computer's own (others get 403), as in docker/entrypoint.sh: containers call it by the default one.
+TRUST=()
+IFS=, read -ra NAMES <<< "${AGENTRY_TRUSTED_HOSTS:-host.docker.internal}"
+for name in "${NAMES[@]}"; do TRUST+=(--trusted-host "${name// /}"); done
 # --no-open: never open the DSH web page in a browser on start (user's decision 2026-12-05).
-exec pnpm dsh --profile agents --no-open
+exec pnpm dsh --profile agents --no-open "${TRUST[@]}"

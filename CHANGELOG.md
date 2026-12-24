@@ -11,7 +11,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 - 2026-12-24: For admins, `/agents/monitoring`: health, the log (search, download, how much is kept), tracing (each turn as OTLP to an address, chat text only when turned on) and `/metrics` for Prometheus (off until turned on, with its own token). `GET /agents/me` says `can_monitor`. See [Storage, logs and monitoring](docs/operations.md).
 - 2026-12-24: The API keeps a log on disk with keys masked, 14 days and 100 MB by default, in `logs/` beside its server id.
 - 2026-12-24: New table `ops_settings` (Postgres migration `0040`, SQLite version 4). An older version does not open a SQLite file once this one did.
-- 2026-12-24: `docker/compose.yaml` limits each container's log to five files of 10 MB. `scripts/dev.sh` turns DSH's telemetry off, as the Docker image does.
+- 2026-12-24: `docker/compose.yaml` limits each container's log to five files of 10 MB. `scripts/dev.sh` turns DSH's telemetry off and answers to `host.docker.internal` (`AGENTRY_TRUSTED_HOSTS`), as the Docker image does.
 
 ## 0.8.0 - 2026-12-24
 
