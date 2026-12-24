@@ -74,7 +74,7 @@ export function applyHostToolsRestrict(
 /** The tool names DSH's `tools.restrict()` refused as unknown, or `undefined` for any other error. */
 export function unknownRestrictNames(error: unknown): ReadonlySet<string> | undefined {
   const message = error instanceof Error ? error.message : ''
-  const match = /names unknown global tools? (.*?); known global tools:/su.exec(message)
+  const match = /names unknown (?:inherited|global) tools? (.*?); known (?:inherited|global) tools:/su.exec(message)
   if (match === null) return undefined
   return new Set([...match[1]!.matchAll(/"([^"]+)"/gu)].map(m => m[1]!))
 }

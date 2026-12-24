@@ -42,5 +42,5 @@ export const AGENT_NOTES_ORDER = 12
 export async function mountAgentNotes(agentCtx: Context, store: Store, owner: OwnerId, agent: Pick<OAIAgent, 'id' | 'learning'>): Promise<void> {
   const text = await agentNotesText(store, owner, agent)
   if (text === undefined || agentCtx.get('systemPrompt') === undefined) return
-  agentCtx.systemPrompt.section({ name: AGENT_NOTES_SECTION, order: AGENT_NOTES_ORDER, text })
+  agentCtx.systemPrompt.section({ name: AGENT_NOTES_SECTION, order: AGENT_NOTES_ORDER, text, interpolate: false })
 }

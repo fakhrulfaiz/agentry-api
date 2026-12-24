@@ -2,6 +2,7 @@
  * Saved-agent record construction. Storage lives in `store/`.
  */
 
+import { AGENTRY_BOT_ID } from './agent-kind.ts'
 import { cleanAlwaysAllow } from './approvals/levels.ts'
 import { randomUUID } from 'node:crypto'
 import { descriptionOf } from './agent-description.ts'
@@ -83,13 +84,14 @@ export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAI
   const groups = params.tool_groups === undefined ? (oldGroups ?? undefined) : params.tool_groups === null ? undefined : { ...params.tool_groups }
   const preset = params.preset === undefined ? oldPreset : params.preset
   // A sent `mcp_servers` replaces the stored list (`[]` or `null` clears it); omitted keeps it.
+  // Agentry itself keeps `[]` (use none): without a list it uses every add-on that is on.
   const servers = params.mcp_servers === undefined ? oldServers : params.mcp_servers === null ? undefined : [...params.mcp_servers]
   // `brain: 'default'` and `runs_on: 'default'` drop the agent's own choice (see `UpdateAgentParams`); `rest` carries the old one.
   if (params.brain === 'default') delete rest.brain
   if (params.runs_on === 'default') delete rest.runs_on
   return {
     ...rest,
-    ...(servers != null && servers.length > 0 ? { mcp_servers: servers } : {}),
+    ...(servers != null && (servers.length > 0 || existing.id === AGENTRY_BOT_ID) ? { mcp_servers: servers } : {}),
     ...(groups !== undefined && Object.keys(groups).length > 0 ? { tool_groups: groups } : {}),
     ...(preset != null ? { preset } : {}),
     updated_at: Math.floor(Date.now() / 1000),

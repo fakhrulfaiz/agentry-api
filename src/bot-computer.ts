@@ -53,7 +53,10 @@ export class BotComputers {
    * @returns the environment id the turn runs in, or `undefined` for the server.
    */
   async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
-    const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
+    const room = roomId === undefined ? undefined : await getRoom(this.#deps.store, owner, roomId)
+    // A chat over the app's pages sets things up: it has no shell, so no computer is started for it.
+    if (room?.place === 'app') return this.#deps.thisComputer?.(owner)
+    const override = room?.computer
     if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : this.#deps.thisComputer?.(owner)
     if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : this.#deps.thisComputer?.(owner)
     const bot = await getBot(this.#deps.store, owner, botId)
@@ -329,5 +332,5 @@ export async function resolveComputerNote(deps: ComputerNoteDeps, owner: OwnerId
 /** Registers the "Your computer" section for a bot chat; after the bot's other sections and before the room transcript. */
 export function mountBotComputerNote(agentCtx: Context, text: string): void {
   if (agentCtx.get('systemPrompt') === undefined) return
-  agentCtx.systemPrompt.section({ name: BOT_COMPUTER_SECTION, order: 13.5, text })
+  agentCtx.systemPrompt.section({ name: BOT_COMPUTER_SECTION, order: 13.5, text, interpolate: false })
 }

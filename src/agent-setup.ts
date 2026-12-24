@@ -26,7 +26,7 @@ import { toolTokens, type CatalogTool } from './tool-catalog.ts'
 import { COMPOSIO_KEPT_TOOLS } from './composio-relay.ts'
 import { groupOfTool } from './tool-groups.ts'
 import { MAKER_AGENT_ID } from './builtin-agents.ts'
-import { isBotAgent } from './agent-kind.ts'
+import { AGENTRY_BOT_ID, isBotAgent } from './agent-kind.ts'
 import type { BotMounters } from './bots-seam.ts'
 import { mountAgentInstructions } from './mount-instructions.ts'
 import { mountAgentNotes } from './mount-agent-notes.ts'
@@ -51,7 +51,7 @@ import { effectiveGrants } from './composio-grants.ts'
 import { DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
 import type { ComposioRelay } from './composio-relay.ts'
 import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools, normalizeServerName, parseMcpPublicName } from './mount-mcp-tools.ts'
-import { recordMountedTools, serverTool, serversForMount } from './mcp-servers.ts'
+import { addonServerIds, recordMountedTools, serverTool, serversForMount } from './mcp-servers.ts'
 import { schemaTokens } from './tool-tokens.ts'
 import { resolveMcpVaultRefs, usesVaultRefs } from './mcp-vault-refs.ts'
 import { mountFunctionTools } from './mount-function-tools.ts'
@@ -248,12 +248,14 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     if (agent.id === MAKER_AGENT_ID) {
       host.bots?.mountMakerTools(scopeCtx, { owner, agent, sessionId })
     }
+    // The crowned Agentry bot is built in, but learns and uses apps like any bot.
+    const ownable = agent.built_in !== true || isBotAgent(agent)
     // A saved agent that keeps notes can save them while it talks (the review shares the same writes).
-    if (agent.built_in !== true && learningOf(agent).memory) {
+    if (ownable && learningOf(agent).memory) {
       mountRememberTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, emit: sessionId === undefined ? undefined : event => { host.emitLearning(sessionId, event) } })
     }
     // A saved agent that learns can look back through its own past chats (owner + agent only).
-    if (agent.built_in !== true && learningOf(agent).enabled) {
+    if (ownable && learningOf(agent).enabled) {
       mountSessionSearchTool(scopeCtx, { owner, store: host.store, agentId: agent.id, sessionId, autoApprove: learningOf(agent).auto_approve })
       mountLearnTool(scopeCtx, { owner, agentId: agent.id, memory: learningOf(agent).memory, autoApprove: learningOf(agent).auto_approve, sessionId, service: () => { try { return (host.ctx as { get?: (name: string, strict?: boolean) => unknown }).get?.('selfLearning', false) as SelfLearningService | undefined } catch { return undefined } } })
     }
@@ -340,7 +342,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // The owner's registry servers this agent (or this chat) uses: one deterministic order (by label), after the inline servers,
     // and ahead of the owner's Composio tool, so the per-agent block of the tool list is the same on every start. A server that
     // is gone, or that mounts under the same name as an inline one, is left out.
-    const registry = await serversForMount(host.store, owner, agent.mcp_servers)
+    // Agentry has every add-on that is on until the owner picks; any other agent has what was picked for it.
+    const registry = await serversForMount(host.store, owner, agent.mcp_servers ?? (agent.id === AGENTRY_BOT_ID ? await addonServerIds(host.store, owner) : undefined))
     for (const id of registry.missing) host.ctx.logger.warn(`agents-api: MCP server ${id} of agent ${agent.id} no longer exists; skipped`)
     const taken = new Set(mcpTools.map(tool => normalizeServerName(tool.server_label)))
     const registryUsed = registry.records.filter((record) => {
@@ -367,7 +370,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     if (ownerTool !== undefined) mcpTools.push(ownerTool)
     // The owner's stored wrapper tools ride on the same Composio connection; the built-in assistant gets none.
     const hasComposio = mcpTools.some(tool => tool.server_label === host.composio.serverLabel)
-    const stored = hasComposio && agent.built_in !== true && plan.modes['apps'] !== 'off' ? await host.storedAppTools(owner) : undefined
+    const stored = hasComposio && ownable && plan.modes['apps'] !== 'off' ? await host.storedAppTools(owner) : undefined
     for (const record of stored ?? []) appToolNames.set(record.name, 'apps')
     if (plan.modes['apps'] !== 'off') {
       mountComposioAppTools(appsCtx, {

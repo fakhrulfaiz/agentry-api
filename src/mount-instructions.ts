@@ -64,13 +64,15 @@ export function mountAgentInstructions(
   }
   const identity = agentIdentityLine(name)
   if (identity !== undefined) {
-    agentCtx.systemPrompt.section({ name: AGENTS_API_IDENTITY_SECTION, order: AGENTS_API_IDENTITY_ORDER, text: identity })
+    agentCtx.systemPrompt.section({ name: AGENTS_API_IDENTITY_SECTION, order: AGENTS_API_IDENTITY_ORDER, text: identity, interpolate: false })
   }
   if (text.length > 0) {
     agentCtx.systemPrompt.section({
       name: AGENTS_API_INSTRUCTIONS_SECTION,
       order: AGENTS_API_INSTRUCTIONS_ORDER,
       text,
+      // The owner's words: `{{x}}` in them is text, not a DSH prompt variable.
+      interpolate: false,
     })
   }
   agentCtx.systemPrompt.section({

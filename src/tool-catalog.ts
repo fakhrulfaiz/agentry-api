@@ -14,6 +14,10 @@ import { APP_TOOLS, mountComposioAppTools } from './mount-composio-app-tools.ts'
 import { mountAgentTools } from './mount-agent-tools.ts'
 import { mountAgentryAppTools } from './mount-agentry-apps.ts'
 import { mountAgentryTools } from './mount-agentry-tools.ts'
+import { BOT_SETTINGS } from './bot-settings-tools.ts'
+import { KANBAN_BOARD } from './kanban/tools.ts'
+import { mountOnDemandTool } from './on-demand-tools.ts'
+import { WORKFLOW_BUILDER } from './workflows/mcp.ts'
 import { mountDelegation } from './delegation/tool.ts'
 import { mountLearnTool } from './mount-learn-tool.ts'
 import { mountPublish } from './mount-publish.ts'
@@ -77,6 +81,7 @@ export function ownToolCatalog(): ReadonlyMap<string, CatalogTool> {
   const owner = 'catalog' as never
   mountAgentTools(ctx, { owner, store: stub, defaultModel: 'model' })
   mountAgentryTools(ctx, { owner, store: stub, sessionId: 'catalog', defaultModel: 'model', builtinAgentIds: new Set(), library: { builtin: async () => [], sources: async () => [], draft: stub }, describe: stub, moveChat: async () => false })
+  for (const spec of [WORKFLOW_BUILDER, KANBAN_BOARD, BOT_SETTINGS]) mountOnDemandTool(ctx, spec, stub)
   mountAgentryAppTools(ctx, { owner, store: stub, sessionId: 'catalog', key: async () => undefined, url: '', watch: () => {}, reserved: async () => new Set(), isWrite: () => false, scope: 'bot' })
   mountSandboxTools(ctx, { owner, store: stub, provider: stub, provision: stub, destroy: stub, describe: stub })
   mountSkillTools(ctx, { owner, deps: stub, agentId: async () => undefined })

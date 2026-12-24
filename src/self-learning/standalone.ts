@@ -270,12 +270,13 @@ export function registerStandalone(
     }
 
     const notes = activeNotes(config.memoryDir, principal)
-    const systemPrompt = (scope as { systemPrompt?: { section(section: { name: string; order: number; text: string }): Disposer } }).systemPrompt
+    const systemPrompt = (scope as { systemPrompt?: { section(section: { name: string; order: number; text: string; interpolate?: boolean }): Disposer } }).systemPrompt
     if (notes.length === 0 || systemPrompt === undefined) return
     const offSection = systemPrompt.section({
       name: STANDALONE_MEMORY_SECTION,
       order: MEMORY_SECTION_ORDER,
       text: memoryBlockText(notes.map(content => ({ content }))),
+      interpolate: false,
     })
     if (typeof offSection === 'function') disposers.push(offSection)
   }

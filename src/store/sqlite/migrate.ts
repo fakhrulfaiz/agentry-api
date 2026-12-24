@@ -13,8 +13,20 @@ export interface SqliteUpgrade {
   sql: string
 }
 
-/** Upgrades after version 1, ordered by `version` starting at 2. Empty for v1. */
-export const UPGRADES: SqliteUpgrade[] = []
+/** Upgrades after version 1, ordered by `version` starting at 2. A new table also goes into `store/migrations/` for Postgres. */
+export const UPGRADES: SqliteUpgrade[] = [
+  {
+    version: 2,
+    sql: `create table addons (
+  id text primary key,
+  owner_id text not null references owners (id),
+  body jsonb not null,
+  created_at timestamptz not null,
+  updated_at timestamptz not null
+);
+create index addons_owner_idx on addons (owner_id, created_at);`,
+  },
+]
 
 /** The schema version this build writes and understands. */
 export const SQLITE_SCHEMA_VERSION: number = UPGRADES.reduce((top, step) => Math.max(top, step.version), 1)

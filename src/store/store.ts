@@ -11,6 +11,7 @@ import type { Workflow, WorkflowRunRecord, WorkflowStepRecord, WorkflowStepStatu
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AppToolRecord } from '../app-tools.ts'
 import type { ExternalRun } from '../coding/runs.ts'
+import type { AddonRecord } from '../addons/types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -625,6 +626,8 @@ export interface Store {
   agentryPresets: OwnedCollection<AgentryPreset>
   /** The owner's MCP server registry (`mcp-servers.ts`). */
   mcpServers: OwnedCollection<McpServerRecord>
+  /** Programs that bring chat tools and workflow nodes (`addons/`). */
+  addons: OwnedCollection<AddonRecord>
   kanbanCards: OwnedCollection<KanbanCard>
   workflows: OwnedCollection<Workflow>
   workflowVersions: WorkflowVersionCollection
@@ -906,6 +909,7 @@ export function guardStore(store: Store): Store {
     botDepartments: guardCollection(store.botDepartments),
     agentryPresets: guardCollection(store.agentryPresets),
     mcpServers: guardCollection(store.mcpServers),
+    addons: guardCollection(store.addons),
     kanbanCards: guardCollection(store.kanbanCards),
     workflows: guardCollection(store.workflows),
     workflowVersions: guardAll(store.workflowVersions),

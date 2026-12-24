@@ -4,6 +4,7 @@
  */
 
 import type { KanbanCard } from '../../src/kanban/card.ts'
+import type { AddonRecord } from '../../src/addons/types.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowRunRecord, type WorkflowStepRecord, type WorkflowVersionRecord } from '../../src/workflows/types.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
 import type { ExternalRun } from '../../src/coding/runs.ts'
@@ -120,6 +121,7 @@ export class MemoryStore implements Store {
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
   readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()
+  readonly addons: OwnedCollection<AddonRecord> = this.#collection<AddonRecord>()
   readonly #kanbanRecords: OwnedCollection<KanbanCard> = this.#collection<KanbanCard>()
   /** Owner and latest status per card, for `kanbanOwners`. */
   readonly #kanbanSeen = new Map<string, { owner: OwnerId; status: string }>()

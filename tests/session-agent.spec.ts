@@ -35,7 +35,8 @@ describe('a bot\'s existing chat after the bot changed', () => {
     // Neither brief names a tool its place does not have.
     for (const [agent, tools] of [[crown, AGENTRY_BOT_TOOLS], [app, AGENTRY_APP_TOOLS]] as const) {
       const other = agent === crown ? AGENTRY_APP_TOOLS : AGENTRY_BOT_TOOLS
-      for (const name of other) if (!tools.includes(name)) expect(agent.instructions).not.toMatch(new RegExp(`\\b${name}\\b`, 'u'))
+      // `write`, `edit` and the like are ordinary words too.
+      for (const name of other) if (!tools.includes(name) && name.includes('_')) expect(agent.instructions).not.toMatch(new RegExp(`\\b${name}\\b`, 'u'))
     }
     expect(agentryAt({ ...crown, id: 'bot_1' }, 'app').instructions).toBe(crown.instructions)
 

@@ -41,7 +41,7 @@ function botWire(bot: BotProfile, agent?: Pick<OAIAgent, 'preset' | 'tool_groups
   // The tool settings live on the bot's agent row (a bot is an agent).
   out.preset = agent?.preset ?? null
   out.tool_groups = agent?.tool_groups ?? {}
-  out.mcp_servers = agent?.mcp_servers ?? []
+  out.mcp_servers = agent?.mcp_servers ?? (isCrownedBot(bot.id) ? null : [])
   out.hand_over_coding = agent?.hand_over_coding ?? false
   // What is in effect: the bot's own choice (null: Agentry's loop on purpose), else the owner's default.
   const chosen = agent !== undefined && hasChosen(agent)

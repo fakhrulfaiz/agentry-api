@@ -8,7 +8,7 @@ describe('host tools mask', () => {
     const ctx = { tools: { restrict: (f: { allow?: string[]; deny: string[] }) => {
       calls.push(f)
       const unknown = [...(f.allow ?? []), ...f.deny].filter(n => !known.has(n))
-      if (unknown.length > 0) throw new Error(`tools.restrict() names unknown global tools ${unknown.map(n => `"${n}"`).join(', ')}; known global tools: read`)
+      if (unknown.length > 0) throw new Error(`tools.restrict() names unknown inherited tools ${unknown.map(n => `"${n}"`).join(', ')}; known inherited tools: read`)
       return () => {}
     } } }
     expect(() => applyHostToolsRestrict(ctx as never, { allow: ['read', 'glob'], deny: [] }, new Set())).toThrow(/unknown/)
@@ -23,7 +23,7 @@ describe('host tools mask', () => {
     const ctx = { tools: { restrict: (f: { deny: string[] }) => {
       calls.push(f)
       const unknown = f.deny.filter(n => !known.has(n))
-      if (unknown.length > 0) throw new Error(`tools.restrict() names unknown global tools ${unknown.map(n => `"${n}"`).join(', ')}; known global tools: read`)
+      if (unknown.length > 0) throw new Error(`tools.restrict() names unknown inherited tools ${unknown.map(n => `"${n}"`).join(', ')}; known inherited tools: read`)
       return () => {}
     } } }
     applyHostToolsRestrict(ctx as never, null, new Set(['delegate']), false, [], ['delegate'])

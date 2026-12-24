@@ -7,7 +7,7 @@
 import { CODING_TOOL_IDS } from './coding/adapter.ts'
 import { descriptionOf, DESCRIPTION_MAX } from './agent-description.ts'
 import { materializeAgent, updatedAgent } from './agent-records.ts'
-import { BOT_KIND, getSavedAgent, isBotAgent, isCrownedAgent, listSavedAgents } from './agent-kind.ts'
+import { BOT_KIND, getSavedAgent, isBotAgent, CROWN_AGENT_SETTINGS, isCrownedAgent, listSavedAgents } from './agent-kind.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { validateAppGrants } from './composio-grants.ts'
@@ -180,9 +180,9 @@ export async function updateSavedAgent(store: Store, owner: OwnerId, id: string,
   await validateAgentParams(params, owner, store)
   const existing = await store.agents.get(owner, id)
   if (existing === undefined) return undefined
-  // The crown's setup is Agentry's own; what runs it is the owner's choice.
-  if (isCrownedAgent(existing) && Object.keys(params).some(key => key !== 'model' && key !== 'runs_on')) {
-    throw new AgentInputError('Agentry is managed by Agentry: only what it runs on and its model can be changed')
+  // The crown's name, brief and tool list are Agentry's own; how it works is the owner's choice.
+  if (isCrownedAgent(existing) && Object.keys(params).some(key => !CROWN_AGENT_SETTINGS.includes(key as never))) {
+    throw new AgentInputError('Agentry\'s name, instructions and tool list are fixed; its model, apps, skills, tool groups and the like can be changed')
   }
   const replacement = updatedAgent(existing, params)
   if (descriptionOf(replacement) === '') throw new AgentInputError('description must not be empty')

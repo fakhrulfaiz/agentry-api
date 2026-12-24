@@ -1284,6 +1284,10 @@ export interface McpServerRecord {
   required: boolean
   tools: McpServerTool[] | null
   last_test: McpLastTest | null
+  /** The add-on (`addons/`) that brought it; its address, key and on/off follow that. */
+  addon_id?: string
+  /** Its add-on is switched off: kept, with who uses it, but no chat mounts it. */
+  off?: true
   created_at: number
   updated_at: number
 }

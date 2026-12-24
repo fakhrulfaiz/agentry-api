@@ -1,3 +1,4 @@
+import { botsEnabled } from './support/features.ts'
 import { healthResponse } from '../src/index.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { EventEmitter } from 'node:events'
@@ -165,7 +166,7 @@ function fakeContext(options?: {
               },
               restrict: (filter) => {
                 if (filter.deny?.includes('missing_host_tool') || filter.allow?.includes('missing_host_tool')) {
-                  throw new Error('tools.restrict() names unknown global tool "missing_host_tool"; known global tools: web_search, web_fetch')
+                  throw new Error('tools.restrict() names unknown inherited tool "missing_host_tool"; known inherited tools: web_search, web_fetch')
                 }
                 restrictCalls.push(filter)
                 return () => undefined
@@ -950,7 +951,7 @@ describe('AgentsGateway', () => {
         environment: { type: 'none' },
       }),
     })).status).toBe(200)
-    expect(restrictCalls).toEqual([{ deny: ['web_search', 'plugin_manager', ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] }])
+    expect(restrictCalls).toEqual([{ deny: ['web_search', 'plugin_manager', ...(botsEnabled ? [] : ['agentry_bots']), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] }])
 
     expect((await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -962,7 +963,7 @@ describe('AgentsGateway', () => {
         environment: { type: 'none' },
       }),
     })).status).toBe(200)
-    expect(restrictCalls.at(-1)).toEqual({ allow: ['web_fetch'], deny: ['web_search', 'plugin_manager', ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] })
+    expect(restrictCalls.at(-1)).toEqual({ allow: ['web_fetch'], deny: ['web_search', 'plugin_manager', ...(botsEnabled ? [] : ['agentry_bots']), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] })
 
     await expectSetupFailed(store, await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -989,6 +990,7 @@ describe('AgentsGateway', () => {
       name: 'agents-api:instructions',
       order: 10,
       text: 'be brief',
+      interpolate: false,
     }])
 
     promptSections.length = 0

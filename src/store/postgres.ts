@@ -23,6 +23,7 @@ import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
 import { externalRunCollection } from './postgres-external-runs.ts'
+import type { AddonRecord } from '../addons/types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -46,7 +47,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'addons' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -55,7 +56,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'addons' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -424,6 +425,7 @@ export function storeOverPool(pool: pg.Pool, end: () => Promise<void>): Store {
     botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),
     agentryPresets: ownedCollection(pool, plainTable<AgentryPreset>('agentry_presets')),
     mcpServers: ownedCollection(pool, plainTable<McpServerRecord>('mcp_servers')),
+    addons: ownedCollection(pool, plainTable<AddonRecord>('addons')),
     kanbanCards: ownedCollection(pool, plainTable<KanbanCard>('kanban_cards')),
     workflows: ownedCollection(pool, plainTable<Workflow>('workflows')),
     workflowVersions: workflowVersionCollection(pool),

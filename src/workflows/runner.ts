@@ -57,6 +57,8 @@ export interface WorkflowRunnerDeps {
   executeCodeStep?(step: StepContext): Promise<{ output: string }>
   executeHttpStep?(step: StepContext): Promise<{ output: string }>
   executeAppStep?(step: StepContext): Promise<{ output: string }>
+  executeAddonStep?(step: StepContext): Promise<{ output: string; branches?: string[] }>
+  executeToolStep?(step: StepContext): Promise<{ output: string }>
   notify(owner: OwnerId, item: { key: string; title: string; detail: string }): Promise<void>
   maxConcurrentSteps?: number
   maxStepsPerRun?: number
@@ -152,7 +154,7 @@ export class WorkflowRunner {
   private readonly starts = new OwnerLock()
   private readonly inflight = new Set<Promise<void>>()
   private readonly controllers = new Map<string, AbortController>()
-  /** The branches a decide step chose, kept until its step record is written. */
+  /** The branches a step chose, kept until its step record is written. */
   private readonly chosen = new Map<string, string[]>()
   private readonly waiting = new Set<string>()
   private recovered = false
@@ -513,14 +515,20 @@ export class WorkflowRunner {
       }
       if (items === undefined) return once(step.id, input, refs)
       const results: unknown[] = []
+      // A step run for each item goes every way that one of its items went.
+      const ways = new Set<string>()
       for (const [index, item] of items.entries()) {
         const own: Refs = { input: refs.input, byName: new Map([...refs.byName, ['item', textOf(item)], ['index', String(index)]]) }
         try {
           results.push(parsed(await once(`${step.id}-${String(index)}`, textOf(item), own)))
+          for (const way of this.chosen.get(`${step.id}-${String(index)}`) ?? []) ways.add(way)
         } catch (error: unknown) {
           throw new Error(`item ${String(index + 1)} of ${String(items.length)}: ${messageOf(error)}`)
+        } finally {
+          this.chosen.delete(`${step.id}-${String(index)}`)
         }
       }
+      if (ways.size > 0) this.chosen.set(step.id, [...ways])
       return JSON.stringify(results)
     }
     const work = async () => {
@@ -568,19 +576,20 @@ export class WorkflowRunner {
 
   private async perform(context: StepContext): Promise<string> {
     const { kind } = context.node
-    const llm = kind === 'llm' ? await this.deps.executeLlmStep(context) : undefined
-    if (llm?.branches !== undefined) this.chosen.set(context.stepId, llm.branches)
+    const branching = kind === 'llm' ? await this.deps.executeLlmStep(context) : kind === 'addon' ? await this.executor('executeAddonStep')(context) : undefined
+    if (branching?.branches !== undefined) this.chosen.set(context.stepId, branching.branches)
     const { output } = kind === 'agent' ? await this.deps.executeAgentStep(context)
-      : llm !== undefined ? llm
+      : branching !== undefined ? branching
         : kind === 'code' ? await this.executor('executeCodeStep')(context)
           : kind === 'http' ? await this.executor('executeHttpStep')(context)
             : kind === 'app' ? await this.executor('executeAppStep')(context)
-              : kind === 'set' ? await runSetStep(context)
-                : await this.sendNotice(context)
+              : kind === 'tool' ? await this.executor('executeToolStep')(context)
+                : kind === 'set' ? await runSetStep(context)
+                  : await this.sendNotice(context)
     return output
   }
 
-  private executor(name: 'executeCodeStep' | 'executeHttpStep' | 'executeAppStep'): (step: StepContext) => Promise<{ output: string }> {
+  private executor(name: 'executeCodeStep' | 'executeHttpStep' | 'executeAppStep' | 'executeAddonStep' | 'executeToolStep'): (step: StepContext) => Promise<{ output: string; branches?: string[] }> {
     const run = this.deps[name]
     if (run === undefined) throw new Error('this server cannot run that step')
     return run

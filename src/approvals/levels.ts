@@ -8,6 +8,7 @@
  */
 
 import { slugsInCall } from '../composio-grants.ts'
+import { innerTool } from '../on-demand-tools.ts'
 import type { ApprovalMode } from '../types.ts'
 
 export const APPROVAL_MODES: readonly ApprovalMode[] = ['ask', 'edits', 'full']
@@ -86,7 +87,8 @@ export function describeRequest(req: { toolName: string; reason?: string | undef
   const file = FILE_TOOLS.has(req.toolName) && target === 'workspace-write'
   if (ALWAYS_ASK_TOOLS.has(req.toolName)) return { alwaysAsk: true, file: false }
   const args = (call?.arguments ?? {}) as Record<string, unknown>
-  if (req.toolName === 'bash') {
+  // On Windows the shell is `pwsh`: there too only this command is remembered, never the whole tool.
+  if (req.toolName === 'bash' || req.toolName === 'pwsh') {
     const command = typeof args['command'] === 'string' ? args['command'].trim() : ''
     return { alwaysAsk: false, file: false, ...(command === '' || command.length > KEY_MAX ? {} : { keys: [`cmd:${command}`] }) }
   }
@@ -95,6 +97,9 @@ export function describeRequest(req: { toolName: string; reason?: string | undef
     const keys = slugs === 'malformed' ? [] : [...new Set(slugs)].map(slug => `composio:${slug}`)
     return { alwaysAsk: false, file: false, ...(keys.length === 0 || keys.length > 5 ? {} : { keys }) }
   }
+  // One tool that stands for many: "Always allow" is for the one that ran.
+  const inner = innerTool(req.toolName, args)
+  if (inner !== undefined) return { alwaysAsk: false, file: false, keys: [`tool:${req.toolName}.${inner}`] }
   // An escalated file tool is remembered with its target, so "write in the workspace" never allows "write anywhere".
   return { alwaysAsk: false, file, keys: [target === undefined ? `tool:${req.toolName}` : `tool:${req.toolName}@${target}`] }
 }

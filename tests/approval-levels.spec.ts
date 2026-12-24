@@ -50,6 +50,25 @@ describe('approval levels', () => {
     expect(h.bridge.pending('sess_1').map(a => a.type === 'approval' && a.tool_name)).toEqual(['write', 'bash'])
   })
 
+  it('on Windows remembers one PowerShell command, never every later one', async () => {
+    const { h, calls, state } = levelled('ask', ['tool:pwsh@danger-full-access'])
+    const outside = { reason: 'escalate sandbox to danger-full-access: outside the folder' }
+    calls.record('call_pwsh', 'pwsh', { command: 'Get-Date' })
+    h.log('sess_1', 'approval/asked', { id: 'x', toolName: 'pwsh', callId: 'call_pwsh' })
+    // An entry saved before for the whole tool does not count any more.
+    const first = h.approve(request(h, 'pwsh', outside))
+    await h.flush()
+    h.bridge.answer('sess_1', 'x', 'approve', undefined, { remember: true })
+    await expect(first).resolves.toBe('allowed-once')
+    await h.flush()
+    expect(state.alwaysAllow).toContain('cmd:Get-Date')
+    await expect(h.approve(request(h, 'pwsh', outside))).resolves.toBe('allowed-once')
+    calls.record('call_other', 'pwsh', { command: 'Remove-Item C:\\ -Recurse' })
+    void h.approve(request(h, 'pwsh', { ...outside, callId: 'call_other' }))
+    await h.flush()
+    expect(h.bridge.pending('sess_1')).toHaveLength(1)
+  })
+
   it('asks as before on ask', async () => {
     const { h } = levelled('ask')
     void h.approve(request(h, 'bash'))

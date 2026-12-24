@@ -14,15 +14,19 @@ beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'agentry-sqlite-')) })
 afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
 describe('SQLite file lifecycle', () => {
-  it('a new file gets the v1 schema and schema_version 1', async () => {
+  it('a new file gets every upgrade, and a version 1 file gets the newer tables', async () => {
     const file = join(dir, 'a.db')
     const store = await openSqliteStore(file)
     await store.close()
     const db = new DatabaseSync(file)
-    expect(db.prepare('select version from schema_version').all()).toEqual([{ version: 1 }])
-    expect(SQLITE_SCHEMA_VERSION).toBe(1)
-    expect(db.prepare("select count(*) as n from sqlite_master where name = 'agents'").get()).toEqual({ n: 1 })
+    expect(db.prepare('select version from schema_version').all()).toEqual([{ version: SQLITE_SCHEMA_VERSION }])
+    expect(db.prepare("select count(*) as n from sqlite_master where name in ('agents', 'addons')").get()).toEqual({ n: 2 })
+    db.exec('drop table addons; update schema_version set version = 1')
     db.close()
+    await (await openSqliteStore(file)).close()
+    const again = new DatabaseSync(file)
+    expect(again.prepare("select count(*) as n from sqlite_master where name = 'addons'").get()).toEqual({ n: 1 })
+    again.close()
   })
 
   it('reopening the same file keeps the data', async () => {

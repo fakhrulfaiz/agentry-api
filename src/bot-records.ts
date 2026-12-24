@@ -29,6 +29,9 @@ const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'worki
 export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
 export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
 
+/** What the owner may change on the crowned Agentry bot; the rest of it is ours. */
+const CROWN_OPEN: ReadonlySet<string> = new Set(['presence', 'computer', 'environment_id', 'approval_mode', 'always_allow', 'record_screen'])
+
 /** Invalid bot input, with a message the caller can act on. */
 export class BotInputError extends Error {
   constructor(message: string) {
@@ -292,8 +295,8 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   const existing = await store.bots.get(owner, id)
   if (existing === undefined) return undefined
   if (isCrownedBot(id)) {
-    const blocked = Object.keys(patch).filter(key => key !== 'presence' && (patch as Record<string, unknown>)[key] !== undefined)
-    if (blocked.length > 0) throw new BotInputError('Agentry is managed by Agentry: only its presence can be changed')
+    const blocked = Object.keys(patch).filter(key => !CROWN_OPEN.has(key) && (patch as Record<string, unknown>)[key] !== undefined)
+    if (blocked.length > 0) throw new BotInputError('Agentry\'s name, look and greeting are fixed; its computer, approvals and tools can be changed')
   }
   const next: BotProfile = { ...existing, updated_at: now() }
   if (patch.name !== undefined) {

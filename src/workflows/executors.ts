@@ -7,7 +7,9 @@
 import type { TokenUsage } from '@deepseek-ai/dsh-llm'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { decisionChoices, nodeMode, schemaFields, type Choice } from './graph.ts'
+import { filesIn, type WorkflowFile } from './files.ts'
 import { decisionInstruction, parseDecision, parseStructured, structuredInstruction } from './model-reply.ts'
+import { parsed } from './refs.ts'
 import type { StepContext } from './runner.ts'
 
 export const DEFAULT_STEP_TIMEOUT_MS = 1_800_000
@@ -17,8 +19,8 @@ type ChatEvent = { type: string; session?: { required_actions?: { type?: string 
 export interface AgentStepDeps {
   /** @returns the id of a new idle chat. */
   createSession(owner: OwnerId, params: { agent_id: string; metadata: Record<string, string> }): Promise<string>
-  /** Brings the chat's agent to life and sends the text as its first message. */
-  send(sessionId: string, text: string): Promise<void>
+  /** Brings the chat's agent to life and sends the text, with the files, as its first message. */
+  send(sessionId: string, text: string, files: readonly WorkflowFile[]): Promise<void>
   cancel(sessionId: string): void
   subscribe(sessionId: string, listener: (event: ChatEvent) => void): () => void
   /** Whether work the chat handed to someone else is still running. */
@@ -31,6 +33,8 @@ export interface AgentStepDeps {
 export async function runAgentStep(deps: AgentStepDeps, step: StepContext): Promise<{ output: string }> {
   const prompt = [String(step.node.fields.prompt ?? step.node.fields.instructions ?? ''), step.input].filter(Boolean).join('\n\n')
   if (prompt === '') throw new Error('nothing to send: write a prompt or wire a step into this one')
+  // For each item, only the item's own file; otherwise what the wires carry.
+  const files = filesIn(parsed(step.refs.byName.get('item') ?? step.refs.input))
   const sessionId = await deps.createSession(step.owner, {
     agent_id: String(step.node.fields.agentId),
     // Titled, or the owner's chat list shows one more "New chat" per run.
@@ -71,7 +75,7 @@ export async function runAgentStep(deps: AgentStepDeps, step: StepContext): Prom
   }
   step.signal.addEventListener('abort', abort, { once: true })
   try {
-    await deps.send(sessionId, prompt)
+    await deps.send(sessionId, prompt, files)
     await ended
     return { output: deps.finalText(sessionId) }
   } finally {

@@ -759,6 +759,19 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/files:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Bring uploaded files into a workflow
+      description: "Extension. Takes at most 20 ids of `POST /v1/agents/files` and answers a reference for each, `{ file, name, media_type, bytes }`, to use in the `input` of a step test. The uploads are used up; the files are kept until the workflow is deleted."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [file_ids], properties: { file_ids: { type: array, maxItems: 20, items: { type: string } } } } } } }
+      responses:
+        "200": { description: "`{ object: list, data: reference[] }`" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/workflows/{workflow_id}/runs:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -773,7 +786,7 @@ paths:
         "503": { $ref: "#/components/responses/StoreUnavailable" }
     post:
       summary: Start a run
-      description: "Extension. The same `requestId` starts one run. `fromNodeId` starts there, ignoring what is wired into it."
+      description: "Extension. The same `requestId` starts one run. `fromNodeId` starts there, ignoring what is wired into it. With `files` (ids of uploads) the trigger hands on `{ text, files }`, `text` being `input`."
       tags: [Workflows]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunStart" } } } }
       responses:
@@ -945,6 +958,55 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The ids started. }
+  /v1/agents/addons:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the owner's add-ons
+      description: "Extension. Programs that bring chat tools and workflow steps (`docs/add-ons.md`), oldest first. What each one offers is asked again when it is older than 20 seconds; one that is away keeps what it said last, with `last_check.ok` false. The key is never answered."
+      tags: [Agents]
+      responses:
+        "200":
+          description: "`{ object: list, data: Addon[] }`"
+          content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/Addon" } } } } } }
+    post:
+      summary: Add an add-on
+      description: "Extension. Asks `<address>/api/addon` with the key first; it has to answer. Its chat servers are put into the MCP server registry. At most 20 per owner."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [address, key], properties: { address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: The add-on., content: { application/json: { schema: { $ref: "#/components/schemas/Addon" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/addons/{addon_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: addon_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Switch an add-on on or off, or change its address or key
+      description: "Extension. Off: its chat servers stay in the registry (and on the agents that use them) but no chat mounts them, and its workflow steps fail. A new address or key is taken only when the add-on answers with it."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { enabled: { type: boolean }, address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: The add-on., content: { application/json: { schema: { $ref: "#/components/schemas/Addon" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Remove an add-on
+      description: "Extension. Also removes its chat servers from the registry and from every agent and bot."
+      tags: [Agents]
+      responses:
+        "200": { description: "`{ id, object: agent.addon.deleted, deleted: true }`" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/addons/{addon_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: addon_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Ask an add-on again what it offers
+      tags: [Agents]
+      responses:
+        "200": { description: The add-on; `last_check` says whether it answered., content: { application/json: { schema: { $ref: "#/components/schemas/Addon" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/mcp_servers:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -9401,6 +9463,7 @@ components:
         requestId: { type: string, minLength: 1, maxLength: 200 }
         fromNodeId: { type: string }
         input: { type: string }
+        files: { type: array, maxItems: 20, items: { type: string }, description: "Ids of uploads (`POST /v1/agents/files`)." }
     WorkflowDecision:
       type: object
       required: [approved]
@@ -9414,7 +9477,7 @@ components:
         input: { type: string, maxLength: 100000, description: Sample input; without it the latest run's results are used. }
         results: { type: object, additionalProperties: { type: string }, description: "Results by node id of steps tested since the last run; they win over the run's." }
     WorkflowNodeKind:
-      enum: [trigger, prompt, agent, llm, code, http, set, app, condition, switch, wait, approval, output, text, note, shape]
+      enum: [trigger, prompt, agent, llm, code, http, set, app, addon, tool, condition, switch, wait, approval, output, text, note, shape]
     WorkflowPoint:
       type: object
       required: [x, y]
@@ -9440,6 +9503,20 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    Addon:
+      type: object
+      required: [id, object, address, enabled, manifest, servers, last_check, open_url, created_at, updated_at]
+      properties:
+        id: { type: string }
+        object: { const: agent.addon }
+        address: { type: string }
+        enabled: { type: boolean }
+        manifest: { type: object, description: "What the add-on said about itself: `id`, `name`, `version`, `description`, `servers` and `nodes` (fields, outputs and ways out of each workflow step)." }
+        servers: { type: object, additionalProperties: { type: string }, description: "The registry MCP server of each chat server, by its label." }
+        last_check: { type: object, required: [ok, error, at], properties: { ok: { type: boolean }, error: { type: [string, "null"] }, at: { type: integer } } }
+        open_url: { type: [string, "null"] }
+        created_at: { type: integer }
+        updated_at: { type: integer }
     WorkflowNode:
       type: object
       required: [id, kind, at, fields]
@@ -10480,6 +10557,8 @@ components:
             - { type: "null" }
         required: { type: boolean }
         used_by: { type: array, items: { $ref: "#/components/schemas/McpServerUser" } }
+        addon_id: { type: string, description: "The add-on that brought it; its address and key follow the add-on's." }
+        off: { const: true, description: "Its add-on is switched off, so no chat mounts it." }
         tools:
           description: "The server's tools as last seen (a test, or a chat start when the list was complete); null before either."
           oneOf:
@@ -10964,7 +11043,7 @@ components:
             - type: string
             - type: "null"
         mcp_servers:
-          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
+          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). For the Agentry bot, `null` means nothing was picked: it uses every add-on that is on. On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
           oneOf:
             - type: array
               items: { type: string }
@@ -11153,8 +11232,8 @@ components:
           description: "Agentry extension: the bot's own tool-group changes (empty object when none)."
           $ref: "#/components/schemas/ToolGroupModes"
         mcp_servers:
-          description: "Agentry extension: ids of the registry MCP servers the bot uses (stored on its agent row); `[]` when none."
-          type: array
+          description: "Agentry extension: ids of the registry MCP servers the bot uses (stored on its agent row); `[]` when none. `null` only for the Agentry bot: nothing was picked, so it uses every add-on that is on."
+          type: [array, "null"]
           items: { type: string }
         environment_id:
           description: Same as `computer.environment_id`; kept for older clients.
@@ -11631,7 +11710,7 @@ components:
             - type: string
             - type: "null"
         mcp_servers:
-          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
+          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). For the Agentry bot, `null` means nothing was picked: it uses every add-on that is on. On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
           oneOf:
             - type: array
               items: { type: string }

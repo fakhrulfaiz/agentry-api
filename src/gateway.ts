@@ -3,6 +3,7 @@ import type { ActionOutcome } from './approvals/approval-bridge.ts'
 import { recordRoomActionOutcome } from './room-routing.ts'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { randomBytes } from 'node:crypto'
 import type { Duplex } from 'node:stream'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentHandle, AgentSetup } from '@deepseek-ai/dsh-agent'
@@ -96,6 +97,9 @@ import { SandboxChanges, type SandboxTarget } from './history/sandbox-changes.ts
 import { JobsApi } from './jobs.ts'
 import { renderOfficePdf, type SessionFile } from './render/office-api.ts'
 import { directorySegment } from './environment/local.ts'
+import { DEFAULT_ALLOWED_MEDIA_TYPES } from './files/config.ts'
+import { stagingKey, type FileStore } from './files/file-store.ts'
+import { callServer } from './mcp-servers.ts'
 import { readRuntimeInfo } from './environment/runtime-info.ts'
 import { type SdkEnvironment } from './environment/environment-compat.ts'
 import type { SandboxProvider } from './sandbox/contract.ts'
@@ -148,7 +152,12 @@ import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
+import { addonRoutes } from './gateway/addons.ts'
+import { Addons } from './addons/addons.ts'
+import { runAddonStep, runToolStep } from './workflows/addon.ts'
+import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
 import { KanbanRoutes } from './gateway/kanban.ts'
+import type { Call } from './on-demand-tools.ts'
 import { handleMcp } from './workflows/mcp.ts'
 import { Readable } from 'node:stream'
 import { KanbanDispatcher, type CardSession } from './kanban/dispatcher.ts'
@@ -187,6 +196,9 @@ function need<T>(value: T | undefined): T {
   if (value === undefined) throw new Error('feature is off')
   return value
 }
+
+/** One tool call of a workflow; longer than a test, since tools may work for a while. */
+const WORKFLOW_TOOL_TIMEOUT_MS = 300_000
 
 /**
  * Request dispatcher registered on `ctx.webServer`.
@@ -309,6 +321,9 @@ export class AgentsGateway {
   private readonly projectRoutes: ProjectRoutes
   private readonly appToolRoutes: AppToolRoutes
   private readonly mcpServerRoutes: McpServerRoutes
+  private readonly addons: Addons
+  private readonly workflowFiles: WorkflowFiles
+  private readonly staging: FileStore | undefined
   private readonly kanbanRoutes: KanbanRoutes
   private readonly workflowRoutes: WorkflowRoutes
   private get appActions(): AppActions {
@@ -424,6 +439,27 @@ export class AgentsGateway {
     this.projectRoutes = new ProjectRoutes(host)
     this.appToolRoutes = new AppToolRoutes(host)
     this.mcpServerRoutes = new McpServerRoutes(host)
+    this.addons = new Addons({
+      store: () => g.store,
+      reservedLabels: () => [g.composio.serverLabel.toLowerCase()],
+      evict: async (agents) => { for (const agent of agents) await g.delegatePresets?.evictAgent(agent.id) },
+    })
+    const staging = this.staging = options.files?.staging
+    this.workflowFiles = new WorkflowFiles({
+      store: () => g.store,
+      kept: () => g.keptFiles,
+      limits: options.files?.limits ?? { maxFileBytes: 25 * 1024 * 1024, allowedMediaTypes: DEFAULT_ALLOWED_MEDIA_TYPES },
+      ...(staging === undefined ? {} : {
+        uploaded: async (owner: OwnerId, id: string) => {
+          const [row] = await g.ingest.validate(owner, [id])
+          const key = stagingKey(directorySegment(owner, 'owner'), id)
+          const data = await staging.get(key)
+          await g.store.files.deleteStaged(id, owner)
+          await staging.delete(key)
+          return { name: row!.name, media_type: row!.mediaType, data }
+        },
+      }),
+    })
     this.kanbanDispatcher = new KanbanDispatcher({
       get store() { return g.store },
       lock: kanbanLock,
@@ -470,6 +506,11 @@ export class AgentsGateway {
       },
       executeCodeStep: step => runCodeStep({ run: (...args) => g.runWorkflowCode(...args) }, step),
       executeAppStep: step => runAppStep({ call: (...args) => g.appActions.call(...args) }, step),
+      executeAddonStep: step => runAddonStep({ addon: (owner, id) => g.store.addons.get(owner, id), file: (owner, file) => g.workflowFiles.read(owner, file) }, step),
+      executeToolStep: step => runToolStep({
+        server: (owner, id) => g.store.mcpServers.get(owner, id),
+        call: (owner, server, tool, args) => callServer(g.vault, owner, server, tool, args, undefined, WORKFLOW_TOOL_TIMEOUT_MS),
+      }, step),
       executeHttpStep: step => runHttpStep({ secret: async (owner, name) => (await g.vault.all(owner)).find(secret => secret.name === name)?.value }, step),
       notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),
       get logger() { return g.ctx.logger },
@@ -477,7 +518,7 @@ export class AgentsGateway {
     this.workflowRoutes = new WorkflowRoutes(host, this.workflowRunner, { publicUrl: options.publicUrl, prefix: this.prefix }, {
       search: (...args) => g.appActions.search(...args),
       call: (...args) => g.appActions.call(...args),
-    })
+    }, this.workflowFiles)
     this.kanbanRoutes = new KanbanRoutes(host, owner => this.kanbanDispatcher.tick(owner), { tools: () => codingHost()?.tools ?? [], stop: async (owner, sessionId, runId) => { await this.kanbanCoding?.stop(owner, sessionId, runId) } }, sessionId => this.sessionRegistry.get(sessionId)?.projector.status === 'requires_action')
     this.sessionCreate = new SessionCreate(host)
     this.sessionRoutes = new SessionRoutes(host)
@@ -1098,6 +1139,7 @@ export class AgentsGateway {
       ...this.workflowRoutes.routes(),
       ...filesApi.routes(),
       ...learningApi.routes(),
+      ...addonRoutes(this.addons),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },
@@ -1169,6 +1211,7 @@ export class AgentsGateway {
       get handles() { return g.handles },
       get history() { return g.history },
       hostToolCatalog: ((...args: unknown[]) => Reflect.apply(g.hostToolCatalog, g, args)) as GatewayHost['hostToolCatalog'],
+      callAs: owner => g.callAs({ owner, roles: new Set(['agentry-user']) }),
       hostToolSchemas: ((...args: unknown[]) => Reflect.apply(g.hostToolSchemas, g, args)) as GatewayHost['hostToolSchemas'],
       get ingest() { return g.ingest },
       inlineFileRefs: ((...args: unknown[]) => Reflect.apply(g.inlineFileRefs, g, args)) as GatewayHost['inlineFileRefs'],
@@ -1353,11 +1396,9 @@ export class AgentsGateway {
     notFound(res, `Cannot ${method} ${pathname}`)
   }
 
-  /** The workflows MCP endpoint: each tool runs a route here as the caller. */
-  private async workflowMcp(req: IncomingMessage, res: ServerResponse, principal: Principal): Promise<void> {
-    // The webhook address a tool reports is built from how the client reached us.
-    const headers = { host: req.headers.host, 'x-forwarded-proto': req.headers['x-forwarded-proto'] }
-    const answer = await handleMcp(await readBody(req), (method, path, body) => new Promise((resolve, reject) => {
+  /** Runs a route here as `principal`, without going over the network. */
+  private callAs(principal: Principal, headers: IncomingMessage['headers'] = {}): Call {
+    return (method, path, body) => new Promise((resolve, reject) => {
       const inner = Object.assign(Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]), { method, url: `${this.prefix}${path}`, headers }) as unknown as IncomingMessage
       let status = 200
       const out = {
@@ -1368,7 +1409,14 @@ export class AgentsGateway {
         end(text?: string) { resolve({ status, body: text === undefined ? undefined : JSON.parse(String(text)) as unknown }) },
       }
       this.dispatch(inner, out as unknown as ServerResponse, principal).catch(reject)
-    }))
+    })
+  }
+
+  /** The workflows MCP endpoint: each tool runs a route here as the caller. */
+  private async workflowMcp(req: IncomingMessage, res: ServerResponse, principal: Principal): Promise<void> {
+    // The webhook address a tool reports is built from how the client reached us.
+    const headers = { host: req.headers.host, 'x-forwarded-proto': req.headers['x-forwarded-proto'] }
+    const answer = await handleMcp(await readBody(req), this.callAs(principal, headers))
     if (answer === undefined) res.writeHead(202).end()
     else json(res, 200, answer)
   }
@@ -1690,11 +1738,11 @@ export class AgentsGateway {
         // A step does not follow the owner's default.
         return (await this.createIdleSession(owner, { ...params, ...(agent !== undefined && agent.runs_on === undefined ? { agent: { runs_on: null } } : {}) })).id
       },
-      send: async (sessionId, text) => {
+      send: async (sessionId, text, files) => {
         const row = await this.store.sessions.get(sessionId, 'any')
         if (row === undefined) throw new Error(`session ${sessionId} not found`)
         await this.sessionCreate.ensureLive(row)
-        await this.triggerTurn(sessionId, text)
+        await this.triggerTurn(sessionId, text, files.length === 0 ? undefined : await this.attachToChat(sessionId, await this.stageWorkflowFiles(row.ownerId, files)))
       },
       cancel: (sessionId) => {
         this.approvals.cancelAll(sessionId)
@@ -1709,6 +1757,21 @@ export class AgentsGateway {
         return content.map(part => part.text ?? '').join('')
       },
     }
+  }
+
+  /** A workflow's files as uploads that a message can carry. */
+  private async stageWorkflowFiles(owner: OwnerId, files: readonly WorkflowFile[]): Promise<string[]> {
+    const { staging } = this
+    if (staging === undefined) throw new Error('this server takes no files in chats (set uploads.dir)')
+    const ids: string[] = []
+    for (const file of files) {
+      const { name, media_type: mediaType, data } = await this.workflowFiles.read(owner, file)
+      const id = `file_${randomBytes(12).toString('hex')}`
+      const { bytes, sha256 } = await staging.put(stagingKey(directorySegment(owner, 'owner'), id), Readable.from([data]), { maxBytes: data.byteLength })
+      await this.store.files.insert({ id, ownerId: owner, name, mediaType, bytes, sha256, status: 'staged', sessionId: null, attachment: null, workspacePath: null, createdAt: new Date(), attachedAt: null })
+      ids.push(id)
+    }
+    return ids
   }
 
   /** How a card's chat ends: `idle` at the end of a turn with no open approval, `failed` when it fails or runs past two hours. */

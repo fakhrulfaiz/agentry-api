@@ -37,6 +37,7 @@ describe('mountAgentInstructions', () => {
       name: AGENTS_API_INSTRUCTIONS_SECTION,
       order: AGENTS_API_INSTRUCTIONS_ORDER,
       text: 'be brief',
+      interpolate: false,
     }, guidance])
   })
 
@@ -61,7 +62,7 @@ describe('saved agent identity line', () => {
   it('registers the saved agent identity line', () => {
     const { sections, agentCtx } = capture()
     mountAgentInstructions(agentCtx, 'Be brief.', 'Research Assistant')
-    expect(sections).toContainEqual({ name: 'agents-api:identity', order: 9, text: 'You are Research Assistant, an agent built on Agentry. When asked who or what you are, introduce yourself as Research Assistant, an agent built on Agentry.' })
+    expect(sections).toContainEqual({ name: 'agents-api:identity', order: 9, text: 'You are Research Assistant, an agent built on Agentry. When asked who or what you are, introduce yourself as Research Assistant, an agent built on Agentry.', interpolate: false })
   })
 
   it('adds no identity section without a name', () => {

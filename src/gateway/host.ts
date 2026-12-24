@@ -1,5 +1,6 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { Call } from '../on-demand-tools.ts'
 import type { ApprovalLevels } from './approval-levels.ts'
 import type { Vault } from '../secrets/vault.ts'
 import type { ServerResponse } from 'node:http'
@@ -134,6 +135,8 @@ export interface GatewayHost {
   readonly handles: Map<string, AgentHandle>
   readonly history: SessionHistory
   readonly hostToolCatalog: () => Promise<ReadonlySet<string>>
+  /** Calls a route here as the owner, for tools that do what the app does. */
+  readonly callAs: (owner: OwnerId) => Call
   readonly hostToolSchemas: () => Promise<ReturnType<Context['tools']['getAll']>>
   readonly ingest: AttachmentIngest
   readonly inlineFileRefs: <T extends EnvironmentTemplateConfig>(owner: OwnerId, config: T) => Promise<T>

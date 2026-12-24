@@ -59,6 +59,10 @@ import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
+import { BOT_SETTINGS } from '../bot-settings-tools.ts'
+import { KANBAN_BOARD } from '../kanban/tools.ts'
+import { mountOnDemandTool } from '../on-demand-tools.ts'
+import { WORKFLOW_BUILDER } from '../workflows/mcp.ts'
 import { kanbanLock } from '../kanban/lock.ts'
 import { mountKanbanTools } from '../mount-kanban-tools.ts'
 import type { GatewayHost } from './host.ts'
@@ -86,7 +90,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -343,6 +347,11 @@ export class SessionSetup {
         // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
         const cardId = metadata?.kanban_card
         if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock, coding: metadata?.kanban_coding === 'true' })
+        // Workflows, the board and bots' settings, one small tool each. A workflow's own step or a card's chat never gets
+        // them: it could start itself again.
+        if (cardId === undefined && metadata?.source !== 'workflow') {
+          for (const spec of [WORKFLOW_BUILDER, KANBAN_BOARD, ...(this.host.features.enabled('bots') ? [BOT_SETTINGS] : [])]) mountOnDemandTool(scopeCtx, spec, this.host.callAs(owner))
+        }
         const sandboxOf = sandbox === undefined ? undefined : {
           owner: sandbox.owner,
           sandboxId: sandbox.sandboxId,
@@ -424,7 +433,7 @@ export class SessionSetup {
         }))
       }
     }
-    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, withoutHelpers: isCrownedBot(resolved.id), hiddenGroups })
+    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true && !isCrownedBot(resolved.id), withoutHelpers: isCrownedBot(resolved.id) && metadata?.bot_place === 'app', hiddenGroups })
     // Coding tools: only in a sandbox chat, signed-in tools the agent may use. Helpers under this chat read the same setting.
     const coding = codingHost()
     if (coding !== undefined) {
