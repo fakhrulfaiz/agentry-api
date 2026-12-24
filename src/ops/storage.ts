@@ -119,10 +119,10 @@ export class StorageService {
     if (keptRoot !== undefined) {
       for (const [id, of] of owners) {
         if (of !== owner) continue
-        const { bytes } = await sizeOf(join(keptRoot, 'sessions', id))
-        if (bytes === 0) continue
+        const { bytes, files: count } = await sizeOf(join(keptRoot, 'sessions', id))
+        if (count === 0) continue
         total.files.bytes += bytes
-        total.files.count += 1
+        total.files.count += count
         add(id, bytes)
       }
     }

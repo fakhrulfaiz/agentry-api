@@ -36,9 +36,10 @@ export const CHAT_ID = /^sess_[a-f0-9]{32}$/u
 
 const within = (base: string, target: string): boolean => target === base || target.startsWith(base + sep)
 
-/** Size of a file or folder in bytes and its newest change; symbolic links are counted, not followed. A missing one is 0. */
-export async function sizeOf(path: string): Promise<{ bytes: number; newestMs: number }> {
+/** Size of a file or folder in bytes, how many files, and its newest change; symbolic links are counted, not followed. A missing one is 0. */
+export async function sizeOf(path: string): Promise<{ bytes: number; files: number; newestMs: number }> {
   let bytes = 0
+  let files = 0
   let newestMs = 0
   const pending = [path]
   const work = async (): Promise<void> => {
@@ -47,7 +48,8 @@ export async function sizeOf(path: string): Promise<{ bytes: number; newestMs: n
         const info = await lstat(next)
         bytes += info.size
         newestMs = Math.max(newestMs, info.mtimeMs)
-        if (info.isDirectory()) for await (const entry of await opendir(next)) pending.push(join(next, entry.name))
+        if (!info.isDirectory()) files += 1
+        else for await (const entry of await opendir(next)) pending.push(join(next, entry.name))
       } catch (error: unknown) {
         // Gone meanwhile, or not readable by this service: it counts as nothing.
         if (!['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
@@ -56,7 +58,7 @@ export async function sizeOf(path: string): Promise<{ bytes: number; newestMs: n
   }
   await work()
   await Promise.all(Array.from({ length: 8 }, work))
-  return { bytes, newestMs }
+  return { bytes, files, newestMs }
 }
 
 export class SessionFiles {
