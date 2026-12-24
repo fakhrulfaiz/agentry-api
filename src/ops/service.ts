@@ -129,6 +129,8 @@ export class Operations {
 
   /** Count a finished turn, and send it as a trace when that is on. Never throws. */
   turnEnded(sessionId: string, agent: { id: string | null; name: string | undefined; model: string }, turn: OAITurn, items: readonly StoredSessionItem[], usage: Promise<RecordTurnInput | undefined>): void {
+    // Otherwise only the person in the chat sees why.
+    if (turn.status === 'failed') this.#deps.warn(`agents-api: an answer failed in ${sessionId}: ${(turn.error?.message ?? 'no reason given').slice(0, 500)}`)
     void (async () => {
       const spent = await usage.catch(() => undefined)
       const mine = items.filter(item => item.turn_id === turn.id)
