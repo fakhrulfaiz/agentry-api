@@ -115,6 +115,12 @@ export interface HostComputerProvider extends SandboxProvider {
   readonly profilesDir: string | undefined
 }
 
+/** `data-analysis-1a2b3c`: the person finds it again by its name, and the id's end keeps two of one name apart. Safe on Windows too. */
+export function ownFolderName(name: string | undefined, environmentId: string): string {
+  const words = (name ?? '').toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 40).replace(/-+$/u, '')
+  return `${words || 'sandbox'}-${environmentId.replace(/[^a-z0-9]/giu, '').slice(-6)}`
+}
+
 /** The provider behind "This computer". */
 export function createHostProvider(deps: HostProviderDeps): HostComputerProvider {
   const workspaceOf = (record: EnvironmentRecord): string => {
@@ -136,7 +142,8 @@ export function createHostProvider(deps: HostProviderDeps): HostComputerProvider
       const chosen = (input as { workspace_directory?: string }).workspace_directory
       let folder: string
       if (chosen === undefined) {
-        folder = deps.defaultFolder(directorySegment(owner, 'owner'))
+        // A folder of its own, beside the bots': two sandboxes never share files by accident.
+        folder = join(deps.defaultFolder(directorySegment(owner, 'owner')), 'sandboxes', ownFolderName((input as { name?: string }).name, environmentId))
         await mkdir(folder, { recursive: true })
       } else {
         folder = acceptFolder(deps, chosen)

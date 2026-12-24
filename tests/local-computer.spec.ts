@@ -73,6 +73,16 @@ describe('This computer environment', () => {
     expect((await store.environments.list(alice, { limit: 10 })).data).toHaveLength(2)
   })
 
+  it('gives each new sandbox without a chosen folder one of its own', async () => {
+    const { routes, root } = await setup()
+    const folders = await Promise.all(['Data: a/b?', 'Data: a/b?', undefined].map(async name => (await routes.provisionEnvironment(alice, { provider: 'host', ...(name === undefined ? {} : { name }) })).provider_metadata['workspace_directory']!))
+    expect(new Set(folders).size).toBe(3)
+    const base = join(root, 'local', 'this-computer', 'sandboxes')
+    expect(folders[0]!.slice(base.length + 1)).toMatch(/^data-a-b-[0-9a-f]{6}$/)
+    expect(folders[2]!.slice(base.length + 1)).toMatch(/^sandbox-[0-9a-f]{6}$/)
+    for (const folder of folders) expect((await stat(folder)).isDirectory()).toBe(true)
+  })
+
   it('forgetting an environment leaves the person\'s folder and its files alone', async () => {
     const { routes, home, sandboxes } = await setup()
     const proj = join(home, 'proj')
