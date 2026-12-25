@@ -16,6 +16,8 @@ export interface AcpAgent {
   args: readonly string[]
   /** The command that installs it, shown to the person when it is not found. */
   install?: string
+  /** It takes tool servers by address but does not say so when it starts. */
+  takesHttp?: true
   /** `custom` for an owner's own agent (`custom-agents.ts`); absent for the build's. */
   source?: 'custom'
   /** An owner's own agent: reads its environment (unsealed), called only when the agent is started. Never logged or returned. */
@@ -36,6 +38,8 @@ export function isCustomToolId(id: string): id is CustomToolId {
 export const ACP_AGENTS = [
   { id: 'gemini', name: 'Gemini CLI', command: 'gemini', args: ['--acp'], install: 'npm install -g @google/gemini-cli' },
   { id: 'opencode', name: 'OpenCode', command: 'opencode', args: ['acp'], install: 'npm install -g opencode-ai' },
+  { id: 'hermes', name: 'Hermes', command: 'hermes', args: ['acp'], takesHttp: true, install: 'pip install "hermes-agent[acp,mcp]"' },
+  { id: 'pi', name: 'Pi', command: 'pi-acp', args: [], install: 'npm install -g @earendil-works/pi-coding-agent pi-acp' },
 ] as const satisfies readonly AcpAgent[]
 
 export type AcpToolId = (typeof ACP_AGENTS)[number]['id']

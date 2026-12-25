@@ -1,6 +1,6 @@
 /**
  * Deployment settings of the coding tools, and the recorder that turns runs into synthetic subagents.
- * `AGENTRY_CODING_TOOLS` lists the tools to offer (default `claude-code,codex` when `AGENTRY_CLAUDE_CODE=1`, else none); an ACP agent (`acp-agents.ts`, for example `gemini`) is switched on by naming it here.
+ * `AGENTRY_CODING_TOOLS` lists the tools to offer (default every one when `AGENTRY_CLAUDE_CODE=1`, else none); an ACP agent (`acp-agents.ts`, for example `gemini`) is switched on by naming it here.
  */
 import { accessSync, constants } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -34,7 +34,7 @@ export function codingConfig(env: NodeJS.ProcessEnv = process.env, warn: (messag
   const listed = env['AGENTRY_CODING_TOOLS']
   const ids = listed !== undefined && listed.trim() !== ''
     ? [...new Set(listed.split(',').map(id => id.trim().toLowerCase()).filter(id => id !== ''))]
-    : env['AGENTRY_CLAUDE_CODE'] === '1' ? ['claude-code', 'codex'] : []
+    : env['AGENTRY_CLAUDE_CODE'] === '1' ? [...CODING_TOOL_IDS] : []
   const tools: CodingToolId[] = []
   for (const id of ids) {
     if (!(CODING_TOOL_IDS as readonly string[]).includes(id)) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which is not a coding tool; skipped`)

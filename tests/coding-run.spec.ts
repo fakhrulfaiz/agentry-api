@@ -425,9 +425,9 @@ describe('a tool whose sign-in is a file', () => {
 })
 
 describe('settings', () => {
-  it('offers Claude Code and Codex with AGENTRY_CLAUDE_CODE=1, and nothing otherwise', () => {
+  it('offers every agent with AGENTRY_CLAUDE_CODE=1, and nothing otherwise', () => {
     expect(codingConfig({})).toBeUndefined()
-    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1' })).toMatchObject({ tools: ['claude-code', 'codex'], timeoutMs: 60 * 60_000, codexLoginCli: 'codex' })
+    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1' })).toMatchObject({ tools: ['claude-code', 'codex', 'gemini', 'opencode', 'hermes', 'pi'], timeoutMs: 60 * 60_000, codexLoginCli: 'codex' })
     expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1', AGENTRY_CODEX_LOGIN_CLI: '/opt/codex' })?.codexLoginCli).toBe('/opt/codex')
   })
 

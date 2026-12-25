@@ -191,6 +191,7 @@ import { runHttpStep } from './workflows/http.ts'
 import { WorkflowRunner } from './workflows/runner.ts'
 import type { KanbanCard } from './kanban/card.ts'
 import { ADAPTERS } from './coding/adapter.ts'
+import { sandboxAdapter } from './coding/acp-sandbox.ts'
 import { cardChatMetadata } from './kanban/card-chat.ts'
 import type { CodingCardDeps } from './kanban/coding.ts'
 import { kanbanCodingDeps } from './gateway/kanban-coding.ts'
@@ -1694,7 +1695,7 @@ export class AgentsGateway {
   async createCodingCardChat(owner: OwnerId, card: KanbanCard): Promise<OAIAgentSession> {
     const coding = card.coding
     if (coding === null || coding === undefined) throw new Error(`card "${card.id}" has no coding tool`)
-    const name = ADAPTERS.get(coding.tool)?.name ?? coding.tool
+    const name = sandboxAdapter(coding.tool)?.name ?? coding.tool
     return this.createIdleSession(owner, {
       agent: { model: this.defaultModelName(), name, instructions: `You are the chat of a ${name} run for a Kanban card. The tool does the work; you only keep its record.` },
       metadata: cardChatMetadata(card, {}),

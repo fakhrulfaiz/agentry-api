@@ -72,6 +72,8 @@ export interface RunInput {
   skillsDir?: string
   /** Set when the run in a sandbox gets the screen (on a Desktop) or the sandbox's browser: what to add (`CodingAdapter.screen`) and the note. */
   screen?: { args: readonly string[]; note: string }
+  /** For an agent that takes tool servers over ACP: the sandbox's browser, by name. */
+  browser?: Record<string, { command: string; args: string[]; env: Record<string, string> }>
   /** Set for a run of a tool that can ask and be answered while it works (Claude Code): on "This computer", and in a sandbox for the chat's own tools. */
   host?: RunHost
   /** The chat's browser as an MCP server on this computer (`browser-relay.ts`), for a tool that calls MCP servers itself; its token is in the environment variable `tokenEnv`. */
@@ -113,6 +115,8 @@ export interface CodingAdapter {
   /** The command started in the sandbox's login shell. */
   command: string
   npmPackage: string
+  /** Installs the program when it is missing, where that is not one npm package. */
+  install?: string
   /** Version installed when the CLI is missing in a sandbox. */
   version: string
   /** Arguments of a command that exits 0 when the sandbox user is signed in; used only when no credential is stored. */

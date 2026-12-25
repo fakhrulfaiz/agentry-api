@@ -14,7 +14,8 @@ import { subagentsOf } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { SessionIndexRow, Store } from '../store/store.ts'
 import { acpAgent, isCustomToolId } from './acp-agents.ts'
-import { ADAPTERS, type CodingToolId } from './adapter.ts'
+import type { CodingToolId } from './adapter.ts'
+import { sandboxAdapter } from './acp-sandbox.ts'
 import { codingHost } from './host.ts'
 import { hostCodingTargets, type ChatBrowser, type HostTool, type HostCodingTargetsInput } from './host-target.ts'
 import { CodingError, release, reserve, SandboxBusyError } from './run.ts'
@@ -99,7 +100,7 @@ export interface DirectInput {
  */
 export async function startDirect(deps: DirectDeps, input: DirectInput): Promise<ExternalRun> {
   const host = codingHost()
-  const adapter = ADAPTERS.get(input.to)
+  const adapter = sandboxAdapter(input.to)
   const own = host === undefined || !isCustomToolId(input.to) ? undefined : (await host.customAgents?.(input.owner))?.find(agent => agent.id === input.to)
   const acp = own ?? acpAgent(input.to)
   const name = adapter?.name ?? acp?.name ?? input.to

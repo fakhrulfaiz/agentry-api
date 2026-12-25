@@ -330,6 +330,29 @@ describe('sign-in and settings', () => {
     expect(await h.call('POST', '/agents/coding-tools/nonsense', { model: 'x' })).toMatchObject({ status: 404 })
   })
 
+  it('an agent that takes a key: whose keys, a model where it needs one, and the key itself is never returned', async () => {
+    const h = await harness({ tools: ['claude-code', 'gemini', 'opencode'] })
+    const listed = await h.call('GET', '/agents/coding-tools')
+    expect(listed.body.data[2]).toMatchObject({ id: 'opencode', sign_in: 'key', signed_in: false, needs_model: true })
+    expect(listed.body.data[2].protocol).toBeUndefined()
+    expect(listed.body.data[1]).toMatchObject({ id: 'gemini', needs_model: false, keys: [{ env: 'GEMINI_API_KEY', label: 'Google Gemini' }] })
+    const KEY = 'sk-or-FAKE-key-for-tests-123'
+    const set = (tool: string, body: object) => h.call('POST', `/agents/coding-tools/${tool}/key`, body)
+    expect(await set('opencode', { name: 'PATH', key: KEY, model: 'a/b' })).toMatchObject({ status: 400 })
+    expect(await set('opencode', { name: 'OPENROUTER_API_KEY', key: 'has a space', model: 'a/b' })).toMatchObject({ status: 400 })
+    expect(await set('opencode', { name: 'OPENROUTER_API_KEY', key: KEY })).toMatchObject({ status: 400 })
+    expect(await set('claude-code', { name: 'ANTHROPIC_API_KEY', key: KEY })).toMatchObject({ status: 409, body: { error: { code: 'no_key' } } })
+    const saved = await set('opencode', { name: 'OPENROUTER_API_KEY', key: KEY, model: 'a/b' })
+    expect(saved).toMatchObject({ status: 200, body: { id: 'opencode', signed_in: true, model: 'a/b' } })
+    matches('POST', '/v1/agents/coding-tools/{tool}/key', saved)
+    expect(JSON.parse((await h.secrets.get(owner, 'opencode'))!)).toEqual({ env: 'OPENROUTER_API_KEY', value: KEY })
+    expect(JSON.stringify(await h.store.secrets.get(owner, 'opencode'))).not.toContain(KEY)
+    for (const text of h.seen) expect(text).not.toContain(KEY)
+    expect(await h.call('POST', '/agents/coding-tools/opencode', { model: null })).toMatchObject({ status: 400 })
+    expect(await h.call('DELETE', '/agents/coding-tools/opencode')).toMatchObject({ status: 200, body: { signed_in: false } })
+    expect(await h.secrets.get(owner, 'opencode')).toBeUndefined()
+  })
+
   it('"Use for coding" falls back to the first signed-in tool, and again when the chosen one signs out', async () => {
     const h = await harness({ tools: ['claude-code', 'codex'], signIns: new Map([['claude-code', codeFlow()], ['codex', deviceFlow()]]) })
     expect((await h.call('GET', '/agents/coding-tools')).body).toMatchObject({ preferred: null, secrets_enabled: true })

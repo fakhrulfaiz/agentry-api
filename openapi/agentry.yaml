@@ -4426,7 +4426,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [claude-code, codex, opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
     post:
       summary: Set a coding tool's default model
       description: Agentry extension. The model a run uses when the call names none; `null` returns to the tool's own default. A model name has no spaces and does not start with a dash.
@@ -4483,6 +4483,65 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-tools/{tool}/key:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
+    post:
+      summary: Give a coding tool an API key
+      description: "Agentry extension. For the tools with `sign_in` `key` (Gemini CLI, OpenCode, Hermes and Pi on a server, where they run in the chat's sandbox). The key is the caller's own and billed by its maker; it is stored encrypted, given only to the process that runs, and never returned. `DELETE /agents/coding-tools/{tool}` removes it."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: One of the tool's `keys`, by `env`.
+                key:
+                  type: string
+                model:
+                  type: [string, "null"]
+                  description: The tool's default model; required when `needs_model` is true.
+              required: [name, key]
+      responses:
+        "200":
+          description: The tool, now with a key
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "400":
+          description: The name, key or model is not usable.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`no_key`: this tool does not take a key here."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
   /v1/agents/coding-tools/{tool}/sign-in:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -4491,7 +4550,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [claude-code, codex, opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
     post:
       summary: Start signing in to a coding tool
       description: Agentry extension. For a `code` tool (Claude Code) the answer holds the page to open, which shows a code to paste back. For a `device` tool it also holds `user_code`, to enter on the page. Starting again cancels the caller's unfinished sign-in. A `terminal` tool has no flow here.
@@ -4534,7 +4593,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [claude-code, codex, opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
     post:
       summary: Finish signing in to a coding tool
       description: "Agentry extension. A `code` tool takes the pasted `code`. A `device` tool takes only `id` and answers 202 `{ pending: true }` until the person has finished on the page; ask again about every 2 seconds. The credential is sealed (AES-256-GCM, bound to the owner) and never returned."
@@ -4605,7 +4664,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [claude-code, codex, opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
       - name: sign_in_id
         in: path
         required: true
@@ -9232,7 +9291,7 @@ paths:
                   type: string
                   description: "A coding tool id, or `custom:<id>` for the caller's own ACP agent (`GET /agents/coding-tools`, `source: custom`); another owner's answers 404 `coding_tool_unavailable`."
                   anyOf:
-                    - enum: [claude-code, codex, opencode, gemini]
+                    - enum: [claude-code, codex, opencode, gemini, hermes, pi]
                     - pattern: "^custom:[a-z0-9]{8}$"
                 task:
                   type: string
@@ -9754,7 +9813,7 @@ paths:
         required: true
         schema:
           type: string
-          enum: [claude-code, codex, opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
       - name: refresh
         in: query
         required: false
@@ -10489,7 +10548,7 @@ components:
       properties:
         id:
           type: string
-          enum: [claude-code, codex, opencode, gemini]
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
         name:
           type: string
           description: Display name, for example `Claude Code`.
@@ -10497,8 +10556,22 @@ components:
           type: boolean
         sign_in:
           type: string
-          enum: [code, device, terminal]
+          enum: [code, device, terminal, key]
           description: "How the person signs in: `code` (paste a code back), `device` (enter a code on the tool's page; the API waits), `terminal` (in the sandbox's own terminal; no flow here)."
+        keys:
+          type: array
+          description: "With `sign_in` `key`: whose API keys the agent takes. `env` is the `name` that `POST /agents/coding-tools/{tool}/key` wants."
+          items:
+            type: object
+            properties:
+              env:
+                type: string
+              label:
+                type: string
+            required: [env, label]
+        needs_model:
+          type: boolean
+          description: "With `sign_in` `key`: a model has to be named together with the key."
         updated_at:
           type: [integer, "null"]
           description: Unix seconds of the stored sign-in; null when signed out.

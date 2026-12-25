@@ -46,11 +46,11 @@ function run(mode: string, over: Partial<AcpRunInput> = {}) {
 
 describe('the ACP agent table', () => {
   it('adds gemini and opencode as coding tool ids that an operator can switch on', () => {
-    expect(ACP_AGENTS.map(agent => agent.id)).toEqual(['gemini', 'opencode'])
+    expect(ACP_AGENTS.map(agent => agent.id)).toEqual(['gemini', 'opencode', 'hermes', 'pi'])
     expect(acpAgent('gemini')).toMatchObject({ command: 'gemini', args: ['--acp'] })
     expect(acpAgent('opencode')).toMatchObject({ command: 'opencode', args: ['acp'] })
     expect(acpAgent('claude-code')).toBeUndefined()
-    expect(CODING_TOOL_IDS).toEqual(['claude-code', 'codex', 'gemini', 'opencode'])
+    expect(CODING_TOOL_IDS).toEqual(['claude-code', 'codex', 'gemini', 'opencode', 'hermes', 'pi'])
     expect(codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code,gemini' })?.tools).toEqual(['claude-code', 'gemini'])
   })
 
@@ -207,6 +207,7 @@ describe('listing ACP tools', () => {
       direct: {} as never,
       requireSession: async () => undefined,
       subagentOf: async () => undefined,
+      hostTools: async () => [],
       detectAcp: async tools => tools.map(tool => ({ tool, name: tool, signedIn: tool === 'gemini', ...(tool === 'gemini' ? { path: '/usr/bin/gemini' } : {}), protocol: 'acp' as const })),
     })
     let body: { data: Array<Record<string, unknown>>; preferred: unknown } | undefined
