@@ -58,6 +58,10 @@ export interface GatewayOptions {
   selfContainedProviders?: readonly string[] | undefined
   /** This server's identity for the public `GET /agents/server` (without it the route answers 404). */
   server?: ServerIdentity
+  /** Where the models that people's computers share are kept over a restart. */
+  computersFile?: string
+  /** Where moves of bots between a computer and this server are kept (`move/`); without it nothing can be moved. */
+  movesDir?: string
   /** Other computers paired with a one-time code (the local edition); absent: not offered. */
   devices?: import('../devices/devices.ts').DeviceKeys
   /** Whether platforms can post to this API (default true). Off in the local edition: channels other than polling ones are unavailable. */

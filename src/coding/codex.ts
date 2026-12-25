@@ -10,6 +10,7 @@ import type { CodingAdapter, PlanWindow, RunInput, RunIo, RunOutcome } from './a
 import { SCREEN_SERVER_NAME, tomlArray, tomlString, tomlTable } from './screen.ts'
 import { CodexStream } from './codex-steps.ts'
 import { WARN_AT } from './usage.ts'
+import { BRIDGE_NAME, BRIDGE_NOTE } from './agentry-tools.ts'
 import { RELAY_NAME } from './browser-relay.ts'
 import { SCREEN_NAME, SCREEN_NOTE } from '../screen/brain-screen.ts'
 
@@ -138,13 +139,20 @@ export function codexAdapter(): CodingAdapter {
       return [
         '-c', 'cli_auth_credentials_store="file"',
         // The screen note joins the no-attribution rule; it never replaces it.
-        '-c', `developer_instructions=${tomlString([NO_ATTRIBUTION, input.screen?.note, input.browserServer === undefined ? undefined : BROWSER_NOTE, input.screenServer === undefined ? undefined : SCREEN_NOTE].filter(part => part !== undefined).join('\n\n'))}`,
+        '-c', `developer_instructions=${tomlString([NO_ATTRIBUTION, input.screen?.note, input.browserServer === undefined ? undefined : BROWSER_NOTE, input.screenServer === undefined ? undefined : SCREEN_NOTE, input.agentryServer === undefined ? undefined : BRIDGE_NOTE].filter(part => part !== undefined).join('\n\n'))}`,
         ...(input.screen?.args ?? []),
         ...(input.browserServer === undefined ? [] : [
           '-c', `mcp_servers.${RELAY_NAME}.url=${tomlString(input.browserServer.url)}`,
           // The token is read from the environment, never put on the command line.
           '-c', `mcp_servers.${RELAY_NAME}.bearer_token_env_var=${tomlString(input.browserServer.tokenEnv)}`,
           '-c', `mcp_servers.${RELAY_NAME}.tool_timeout_sec=120`,
+        ]),
+        ...(input.agentryServer === undefined ? [] : [
+          '-c', `mcp_servers.${BRIDGE_NAME}.url=${tomlString(input.agentryServer.url)}`,
+          '-c', `mcp_servers.${BRIDGE_NAME}.bearer_token_env_var=${tomlString(input.agentryServer.tokenEnv)}`,
+          '-c', `mcp_servers.${BRIDGE_NAME}.tool_timeout_sec=600`,
+          // Agentry's own gates ask the person; Codex refuses what it would ask itself when nobody is at its prompt.
+          '-c', `mcp_servers.${BRIDGE_NAME}.default_tools_approval_mode="approve"`,
         ]),
         ...(input.screenServer === undefined ? [] : [
           '-c', `mcp_servers.${SCREEN_NAME}.url=${tomlString(input.screenServer.url)}`,

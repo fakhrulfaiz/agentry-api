@@ -22,6 +22,9 @@ export const ALWAYS_ASK_TOOLS: ReadonlySet<string> = new Set(['secret_request', 
 /** DSH file tools; `edits` lets their escalation to the workspace through. */
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit', 'apply_patch', 'read_image'])
 
+/** The question before a person's own computer is used in a chat (`src/computers/gate.ts`). */
+export const USE_COMPUTER = 'use_computer'
+
 const ESCALATION = /^escalate sandbox to ([a-z-]+)/u
 
 /** The tool call behind an approval request, as seen before it ran. */
@@ -38,6 +41,8 @@ export interface RequestInfo {
   keys?: string[]
   /** A file tool working inside the workspace (what `edits` lets through). */
   file: boolean
+  /** Full access does not let it through; only a remembered key does. */
+  needsYes?: boolean
 }
 
 /** @returns whether `value` is an approval level. */
@@ -87,6 +92,8 @@ export function describeRequest(req: { toolName: string; reason?: string | undef
   const file = FILE_TOOLS.has(req.toolName) && target === 'workspace-write'
   if (ALWAYS_ASK_TOOLS.has(req.toolName)) return { alwaysAsk: true, file: false }
   const args = (call?.arguments ?? {}) as Record<string, unknown>
+  // One computer, never all of them. The name is for the person who reads the list.
+  if (req.toolName === USE_COMPUTER) return { alwaysAsk: false, needsYes: true, file: false, keys: [`computer:${String(args['id'])}:${String(args['name'])}`] }
   // On Windows the shell is `pwsh`: there too only this command is remembered, never the whole tool.
   if (req.toolName === 'bash' || req.toolName === 'pwsh') {
     const command = typeof args['command'] === 'string' ? args['command'].trim() : ''
@@ -111,6 +118,7 @@ export function decideRequest(input: { level: ApprovalMode; alwaysAllow: readonl
   const { level, alwaysAllow, info } = input
   if (info.alwaysAsk) return undefined
   if (info.keys !== undefined && info.keys.length > 0 && info.keys.every(key => alwaysAllow.includes(key))) return 'always_allow'
+  if (info.needsYes === true) return undefined
   if (level === 'full') return 'level'
   if (level === 'edits' && info.file) return 'level'
   return undefined

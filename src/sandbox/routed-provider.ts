@@ -21,7 +21,7 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
   const snapshots = new Map<string, string>()
   const of = (record: EnvironmentRecord): AgentrySandboxProvider => {
     const sandboxId = record.provider_metadata['sandbox_id']
-    return services.provider(record.provider_metadata['service_id'] ?? (sandboxId === undefined ? services.forNew() : services.serviceOf(sandboxId)))
+    return services.provider(record.provider_metadata['service_id'] ?? (sandboxId === undefined ? services.defaultId() ?? undefined : services.serviceOf(sandboxId)))
   }
   /** Where a new sandbox goes: a snapshot starts only on the service that has it. */
   const forCreate = async (owner: string, input: CreateEnvironmentInput): Promise<string> => {
@@ -31,8 +31,8 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
       if (input.service_id !== undefined && held !== input.service_id) throw new Error('That snapshot is on another sandbox service')
       return held!
     }
-    const id = input.service_id ?? services.forNew()
-    services.provider(id)
+    const id = input.service_id ?? services.forNew(owner)
+    services.provider(id, owner)
     return id!
   }
   const holding = (sandboxId: string): AgentrySandboxProvider => services.provider(services.serviceOf(sandboxId))
@@ -42,7 +42,7 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
     if (known !== undefined) return services.provider(known)
     let away: unknown
     let missing: unknown
-    for (const [serviceId, provider] of services.providers()) {
+    for (const [serviceId, provider] of services.providers(owner)) {
       try {
         await provider.api(owner).getSnapshot(id)
         snapshots.set(id, serviceId)
@@ -57,8 +57,8 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
 
   const api = (owner: string): SandboxApi => {
     const on = (sandboxId: string): SandboxApi => holding(sandboxId).api(owner)
-    const main = (): SandboxApi => services.provider(services.forNew()).api(owner)
-    const each = (): Array<[string, SandboxApi]> => services.providers().map(([id, provider]) => [id, provider.api(owner)])
+    const main = (): SandboxApi => services.provider(services.forNew(owner)).api(owner)
+    const each = (): Array<[string, SandboxApi]> => services.providers(owner).map(([id, provider]) => [id, provider.api(owner)])
     return {
       limits: () => main().limits(),
       backends: async () => (await fromAll(each().map(([, one]) => one.backends()))).flat(),
@@ -69,7 +69,7 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
       }))).flat(),
       get: async id => on(id).get(id),
       create: async (body) => {
-        const id = services.forNew()
+        const id = services.forNew(owner)
         const made = await services.provider(id).api(owner).create(body)
         services.remember(made.id, id!)
         return made
@@ -117,7 +117,7 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
     async availability() {
       const answers = await Promise.all(services.providers().map(async ([id, provider]) => ({ id, answer: await provider.availability() })))
       const places = answers.flatMap(({ id, answer }) => answer.places.map(place => ({ ...place, service_id: id })))
-      const main = answers.find(({ id }) => id === services.forNew()) ?? answers[0]
+      const main = answers.find(({ id }) => id === services.defaultId()) ?? answers[0]
       const up = main?.answer.available === true ? main : answers.find(({ answer }) => answer.available)
       if (up !== undefined) return { ...up.answer, places } as Awaited<ReturnType<AgentrySandboxProvider['availability']>>
       return { available: false, reason: main !== undefined && 'reason' in main.answer ? main.answer.reason : 'No sandbox service is connected', places }
@@ -148,7 +148,7 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
 
     /** One service that is away leaves the others' sandboxes in; its own are then missing, which reads as "unreachable". */
     async overview(owner) {
-      const seen = (await Promise.all(services.providers().map(async ([id, provider]) => {
+      const seen = (await Promise.all(services.providers(owner).map(async ([id, provider]) => {
         const one = await provider.overview(owner)
         for (const sandboxId of one?.sandboxes.keys() ?? []) services.remember(sandboxId, id)
         return one
@@ -179,8 +179,8 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
 
     async downloadSnapshot(owner, id, signal) { return (await withSnapshot(owner, id)).downloadSnapshot(owner, id, signal) },
     async importSnapshot(owner, body, opts) {
-      const id = opts.service_id ?? services.forNew()
-      const made = await services.provider(id).importSnapshot(owner, body, opts)
+      const id = opts.service_id ?? services.forNew(owner)
+      const made = await services.provider(id, owner).importSnapshot(owner, body, opts)
       snapshots.set(made.id, id!)
       return made
     },

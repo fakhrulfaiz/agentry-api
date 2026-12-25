@@ -115,6 +115,10 @@ export class HarnessApi {
     const agent = acpAgent(toolId)
     const tool = agent === undefined && !isCliTool(toolId) ? undefined : (await this.deps.tools(owner)).find(entry => entry.id === toolId)
     if (tool === undefined) { notFound(res, `Tool "${toolId}" not found`); return }
+    if (tool.sign_in === 'key') { json(res, 200, tool.signed_in
+      // It would have to be started in a sandbox to be asked: its own default, set beside the key, is what a chat uses.
+      ? { ok: true, models: [], models_state: 'confirmed', ...(tool.model === null ? {} : { default_model: tool.model }) }
+      : { ok: false, models: [], models_state: 'signedOut', needs_sign_in: true, error: `${tool.name} has no key.` }); return }
     const source = sourceOf(tool, owner)
     const cached = this.#toolModels.get(source)
     if (cached !== undefined && !refresh) { json(res, 200, { ok: true, ...cached }); return }

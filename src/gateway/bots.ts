@@ -175,10 +175,10 @@ export class BotRoutes {
     if (computer === undefined || services === undefined || computer.kind === 'server' || computer.kind === 'sandbox') return
     if (computer.service_id === undefined) {
       const bot = await getBot(this.host.store, owner, id)
-      const service = (bot === undefined ? undefined : (await this.#computer(owner, bot)).service_id) ?? services.forNew()
+      const service = (bot === undefined ? undefined : (await this.#computer(owner, bot)).service_id) ?? services.forNew(owner)
       if (service !== undefined) computer.service_id = service
     }
-    if (computer.service_id === undefined || services.get(computer.service_id) === undefined) throw new BotInputError('That sandbox service is not connected')
+    if (computer.service_id === undefined || !services.usable(computer.service_id, owner)) throw new BotInputError('That sandbox service is not connected')
   }
 
   /** `GET /agents/bots/computers`: where every bot (and every chat with its own computer) runs, and its state. */

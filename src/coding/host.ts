@@ -7,6 +7,7 @@ import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 import type { AcpAgent } from './acp-agents.ts'
 import type { CodingToolId } from './adapter.ts'
+import type { AgentryCall } from './agentry-tools.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
 import type { RunBudget } from './budget.ts'
@@ -76,6 +77,8 @@ export interface CodingHost {
   budget: RunBudget
   /** Ask the person (through the chat's approval level and card) about something a coding tool wants to do; absent: every such request is refused. */
   approve?(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
+  /** The live chat's own tools for one of its runs (`agentry-tools.ts`); `undefined` when the chat is not live. Stop ends its calls. */
+  chatTools?(rootSessionId: string, runId: string, signal: AbortSignal): AgentryCall | undefined
   /** Changes when the owner's sign-ins, "Use for coding" or a tool's default model change (`codingRevision`). */
   revision(owner: string): Promise<string>
   /** What each live chat mounted: its owner and the `revision` it read, so a changed one can be refreshed at the next message. */

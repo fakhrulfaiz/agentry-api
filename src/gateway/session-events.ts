@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { noteTyped } from '../computers/link.ts'
 import { refreshCanvasNote } from '../mount-show-app.ts'
 import { settleCodingCalls } from '../coding/runs.ts'
 import { NOTE_FLAG } from '../coding/note-block.ts'
@@ -532,6 +533,7 @@ export class SessionEvents {
       return false
     }
     codingHost()?.budget.reset(sessionId)
+    noteTyped(sessionId)
     agent.steer(createUserMessage({
       content: [
         ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
@@ -546,6 +548,7 @@ export class SessionEvents {
   async #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
     // A person (or a Kanban start) wrote: the coding runs a model may start in this chat count from here.
     codingHost()?.budget.reset(sessionId)
+    noteTyped(sessionId)
     // What a coding run the user started directly came to rides with this message, once.
     const note = await takeNote(this.host.store, sessionId).catch((error: unknown) => {
       this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)

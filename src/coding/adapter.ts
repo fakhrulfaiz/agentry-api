@@ -49,7 +49,7 @@ export interface HostAsk {
   signal: AbortSignal
 }
 
-/** What Agentry offers a run on "This computer" while it works: answers to what it asks, and the chat's browser. */
+/** What Agentry offers a run while it works: answers to what it asks, on "This computer" the chat's browser and the screen, and the chat's own tools. */
 export interface RunHost {
   approve(ask: HostAsk): Promise<'allowed' | 'rejected' | 'cancelled'>
   /** One JSON-RPC message to the browser's tool server; its reply (`undefined` for a notification). Absent: no browser. */
@@ -72,10 +72,14 @@ export interface RunInput {
   skillsDir?: string
   /** Set when the run in a sandbox gets the screen (on a Desktop) or the sandbox's browser: what to add (`CodingAdapter.screen`) and the note. */
   screen?: { args: readonly string[]; note: string }
-  /** Set for a run on "This computer" of a tool that can ask and be answered while it works. */
+  /** For an agent that takes tool servers over ACP: the sandbox's browser, by name. */
+  browser?: Record<string, { command: string; args: string[]; env: Record<string, string> }>
+  /** Set for a run of a tool that can ask and be answered while it works (Claude Code): on "This computer", and in a sandbox for the chat's own tools. */
   host?: RunHost
   /** The chat's browser as an MCP server on this computer (`browser-relay.ts`), for a tool that calls MCP servers itself; its token is in the environment variable `tokenEnv`. */
   browserServer?: { url: string; tokenEnv: string }
+  /** The chat's own Agentry tools the same way (`sandbox-relay.ts` in a sandbox), which ask the person themselves. */
+  agentryServer?: { url: string; tokenEnv: string }
   /** This computer's screen the same way (`src/screen/brain-screen.ts`, which asks the person first). */
   screenServer?: { url: string; tokenEnv: string }
 }
@@ -111,6 +115,8 @@ export interface CodingAdapter {
   /** The command started in the sandbox's login shell. */
   command: string
   npmPackage: string
+  /** Installs the program when it is missing, where that is not one npm package. */
+  install?: string
   /** Version installed when the CLI is missing in a sandbox. */
   version: string
   /** Arguments of a command that exits 0 when the sandbox user is signed in; used only when no credential is stored. */

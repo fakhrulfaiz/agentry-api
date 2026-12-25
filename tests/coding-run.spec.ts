@@ -425,9 +425,9 @@ describe('a tool whose sign-in is a file', () => {
 })
 
 describe('settings', () => {
-  it('offers Claude Code and Codex with AGENTRY_CLAUDE_CODE=1, and nothing otherwise', () => {
+  it('offers every agent with AGENTRY_CLAUDE_CODE=1, and nothing otherwise', () => {
     expect(codingConfig({})).toBeUndefined()
-    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1' })).toMatchObject({ tools: ['claude-code', 'codex'], timeoutMs: 60 * 60_000, codexLoginCli: 'codex' })
+    expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1' })).toMatchObject({ tools: ['claude-code', 'codex', 'gemini', 'opencode', 'hermes', 'pi'], timeoutMs: 60 * 60_000, codexLoginCli: 'codex' })
     expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1', AGENTRY_CODEX_LOGIN_CLI: '/opt/codex' })?.codexLoginCli).toBe('/opt/codex')
   })
 
@@ -444,5 +444,67 @@ describe('settings', () => {
   it('mounts the coding provider in a sandbox preset, with no model-facing tool row', () => {
     const rows = codingRows({ owner: 'o1', sandboxId: 'sbx_1' })
     expect(rows).toEqual([{ id: 'agentry-sbx-coding', name: '@agentry/api/coding-sandbox', config: { providerName: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1' } }])
+  })
+})
+
+describe('the chat\'s own tools for its brain', () => {
+  const seen: Array<Record<string, unknown>> = []
+  let closed = 0
+  const chatTools = () => Object.assign(async (message: Record<string, unknown>) => {
+    seen.push(message)
+    return message['id'] === undefined ? undefined : { jsonrpc: '2.0', id: message['id'], result: { content: [{ type: 'text', text: 'three notes' }] } }
+  }, { close: () => { closed += 1 } })
+  const CALL = { jsonrpc: '2.0', id: 7, method: 'tools/call', params: { name: 'notes_list', arguments: {} } }
+  const place = (name: string, code: string): string => {
+    const path = join(dir, name)
+    writeFileSync(path, `#!${process.execPath}\n${code}`)
+    chmodSync(path, 0o755)
+    return path
+  }
+
+  beforeEach(() => {
+    seen.length = 0
+    closed = 0
+    setCodingHost(hostWith({ credential: async () => undefined, record: async (_owner, run) => { recorded.push(structuredClone(run)) }, rootSession: id => id, chatTools }))
+  })
+
+  it('Claude Code calls one over its open pipes; a run that is not the brain gets none', async () => {
+    process.env['AGENTRY_CLAUDE_CODE_COMMAND'] = place('claude-tools', `
+      if (process.argv[2] === 'auth') process.exit(0)
+      const out = frame => process.stdout.write(JSON.stringify(frame) + '\\n')
+      if (!process.argv.includes('--permission-prompt-tool')) { out({ type: 'result', subtype: 'success', result: 'no tools' }); process.exit(0) }
+      require('readline').createInterface({ input: process.stdin }).on('line', (line) => {
+        const frame = JSON.parse(line)
+        if (frame.type === 'user') out({ type: 'control_request', request_id: 'r1', request: { subtype: 'mcp_message', server_name: 'agentry', message: ${JSON.stringify(CALL)} } })
+        if (frame.type === 'control_response') out({ type: 'result', subtype: 'success', result: frame.response.response.mcp_response.result.content[0].text })
+      }).on('close', () => process.exit(0))`)
+    expect(await textOf(await begin('list my notes', { brain: true }))).toContain('three notes')
+    expect(seen).toEqual([CALL])
+    expect(closed).toBe(1)
+    expect(await textOf(await begin('list my notes'))).toContain('no tools')
+    expect(seen).toHaveLength(1)
+  })
+
+  it('Codex calls one at a server beside it, which takes only the run\'s token and is gone after the run', async () => {
+    const kept = join(dir, 'kept.json')
+    process.env['AGENTRY_CODEX_COMMAND'] = place('codex-tools', `
+      if (process.argv[2] === 'login') process.exit(0)
+      const url = JSON.parse(process.argv.find(arg => arg.startsWith('mcp_servers.agentry.url=')).split('=')[1]), token = process.env.AGENTRY_TOOLS_TOKEN
+      const post = auth => fetch(url, { method: 'POST', headers: { authorization: 'Bearer ' + auth, 'content-type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(CALL))} })
+      process.stdin.resume().on('end', async () => {
+        const answer = await (await post(token)).json(), refused = (await post('other')).status
+        require('fs').writeFileSync(${JSON.stringify(kept)}, JSON.stringify({ url, token, refused, inArgv: process.argv.join(' ').includes(token) }))
+        const out = frame => console.log(JSON.stringify(frame))
+        out({ type: 'thread.started', thread_id: 't1' }); out({ type: 'item.completed', item: { id: 'i1', type: 'agent_message', text: answer.result.content[0].text } }); out({ type: 'turn.completed', usage: {} })
+      })`)
+    try {
+      expect(await textOf(await begin('list my notes', { tool: 'codex', brain: true }))).toContain('three notes')
+    } finally {
+      delete process.env['AGENTRY_CODEX_COMMAND']
+    }
+    const left = JSON.parse(readFileSync(kept, 'utf8')) as { url: string; token: string; refused: number; inArgv: boolean }
+    expect(left).toMatchObject({ refused: 401, inArgv: false })
+    expect(seen).toEqual([CALL])
+    await expect(fetch(left.url, { method: 'POST', headers: { authorization: `Bearer ${left.token}` }, body: '{}' })).rejects.toThrow()
   })
 })

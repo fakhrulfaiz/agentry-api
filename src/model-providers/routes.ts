@@ -13,6 +13,7 @@ import type { Principal } from '../auth/authenticator.ts'
 import type { Route } from '../gateway.ts'
 import { json, readBody, routeParam } from '../http.ts'
 import { checkModel } from './check.ts'
+import { OWN_MODELS, type OwnModelRow } from '../computers/models.ts'
 import type { ModelKind, ModelKindCollection } from '../store/store.ts'
 
 const NS = 'llm-pi-ai'
@@ -27,6 +28,7 @@ interface Profile {
   baseURL?: string
   api?: string
   displayName?: string
+  headers?: Record<string, string>
   models?: ModelEntry[]
 }
 
@@ -121,6 +123,8 @@ export class ModelProvidersApi {
     private readonly get: typeof fetch = fetch,
     /** Where model kinds are kept; without it every model is a chat model. */
     private readonly kinds: () => ModelKindCollection | undefined = () => undefined,
+    /** Local models on the person's own computers. */
+    private readonly own: (owner: string) => OwnModelRow[] = () => [],
   ) {}
 
   /** Where a provider is and its key, for a server-side call that is not chat (a decision model's own endpoint). Never sent to a client. */
@@ -201,7 +205,10 @@ export class ModelProvidersApi {
   private async list(res: ServerResponse, principal: Principal): Promise<void> {
     const services = this.ready(res)
     if (services === undefined) return
-    const data = await this.rows(services)
+    const own = this.own(principal.owner)
+    const data = [...await this.rows(services), ...(own.length === 0 ? [] : [{
+      object: 'model_provider', id: OWN_MODELS, name: 'Your computers', custom: true, has_key: false, base_url: null, api: null, models: own, model_kinds: {}, error: null, managed: true,
+    }])]
     const directory = services.llm.listConfigurableProviders().filter(entry => entry.settingsNs === NS)
     json(res, 200, {
       object: 'list',
@@ -309,7 +316,10 @@ export class ModelProvidersApi {
       const unknown = ids.filter(model => !known.has(model))
       if (unknown.length > 0) live = await liveAbilities(this.get, gateway, unknown)
     }
+    // An endpoint without a key (Ollama): the adapter refuses a call that has neither a key nor this header.
+    const keyless = !catalog && ref === undefined
     const fields: Profile = {
+      ...(keyless ? { headers: { ...current?.headers, authorization: 'Bearer none' } } : {}),
       ...(apiKey === undefined || ref === undefined ? {} : { apiKeyEnv: ref }),
       ...(baseURL === undefined ? {} : { baseURL }),
       ...(api === undefined ? {} : { api }),
@@ -324,7 +334,10 @@ export class ModelProvidersApi {
     // An existing profile is edited field by field, so nothing set elsewhere is rewritten.
     const write = (next: Profile) => services.settings.mutate(NS, current === undefined
       ? [{ op: 'set', path: ['providers', id], value: next }]
-      : Object.entries(next).map(([key, value]) => ({ op: 'set' as const, path: ['providers', id, key], value })))
+      : [
+          ...Object.entries(next).map(([key, value]) => ({ op: 'set' as const, path: ['providers', id, key], value })),
+          ...(!keyless && current.headers?.['authorization'] === 'Bearer none' ? [{ op: 'unset' as const, path: ['providers', id, 'headers', 'authorization'] }] : []),
+        ])
     try {
       if (apiKey !== undefined && ref !== undefined) await services.credentials.set(ref, apiKey)
       await write(fields).catch((error: unknown) => {

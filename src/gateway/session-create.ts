@@ -32,6 +32,7 @@ import { validateMountableTools } from '../mount-function-tools.ts'
 import { AgentsApiMcpConfigError } from '../mount-mcp-tools.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { validateComputersField } from '../computers/computers.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { type AttachedFiles } from '../files/ingest.ts'
 import { frameSseId, WireProjector, type ProjectionBase } from '../history/projector.ts'
@@ -239,6 +240,8 @@ export class SessionCreate {
     const browserError = validateBrowserField(resolved.browser)
     if (browserError) throw new AgentsApiRequestError(browserError, 400, 'bad_request')
     if (resolved.screen !== undefined && resolved.screen !== null && typeof resolved.screen !== 'boolean') throw new AgentsApiRequestError('screen must be a boolean or null', 400, 'bad_request')
+    const computersError = validateComputersField(resolved.computers)
+    if (computersError) throw new AgentsApiRequestError(computersError, 400, 'bad_request')
 
     const sessionId = SessionId(`sess_${randomUUID().replaceAll('-', '')}`)
     let cwd: string
