@@ -31,6 +31,7 @@ import { fakeLlm, fakeModel, type FakeModel } from './support/fake-model.ts'
 vi.mock('@deepseek-ai/dsh-mcp-client', () => ({
   Config: (input: Record<string, unknown>) => ({ ...input }),
   name: 'mcp-client',
+  apply: () => undefined,
 }))
 
 const servers: Server[] = []
