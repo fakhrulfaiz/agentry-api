@@ -23,7 +23,7 @@ function fake(phase = 'ready') {
       { id: 'local', location: 'host-local', languages: ['auto', 'en'], preparation: { phase: state.phase } },
       { id: 'cloud', location: 'cloud', languages: ['auto'], preparation: { phase: 'ready' } }] }),
     configure: async ({ providerId }) => { state.chosen = providerId },
-    prepare: (id) => { calls.push(['prepare', id]); state.phase = 'downloading' },
+    prepare: (id) => { calls.push(['prepare', id]); setTimeout(() => { state.phase = 'downloading' }, 60) },
     cancelPreparation: async () => { state.phase = 'unprepared' },
     resolve: (request) => { calls.push([state.chosen, request.language]); return request },
     transcribe: async () => { if (state.error) throw state.error; return { text: 'Open the file.', audioSeconds: 1 } },

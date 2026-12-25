@@ -110,9 +110,13 @@ export class Voice {
   }
 
   /** Downloads the model and gets it ready; goes on when nobody watches. */
-  setUp(): VoiceState {
+  async setUp(): Promise<VoiceState> {
     const speech = this.#service()
+    const before = this.#chosen(speech).preparation.phase
+    if (RECORDS.has(before)) return this.state()
     speech.prepare(this.#chosen(speech).id as never)
+    // DSH starts a moment later; until then it gives the old state, and a page that reads it would not follow the download.
+    for (let i = 0; i < 40 && this.#chosen(speech).preparation.phase === before; i += 1) await new Promise(done => setTimeout(done, 25))
     return this.state()
   }
 
