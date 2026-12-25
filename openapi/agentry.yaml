@@ -1002,6 +1002,47 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The ids started. }
+  /v1/agents/computers:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the person's own computers
+      description: "Extension. Computers connected with Agentry Link, on every sandbox service, and the windows shared from each. `can_connect`: there is a sandbox service to connect one to. `away`: names of services that did not answer."
+      tags: [Environments]
+      responses:
+        "200": { description: The computers., content: { application/json: { schema: { type: object, required: [object, can_connect, away, data], properties: { object: { const: list }, can_connect: { type: boolean }, away: { type: array, items: { type: string } }, data: { type: array, items: { $ref: "#/components/schemas/OwnComputer" } } } } } } }
+  /v1/agents/computers/codes:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Make a code that connects a computer
+      description: "Extension. The person types it into Agentry Link, with the address. It works once, for 10 minutes. `tools: false`: the sandbox service is older, so agents get no tools for its computers."
+      tags: [Environments]
+      requestBody: { content: { application/json: { schema: { type: object, properties: { service_id: { type: string, description: The default service when absent. } } } } } }
+      responses:
+        "201": { description: The code., content: { application/json: { schema: { type: object, required: [object, code, expires_at, service_id, address, tools], properties: { object: { const: agent.computer.code }, code: { type: string }, expires_at: { type: integer }, service_id: { type: string }, address: { type: string }, tools: { type: boolean } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/computers/{computer_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: computer_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Stop sharing every window of a computer
+      tags: [Environments]
+      responses:
+        "200": { description: Stopped., content: { application/json: { schema: { type: object, properties: { id: { type: string }, object: { const: agent.computer }, stopped: { const: true } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/computers/{computer_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: computer_id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Remove a computer
+      description: "Extension. Its key stops working; connecting it again needs a new code."
+      tags: [Environments]
+      responses:
+        "200": { description: Removed., content: { application/json: { schema: { type: object, properties: { id: { type: string }, object: { const: agent.computer }, deleted: { const: true } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/sandbox-services:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -9866,6 +9907,27 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    OwnComputer:
+      type: object
+      required: [id, object, name, connected, windows, created_at, service_id]
+      properties:
+        id: { type: string }
+        object: { const: agent.computer }
+        name: { type: string }
+        connected: { type: boolean }
+        created_at: { type: integer }
+        service_id: { type: string }
+        windows:
+          type: array
+          items:
+            type: object
+            required: [id, title, app, minimized]
+            properties:
+              id: { type: string }
+              title: { type: string }
+              app: { type: string }
+              minimized: { type: boolean }
+              parent: { type: string, description: The window this dialog belongs to. }
     SandboxServiceList:
       type: object
       required: [object, here, default_id, can_manage, data]
@@ -11475,6 +11537,11 @@ components:
           oneOf:
             - type: boolean
             - type: "null"
+        computers:
+          description: "Agentry extension: the person's own computers, by the windows they share in Agentry Link (tools `mcp__computer__computer_*`). `look` lists and reads them, `use` also clicks and types. The first use of a computer in a chat asks the person, at every approval level; `Always allow` is for one computer. A run nobody watches (schedule, workflow, card) uses only computers that are always allowed. Absent, `null` or `off`: no such tools."
+          oneOf:
+            - { type: string, enum: ["off", look, use] }
+            - type: "null"
         screen:
           description: "Agentry extension: this computer's screen (cua-driver tools `mcp__screen__*`), in chats on This computer of the desktop app only. `true` gives the agent, and an agent that is its brain (Claude Code, Codex, ACP agents), the tools; the first call in each chat asks the person whether the screen may be used (at every approval level), and every action (click, type, open an app) is put to the chat's approval level like any tool. Absent, `null` or `false`: no screen."
           oneOf:
@@ -12144,6 +12211,11 @@ components:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
           oneOf:
             - type: boolean
+            - type: "null"
+        computers:
+          description: "Agentry extension: the person's own computers, by the windows they share in Agentry Link (tools `mcp__computer__computer_*`). `look` lists and reads them, `use` also clicks and types. The first use of a computer in a chat asks the person, at every approval level; `Always allow` is for one computer. A run nobody watches (schedule, workflow, card) uses only computers that are always allowed. Absent, `null` or `off`: no such tools."
+          oneOf:
+            - { type: string, enum: ["off", look, use] }
             - type: "null"
         screen:
           description: "Agentry extension: this computer's screen (cua-driver tools `mcp__screen__*`), in chats on This computer of the desktop app only. `true` gives the agent, and an agent that is its brain (Claude Code, Codex, ACP agents), the tools; the first call in each chat asks the person whether the screen may be used (at every approval level), and every action (click, type, open an app) is put to the chat's approval level like any tool. Absent, `null` or `false`: no screen."

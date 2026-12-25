@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-25: **Bots and agents can use windows of a person's own computer** (Agentry Link, through a sandbox service). New setting `computers`: `off` (default), `look` or `use`; tools `mcp__computer__computer_*`. The first use of a computer in a chat asks, also at Full access; `Always allow` is for one computer, and a run nobody watches needs it. `GET /agents/computers`, `POST /agents/computers/codes`, `POST .../{id}/stop`, `DELETE .../{id}`. A sandbox service from before 2026-12-25 lists computers but gives no tools.
 - 2026-12-25: Agents on a desktop are told to use apps by name (`read`, then `part`) where the desktop's image can, and to go by what an action says it did. Needs a desktop made with the new image of Agentry Sandbox; older ones work as before.
 - 2026-12-25: Stopping a workflow, or a step's time limit, also stops the work at an add-on: `DELETE /api/addon/requests/{request_id}` in the contract (`docs/add-ons.md`), optional for add-ons. Agent dock has it.
 - 2026-12-25: `POST /rooms/{room_id}/messages/{message_id}/send_now`: a queued line goes into the bot's running turn, which reads it at its next step. The answer that follows belongs to that line. `sent: false` means it waits as before.

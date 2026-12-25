@@ -5,6 +5,8 @@
  */
 
 import { installComputerUseGate } from '../screen/computer-use.ts'
+import { Computers } from '../computers/computers.ts'
+import { mountComputersGate, mountComputersGuidance } from '../computers/gate.ts'
 import { runsOnHost } from '../environment/local.ts'
 import { browserProfileDir } from '../browser/host-browser.ts'
 import { NoBrowserError } from '../browser/provider.ts'
@@ -90,7 +92,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxServices' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -277,6 +279,22 @@ export class SessionSetup {
     installComputerUseGate(agentCtx, { screen: resolved.screen === true, sessionId: chat.chatId, approve: codingHost()?.approve })
   }
 
+  /** The person's own computers (Agentry Link), for an agent or bot that may look at or use them. Never fails a chat. */
+  async mountComputers(agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, unattended: boolean): Promise<void> {
+    const mode = resolved.computers ?? 'off'
+    if (mode === 'off') return
+    try {
+      const computers = new Computers(this.host.sandboxServices)
+      const tools = await computers.tools(owner, mode)
+      if (tools.length === 0) return
+      mountComputersGate(agentCtx, { sessionId, unattended, approve: codingHost()?.approve, computers: async () => (await computers.list(owner)).data })
+      mountComputersGuidance(agentCtx)
+      await mountMcpTools(agentCtx, tools, BRIDGE_HOST_CWD)
+    } catch (error: unknown) {
+      this.host.ctx.logger.warn(`agents-api: the tools for the person's own computers did not start: ${errorMessage(error)}`)
+    }
+  }
+
   /** The desktop app's browser for a tool that works in this chat: the same page and profile the chat itself uses. */
   async chatBrowser(agent: OAIAgent, chat: HostChat): Promise<ChatBrowser | undefined> {
     if (browserMode(agent, this.host.browserDefault) === 'off') return undefined
@@ -360,6 +378,7 @@ export class SessionSetup {
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
         const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd, sessionId) : undefined
+        await this.mountComputers(agentCtx, resolved, owner, sessionId, cardId !== undefined || metadata?.source === 'schedule' || metadata?.source === 'workflow')
         await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata, hostChat)
       },
     })

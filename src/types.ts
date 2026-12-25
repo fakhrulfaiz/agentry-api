@@ -265,6 +265,8 @@ export interface OAIAgent {
   browser?: boolean | null
   /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
   screen?: boolean | null
+  /** Agentry extension: the person's own computers, by the windows they share in Agentry Link: `look` reads them, `use` also clicks and types. Asked first in each chat. Absent, `null` or `off`: no such tools. */
+  computers?: 'off' | 'look' | 'use' | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -503,6 +505,8 @@ export interface CreateAgentParams {
   browser?: boolean | null
   /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
   screen?: boolean | null
+  /** Agentry extension: the person's own computers, by the windows they share in Agentry Link: `look` reads them, `use` also clicks and types. Asked first in each chat. Absent, `null` or `off`: no such tools. */
+  computers?: 'off' | 'look' | 'use' | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -549,6 +553,8 @@ export interface UpdateAgentParams {
   browser?: boolean | null
   /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
   screen?: boolean | null
+  /** Agentry extension: the person's own computers, by the windows they share in Agentry Link: `look` reads them, `use` also clicks and types. Asked first in each chat. Absent, `null` or `off`: no such tools. */
+  computers?: 'off' | 'look' | 'use' | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null

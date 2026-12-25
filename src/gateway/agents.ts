@@ -19,6 +19,7 @@ import { validateSkillSelection } from '../skills/resolve.ts'
 import { validateMountableTools } from '../mount-function-tools.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { validateComputersField } from '../computers/computers.ts'
 import { validateBrainField, validateHandOverField } from '../coding/hand-over.ts'
 import { validateApprovalFields } from '../approvals/levels.ts'
 import { normalizeLearning, validateLearningField } from '../learning-settings.ts'
@@ -375,7 +376,7 @@ export class AgentRoutes {
    * @param body - agent create or update body.
    * @returns an error message for Agentry's extension fields (`skills`, `apps`, `send_policy`, `browser`), or `undefined`.
    */
-  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; screen?: unknown; learning?: unknown }): string | undefined {
+  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; screen?: unknown; computers?: unknown; learning?: unknown }): string | undefined {
     const policy = body.send_policy
     if (policy !== undefined && policy !== null && policy !== 'ask' && policy !== 'auto') return 'send_policy must be "ask", "auto", or null'
     const approvalError = validateApprovalFields(body)
@@ -387,6 +388,8 @@ export class AgentRoutes {
     const browserError = validateBrowserField(body.browser)
     if (browserError !== undefined) return browserError
     if (body.screen !== undefined && body.screen !== null && typeof body.screen !== 'boolean') return 'screen must be a boolean or null'
+    const computersError = validateComputersField(body.computers)
+    if (computersError !== undefined) return computersError
     const learningError = validateLearningField(body.learning)
     if (learningError !== undefined) return learningError
     return this.validateSkills(body.skills) ?? validateAppGrants(body.apps)

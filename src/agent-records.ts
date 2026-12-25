@@ -37,6 +37,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.runs_on !== undefined && params.runs_on !== 'default' ? { runs_on: params.runs_on } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
     ...(params.screen !== undefined ? { screen: params.screen } : {}),
+    ...(params.computers !== undefined ? { computers: params.computers } : {}),
     ...(params.learning !== undefined ? { learning: params.learning } : {}),
   }
 }

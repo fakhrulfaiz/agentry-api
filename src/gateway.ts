@@ -158,6 +158,8 @@ import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { addonRoutes } from './gateway/addons.ts'
 import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
+import { computerRoutes } from './gateway/computers.ts'
+import { Computers } from './computers/computers.ts'
 import { Addons } from './addons/addons.ts'
 import { runAddonStep, runToolStep } from './workflows/addon.ts'
 import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
@@ -1184,6 +1186,7 @@ export class AgentsGateway {
       ...filesApi.routes(),
       ...learningApi.routes(),
       ...addonRoutes(this.addons),
+      ...computerRoutes({ computers: new Computers(this.sandboxServices), services: () => this.sandboxServices?.list().length ?? 0 }),
       ...sandboxServiceRoutes({
         services: this.sandboxServices,
         isAdmin,
