@@ -31,7 +31,7 @@ export class Computers {
 
   async #call<T>(serviceId: string, owner: string, method: string, path = ''): Promise<T> {
     const service = this.services?.get(serviceId)
-    if (service === undefined) throw new SandboxApiError(404, 'not_found', 'That sandbox service is not connected')
+    if (service === undefined || !this.services!.usable(serviceId, owner)) throw new SandboxApiError(404, 'not_found', 'That sandbox service is not connected')
     let res: Response
     try {
       res = await this.doFetch(`${service.url}/v1/computers${path}`, { method, headers: { Authorization: `Bearer ${service.key}`, 'X-Agentry-Owner': owner }, signal: AbortSignal.timeout(ANSWER_MS) })
@@ -48,7 +48,7 @@ export class Computers {
   /** The owner's computers on every service. `away`: the names of services that did not answer. An older service has none. */
   async list(owner: string): Promise<{ data: OwnComputer[]; away: string[] }> {
     const away: string[] = []
-    const found = await Promise.all((this.services?.list() ?? []).map(async ({ id, name }) => {
+    const found = await Promise.all((this.services?.list(owner) ?? []).map(async ({ id, name }) => {
       try {
         return (await this.#call<{ data: WireComputer[] }>(id, owner, 'GET')).data.map(computer => ({ ...computer, service_id: id }))
       } catch (error: unknown) {
@@ -61,7 +61,7 @@ export class Computers {
 
   /** A code for Agentry Link, from the service asked for or the default one. */
   async newCode(owner: string, serviceId?: string): Promise<ComputerCode> {
-    const id = serviceId ?? this.services?.forNew()
+    const id = serviceId ?? this.services?.forNew(owner)
     if (id === undefined) throw new SandboxApiError(404, 'not_found', 'No sandbox service is connected')
     const made = await this.#call<{ code: string; expires_at: number; address?: string | null }>(id, owner, 'POST', '/codes')
     return { code: made.code, expires_at: made.expires_at, service_id: id, address: made.address ?? this.services!.get(id)!.url, tools: made.address !== undefined }

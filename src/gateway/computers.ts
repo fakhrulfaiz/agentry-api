@@ -1,4 +1,5 @@
 /** `GET /agents/computers`, `POST /agents/computers/codes`, `POST /agents/computers/{id}/stop`, `DELETE /agents/computers/{id}`: the person's own computers. */
+import type { OwnerId } from '../auth/authenticator.ts'
 import type { ServerResponse } from 'node:http'
 import { SandboxApiError } from '@agentry/sandbox/client'
 import type { Computers } from '../computers/computers.ts'
@@ -6,7 +7,7 @@ import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, readBody, routeParam, writeRequestError } from '../http.ts'
 import type { Route } from './types.ts'
 
-export function computerRoutes(options: { computers: Computers; services: () => number }): Route[] {
+export function computerRoutes(options: { computers: Computers; services: (owner: OwnerId) => number }): Route[] {
   const { computers } = options
   const answer = async (res: ServerResponse, work: () => Promise<void>): Promise<void> => {
     try {
@@ -22,7 +23,7 @@ export function computerRoutes(options: { computers: Computers; services: () => 
   return [
     { method: 'GET', pattern: root, handler: async (_req, res, _url, _params, p) => {
       const { data, away } = await computers.list(p.owner)
-      json(res, 200, { object: 'list', can_connect: options.services() > 0, away, data: data.map(computer => ({ ...computer, object: 'agent.computer' })) })
+      json(res, 200, { object: 'list', can_connect: options.services(p.owner) > 0, away, data: data.map(computer => ({ ...computer, object: 'agent.computer' })) })
     } },
     { method: 'POST', pattern: `${root}/codes`, handler: async (req, res, _url, _params, p) => {
       const { service_id: serviceId } = await readBody(req)

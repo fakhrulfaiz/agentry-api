@@ -165,7 +165,7 @@ export class EnvironmentRoutes {
     const body = raw as { template_id?: string; session_id?: string; image?: string; provider?: string; name?: unknown; place?: unknown; service_id?: unknown; snapshot_id?: unknown; profile_key?: unknown; workspace_directory?: unknown; approved?: unknown; tier?: unknown }
     if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 80)) fail('Field "name" must be a string of at most 80 characters')
     if (body.place !== undefined && (typeof body.place !== 'string' || body.place.trim() === '')) fail('Field "place" must be a non-empty string')
-    if (body.service_id !== undefined && (typeof body.service_id !== 'string' || this.host.sandboxServices?.get(body.service_id) === undefined)) fail('That sandbox service is not connected', 'sandbox_service_not_connected')
+    if (body.service_id !== undefined && (typeof body.service_id !== 'string' || this.host.sandboxServices?.usable(body.service_id, owner) !== true)) fail('That sandbox service is not connected', 'sandbox_service_not_connected')
     if (body.snapshot_id !== undefined && (typeof body.snapshot_id !== 'string' || !/^snap_[0-9a-f]{32}$/.test(body.snapshot_id))) fail('Field "snapshot_id" must be a snapshot id')
     if (body.profile_key !== undefined && (typeof body.profile_key !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.profile_key))) fail('Field "profile_key" must be 1 to 64 letters, digits, - or _')
     const input: CreateEnvironmentInput = {
@@ -216,7 +216,7 @@ export class EnvironmentRoutes {
     }
     // Named from here on, so the page can say where a sandbox that is still being made will be.
     if (provider.kind === 'sandbox' && input.service_id === undefined && input.snapshot_id === undefined) {
-      const id = this.host.sandboxServices?.forNew()
+      const id = this.host.sandboxServices?.forNew(owner)
       if (id !== undefined) input.service_id = id
     }
     // A template the provider cannot fully apply is stored, but nothing is provisioned from it: never ignore fields silently.

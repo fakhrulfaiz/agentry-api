@@ -1097,7 +1097,11 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/environments/elsewhere', handler: (_req, res, _url, _params, p) => this.environmentRoutes.listElsewhere(res, p.owner) },
       { method: 'POST', pattern: '/agents/environments/elsewhere', handler: (req, res, _url, _params, p) => this.environmentRoutes.useElsewhere(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/environments/runtimes', handler: async (_req, res) => { json(res, 200, await readRuntimeInfo(this.runtimeInfoPath)) } },
-      { method: 'GET', pattern: '/agents/environments/providers', handler: async (_req, res) => { json(res, 200, { object: 'list', data: await providerRows(this.sandboxes) }) } },
+      { method: 'GET', pattern: '/agents/environments/providers', handler: async (_req, res, _url, _params, p) => {
+        // The places of a service that is somebody else's alone are not shown.
+        const mine = (place: object): boolean => !('service_id' in place) || this.sandboxServices === undefined || this.sandboxServices.usable(String(place.service_id), p.owner)
+        json(res, 200, { object: 'list', data: (await providerRows(this.sandboxes)).map(row => ('places' in row ? { ...row, places: row.places.filter(mine) } : row)) })
+      } },
       { method: 'GET', pattern: '/agents/environments/snapshots', handler: (_req, res, _url, _params, p) => this.snapshotRoutes.listAllSnapshots(res, p.owner) },
       { method: 'POST', pattern: '/agents/environments/snapshots/import', handler: (req, res, url, _params, p) => this.snapshotRoutes.importSnapshot(req, res, url, p.owner) },
       { method: 'GET', pattern: '/agents/environments/snapshots/:snapshot_id/content', handler: (req, res, _url, params, p) => this.snapshotRoutes.downloadSnapshot(req, res, params, p.owner) },
@@ -1188,7 +1192,7 @@ export class AgentsGateway {
       ...filesApi.routes(),
       ...learningApi.routes(),
       ...addonRoutes(this.addons),
-      ...computerRoutes({ computers: new Computers(this.sandboxServices), services: () => this.sandboxServices?.list().length ?? 0 }),
+      ...computerRoutes({ computers: new Computers(this.sandboxServices), services: owner => this.sandboxServices?.list(owner).length ?? 0 }),
       ...sandboxServiceRoutes({
         services: this.sandboxServices,
         isAdmin,

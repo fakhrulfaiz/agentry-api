@@ -128,15 +128,28 @@ describe('adding a service', () => {
     expect(serviceAddress('http://box.tail1234.ts.net:3090/')).toBe('http://box.tail1234.ts.net:3090')
   })
 
-  it('refuses a key of one person where several can sign in, also one saved before', async () => {
-    const { key } = await ask(two, 'alice', 'POST', '/v1/keys', { name: 'mine' }) as { key: string }
-    const { services } = await open()
-    expect(await services.test({ address: two.url, key })).toMatchObject({ ok: true, key: { kind: 'access', owner: 'alice' } })
-    const id = await services.add({ name: 'Mine', address: two.url, key }, alice)
-    const several = new SandboxServices({ env: undefined, store: () => store.sandboxServices, secretsKey: 'x'.repeat(32), workspacesRoot: root, here: false, onePerson: false, warn: () => undefined })
-    await several.load()
-    expect(await several.check(id)).toMatchObject({ ok: false, code: 'one-person' })
-    await expect(several.add({ name: 'Again', address: one.url, key: (await ask(one, 'bob', 'POST', '/v1/keys', { name: 'b' }) as { key: string }).key }, alice)).rejects.toMatchObject({ code: 'one-person' })
+  it('connected with one person\'s own key where several sign in, it is theirs alone', async () => {
+    const { key } = await ask(two, 'faiz', 'POST', '/v1/keys', { name: 'mine' }) as { key: string }
+    const several = async (env?: { url: string; key: string }) => {
+      const services = new SandboxServices({ env, store: () => store.sandboxServices, secretsKey: 'x'.repeat(32), workspacesRoot: root, here: false, onePerson: false, warn: () => undefined })
+      await services.load()
+      return services
+    }
+    const first = await several()
+    const id = await first.add({ name: 'Mine', address: two.url, key }, alice)
+    await first.setDefault(id)
+    const services = await several({ url: one.url, key: one.key })
+    const provider = createRoutedSandboxProvider(services)
+    expect([services.forNew('alice'), services.forNew('bob')]).toEqual([id, ENV_SERVICE])
+    expect(services.list('bob').map(service => service.id)).toEqual([ENV_SERVICE])
+    expect(await services.check(id)).toMatchObject({ ok: true, key: { kind: 'access', owner: 'faiz' } })
+    expect((await provider.create(ownerId('bob'), 'env_b', { name: 'b', service_id: id })).status).toBe('failed')
+    expect((await provider.create(alice, 'env_a', { name: 'a' })).handle).toMatchObject({ service_id: id })
+    expect((await provider.overview(ownerId('bob')))?.sandboxes.size).toBe(0)
+    // What she makes here and what she makes with the same key elsewhere are in one list.
+    expect(await createSandboxApi({ url: two.url, key, owner: 'someone' }).list()).toMatchObject([{ name: 'a' }])
+    // In the server's own settings it is nobody's here, so it would make everyone that person.
+    expect(await (await several({ url: two.url, key })).check(ENV_SERVICE)).toMatchObject({ ok: false, code: 'one-person' })
   })
 
   it('is the admin\'s, and no answer holds a key', async () => {
