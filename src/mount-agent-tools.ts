@@ -35,7 +35,7 @@ export interface AgentToolsDeps {
   /** The session's model, used when a created agent names none. */
   defaultModel: string
   /** Returns an error message when `model` cannot be used. Absent: any model is accepted. */
-  checkModel?: (model: string) => Promise<string | undefined>
+  checkModel?: (model: string, target?: OAIAgent) => Promise<string | undefined>
   /**
    * The tools the session's agent can really call. `agent` is the agent a tool call runs for: its scope
    * holds the preset's tools plus this session's own (MCP and wire function tools). Without it, the
@@ -167,7 +167,7 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
   }
   const notFound = (id: unknown) => ({ error: `no agent with id ${String(id)}` })
 
-  const resolveInput = async (args: Args, agent: unknown, existing?: OAIAgent): Promise<AgentInput & { model: string } | { error: string }> => {
+  const resolveInput = async (args: Args, agent: unknown, existing?: OAIAgent): Promise<Omit<AgentInput, 'model'> & { model: string | null } | { error: string }> => {
     const input = inputFrom(args)
     const error = validateAgentInput(input, new Set((await schemas(agent)).map((s) => s.name)))
     if (error) return { error }
@@ -180,8 +180,8 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
         if (row === undefined || row.scope !== 'library') return { error: `skills.library: "${id}" is not one of your library skills` }
       }
     }
-    const model = input.model ?? existing?.model ?? deps.defaultModel
-    const modelError = input.model !== undefined && deps.checkModel ? await deps.checkModel(input.model) : undefined
+    const model = input.model ?? (existing === undefined ? deps.defaultModel : existing.model)
+    const modelError = input.model !== undefined && deps.checkModel ? await deps.checkModel(input.model, existing) : undefined
     if (modelError) return { error: modelError }
     return { ...input, name: input.name ?? existing?.name ?? '', model }
   }
@@ -220,6 +220,7 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
         description: descriptionOf(agent),
         delegation: agent.delegation ?? null,
         model: agent.model,
+        ...(agent.runs_on == null ? {} : { runs_on: agent.runs_on }),
         instructions: agent.instructions,
         host_tools: agent.host_tools ?? null,
         multi_agent: agent.multi_agent ?? null,

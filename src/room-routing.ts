@@ -58,7 +58,9 @@ export async function createRoom(store: Store, owner: OwnerId, input: {
   kind?: Room['kind']
   name?: string | null
   member_bot_ids: string[]
+  place?: Room['place'] | undefined
 }): Promise<Room> {
+  if (input.place !== undefined && input.place !== 'app') throw new RoomInputError('place can only be "app"')
   if (input.kind !== undefined && input.kind !== 'dm') throw new RoomInputError('only 1:1 chats are supported')
   const members = [...new Set(input.member_bot_ids)]
   if (members.length !== 1) throw new RoomInputError('a chat needs exactly one bot')
@@ -76,6 +78,7 @@ export async function createRoom(store: Store, owner: OwnerId, input: {
     member_bot_ids: members,
     active_bot_id: botId,
     busy: false,
+    ...(input.place === undefined ? {} : { place: input.place }),
     created_at: at,
     updated_at: at,
   }
@@ -102,14 +105,14 @@ export async function setRoomComputer(store: Store, owner: OwnerId, id: string, 
     const { computer: _cleared, ...rest } = room
     return store.rooms.update(owner, id, { ...rest, computer: null })
   }
-  const value = computer as { kind?: unknown; environment_id?: unknown }
+  const value = computer as { kind?: unknown; environment_id?: unknown; service_id?: unknown }
   if (typeof computer !== 'object' || Array.isArray(computer) || (value.kind !== 'shared' && value.kind !== 'sandbox' && value.kind !== 'server')) {
     throw new RoomInputError('computer.kind must be shared, sandbox or server')
   }
-  if (value.kind === 'server' || value.kind === 'shared') return store.rooms.update(owner, id, { ...room, computer: { kind: value.kind, environment_id: null } })
+  if (value.kind === 'server' || value.kind === 'shared') return store.rooms.update(owner, id, { ...room, computer: { kind: value.kind, environment_id: null, ...(value.kind === 'shared' && typeof value.service_id === 'string' ? { service_id: value.service_id } : {}) } })
   if (typeof value.environment_id !== 'string') throw new RoomInputError('a sandbox computer needs environment_id')
   const environment = await store.environments.get(owner, value.environment_id)
-  if (environment === undefined || environment.provider !== 'sandbox') throw new RoomInputError('environment_id must be one of your sandbox environments')
+  if (environment === undefined || (environment.provider !== 'sandbox' && environment.provider !== 'host')) throw new RoomInputError('environment_id must be one of your sandbox environments')
   return store.rooms.update(owner, id, { ...room, computer: { kind: 'sandbox', environment_id: value.environment_id } })
 }
 
@@ -130,10 +133,10 @@ export async function titleRoom(store: Store, owner: OwnerId, id: string, text: 
   await store.rooms.update(owner, id, { ...room, name: title.length > 60 ? `${title.slice(0, 59)}…` : title })
 }
 
-/** @returns the bot's 1:1 chat, creating it when it does not exist. */
+/** @returns the bot's latest chat in Bot mode, creating it when there is none; chats of the Ask Agentry button are left alone. */
 export async function ensureBotChat(store: Store, owner: OwnerId, botId: string): Promise<{ room: Room; created: boolean }> {
   const existing = (await listRooms(store, owner))
-    .filter(room => room.member_bot_ids.length === 1 && room.member_bot_ids[0] === botId)
+    .filter(room => room.place === undefined && room.member_bot_ids.length === 1 && room.member_bot_ids[0] === botId)
     .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0]
   if (existing !== undefined) return { room: existing, created: false }
   return { room: await createRoom(store, owner, { member_bot_ids: [botId] }), created: true }
@@ -191,10 +194,13 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
   item_id?: string
   reply_to?: string
   action?: RoomMessage['action']
+  files?: RoomMessage['files']
+  page?: RoomMessage['page']
 }): Promise<RoomMessage | undefined> {
   if (await getRoom(store, owner, roomId) === undefined) return undefined
   const text = boundBytes(input.text, MESSAGE_MAX_BYTES)
-  if (text.trim().length === 0) throw new RoomInputError('a room line must not be empty')
+  const files = input.files ?? []
+  if (text.trim().length === 0 && files.length === 0) throw new RoomInputError('a room line must not be empty')
   const role = input.role ?? (input.author.kind === 'you' ? 'user' : 'assistant')
   const message: RoomMessage = {
     id: `msg_${randomUUID().replaceAll('-', '')}`,
@@ -207,6 +213,8 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
     ...(input.item_id !== undefined ? { item_id: input.item_id } : {}),
     ...(input.reply_to !== undefined ? { reply_to: input.reply_to } : {}),
     ...(input.action !== undefined ? { action: input.action } : {}),
+    ...(files.length === 0 ? {} : { files }),
+    ...(input.page === undefined ? {} : { page: input.page }),
     created_at: now(),
   }
   return store.roomMessages.create(owner, message)

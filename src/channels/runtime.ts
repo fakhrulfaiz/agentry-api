@@ -6,11 +6,14 @@ import { CHANNEL_ADAPTERS } from './catalog.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { listSavedAgents } from '../agent-kind.ts'
 import { AGENTRY_BOT_ID } from '../agent-kind.ts'
+import type { Features } from '../features.ts'
 import { listDepartments } from '../bot-departments.ts'
 import { getBot, listBots } from '../bot-records.ts'
 import type { ResolvedChannelsConfig } from './config.ts'
-import { ChannelDependencyError } from './config.ts'
+import { ChannelDependencyError, worksWithoutWebhook } from './config.ts'
+import type { SessionListener } from '../session-registry.ts'
 import type { Store } from '../store/store.ts'
+import type { ChannelBinding } from './types.ts'
 import type { AgentsGateway } from '../gateway.ts'
 import { NOTIFY_ACTION_ID, type NotifyMessage } from '../notify/types.ts'
 
@@ -34,13 +37,54 @@ interface ChatSlashCommandEvent { command: string; text: string; user: { userId:
 export interface ChannelRuntimeDeps {
   ctx: Context
   config: ResolvedChannelsConfig
-  databaseUrl: string
+  /** Postgres URL: the runtime opens its own pool for Chat SDK state. Not needed when `state` is given. */
+  databaseUrl?: string
+  /** Chat SDK state adapter from the caller (the SQLite edition); replaces the Postgres pool state. */
+  state?: unknown
+  /** Whether this API has an address platforms can post to (default true). Off: only polling adapters start (Telegram with `mode: 'polling'`). */
+  publicWebhooks?: boolean
   gateway: AgentsGateway
   store: Store
+  /** Which optional features are on (default: all). */
+  features?: Features | undefined
 }
 
 function providerFrom(channel: ChatChannel, thread: ChatThread): string {
   return channel.id.split(':', 1)[0] || thread.id.split(':', 1)[0] || ''
+}
+
+/** @returns a session listener that posts each approval a turn asks for once, as a card with Approve and Deny. */
+function approvalCards(deps: ChannelRuntimeDeps, provider: string, thread: ChatThread): SessionListener {
+  const posted = new Set<string>()
+  return (event) => {
+    if (event.type !== 'agent.session.requires_action') return
+    for (const action of event.session.required_actions) {
+      if (action.type !== 'approval' || posted.has(action.id)) continue
+      posted.add(action.id)
+      void (async () => {
+        const mod = await import('chat')
+        const card = mod.Card({ title: 'Approval required', subtitle: action.prompt, children: [mod.CardText(`${action.tool_name ?? 'Agentry tool'} · ${action.kind}`), mod.Actions([mod.Button({ id: 'agentry_approve', label: 'Approve', style: 'primary', value: action.id }), mod.Button({ id: 'agentry_deny', label: 'Deny', style: 'danger', value: action.id })])] })
+        await thread.post(card)
+      })().catch(error => deps.ctx.logger.warn(`agents-api: channel approval card failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`))
+    }
+  }
+}
+
+/** Answers in the bot's own chat, the one the web app shows; the binding keeps its session so approvals reach it. */
+async function answerAsBot(deps: ChannelRuntimeDeps, store: Store, thread: ChatThread, provider: string, binding: ChannelBinding, botId: string, text: string): Promise<void> {
+  let unsubscribe: (() => void) | undefined
+  try {
+    const answers = await deps.gateway.channelBots.send(binding.ownerId, botId, text, async (sessionId) => {
+      await store.channelBindings.setSession(binding.ownerId, binding.id, sessionId)
+      unsubscribe = deps.gateway.subscribeChannelSession(sessionId, approvalCards(deps, provider, thread))
+    })
+    for (const answer of answers.length === 0 ? ['That turn ended without an answer.'] : answers) await thread.post(answer)
+  } catch (error) {
+    deps.ctx.logger.error(`agents-api: channel turn failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`)
+    await thread.post('Sorry, I could not start that turn.')
+  } finally {
+    unsubscribe?.()
+  }
 }
 
 async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: ChatThread, message: ChatMessage, channel: ChatChannel): Promise<void> {
@@ -60,6 +104,11 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
   // A message a workflow waits for starts it and stays out of the chat.
   const started = await deps.gateway.channelWorkflows(binding.ownerId, provider, message.text, (message as { id?: string }).id)
   if (started.length > 0) { await thread.post(`Started ${started.join(', ')}.`); return }
+  const botId = await deps.gateway.channelBots.botOf(binding.ownerId, binding.agentId)
+  if (botId !== undefined) {
+    await answerAsBot(deps, store, thread, provider, binding, botId, message.text)
+    return
+  }
   let sessionId = binding.sessionId
   if (!sessionId || !(await store.sessions.get(sessionId, binding.ownerId))) {
     const created = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
@@ -71,22 +120,14 @@ async function handleMessage(deps: ChannelRuntimeDeps, store: Store, thread: Cha
   let wake: (() => void) | undefined
   let ended = false
   let failure = false
-  const postedApprovals = new Set<string>()
+  const approvals = approvalCards(deps, provider, thread)
   const finish = (failed = false) => { ended = true; failure ||= failed; wake?.(); wake = undefined }
   const unsubscribe = deps.gateway.subscribeChannelSession(sessionId, event => {
     if (event.type === 'agent.session.turn.output_text.delta') {
       const delta = 'delta' in event ? event.delta : undefined
       if (typeof delta === 'string' && delta) { chunks.push(delta); wake?.(); wake = undefined }
     } else if (event.type === 'agent.session.requires_action') {
-      for (const action of event.session.required_actions) {
-        if (action.type !== 'approval' || postedApprovals.has(action.id)) continue
-        postedApprovals.add(action.id)
-        void (async () => {
-          const mod = await import('chat')
-          const card = mod.Card({ title: 'Approval required', subtitle: action.prompt, children: [mod.CardText(`${action.tool_name ?? 'Agentry tool'} · ${action.kind}`), mod.Actions([mod.Button({ id: 'agentry_approve', label: 'Approve', style: 'primary', value: action.id }), mod.Button({ id: 'agentry_deny', label: 'Deny', style: 'danger', value: action.id })])] })
-          await thread.post(card)
-        })().catch(error => deps.ctx.logger.warn(`agents-api: channel approval card failed (${provider}): ${error instanceof Error ? error.name : 'Error'}`))
-      }
+      approvals(event, undefined)
     } else if (event.type === 'agent.session.turn.failed' || event.type === 'agent.session.failed') finish(true)
     else if (event.type === 'agent.session.turn.completed' || event.type === 'agent.session.turn.cancelled' || event.type === 'agent.session.idle') finish()
   })
@@ -136,7 +177,8 @@ async function consumePairingCode(store: Store, provider: string, platformUserId
   return (await store.channelCodes.consume(hash, provider, platformUserId)) !== undefined
 }
 
-async function handleChannelCommand(
+/** Exported for tests. */
+export async function handleChannelCommand(
   deps: ChannelRuntimeDeps,
   provider: string,
   platformUserId: string,
@@ -194,6 +236,10 @@ async function handleChannelCommand(
     await post(`Switched to ${selected.name ?? selected.id}. Your next message starts a new chat; previous chats remain in Agentry history.`)
     return true
   }
+  if ((name === 'bots' || name === 'bot') && deps.features?.enabled('bots') === false) {
+    await post('Bots are not available.')
+    return true
+  }
   if (name === 'bots' || name === 'bot') {
     const bots = await listBots(deps.store, binding.ownerId)
     // The crown exists once the web app has listed bots; until then it is simply not offered here.
@@ -225,8 +271,11 @@ async function handleChannelCommand(
     await post(`Paired with ${agentName}. Chat status: ${row?.status ?? 'not started'}${binding.sessionId ? ` · session ${binding.sessionId}` : ''}.`)
     return true
   }
-  const session = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
-  await deps.store.channelBindings.setSession(binding.ownerId, binding.id, session.id)
+  const botId = await deps.gateway.channelBots.botOf(binding.ownerId, binding.agentId)
+  if (botId === undefined) {
+    const session = await deps.gateway.createChannelSession(binding.ownerId, binding.agentId, { source: provider, channel: provider })
+    await deps.store.channelBindings.setSession(binding.ownerId, binding.id, session.id)
+  } else await deps.gateway.channelBots.startNew(binding.ownerId, botId)
   const agent = binding.agentId ? builtinAgent(binding.agentId, '') ?? await deps.store.agents.get(binding.ownerId, binding.agentId) : undefined
   await post(`Started a new chat with ${agent?.name ?? (binding.agentId === null || binding.agentId === 'agentry' ? 'Agentry' : binding.agentId)}. Your previous chat remains in Agentry history.`)
   return true
@@ -296,11 +345,16 @@ async function dispatchWebhook(chat: ChatLike, provider: string, req: IncomingMe
 /** Start the configured Chat SDK adapters and mount one verified webhook route per adapter. */
 export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() => Promise<void>> {
   if (!deps.config.enabled) return async () => undefined
-  const enabled = CHANNEL_ADAPTERS.filter(adapter => deps.config.adapters[adapter.id]?.enabled)
-  if (enabled.length === 0) throw new Error('agents-api: channels are enabled but no adapters are configured')
-  const pool = new Pool({ connectionString: deps.databaseUrl })
+  const configured = CHANNEL_ADAPTERS.filter(adapter => deps.config.adapters[adapter.id]?.enabled)
+  if (configured.length === 0) throw new Error('agents-api: channels are enabled but no adapters are configured')
+  const publicWebhooks = deps.publicWebhooks ?? true
+  const enabled = configured.filter(adapter => publicWebhooks || worksWithoutWebhook(adapter.id, deps.config.adapters[adapter.id]?.options))
+  for (const skipped of configured.filter(adapter => !enabled.includes(adapter))) deps.ctx.logger.warn(`agents-api: channel ${skipped.id} needs a public address and is unavailable in the local edition`)
+  if (enabled.length === 0) return async () => undefined
+  if (deps.state === undefined && deps.databaseUrl === undefined) throw new Error('agents-api: channels need a state adapter or a Postgres URL')
+  const pool = deps.state === undefined ? new Pool({ connectionString: deps.databaseUrl }) : undefined
   try {
-    const [chatModule, stateModule] = await Promise.all([import('chat'), import('@chat-adapter/state-pg')])
+    const [chatModule, stateModule] = await Promise.all([import('chat'), deps.state === undefined ? import('@chat-adapter/state-pg') : Promise.resolve(undefined)])
     const adapters: Record<string, unknown> = {}
     for (const definition of enabled) {
       try {
@@ -312,9 +366,9 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
         throw new ChannelDependencyError(definition.packageName, cause)
       }
     }
-    const createState = stateModule.createPostgresState as (options: Record<string, unknown>) => unknown
+    const state = deps.state ?? (stateModule!.createPostgresState as (options: Record<string, unknown>) => unknown)({ client: pool, keyPrefix: 'agentry-channels', autoCreateSchema: false })
     const Chat = chatModule.Chat as unknown as new (options: Record<string, unknown>) => ChatLike
-    const chat = new Chat({ userName: 'agentry', adapters, state: createState({ client: pool, keyPrefix: 'agentry-channels', autoCreateSchema: false }), fallbackStreamingPlaceholderText: null, logger: 'error' })
+    const chat = new Chat({ userName: 'agentry', adapters, state, fallbackStreamingPlaceholderText: null, logger: 'error' })
     const handle = async (thread: ChatThread, message: ChatMessage, channel: ChatChannel) => handleMessage(deps, deps.store, thread, message, channel)
     chat.onDirectMessage(handle)
     chat.onNewMention(handle)
@@ -354,7 +408,7 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
     await chat.initialize()
     const telegramOptions = deps.config.adapters['telegram']?.options
     if (enabled.some(adapter => adapter.id === 'telegram') && telegramOptions) await registerTelegramCommands(telegramOptions, deps.ctx)
-    const disposers = enabled.map(adapter => {
+    const disposers = enabled.filter(adapter => publicWebhooks || !worksWithoutWebhook(adapter.id, deps.config.adapters[adapter.id]?.options)).map(adapter => {
       const customPath = deps.config.adapters[adapter.id]?.options['webhookPath']
       const path = typeof customPath === 'string' && customPath.startsWith('/') ? customPath : adapter.webhookPath
       return deps.ctx.webServer.register({ kind: 'exact', path, auth: 'anonymous', handler: (req: IncomingMessage, res: ServerResponse) => { void dispatchWebhook(chat, adapter.id, req, res, deps.ctx) } })
@@ -363,10 +417,10 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
       detachNotifier()
       for (const dispose of disposers) dispose()
       await chat.shutdown()
-      await pool.end()
+      await pool?.end()
     }
   } catch (error) {
-    await pool.end()
+    await pool?.end()
     throw error
   }
 }

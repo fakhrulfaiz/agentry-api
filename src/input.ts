@@ -108,6 +108,7 @@ export function overlayAgent(base: OAIAgent, overlay: SessionAgentParams): OAIAg
   return {
     ...base,
     ...(overlay.model !== undefined ? { model: overlay.model } : {}),
+    ...(overlay.runs_on !== undefined ? { runs_on: overlay.runs_on } : {}),
     name: overlay.name !== undefined ? overlay.name : base.name,
     instructions: overlay.instructions !== undefined ? overlay.instructions : base.instructions,
     metadata: overlay.metadata === undefined ? base.metadata : (overlay.metadata ?? {}),
@@ -118,6 +119,7 @@ export function overlayAgent(base: OAIAgent, overlay: SessionAgentParams): OAIAg
     ...(overlay.service_tier !== undefined ? { service_tier: overlay.service_tier } : {}),
     ...(overlay.text !== undefined ? { text: overlay.text } : {}),
     ...(overlay.browser !== undefined ? { browser: overlay.browser } : {}),
+    ...(overlay.screen !== undefined ? { screen: overlay.screen } : {}),
     ...(overlay.preset != null ? { preset: overlay.preset } : {}),
     ...(overlay.mcp_servers != null ? { mcp_servers: [...overlay.mcp_servers] } : {}),
     ...(overlay.tool_groups != null ? { tool_groups: { ...base.tool_groups, ...overlay.tool_groups } } : {}),

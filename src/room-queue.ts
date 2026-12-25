@@ -65,6 +65,16 @@ export async function drainRoomQueue(store: Store, owner: OwnerId, roomId: strin
   return messages
 }
 
+/**
+ * Takes one line out of the queue.
+ * @returns the line, or `undefined` when it is not waiting (another turn took it, or it never was).
+ */
+export async function takeQueuedLine(store: Store, owner: OwnerId, roomId: string, messageId: string): Promise<RoomMessage | undefined> {
+  const entry = (await entriesFor(store, owner, roomId)).find(one => one.message_id === messageId)
+  if (entry === undefined || !await store.roomQueue.delete(owner, entry.id)) return undefined
+  return store.roomMessages.get(owner, messageId)
+}
+
 /** Stop never discards queued lines; this exists to make that contract explicit. */
 export async function clearRoomQueueForStop(_store: Store, _owner: OwnerId, _roomId: string): Promise<number> {
   return 0

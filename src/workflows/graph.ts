@@ -17,6 +17,8 @@ const PORTS: Record<WorkflowNodeKind, { in: boolean; out: boolean }> = {
   http: { in: true, out: true },
   set: { in: true, out: true },
   app: { in: true, out: true },
+  addon: { in: true, out: true },
+  tool: { in: true, out: true },
   condition: { in: true, out: true },
   switch: { in: true, out: true },
   wait: { in: true, out: true },
@@ -28,7 +30,7 @@ const PORTS: Record<WorkflowNodeKind, { in: boolean; out: boolean }> = {
 }
 
 /** Steps that do work: they can be retried, limited in time, run for each item, and fail into an error wire. */
-export const WORKING_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['agent', 'llm', 'code', 'http', 'app', 'set', 'output'])
+export const WORKING_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['agent', 'llm', 'code', 'http', 'app', 'addon', 'tool', 'set', 'output'])
 export const MAX_RETRIES = 5
 const MAX_WAIT_SECONDS = 604_800
 const MAX_CASES = 20
@@ -62,6 +64,13 @@ export const decisionChoices = (node: WorkflowNode): Choice[] => {
   return found
 }
 
+/** The ways out of an add-on's step, one `name: title` per line, copied from the add-on when the step was made. */
+export const addonWays = (node: WorkflowNode): Array<{ name: string; title: string }> =>
+  lines(node.fields.ways).map((line) => {
+    const [name = '', ...title] = line.split(':')
+    return { name: name.trim(), title: title.join(':').trim() || name.trim() }
+  }).filter(way => way.name !== '' && way.name !== 'else' && way.name !== 'error')
+
 /** The fields a structured step returns, one `name: type: description` per line. */
 export const schemaFields = (node: WorkflowNode): SchemaField[] => {
   const seen = new Set<string>()
@@ -82,7 +91,8 @@ export const waysOut = (node: WorkflowNode): Array<string | undefined> =>
   node.kind === 'condition' ? ['yes', 'no']
     : node.kind === 'switch' && isObject(node.fields) ? [...switchCases(node), 'else']
       : node.kind === 'llm' && isObject(node.fields) && nodeMode(node) === 'decide' ? [...decisionChoices(node).map(choice => choice.name), 'else']
-        : [undefined]
+        : node.kind === 'addon' && isObject(node.fields) && addonWays(node).length > 0 ? addonWays(node).map(way => way.name)
+          : [undefined]
 
 export const NODE_KINDS = Object.keys(PORTS) as WorkflowNodeKind[]
 export const ANNOTATION_KINDS: ReadonlySet<WorkflowNodeKind> = new Set(['text', 'note', 'shape'])
@@ -139,6 +149,7 @@ function nodeProblem(node: WorkflowNode, agentIdKnown: (id: string) => boolean):
   if (node.kind === 'wait' && (fields.seconds === undefined || !whole(fields.seconds, 1, MAX_WAIT_SECONDS))) return `seconds must be 1 to ${MAX_WAIT_SECONDS}`
   // Half-typed steps save (the editor saves as you type); running them says what is missing.
   if (node.kind === 'app' && !/^[A-Z0-9_]{0,128}$/.test(String(fields.tool ?? ''))) return 'tool is not an action slug'
+  if (node.kind === 'addon' && addonWays(node).length > MAX_CASES) return `at most ${MAX_CASES} ways out`
   if (node.kind === 'switch' && switchCases(node).length > MAX_CASES) return `at most ${MAX_CASES} cases`
   if (node.kind === 'llm' && fields.mode !== undefined && !oneOf(MODES, fields.mode)) return `mode must be one of ${MODES.join(', ')}`
   if (node.kind === 'llm' && lines(fields.choices).some(line => ['else', 'error'].includes(line.split(':')[0]!.trim()))) return 'a choice cannot be called else or error'
@@ -191,6 +202,7 @@ export function validateGraph(graph: unknown, agentIdKnown: (id: string) => bool
       if (from.kind === 'condition') return fail(`edge "${edge.id}" out of a condition needs a yes or no branch`)
       if (from.kind === 'switch') return fail(`edge "${edge.id}" out of a switch needs one of its cases or else`)
       if (from.kind === 'llm' && ways.length > 1) return fail(`edge "${edge.id}" out of a decide step needs one of its choices or else`)
+      if (from.kind === 'addon' && ways[0] !== undefined) return fail(`edge "${edge.id}" out of "${from.id}" needs one of its ways: ${ways.join(', ')}`)
       return fail(`edge "${edge.id}": only a condition or a switch has branches`)
     }
     const key = JSON.stringify([edge.from, edge.to, edge.branch ?? null])

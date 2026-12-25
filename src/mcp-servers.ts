@@ -79,6 +79,27 @@ export function serverWire(record: McpServerRecord, users: readonly McpUser[]): 
   return { ...record, transport, used_by: [...users] }
 }
 
+/** Above either of these a server's tools are loaded when the model asks for them, instead of all at every chat start. */
+const EAGER_TOOLS_MAX = 30
+const EAGER_TOKENS_MAX = 3_000
+
+/** The tools of a registry server that a chat may use, as last seen; `undefined` before any test or chat start. */
+export function usableTools(record: McpServerRecord): McpServerTool[] | undefined {
+  const allowed = record.allowed_tools === null ? undefined : new Set(record.allowed_tools)
+  return record.tools?.filter(tool => allowed === undefined || allowed.has(tool.name))
+}
+
+/** Whether a chat gets a list of this server's tools, one line each, and loads the ones it needs (DSH's on-demand loading). */
+export function loadsOnDemand(record: McpServerRecord): boolean {
+  const tools = usableTools(record) ?? []
+  return tools.length > EAGER_TOOLS_MAX || tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0) > EAGER_TOKENS_MAX
+}
+
+/** About what the list of an on-demand server costs: DSH shows a name and up to 160 characters for each tool. */
+export function catalogTokens(tools: readonly McpServerTool[]): number {
+  return Math.ceil(tools.reduce((sum, tool) => sum + tool.name.length + 4 + Math.min((tool.description ?? '').trim().split('\n', 1)[0]!.length, 160), 400) / 4)
+}
+
 /** The inline-tool form of a registry server, for the one mount path. */
 export function serverTool(record: McpServerRecord): OAIMcpTool {
   return {
@@ -112,10 +133,15 @@ export async function serversForMount(store: Store, owner: OwnerId, ids: readonl
   for (const id of new Set(ids ?? [])) {
     const record = await store.mcpServers.get(owner, id)
     if (record === undefined) missing.push(id)
-    else records.push(record)
+    else if (!record.off) records.push(record)
   }
   records.sort((a, b) => (a.server_label < b.server_label ? -1 : a.server_label > b.server_label ? 1 : a.id < b.id ? -1 : 1))
   return { records, missing }
+}
+
+/** @returns the MCP servers that come with the owner's add-ons. */
+export async function addonServerIds(store: Store, owner: OwnerId): Promise<string[]> {
+  return (await store.mcpServers.list(owner, { limit: 100 })).data.filter(record => record.addon_id !== undefined).map(record => record.id)
 }
 
 /** The fields a create or update body may set, checked. */
@@ -255,19 +281,19 @@ export async function testTransport(vault: Vault, owner: OwnerId, agentId: strin
 }
 
 /** Resolve vault refs and call one tool on a transport. */
-export async function callTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown, tool: string, args: Record<string, unknown>): Promise<McpCallResult> {
+export async function callTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown, tool: string, args: Record<string, unknown>, timeoutMs?: number): Promise<McpCallResult> {
   const granted = vault.enabled ? agentId === undefined ? await vault.all(owner) : await vault.granted(owner, agentId) : []
   const probe: OAIMcpTool = { type: 'mcp', server_label: 'test', transport: transport as OAIMcpTool['transport'] }
   const resolved = typeof probe.transport === 'object' && probe.transport !== null ? resolveTool(probe, new Map(granted.map(secret => [secret.name, secret.value]))) : { tool: probe }
   if ('missing' in resolved) return { ok: false, error: { code: 'invalid', message: missingMessage('test', resolved.missing).replace('MCP server test: ', '') } }
   const resolvedTransport = resolved.tool.transport
   const hidden = [...granted.map(secret => secret.value), ...Object.values((resolvedTransport.type === 'http' ? resolvedTransport.headers : resolvedTransport.env) ?? {})]
-  return await callMcpTool(resolvedTransport, tool, args, hidden)
+  return await callMcpTool(resolvedTransport, tool, args, hidden, timeoutMs)
 }
 
 /** Call one tool on a registry server. */
-export async function callServer(vault: Vault, owner: OwnerId, record: McpServerRecord, tool: string, args: Record<string, unknown>, agentId?: string): Promise<McpCallResult> {
-  return await callTransport(vault, owner, agentId, record.transport, tool, args)
+export async function callServer(vault: Vault, owner: OwnerId, record: McpServerRecord, tool: string, args: Record<string, unknown>, agentId?: string, timeoutMs?: number): Promise<McpCallResult> {
+  return await callTransport(vault, owner, agentId, record.transport, tool, args, timeoutMs)
 }
 
 /** The tools of a test result in the stored form. */
@@ -286,11 +312,12 @@ export async function testServer(store: Store, vault: Vault, owner: OwnerId, rec
 }
 
 /**
- * Remember the tools a chat start saw on a registry server (when the list is complete: no `allowed_tools` cut it).
+ * Remember the tools a chat start saw on a registry server (when the list is complete: no `allowed_tools` cut it, and it
+ * was not loaded on demand).
  * @param seen - the server's tools as the chat registered them (raw names).
  */
 export async function recordMountedTools(store: Store, owner: OwnerId, record: McpServerRecord, seen: McpServerTool[]): Promise<void> {
-  if (seen.length === 0 || record.allowed_tools !== null && record.tools !== null) return
+  if (seen.length === 0 || record.allowed_tools !== null || loadsOnDemand(record)) return
   if (JSON.stringify(record.tools) === JSON.stringify(seen)) return
   const current = await store.mcpServers.get(owner, record.id)
   if (current === undefined) return

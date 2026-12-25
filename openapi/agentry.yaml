@@ -18,6 +18,7 @@ tags:
   - name: Workflows
   - name: Agents
   - name: Environments
+  - name: Operations
   - name: Sessions
   - name: Subagents
   - name: Jobs
@@ -32,6 +33,258 @@ tags:
   - name: Machines
   - name: Health
 paths:
+  /v1/agents/server:
+    get:
+      summary: Who this server is
+      tags: [Agents]
+      security: []
+      description: "Extension. No key and no `OpenAI-Beta`, so a client can check an address before it sends a key. `id` is a UUID made once per install (`AGENTRY_SERVER_ID` sets it; otherwise `server-id` beside the SQLite file, in `uploads.dir`, or under the DSH home) and never changes; a client saves it and refuses an address that later answers with another. `label` is `AGENTRY_SERVER_LABEL` (default the host name). `capabilities.features` says which optional features run; a client uses a feature only when it is listed."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.server }
+                  data:
+                    type: object
+                    properties:
+                      id: { type: string, format: uuid }
+                      label: { type: string }
+                      version: { type: string }
+                      capabilities:
+                        type: object
+                        properties:
+                          descriptor: { type: integer }
+                          auth:
+                            type: object
+                            properties:
+                              apiKey: { type: boolean, description: "false when only Keycloak sign-in works (production mode)" }
+                            required: [apiKey]
+                          hostFolders: { type: boolean, description: "Present and true on the local edition: environments of the `host` provider (This computer) can use a chosen folder" }
+                          features: { type: object, additionalProperties: { type: boolean } }
+                        required: [descriptor, auth, features]
+                    required: [id, label, version, capabilities]
+                required: [object, data]
+  /v1/agents/features:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Optional features this server runs
+      tags: [Agents]
+      description: "Extension. One entry per feature id (`bots`); a feature is off when `features.<id>` is false in config or the id is in `AGENTRY_FEATURES_DISABLE`. Routes of a disabled feature answer 404."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.features }
+                  data:
+                    type: object
+                    properties:
+                      bots:
+                        type: object
+                        properties:
+                          enabled: { type: boolean }
+                        required: [enabled]
+                    required: [bots]
+                required: [object, data]
+  /v1/agents/screen:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether a bot is using this computer's screen
+      tags: [Agents]
+      description: "Extension (desktop app). `available`: a computer-use provider is mounted in this host. `busy`: an operation ran in the last 5 seconds, by the chat `session_id`. `stopped`: the person stopped all screen use."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agent.screen }
+                  available: { type: boolean }
+                  busy: { type: boolean }
+                  stopped: { type: boolean }
+                  session_id: { type: [string, "null"] }
+                required: [object, available, busy, stopped, session_id]
+    post:
+      summary: Stop or allow again all screen use
+      tags: [Agents]
+      description: "Extension (desktop app). `stopped: true` makes every computer-use call refuse and ends programs that are running."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                stopped: { type: boolean }
+              required: [stopped]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agent.screen }
+                  available: { type: boolean }
+                  busy: { type: boolean }
+                  stopped: { type: boolean }
+                  session_id: { type: [string, "null"] }
+                required: [object, available, busy, stopped, session_id]
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/screen/apps:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The apps the person allowed or refused for computer use
+      tags: [Agents]
+      description: "Extension (desktop app), over DSH's `cuaAccess`. `available` is false when the host has no computer-use provider. `icon` is a PNG data URL or null."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  available: { type: boolean }
+                  persistent: { type: boolean }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        state: { enum: [allowed, refused] }
+                        icon: { type: [string, "null"] }
+                      required: [id, name, state, icon]
+                required: [object, available, persistent, data]
+  /v1/agents/screen/apps/{id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    delete:
+      summary: Forget a decision about an app, so it is asked about again
+      tags: [Agents]
+      description: "Extension (desktop app). Works for allowed and refused apps."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string }
+                  object: { const: agent.screen.app }
+                  deleted: { type: boolean }
+                required: [id, object, deleted]
+        "404":
+          description: Computer use is not available here.
+  /v1/agents/screen/own-display:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether the windows that bots open go to a display of their own
+      tags: [Agents]
+      description: "Extension (desktop app, Linux with GNOME on Wayland). One setting for the whole computer; off by default. `available` is false on other desktops, or while the GNOME helper is missing or too old. Mouse and keyboard stay shared with the person."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  on: { type: boolean }
+                  available: { type: boolean }
+                required: [on, available]
+    post:
+      summary: Give bots a display of their own, or not
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                on: { type: boolean }
+              required: [on]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  on: { type: boolean }
+                  available: { type: boolean }
+                required: [on, available]
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/screen/system-input:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether requests may use the real mouse and keyboard
+      tags: [Agents]
+      description: "Extension (desktop app). One setting for the whole computer; off by default. `writable` is false when the profile cannot change it."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allowed: { type: boolean }
+                  writable: { type: boolean }
+                required: [allowed, writable]
+    post:
+      summary: Allow or block requests to use the real mouse and keyboard
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                allowed: { type: boolean }
+              required: [allowed]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  allowed: { type: boolean }
+                  writable: { type: boolean }
+                required: [allowed, writable]
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404":
+          description: Computer use is not available here.
+        "409":
+          description: The setting cannot be changed here.
   /v1/agents/me:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -50,6 +303,7 @@ paths:
                   id: { type: string }
                   is_admin: { type: boolean }
                   can_manage_machines: { type: boolean }
+                  can_monitor: { type: boolean, description: Whether the owner sees `/v1/agents/monitoring`. }
   /v1/agents/admin/machines:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -119,6 +373,90 @@ paths:
         "200": { description: "The sandbox service's status and JSON body, passed through. Its errors keep their `code` and message in this API's error shape." }
         "403": { description: "`admin_only`: the caller is not an admin." }
         "501": { description: "`machines_not_configured`: no sandbox service URL or admin key (`AGENTRY_SANDBOX_ADMIN_KEY`)." }
+  /v1/agents/devices:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Computers paired with this one
+      description: "Extension, admin only, local edition. Keys are never listed."
+      tags: [Machines]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: string }
+                        name: { type: string }
+                        createdAt: { type: string, format: date-time }
+                        lastSeenAt: { type: [string, "null"], format: date-time }
+  /v1/agents/devices/pairing:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Make a one-time pairing code
+      description: "Extension, admin only, local edition. The code works once, until `expiresAt`."
+      tags: [Machines]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.pairing }
+                  code: { type: string }
+                  expiresAt: { type: string, format: date-time }
+  /v1/agents/devices/redeem:
+    post:
+      summary: Trade a pairing code for a key
+      description: "Extension, local edition. No key: the code is the proof. Too many wrong codes make every try wait a minute. The key is shown only in this answer."
+      tags: [Machines]
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [code]
+              properties:
+                code: { type: string }
+                name: { type: string, description: "What to call the computer in the list." }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: agentry.device }
+                  id: { type: string }
+                  key: { type: string }
+        "400": { description: "`invalid_code`: wrong or expired." }
+        "429": { description: "`rate_limited`: too many wrong codes." }
+  /v1/agents/devices/{device_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: device_id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Sign a paired computer out
+      description: "Extension, admin only, local edition. Its key stops working at once."
+      tags: [Machines]
+      responses:
+        "200": { description: "`{ id, deleted: true }`" }
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/desktop-options:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -465,6 +803,19 @@ paths:
         "400": { $ref: "#/components/responses/BadRequest" }
         "404": { $ref: "#/components/responses/NotFound" }
         "503": { $ref: "#/components/responses/StoreUnavailable" }
+  /v1/agents/workflows/{workflow_id}/files:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: workflow_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Bring uploaded files into a workflow
+      description: "Extension. Takes at most 20 ids of `POST /v1/agents/files` and answers a reference for each, `{ file, name, media_type, bytes }`, to use in the `input` of a step test. The uploads are used up; the files are kept until the workflow is deleted."
+      tags: [Workflows]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [file_ids], properties: { file_ids: { type: array, maxItems: 20, items: { type: string } } } } } } }
+      responses:
+        "200": { description: "`{ object: list, data: reference[] }`" }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/workflows/{workflow_id}/runs:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -479,7 +830,7 @@ paths:
         "503": { $ref: "#/components/responses/StoreUnavailable" }
     post:
       summary: Start a run
-      description: "Extension. The same `requestId` starts one run. `fromNodeId` starts there, ignoring what is wired into it."
+      description: "Extension. The same `requestId` starts one run. `fromNodeId` starts there, ignoring what is wired into it. With `files` (ids of uploads) the trigger hands on `{ text, files }`, `text` being `input`."
       tags: [Workflows]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/WorkflowRunStart" } } } }
       responses:
@@ -651,6 +1002,291 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The ids started. }
+  /v1/agents/sandbox-services:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the sandbox services
+      description: "Extension. The Agentry Sandbox services this Agentry uses, oldest first, each asked whether it answers (at most every 20 seconds). `here` says what this machine is to the person: their own `computer` (the desktop app) or the `server`. `default_id` is the service new sandboxes go to; null means this machine. `address` and `sandboxes` are there for an admin only. A key is never answered."
+      tags: [Environments]
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+    post:
+      summary: Add a sandbox service
+      description: "Extension. Admin only. The address must be https, or http on this machine, a private network name or Tailscale; the service has to answer with the key first. At most 20. With `holds_old: true` it is also the service that holds the sandboxes made before services had ids (the desktop app hands its one saved service over this way), and it is not tried first. Answers the list."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name, address, key], properties: { name: { type: string }, address: { type: string }, key: { type: string, writeOnly: true }, holds_old: { type: boolean } } } } } }
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/sandbox-services/test:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Try the address and key of a sandbox service
+      description: "Extension. Admin only. Saves nothing. `chat_helper` says whether Agentry chats can run in its sandboxes; `unknown` is an older service."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [address, key], properties: { address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: What it answered., content: { application/json: { schema: { type: object, required: [object, ok], properties: { object: { const: agent.sandbox_service.test }, ok: { type: boolean }, chat_helper: { type: string, enum: [ready, missing, unknown] }, code: { type: string, enum: [invalid-url, insecure, key-empty, refused, timeout, key-rejected, not-sandbox, server-error] }, message: { type: string } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/sandbox-services/{service_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: service_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Rename a sandbox service, or change its address or key
+      description: "Extension. Admin only. A new address needs the key again, so a saved key is never sent to another address. The service set with `AGENTRY_SANDBOX_URL` (`managed: true`) cannot be changed here. Answers the list."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { name: { type: string }, address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Remove a sandbox service
+      description: "Extension. Admin only. Its sandboxes stay on the service and in the list here, not reachable until the service is added again. Answers the list."
+      tags: [Environments]
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/sandbox-services/{service_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: service_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Ask a sandbox service again whether it answers
+      tags: [Environments]
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+  /v1/agents/sandbox-default:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Choose where new sandboxes go
+      description: "Extension. Admin only. Null is this machine. Only what is made afterwards follows; nothing moves. Answers the list."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [service_id], properties: { service_id: { type: [string, "null"] } } } } } }
+      responses:
+        "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/storage:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show what the owner's chats use on disk
+      description: "Extension. Measured at most every 10 minutes unless `fresh=1`. `measuring` is true while it still runs: ask again after two seconds. `server` is null for a person who is not an admin."
+      tags: [Operations]
+      parameters:
+        - { name: fresh, in: query, schema: { type: string, enum: ["1"] } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Storage" } } } }
+  /v1/agents/storage/clear:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Remove the files of chats deleted earlier
+      description: "Extension. Working folders and logs whose chat is gone. Anything changed in the last 24 hours stays."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [what], properties: { what: { const: leftovers } } } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [removed, freed_bytes, failed], properties: { removed: { type: integer }, freed_bytes: { type: integer }, failed: { type: integer } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/storage/auto-delete:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show when old chats and workflow runs are deleted
+      description: "Extension. `preview` counts what would be deleted now, for the days in the query or for the saved ones."
+      tags: [Operations]
+      parameters:
+        - { name: chat_days, in: query, schema: { type: integer, minimum: 1, maximum: 3650 } }
+        - { name: run_days, in: query, schema: { type: integer, minimum: 1, maximum: 3650 } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/AutoDelete" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    put:
+      summary: Choose when old chats and workflow runs are deleted
+      description: "Extension. Null is never, the default; a missing field stays. Checked every hour. Starred, running and waiting chats, chats of bots and Kanban cards, and chats with a scheduled task are never deleted."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { chat_days: { type: [integer, "null"], minimum: 1, maximum: 3650 }, run_days: { type: [integer, "null"], minimum: 1, maximum: 3650 } } } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/AutoDelete" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/monitoring/health:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show how the service is doing
+      description: "Extension. Admin only. Turn numbers count from the start of the service, at most a day."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Health" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/logs:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Search the log
+      description: "Extension. Admin only. Newest first; `level` is the least serious one shown. Keys and tokens are masked before a line is written."
+      tags: [Operations]
+      parameters:
+        - { name: level, in: query, schema: { $ref: "#/components/schemas/LogLevel" } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: before, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 100 } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [data, next], properties: { data: { type: array, items: { $ref: "#/components/schemas/LogLine" } }, next: { type: [string, "null"] } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    delete:
+      summary: Delete the log
+      description: "Extension. Admin only."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [freed_bytes], properties: { freed_bytes: { type: integer } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/logs/download:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Download the whole log
+      description: "Extension. Admin only. One JSON object per line, oldest first."
+      tags: [Operations]
+      responses:
+        "200": { description: The file., content: { application/x-ndjson: { schema: { type: string } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/logs/settings:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show how much log is kept
+      description: "Extension. Admin only."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/LogSettings" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      summary: Choose how much log is kept
+      description: "Extension. Admin only. A missing field stays."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/LogSettings" } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/LogSettings" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/tracing:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show where traces go
+      description: "Extension. Admin only. The values of headers are never answered."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Tracing" } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    put:
+      summary: Choose where traces go
+      description: "Extension. Admin only. OTLP over HTTP (JSON). `headers` replaces the saved ones, `{}` removes them; without it they stay, unless the address moved to another host."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TracingUpdate" } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { $ref: "#/components/schemas/Tracing" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/tracing/test:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Send one test trace
+      description: "Extension. Admin only. Saves nothing."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/TracingUpdate" } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [ok, status, error], properties: { ok: { type: boolean }, status: { type: [integer, "null"] }, error: { type: [string, "null"] } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/monitoring/metrics:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show whether /metrics is on
+      description: "Extension. Admin only."
+      tags: [Operations]
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [enabled, path], properties: { enabled: { type: boolean }, path: { type: string }, token: { type: string, description: Only in the answer that turns it on. } } } } } }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      summary: Turn /metrics on or off
+      description: "Extension. Admin only. Turning it on makes a new token, answered once."
+      tags: [Operations]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [enabled], properties: { enabled: { type: boolean } } } } } }
+      responses:
+        "200": { description: OK., content: { application/json: { schema: { type: object, required: [enabled, path], properties: { enabled: { type: boolean }, path: { type: string }, token: { type: string, description: Only in the answer that turns it on. } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+  /metrics:
+    get:
+      summary: Numbers for Prometheus
+      description: "Outside `/v1`. 404 until an admin turns it on; then with `Authorization: Bearer <token>` from there. Has no names of people, chats or agents."
+      tags: [Operations]
+      responses:
+        "200": { description: Prometheus text format., content: { text/plain: { schema: { type: string } } } }
+        "401": { description: The token is missing or wrong. }
+        "404": { description: Metrics are off. }
+  /v1/agents/addons:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the owner's add-ons
+      description: "Extension. Programs that bring chat tools and workflow steps (`docs/add-ons.md`), oldest first. What each one offers is asked again when it is older than 20 seconds; one that is away keeps what it said last, with `last_check.ok` false. The key is never answered."
+      tags: [Agents]
+      responses:
+        "200":
+          description: "`{ object: list, data: Addon[] }`"
+          content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/Addon" } } } } } }
+    post:
+      summary: Add an add-on
+      description: "Extension. Asks `<address>/api/addon` with the key first; it has to answer. Its chat servers are put into the MCP server registry. At most 20 per owner."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [address, key], properties: { address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: The add-on., content: { application/json: { schema: { $ref: "#/components/schemas/Addon" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/addons/{addon_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: addon_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Switch an add-on on or off, or change its address or key
+      description: "Extension. Off: its chat servers stay in the registry (and on the agents that use them) but no chat mounts them, and its workflow steps fail. A new address or key is taken only when the add-on answers with it."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { enabled: { type: boolean }, address: { type: string }, key: { type: string, writeOnly: true } } } } } }
+      responses:
+        "200": { description: The add-on., content: { application/json: { schema: { $ref: "#/components/schemas/Addon" } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Remove an add-on
+      description: "Extension. Also removes its chat servers from the registry and from every agent and bot."
+      tags: [Agents]
+      responses:
+        "200": { description: "`{ id, object: agent.addon.deleted, deleted: true }`" }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/addons/{addon_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: addon_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Ask an add-on again what it offers
+      tags: [Agents]
+      responses:
+        "200": { description: The add-on; `last_check` says whether it answered., content: { application/json: { schema: { $ref: "#/components/schemas/Addon" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/mcp_servers:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -1043,6 +1679,7 @@ paths:
       - { name: bot_id, in: path, required: true, schema: { type: string } }
     get:
       summary: List a bot's replays
+      tags: [Bots]
       description: "Extension. Screen recordings of the bot's turns on its desktop computer, newest first. A turn is recorded from the bot's first desktop tool call until the turn ends, when the bot's `record_screen` is on. Replays are kept 7 days and at most 2 GB per bot. The video and steps stay on the computer."
       responses:
         "200":
@@ -1062,6 +1699,7 @@ paths:
       - { name: replay_id, in: path, required: true, schema: { type: string } }
     get:
       summary: A replay's video
+      tags: [Bots]
       description: "Extension. `video/mp4` bytes read from the computer. Supports `Range: bytes=a-b` (206) so a player can seek."
       responses:
         "200": { description: The whole video., content: { video/mp4: { schema: { type: string, format: binary } } } }
@@ -1076,6 +1714,7 @@ paths:
       - { name: replay_id, in: path, required: true, schema: { type: string } }
     get:
       summary: A replay's steps
+      tags: [Bots]
       description: "Extension. What the bot did, in order: `t` seconds from the start of the video, `kind` (click, type, key, scroll, open, secret, control), plain-words `text`, and `x`/`y` for pointer steps. Typed text is never recorded."
       responses:
         "200":
@@ -1096,6 +1735,7 @@ paths:
       - { name: replay_id, in: path, required: true, schema: { type: string } }
     delete:
       summary: Delete a replay
+      tags: [Bots]
       description: "Extension. Removes the files on the computer (when it is still there) and the record."
       responses:
         "200":
@@ -1242,6 +1882,7 @@ paths:
                         setup_url: { type: string, format: uri }
                         configured: { type: boolean }
                         enabled: { type: boolean }
+                        available: { type: boolean, description: "Present and false when this install has no public address and the adapter needs one (the local edition runs Telegram by polling only)." }
                         state: { type: string, enum: [off, starting, running, failed], description: "The channel runtime, for an enabled adapter; off otherwise. One runtime serves every adapter." }
                         error: { type: string, description: "Why the runtime failed. Never carries credentials." }
         "401": { $ref: "#/components/responses/Unauthenticated" }
@@ -1800,6 +2441,46 @@ paths:
                 $ref: "#/components/schemas/RoomMessageResponse"
         "400":
           $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms/{room_id}/messages/{message_id}/send_now:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Give a queued line to the turn that runs now
+      description: The bot reads the line at its next step, without stopping. `sent` is false when the line waits as before (the turn just ended, a card is open, or the line is for another agent).
+      tags:
+        - Rooms
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  object:
+                    const: room.message.sent
+                  sent:
+                    type: boolean
+                required:
+                  - id
+                  - object
+                  - sent
         "401":
           $ref: "#/components/responses/Unauthenticated"
         "403":
@@ -2456,9 +3137,17 @@ paths:
           $ref: "#/components/responses/StoreUnavailable"
     delete:
       summary: Delete a project
-      description: Refuses with 409 `project_has_sessions` while any of the caller's chats still belongs to the project; archive it instead or move its chats first. The project's environment is not deleted.
+      description: Refuses with 409 `project_has_sessions` while any of the caller's chats still belongs to the project, unless `chats=unfile` keeps those chats in no project. The project's environment is not deleted.
       tags:
         - Projects
+      parameters:
+        - name: chats
+          in: query
+          description: "`unfile` keeps the project's chats, in no project; `unfiled` in the answer counts them."
+          schema:
+            type: string
+            enum:
+              - unfile
       responses:
         "200":
           description: OK
@@ -2473,6 +3162,8 @@ paths:
                     const: project.deleted
                   deleted:
                     const: true
+                  unfiled:
+                    type: integer
                 required:
                   - id
                   - object
@@ -3274,6 +3965,8 @@ paths:
                 api: { type: string, enum: [openai-completions, openai-responses, anthropic-messages] }
                 name: { type: string }
                 models: { type: array, items: { type: string } }
+                images: { type: array, items: { type: string }, description: Model ids that take images; saved as input text and image. Others keep what they had. }
+                no_images: { type: array, items: { type: string }, description: Model ids whose image input is removed again. }
       responses:
         "200":
           description: OK
@@ -3311,6 +4004,51 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           description: Unknown provider
+        "501":
+          description: This server cannot configure providers
+  /v1/agents/model-providers/{provider_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Check what a saved model supports
+      description: Agentry extension. Admin only. Calls the provider's endpoint with three small requests (text, an image, a tool call). `ok` is null when it could not be told. A model that sees images is saved with input text and image.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              properties:
+                model: { type: string }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { type: string, enum: [model_check] }
+                  model: { type: string }
+                  text: { $ref: "#/components/schemas/ModelCheckResult" }
+                  images: { $ref: "#/components/schemas/ModelCheckResult" }
+                  tools: { $ref: "#/components/schemas/ModelCheckResult" }
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "400":
+          description: Rejected
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          description: No such provider
         "501":
           description: This server cannot configure providers
   /v1/agents/model-providers/{provider_id}/discover:
@@ -3370,7 +4108,7 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
     post:
       summary: Choose the tool coding work goes to
-      description: Agentry extension. Send `preferred`, `git` or both; the other stays. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
+      description: Agentry extension. Send `preferred`, `git`, `default_brain`, `with_secrets` or several; the others stay. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
       tags:
         - Agents
       requestBody:
@@ -3388,6 +4126,15 @@ paths:
                   oneOf:
                     - type: "null"
                     - $ref: "#/components/schemas/CodingGitIdentity"
+                default_brain:
+                  description: Where a new chat or a bot with no brain of its own thinks. An agent (`tool`, with an optional `model`; null model is the agent's own), an outside agent (`runs_on`, with an optional `model`), or null for Agentry's own loop. An outside agent is checked against the list (400 `runs_on_not_found`, `runs_on_model_not_found`). Saved agents, Kanban cards and workflow steps do not follow an outside default.
+                  oneOf:
+                    - type: "null"
+                    - $ref: "#/components/schemas/DefaultBrain"
+                    - $ref: "#/components/schemas/OutsideDefault"
+                with_secrets:
+                  description: Let coding runs start in a sandbox that holds Vault secrets. They run as the same user there and can read them. Off by default; such a run is refused with the names of the secrets.
+                  type: boolean
               minProperties: 1
       responses:
         "200":
@@ -5878,6 +6625,7 @@ paths:
       tags: [Environments]
       parameters:
         - { name: name, in: query, required: false, schema: { type: string, maxLength: 200 }, description: A name for the snapshot. }
+        - { name: service_id, in: query, required: false, schema: { type: string }, description: The sandbox service to put it on; the default one without it. }
       requestBody:
         required: true
         content:
@@ -6907,7 +7655,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
-      description: Posting to a session that is not live resumes it from its Session log first (409 `session_not_resumable` for sessions created before migration 0002, 500 `session_resume_failed`). Approval answers do not resume. Posting while a new session's agent is still being set up waits for it; 409 `session_setup_failed` when that setup failed.
+      description: Posting to a session that is not live resumes it from its Session log first (409 `session_not_resumable` for sessions created before migration 0002, 500 `session_resume_failed`). Approval answers do not resume. Posting while a new session's agent is still being set up waits for it; 409 `session_setup_failed` when that setup failed, 503 `session_start_timeout` when the agent is still not live after 200 s (the message is not sent later). A cancel sent before the agent is live answers at once and drops the messages waiting for it, which answer 409 `message_cancelled`.
     get:
       summary: Stream session events
       tags:
@@ -7731,6 +8479,8 @@ paths:
         - `{ type: key, action: down|up, key, code?, key_code?, text?, modifiers? }` (`text` makes the key type it, for example `"\r"` for Enter)
         - `{ type: text, text }` (inserted as typed text, up to 2000 characters)
         - `{ type: resize, width, height }` (the page's size, 320-1920 by 240-1440; restored on hand-back)
+        - `{ type: navigate, url }` (the person's address bar: http or https only)
+        - `{ type: history, action: back|forward|reload }` (the page's own history only)
       requestBody:
         required: true
         content:
@@ -7760,6 +8510,42 @@ paths:
         "404": { description: Session not found. }
         "409": { description: "`not_in_control`: take control first (or another tab took it)." }
         "429": { description: "`input_rate_limited`." }
+  /v1/agents/sessions/{session_id}/browser/open:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: session_id
+        in: path
+        required: true
+        schema: { type: string }
+    post:
+      operationId: openSessionBrowserPage
+      summary: "The person opens a page in the chat's browser (This computer in the desktop app)"
+      description: "Opens `url` through the same browser tool the agent uses, with the bot's (or chat's) own sign-ins, so the agent goes on from that page. A sandbox chat's browser is driven by taking control instead."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url: { type: string, description: "An http or https address." }
+      responses:
+        "200":
+          description: Opened.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, session_id, url]
+                properties:
+                  object: { const: session.browser_open }
+                  session_id: { type: string }
+                  url: { type: string }
+        "400": { description: "`bad_request`: not an http or https address." }
+        "404": { description: Session not found. }
+        "409": { description: "`browser_unavailable`: this chat has no browser to open a page in." }
+        "502": { description: "`browser_failed`: the page could not be opened." }
   /v1/agents/sessions/{session_id}/artifacts:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -8187,13 +8973,19 @@ paths:
               properties:
                 to:
                   type: string
-                  enum: [claude-code, codex, opencode, gemini]
+                  description: "A coding tool id, or `custom:<id>` for the caller's own ACP agent (`GET /agents/coding-tools`, `source: custom`); another owner's answers 404 `coding_tool_unavailable`."
+                  anyOf:
+                    - enum: [claude-code, codex, opencode, gemini]
+                    - pattern: "^custom:[a-z0-9]{8}$"
                 task:
                   type: string
                   minLength: 1
                   maxLength: 100000
                 new_session:
                   type: boolean
+                model:
+                  type: [string, "null"]
+                  description: The model to run with instead of the tool's saved default (an agent used as a brain picks one).
                 continue:
                   type: string
                   description: The id of an earlier run of this chat and this tool to go on with (its session), instead of the tool's last run. Not together with `new_session`.
@@ -8218,7 +9010,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
         "409":
-          description: "`needs_sandbox` (a chat on the server), `not_signed_in` or `sandbox_busy` (a run is still going in this sandbox)."
+          description: "`needs_sandbox` (a chat on the server, or an ACP tool in a sandbox chat: it runs on This computer only), `not_installed` (an ACP tool is not on this computer's PATH), `not_signed_in` (for an ACP tool: installed but not signed in; sign in in a terminal), `folder_busy` (a run is still going in this folder on This computer) or `sandbox_busy` (a run is still going in this sandbox)."
           content:
             application/json:
               schema:
@@ -8431,6 +9223,307 @@ paths:
                 required:
                   - ok
                   - service
+  /v1/agents/harnesses:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: What can drive a chat
+      description: "Agentry extension. Agentry's own loop (`api`, with the models the server's providers offer and whether each can be used now) and every coding tool the deployment offers plus the caller's own ACP agents, each with where it can run, whether it is available and why not, and its models. Agents that run outside Agentry come last (`kind: agent`, `self_contained: true`): their `id` is what `runs_on` takes, and they are not repeated among the models of `api`. Reads the same data as `GET /agents/coding-tools`, which stays. No chat uses it yet. Never returns a credential."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/HarnessEntry"
+                required: [object, data]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/external/{provider}/{agent_id}/inside:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: provider
+        in: path
+        required: true
+        description: "The part of the agent's `runs_on` value before the first `/`."
+        schema:
+          type: string
+      - name: agent_id
+        in: path
+        required: true
+        description: The rest of that value; a `/` in it is written `%2F`.
+        schema:
+          type: string
+      - name: refresh
+        in: query
+        description: "`1` looks again although the agent's files did not change."
+        schema:
+          type: string
+          enum: ["1"]
+    get:
+      summary: What an outside agent is made of
+      description: "Agentry extension. The graph or crew of an agent that runs outside Agentry, with its prompts, tools and code, for a client that draws it. The plugin of the agent's provider answers; without one that can, 404 `inside_unsupported`. The answer is checked and bounded (`truncated` when something was left out), environment variables are names only, and every text was written by whoever made the agent. The first look at an agent can take a while; 503 `outside_unavailable` says why there is no answer now."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalAgentInside"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: "No such agent (`resource_not_found`), or its provider cannot show agents (`inside_unsupported`)."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: "The agent cannot be read now (`outside_unavailable`); the message says why."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/coding-agents:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The caller's own ACP agents
+      description: Agentry extension. Agents the caller added under Connect agents (a program and its arguments, run on This computer). Never an environment value, only its names.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object:
+                    const: list
+                  data:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/CustomCodingAgent"
+                  secrets_enabled:
+                    type: boolean
+                required: [object, data, secrets_enabled]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      summary: Add an ACP agent
+      description: "Agentry extension. `command` is one program (a name on the PATH or an absolute path), never a shell string; `args` is a list; `env` values are sealed like the Vault's and never returned. `AGENTRY_*` and `DSH_*` names are refused. 409 `too_many_agents` at 20."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CustomCodingAgentInput"
+      responses:
+        "200":
+          description: The agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomCodingAgent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "409":
+          description: "`too_many_agents`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-agents/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Try an ACP agent that is not saved yet
+      description: "Agentry extension. Starts the program on This computer with the host allow-list environment plus `env`, runs `initialize` and one promptless `session/new` in an empty temporary folder, then ends it. `id` lets a `null` env value take the stored value of that agent. Always 200; the answer says whether it worked."
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/components/schemas/CustomCodingAgentInput"
+                - type: object
+                  properties:
+                    id:
+                      type: string
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingAgentCheck"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/coding-agents/{agent_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Change an ACP agent
+      description: Agentry extension. Any of `name`, `command`, `args`, `env`. `env` replaces all variables; a `null` value keeps the stored one. A changed program, arguments or environment forgets the last check.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                command:
+                  type: string
+                args:
+                  type: array
+                  items:
+                    type: string
+                env:
+                  type: object
+                  additionalProperties:
+                    type: [string, "null"]
+      responses:
+        "200":
+          description: The agent
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CustomCodingAgent"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Unknown agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+    delete:
+      summary: Remove an ACP agent
+      description: Agentry extension.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: Removed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  deleted:
+                    const: true
+                required: [id, deleted]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Unknown agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "501":
+          $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-agents/{agent_id}/check:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: agent_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Try a saved ACP agent
+      description: Agentry extension. Like the check without an id, with the saved program and environment; the answer is kept with the agent and feeds `models` and `models_state` in `GET /agents/harnesses`.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingAgentCheck"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Unknown agent.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/coding-tools/{tool}/models:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini]
+      - name: refresh
+        in: query
+        required: false
+        schema:
+          type: string
+          enum: ["1"]
+    post:
+      summary: Find the models a coding tool offers
+      description: "Agentry extension. Starts the tool without a prompt: an ACP tool like a Check (initialize and one promptless session in a temporary folder, under the write fence), Claude Code over its control channel and Codex over `codex app-server`, both with the login of this computer or, on a server, the owner's stored sign-in in a throwaway home. A successful answer is kept in memory per tool and sign-in for the process (`refresh=1` looks again) and feeds `models`, `models_state` and `default_model` in `GET /agents/harnesses`. A tool that is not installed or not signed in answers `ok: false`; a Codex login that ended answers Codex's built-in list with `ok: false` and `models_state: signedOut`."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The models
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingAgentCheck"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          description: Not a tool this server offers.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
 components:
   securitySchemes:
     bearerAuth:
@@ -8634,6 +9727,50 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    LogLevel: { type: string, enum: [error, warn, info, debug] }
+    Storage:
+      type: object
+      required: [object, measured_at, measuring, parts, largest_chats, leftovers, server]
+      properties:
+        object: { const: storage }
+        measured_at: { type: [integer, "null"] }
+        measuring: { type: boolean }
+        parts: { type: array, items: { type: object, required: [id, bytes, count], properties: { id: { type: string, enum: [folders, history, files] }, bytes: { type: integer }, count: { type: integer } } } }
+        largest_chats: { type: array, maxItems: 10, items: { type: object, required: [session_id, title, bytes], properties: { session_id: { type: string }, title: { type: string }, bytes: { type: integer } } } }
+        leftovers: { type: object, required: [bytes, count, newest_at], properties: { bytes: { type: integer }, count: { type: integer }, newest_at: { type: [integer, "null"] } } }
+        server: { type: [object, "null"], properties: { disk_free_bytes: { type: [integer, "null"] }, disk_total_bytes: { type: [integer, "null"] }, database_bytes: { type: integer }, log_bytes: { type: integer } } }
+    AutoDelete:
+      type: object
+      required: [chat_days, run_days, preview, last_run]
+      properties:
+        chat_days: { type: [integer, "null"] }
+        run_days: { type: [integer, "null"] }
+        preview: { type: object, required: [chats, runs], properties: { chats: { type: integer }, runs: { type: integer } } }
+        last_run: { type: [object, "null"], properties: { at: { type: integer }, chats: { type: integer }, runs: { type: integer } } }
+    Health:
+      type: object
+      required: [object, version, started_at, status, checks, turns, turn_seconds, errors_day, running, waiting, memory_bytes]
+      properties:
+        object: { const: health }
+        version: { type: string }
+        started_at: { type: integer }
+        status: { type: string, enum: [ok, warning, failed] }
+        checks: { type: array, items: { type: object, required: [id, status, detail], properties: { id: { type: string }, status: { type: string, enum: [ok, warning, failed] }, detail: { type: string } } } }
+        turns: { type: object, properties: { hour: { type: object, properties: { total: { type: integer }, failed: { type: integer } } }, day: { type: object, properties: { total: { type: integer }, failed: { type: integer } } } } }
+        turn_seconds: { type: object, properties: { p50: { type: [number, "null"] }, p95: { type: [number, "null"] } } }
+        errors_day: { type: integer }
+        running: { type: integer }
+        waiting: { type: integer }
+        memory_bytes: { type: integer }
+    LogLine: { type: object, required: [id, at_ms, level, source, text], properties: { id: { type: string }, at_ms: { type: integer }, level: { $ref: "#/components/schemas/LogLevel" }, source: { type: string }, text: { type: string } } }
+    LogSettings: { type: object, properties: { level: { $ref: "#/components/schemas/LogLevel" }, keep_days: { type: integer, minimum: 1, maximum: 365 }, max_mb: { type: integer, minimum: 10, maximum: 5000 }, bytes: { type: integer, readOnly: true } } }
+    Tracing: { type: object, required: [enabled, url, header_names, include_text, last_sent_at, last_error], properties: { enabled: { type: boolean }, url: { type: string }, header_names: { type: array, items: { type: string } }, include_text: { type: boolean }, last_sent_at: { type: [integer, "null"] }, last_error: { type: [string, "null"] } } }
+    TracingUpdate: { type: object, properties: { enabled: { type: boolean }, url: { type: string }, include_text: { type: boolean }, headers: { type: object, writeOnly: true, additionalProperties: { type: string } } } }
+    ModelCheckResult:
+      type: object
+      properties:
+        ok: { type: [boolean, 'null'] }
+        reason: { type: string }
     WorkflowRun:
       type: object
       required: [id, workflow_id, number, trigger_node_id, source, status, error, started_at, ended_at]
@@ -8689,6 +9826,7 @@ components:
         requestId: { type: string, minLength: 1, maxLength: 200 }
         fromNodeId: { type: string }
         input: { type: string }
+        files: { type: array, maxItems: 20, items: { type: string }, description: "Ids of uploads (`POST /v1/agents/files`)." }
     WorkflowDecision:
       type: object
       required: [approved]
@@ -8702,7 +9840,7 @@ components:
         input: { type: string, maxLength: 100000, description: Sample input; without it the latest run's results are used. }
         results: { type: object, additionalProperties: { type: string }, description: "Results by node id of steps tested since the last run; they win over the run's." }
     WorkflowNodeKind:
-      enum: [trigger, prompt, agent, llm, code, http, set, app, condition, switch, wait, approval, output, text, note, shape]
+      enum: [trigger, prompt, agent, llm, code, http, set, app, addon, tool, condition, switch, wait, approval, output, text, note, shape]
     WorkflowPoint:
       type: object
       required: [x, y]
@@ -8728,6 +9866,44 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    SandboxServiceList:
+      type: object
+      required: [object, here, default_id, can_manage, data]
+      properties:
+        object: { const: list }
+        here: { type: string, enum: [computer, server] }
+        default_id: { type: [string, "null"] }
+        can_manage: { type: boolean, description: Whether the caller may add, change and remove services. }
+        data:
+          type: array
+          items:
+            type: object
+            required: [id, object, name, managed, is_default, state]
+            properties:
+              id: { type: string }
+              object: { const: agent.sandbox_service }
+              name: { type: string }
+              managed: { type: boolean, description: "Set with `AGENTRY_SANDBOX_URL` on the server; cannot be changed here." }
+              is_default: { type: boolean }
+              state: { type: string, enum: [ready, down, no_chat_helper], description: "`no_chat_helper`: sandboxes start, but Agentry chats cannot run in them." }
+              code: { type: string }
+              message: { type: string }
+              address: { type: string, description: Admins only. }
+              sandboxes: { type: integer, description: Admins only. }
+    Addon:
+      type: object
+      required: [id, object, address, enabled, manifest, servers, last_check, open_url, created_at, updated_at]
+      properties:
+        id: { type: string }
+        object: { const: agent.addon }
+        address: { type: string }
+        enabled: { type: boolean }
+        manifest: { type: object, description: "What the add-on said about itself: `id`, `name`, `version`, `description`, `servers` and `nodes` (fields, outputs and ways out of each workflow step)." }
+        servers: { type: object, additionalProperties: { type: string }, description: "The registry MCP server of each chat server, by its label." }
+        last_check: { type: object, required: [ok, error, at], properties: { ok: { type: boolean }, error: { type: [string, "null"] }, at: { type: integer } } }
+        open_url: { type: [string, "null"] }
+        created_at: { type: integer }
+        updated_at: { type: integer }
     WorkflowNode:
       type: object
       required: [id, kind, at, fields]
@@ -9052,6 +10228,23 @@ components:
         plan_seen_at:
           type: [integer, "null"]
           description: Unix seconds when the newest window was seen ("as of the last run"); null with no windows.
+        protocol:
+          type: string
+          enum: [acp]
+          description: Present for a tool run through the Agent Client Protocol on This computer (Gemini CLI, OpenCode). It uses the person's own login; `signed_in` then means `installed`.
+        installed:
+          type: boolean
+          description: With `protocol` `acp`, the tool's command was found on the host's PATH.
+        install_command:
+          type: string
+          description: With `protocol` `acp`, the command that installs the tool.
+        command:
+          type: string
+          description: With `protocol` `acp`, the program to run in a terminal to sign in to the tool.
+        source:
+          type: string
+          enum: [custom]
+          description: "`custom` for the caller's own ACP agent (`/agents/coding-agents`); its `id` is `custom:<id>`, valid for `delegate`, a direct send and the `@` mention, for its owner only. Absent for the build's tools."
       required: [id, name, signed_in, sign_in, updated_at, model, plan, plan_seen_at]
     PlanWindow:
       type: object
@@ -9120,7 +10313,328 @@ components:
           oneOf:
             - type: "null"
             - $ref: "#/components/schemas/CodingGitIdentity"
-      required: [object, data, preferred, secrets_enabled, git]
+        default_brain:
+          description: The owner's default brain; null is Agentry's own loop.
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
+            - $ref: "#/components/schemas/OutsideDefault"
+        with_secrets:
+          description: Whether coding runs may start in a sandbox that holds Vault secrets.
+          type: boolean
+      required: [object, data, preferred, secrets_enabled, git, default_brain, with_secrets]
+    DefaultBrain:
+      type: object
+      properties:
+        tool:
+          type: string
+          description: An agent id (`claude-code`, `codex`, `opencode`, `gemini`, `custom:<id>`).
+        model:
+          type: [string, "null"]
+      required: [tool]
+    OutsideDefault:
+      type: object
+      properties:
+        runs_on:
+          type: string
+          description: An outside agent's id (`GET /agents/harnesses`, `kind` agent).
+        model:
+          type: [string, "null"]
+          description: The agent's own model; null is its default.
+      required: [runs_on]
+    HarnessModel:
+      type: object
+      properties:
+        id:
+          type: string
+        label:
+          type: string
+        blocked:
+          type: boolean
+        reason:
+          type: string
+      required: [id, label]
+    ModelsState:
+      type: string
+      enum: [confirmed, signedOut, timedOut, failed]
+      description: "How far a model list can be trusted: `confirmed` (the agent just listed them), `signedOut` (it needs a sign-in first), `timedOut`, `failed`."
+    HarnessEntry:
+      type: object
+      properties:
+        id:
+          type: string
+          description: "`api`, or `coding:<tool>` (`coding:claude-code`, `coding:gemini`, `coding:custom:<id>`), or an outside agent's id, which is its `runs_on` value."
+        name:
+          type: string
+        description:
+          description: What an outside agent does, when it says.
+          type: string
+        framework:
+          description: What an outside agent is written with (`langgraph`, `crewai`), when known.
+          type: string
+        self_contained:
+          description: True for an agent that brings its own tools and instructions; Agentry's do not reach it.
+          type: boolean
+        kind:
+          type: string
+          enum: [api, coding, agent]
+        available:
+          type: boolean
+        reason:
+          type: string
+          description: Why it is not available, in words for a person.
+        where:
+          type: array
+          items:
+            type: string
+            enum: [desktop, sandbox]
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessModel"
+        models_state:
+          $ref: "#/components/schemas/ModelsState"
+        default_model:
+          type: string
+          description: The model used when none is chosen, in words, when it is known.
+        efforts:
+          type: array
+          items:
+            type: string
+        install:
+          type: object
+          properties:
+            command:
+              type: string
+          required: [command]
+        source:
+          type: string
+          enum: [preset, custom]
+      required: [id, name, kind, available, where]
+    ExternalAgentTool:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        args:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              type: { type: string }
+              description: { type: string }
+              default: { type: [string, "null"] }
+            required: [name, type, description, default]
+      required: [name, description, args]
+    ExternalAgentGraph:
+      type: object
+      properties:
+        nodes:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              kind:
+                type: string
+                description: "`start`, `end`, `function`, `tools`, `graph`, `chain` or `step`; read another word as a step."
+              file: { type: string }
+              line: { type: integer }
+              source: { type: string }
+              from:
+                type: string
+                description: Where the code comes from when it is not a file of the agent.
+              asks:
+                const: true
+                description: It can stop to ask the person something.
+              prompts:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name: { type: string }
+                    text: { type: string }
+                  required: [name, text]
+              tools:
+                type: array
+                items: { $ref: "#/components/schemas/ExternalAgentTool" }
+              graph: { $ref: "#/components/schemas/ExternalAgentGraph" }
+            required: [id, kind]
+        edges:
+          type: array
+          items:
+            type: object
+            properties:
+              from: { type: string }
+              to: { type: string }
+              conditional: { type: boolean }
+              label: { type: string }
+            required: [from, to, conditional, label]
+      required: [nodes, edges]
+    ExternalAgentCrew:
+      type: object
+      properties:
+        process: { type: string }
+        members:
+          type: array
+          items:
+            type: object
+            properties:
+              role: { type: string }
+              goal: { type: string }
+              backstory: { type: string }
+              model: { type: string }
+              tools:
+                type: array
+                items: { $ref: "#/components/schemas/ExternalAgentTool" }
+            required: [role, goal, backstory, model, tools]
+        tasks:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              description: { type: string }
+              expected_output: { type: string }
+              agent:
+                type: [integer, "null"]
+                description: Index in `members`.
+              context:
+                type: array
+                items: { type: integer }
+                description: Indexes of the tasks whose results it gets.
+              context_named:
+                type: boolean
+                description: The author chose the context; otherwise it is every task before.
+              tools:
+                type: array
+                items: { $ref: "#/components/schemas/ExternalAgentTool" }
+            required: [name, description, expected_output, agent, context, context_named, tools]
+      required: [process, members, tasks]
+    ExternalAgentInside:
+      type: object
+      properties:
+        object: { const: agent.external.inside }
+        id:
+          type: string
+          description: The agent's `runs_on` value.
+        ok:
+          type: boolean
+          description: The agent loads. When false, `problem` says why.
+        problem: { type: string }
+        where:
+          type: object
+          properties:
+            file: { type: string }
+            line: { type: [integer, "null"] }
+          required: [file, line]
+        entry: { type: string }
+        packages:
+          type: [array, "null"]
+          items: { type: string }
+        env:
+          type: array
+          description: The environment variables it needs, by name, never a value.
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              set: { type: boolean }
+            required: [name, set]
+        warnings:
+          type: array
+          items: { type: string }
+        graph: { $ref: "#/components/schemas/ExternalAgentGraph" }
+        crew: { $ref: "#/components/schemas/ExternalAgentCrew" }
+        page:
+          type: object
+          description: Where a person changes the agent.
+          properties:
+            url: { type: string }
+            local:
+              type: boolean
+              description: Opens only in a browser on the computer the agents run on.
+          required: [url, local]
+        truncated:
+          const: true
+          description: Something was left out because it was too long or too much.
+      required: [object, id, ok, packages, env, warnings]
+    CustomCodingAgentInput:
+      type: object
+      properties:
+        name:
+          type: string
+          description: 1 to 60 characters.
+        command:
+          type: string
+          description: One program, a name on the PATH or an absolute path. Not a shell string.
+        args:
+          type: array
+          items:
+            type: string
+        env:
+          type: object
+          additionalProperties:
+            type: [string, "null"]
+          description: Environment variables for the agent. Sealed; never returned.
+      required: [name, command]
+    CodingAgentCheck:
+      type: object
+      properties:
+        ok:
+          type: boolean
+        name:
+          type: string
+        version:
+          type: string
+        models:
+          type: array
+          items:
+            $ref: "#/components/schemas/HarnessModel"
+        models_state:
+          $ref: "#/components/schemas/ModelsState"
+        default_model:
+          type: string
+          description: The model used when none is chosen, in words, when it is known.
+        needs_sign_in:
+          type: boolean
+        error:
+          type: string
+      required: [ok]
+    CustomCodingAgent:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        command:
+          type: string
+        args:
+          type: array
+          items:
+            type: string
+        env_names:
+          type: array
+          items:
+            type: string
+        created_at:
+          type: integer
+        updated_at:
+          type: integer
+        check:
+          description: The last check; null when never checked or changed since.
+          oneOf:
+            - type: "null"
+            - allOf:
+                - $ref: "#/components/schemas/CodingAgentCheck"
+                - type: object
+                  properties:
+                    at:
+                      type: integer
+                  required: [at]
+      required: [id, name, command, args, env_names, created_at, updated_at, check]
     CodingGitIdentity:
       type: object
       properties:
@@ -9433,6 +10947,8 @@ components:
             - { type: "null" }
         required: { type: boolean }
         used_by: { type: array, items: { $ref: "#/components/schemas/McpServerUser" } }
+        addon_id: { type: string, description: "The add-on that brought it; its address and key follow the add-on's." }
+        off: { const: true, description: "Its add-on is switched off, so no chat mounts it." }
         tools:
           description: "The server's tools as last seen (a test, or a chat start when the list was complete); null before either."
           oneOf:
@@ -9892,7 +11408,8 @@ components:
             - type: string
             - type: "null"
         model:
-          type: string
+          description: The model; null for an agent with `runs_on` that uses its own default.
+          type: [string, "null"]
         metadata:
           type: object
           additionalProperties:
@@ -9916,7 +11433,7 @@ components:
             - type: string
             - type: "null"
         mcp_servers:
-          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
+          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). For the Agentry bot, `null` means nothing was picked: it uses every add-on that is on. On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
           oneOf:
             - type: array
               items: { type: string }
@@ -9945,8 +11462,21 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
+          oneOf:
+            - type: boolean
+            - type: "null"
+        screen:
+          description: "Agentry extension: this computer's screen (cua-driver tools `mcp__screen__*`), in chats on This computer of the desktop app only. `true` gives the agent, and an agent that is its brain (Claude Code, Codex, ACP agents), the tools; the first call in each chat asks the person whether the screen may be used (at every approval level), and every action (click, type, open an app) is put to the chat's approval level like any tool. Absent, `null` or `false`: no screen."
           oneOf:
             - type: boolean
             - type: "null"
@@ -10075,6 +11605,14 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
         preset:
           description: "Agentry extension: the Agentry preset the bot follows (stored on its agent row); `null` follows the server default."
           oneOf:
@@ -10084,8 +11622,8 @@ components:
           description: "Agentry extension: the bot's own tool-group changes (empty object when none)."
           $ref: "#/components/schemas/ToolGroupModes"
         mcp_servers:
-          description: "Agentry extension: ids of the registry MCP servers the bot uses (stored on its agent row); `[]` when none."
-          type: array
+          description: "Agentry extension: ids of the registry MCP servers the bot uses (stored on its agent row); `[]` when none. `null` only for the Agentry bot: nothing was picked, so it uses every add-on that is on."
+          type: [array, "null"]
           items: { type: string }
         environment_id:
           description: Same as `computer.environment_id`; kept for older clients.
@@ -10127,6 +11665,18 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). On update, the string `default` removes the choice. An unknown agent answers 400 `runs_on_not_found`, an unknown model 400 `runs_on_model_not_found`, one beside `brain` 400 `runs_on_conflict`. Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        model:
+          description: "Agentry extension: the bot's model. With `runs_on` it is that agent's own model (null: its default). Alone, for a bot that has not chosen where it runs, it chooses Agentry's own loop (`runs_on` null)."
+          type: [string, "null"]
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain (`{ tool, model? }`); every plain message goes to it. null is Agentry's own loop on purpose; absent follows the owner's default brain. On update, the string `default` removes the choice."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
+            - const: default
         preset:
           description: "Agentry preset id for the bot; null returns to the server default."
           oneOf:
@@ -10183,6 +11733,18 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). On update, the string `default` removes the choice. An unknown agent answers 400 `runs_on_not_found`, an unknown model 400 `runs_on_model_not_found`, one beside `brain` 400 `runs_on_conflict`. Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        model:
+          description: "Agentry extension: the bot's model. With `runs_on` it is that agent's own model (null: its default). Alone, for a bot that has not chosen where it runs, it chooses Agentry's own loop (`runs_on` null)."
+          type: [string, "null"]
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain (`{ tool, model? }`); every plain message goes to it. null is Agentry's own loop on purpose; absent follows the owner's default brain. On update, the string `default` removes the choice."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
+            - const: default
         name:
           type: string
         handle:
@@ -10229,6 +11791,7 @@ components:
           $ref: "#/components/schemas/BotComputerKind"
         environment_id:
           type: [string, "null"]
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
       required: [kind, environment_id]
     RoomComputer:
       type: object
@@ -10239,10 +11802,12 @@ components:
           enum: [shared, sandbox, server]
         environment_id:
           type: [string, "null"]
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
       required: [kind]
     BotComputerRow:
       type: object
       properties:
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
         bot_id:
           type: string
         room_id:
@@ -10299,6 +11864,10 @@ components:
           oneOf:
             - $ref: "#/components/schemas/RoomComputer"
             - type: "null"
+        place:
+          description: "`app`: a chat of the Ask Agentry button. Absent: a chat in Bot mode or a channel. The Agentry bot has other tools in each."
+          type: string
+          enum: [app]
         created_at:
           type: string
           format: date-time
@@ -10358,6 +11927,13 @@ components:
               type: string
           required:
             - id
+        files:
+          type: array
+          description: On a user line, the files sent with it.
+          items:
+            $ref: "#/components/schemas/RoomFile"
+        page:
+          $ref: "#/components/schemas/RoomPage"
         created_at:
           type: string
           format: date-time
@@ -10390,6 +11966,10 @@ components:
         lead_bot_id:
           description: Defaults to the first member. It must be one of `member_bot_ids`.
           type: string
+        place:
+          description: "`app`: a chat of the Ask Agentry button. Absent: a chat in Bot mode or a channel. The Agentry bot has other tools in each."
+          type: string
+          enum: [app]
       required:
         - member_bot_ids
     PostRoomMessageRequest:
@@ -10397,9 +11977,43 @@ components:
       properties:
         text:
           type: string
-          minLength: 1
+          description: May be empty when `files` is given.
+        files:
+          type: array
+          items:
+            type: string
+          description: Ids of uploaded files (`POST /v1/agents/files`) that go with this line; the same limits as a chat message.
+        page:
+          $ref: "#/components/schemas/RoomPage"
       required:
         - text
+    RoomFile:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        media_type:
+          type: string
+        bytes:
+          type: integer
+      required:
+        - id
+        - name
+        - media_type
+        - bytes
+    RoomPage:
+      type: object
+      description: The page of the app a line was sent from. The bot is told it as background.
+      properties:
+        path:
+          type: string
+          description: Starts with `/`.
+        title:
+          type: string
+      required:
+        - path
     RoomMessageResponse:
       type: object
       properties:
@@ -10489,7 +12103,7 @@ components:
             - type: string
             - type: "null"
         mcp_servers:
-          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
+          description: "Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`/v1/agents/mcp_servers`) this agent uses, at most 20. At chat start each id is mounted exactly like an inline `type: mcp` tool (Vault `{{vault.NAME}}` references resolve from the agent's granted secrets), after the inline servers and in order of `server_label`, so the shared tool-list prefix stays the same. Reads always return the list (`[]` when none). For the Agentry bot, `null` means nothing was picked: it uses every add-on that is on. On update the list sent replaces the stored one (`[]` or `null` clears it; omit it to keep it). Unknown ids, duplicates and more than 20 answer 400. Deleting a registry server removes its id from every agent."
           oneOf:
             - type: array
               items: { type: string }
@@ -10518,8 +12132,21 @@ components:
         hand_over_coding:
           description: "Agentry extension: when true the agent does not write code. Its write, edit, bash, workflow, sandbox_exec, sandbox_push and load_workspace_dependencies tools are removed, helpers and forks are not offered as `delegate` targets, and it is told to give coding work to the owner's coding tool and check the result by reading. Absent is false."
           type: boolean
+        runs_on:
+          description: "Agentry extension: the outside agent this agent or bot runs on, by its id in `GET /agents/harnesses` (`kind: agent`). `model` is then that agent's own model (null: its default). null is Agentry's own loop on purpose; absent is not chosen (a bot then follows the owner's default). Agentry's instructions, tools, apps, skills and memory do not reach such an agent, and it takes no files, Kanban cards or workflow steps."
+          type: [string, "null"]
+        brain:
+          description: "Agentry extension: the agent that is this agent's or bot's brain; null is Agentry's own loop on purpose; absent follows the owner's default brain."
+          oneOf:
+            - type: "null"
+            - $ref: "#/components/schemas/DefaultBrain"
         browser:
           description: "Agentry extension: the web browser (Playwright MCP tools `mcp__browser__*`). It runs only in sandbox chats, inside the sandbox; a chat on the server gets no browser tools. `true` always tries to start it; `false` never does (no tools, no notice). Absent or `null` is auto (the server default `browser.default`): the browser mounts when the chat's sandbox has it, otherwise there are no tools and the prompt says the sandbox has no browser."
+          oneOf:
+            - type: boolean
+            - type: "null"
+        screen:
+          description: "Agentry extension: this computer's screen (cua-driver tools `mcp__screen__*`), in chats on This computer of the desktop app only. `true` gives the agent, and an agent that is its brain (Claude Code, Codex, ACP agents), the tools; the first call in each chat asks the person whether the screen may be used (at every approval level), and every action (click, type, open an app) is put to the chat's approval level like any tool. Absent, `null` or `false`: no screen."
           oneOf:
             - type: boolean
             - type: "null"
@@ -10554,15 +12181,16 @@ components:
             - $ref: "#/components/schemas/TextConfig"
             - type: "null"
     CreateAgentRequest:
-      description: Saved agent configuration. `model` is required.
+      description: Saved agent configuration. `model` is required unless `runs_on` is given.
       allOf:
         - $ref: "#/components/schemas/AgentFields"
         - type: object
           properties:
             model:
-              type: string
-          required:
-            - model
+              type: [string, "null"]
+          anyOf:
+            - required: [model]
+            - required: [runs_on]
     UpdateAgentRequest:
       description: Omitted fields keep their saved values.
       allOf:
@@ -10570,7 +12198,7 @@ components:
         - type: object
           properties:
             model:
-              type: string
+              type: [string, "null"]
     ToolMode:
       description: "How a tool group is loaded. `loaded`: its tools are in the prompt; `off`: they are not. (`listed` and `searchable` are planned and answer 400 until then.)"
       type: string
@@ -10683,6 +12311,9 @@ components:
                 type: string
               known:
                 description: "Registry MCP server groups only: false when no test or chat start has listed the server's tools yet."
+                type: boolean
+              on_demand:
+                description: "Registry MCP server groups only: true for a big server (over 30 tools or 3,000 tokens). A chat then gets a list of its tools, one line each, and loads the ones it needs; `tokens` is the size of that list."
                 type: boolean
             required: [id, mode, source, tokens]
         tools:
@@ -11301,6 +12932,7 @@ components:
         id: { type: string }
         object: { const: snapshot }
         environment_id: { type: [string, "null"], description: "The environment it was taken from; null once that environment was deleted, and for an uploaded snapshot." }
+        service_id: { type: string, description: "The sandbox service it is on (`GET /v1/agents/sandbox-services`)." }
         place: { type: string, description: "`service` for files kept on the sandbox service host, else the place that holds it." }
         level: { $ref: "#/components/schemas/SnapshotLevel" }
         name: { type: string }
@@ -11328,9 +12960,22 @@ components:
         place:
           type: string
           description: Extension. Id of the Agentry Sandbox place to create on (see `places` in `GET /agents/environments/providers`). Sandbox provider only; 400 for any other. Overrides the template's `place`.
+        service_id:
+          type: string
+          description: Extension. The sandbox service to create on (`GET /agents/sandbox-services`); the default one without it. Implies the `sandbox` provider. A snapshot starts only on its own service.
         snapshot_id:
           type: string
           description: Extension. Start from this snapshot (`snap_...`, the caller's, `ready`). Sandbox provider only. A `workspace` snapshot unpacks over the template's files on any place; a `disk` or `memory` one needs the place that took it (defaults to it).
+        workspace_directory:
+          type: string
+          description: Extension. The folder on this computer to work in. `host` provider (This computer, local edition) only. A drive, the home folder, a system folder or Agentry's own data folder answers 422 `folder_refused` with a `reason` (`relative`, `root`, `home`, `system`, `data`, `missing`, `readonly`). Absent means the default folder.
+        approved:
+          type: boolean
+          description: Extension. The person approved this folder. A folder none of the caller's environments used before answers 409 `folder_needs_approval` without it. `host` provider only.
+        tier:
+          type: string
+          enum: [t0, t1]
+          description: Extension. `t1` (default) confines writes to the folder with the operating system sandbox; when it cannot run the answer is 409 `tier_unavailable`, never a weaker tier. `host` provider only.
       description: "`template_id` and `session_id` must belong to the caller."
     WriteEnvironmentFileRequest:
       description: The OpenAI Agents API file create params (`inline` with base64 `data`, or `file_id`), or the earlier `{path, content | content_base64}`. A `file_id` is accepted but answers 400 until Files API copying exists.
@@ -11626,6 +13271,9 @@ components:
         subagent_id:
           type: string
           description: Set when a subagent of this session asked (its id in `/subagents`). Answer it on this session like any approval; it can be pending while the session has no open turn (status `requires_action`).
+        run_id:
+          type: string
+          description: Agentry extension. The coding run that asked, when an agent such as Claude Code did; it works outside the chat's own turns.
         can_remember:
           type: boolean
           description: "Agentry extension: whether approving with `remember: true` (\"Always allow\") can store this request. False for questions and the always-ask items (secret and sign-in requests, `publish_site`, deleting a sandbox or computer)."
@@ -11768,13 +13416,13 @@ components:
       type: object
       properties:
         agent:
-          description: Inline agent, or overrides of `agent_id`. `model` is required when `agent_id` is omitted.
+          description: Inline agent, or overrides of `agent_id`. With neither `agent_id`, `model` nor `runs_on` the chat follows the owner's default (`default_brain`).
           allOf:
             - $ref: "#/components/schemas/AgentFields"
             - type: object
               properties:
                 model:
-                  type: string
+                  type: [string, "null"]
         agent_id:
           type: string
         environment:
@@ -11827,9 +13475,9 @@ components:
           type: object
           properties:
             model:
-              type: string
+              type: [string, "null"]
               minLength: 1
-              description: Retargets the live agent from the next model step. `null` and the empty string are rejected. A model that no configured provider offers answers 409 `session_setting_not_live` and nothing is stored.
+              description: Retargets the live agent from the next model step. The empty string is rejected, and `null` too, except in a chat on an outside agent, where it is that agent's default. A model that no configured provider offers answers 409 `session_setting_not_live` and nothing is stored. A chat stays on the outside agent it started with, or off one (400 `model_switch_unsupported`).
             reasoning:
               type: object
               properties:
@@ -12319,6 +13967,12 @@ components:
         direct:
           type: boolean
           description: Agentry extension, coding runs only. True when the user sent the task straight to the tool (`POST /sessions/{id}/delegations`), so it is also their message in the chat.
+        brain:
+          type: boolean
+          description: Agentry extension, coding runs only. True when the agent is the chat's brain, so the run is the reply itself and not work handed over.
+        used_browser:
+          type: boolean
+          description: Agentry extension, coding runs only. Present and true once the run has used the chat's own browser.
         run_status:
           type: string
           enum: [running, completed, failed, cancelled, interrupted]

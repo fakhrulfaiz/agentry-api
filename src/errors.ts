@@ -9,8 +9,10 @@ export class AgentsApiRequestError extends Error {
    */
   constructor(
     message: string,
-    readonly status: 400 | 404 | 409 | 413 | 415 | 429 | 501 | 503 = 400,
+    readonly status: 400 | 404 | 409 | 413 | 415 | 422 | 429 | 501 | 503 = 400,
     readonly code = 'invalid_request',
+    /** Extra fields of the error body (a refused folder names its `reason`). */
+    readonly details?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'AgentsApiRequestError'

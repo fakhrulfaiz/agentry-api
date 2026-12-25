@@ -18,9 +18,9 @@ const owner = ownerId('alice')
 
 /** A `ctx` whose `subagents` service records what is started and answers with a finished run. */
 function fakeCtx(answer = 'All done') {
-  const started: Array<{ provider: string; delivery: string; request: Record<string, unknown> }> = []
+  const started: Array<{ provider: string; delivery: string; maxDepth?: number }> = []
   const subagents = {
-    startActivation: vi.fn(async (spec: { provider: string; delivery: string; request: Record<string, unknown> }) => {
+    startActivation: vi.fn(async (spec: { provider: string; delivery: string; maxDepth?: number }) => {
       started.push(spec)
       return { childId: 'run_1', result: Promise.resolve({ output: [{ type: 'text', text: answer }], stopReason: 'completed' }) }
     }),
@@ -89,7 +89,7 @@ describe('starting a run', () => {
     const started = await target!.start({ task: 'fix it', exec: { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal } })
     expect(started).toEqual({ id: 'run_1' })
     expect(fake.started[0]).toMatchObject({ provider: 'coding-sbx_1', delivery: 'parent' })
-    expect(fake.started[0]!.request['maxDepth']).toBeUndefined()
+    expect(fake.started[0]!.maxDepth).toBeUndefined()
     expect(ledger.get('run_1')).toMatchObject({ label: 'Claude Code', kind: 'coding' })
   })
 

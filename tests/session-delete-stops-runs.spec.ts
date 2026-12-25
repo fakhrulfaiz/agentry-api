@@ -98,13 +98,16 @@ describe('deleting a chat', () => {
     const run = await startRun()
     const routes = sessionRoutes(manager(run), {
       deleteEnvironmentsForSession: vi.fn(async () => { order.push('environments') }),
-      store: { files: { deleteForSession: async () => undefined }, sessions: { delete: async () => undefined } },
+      store: { files: { deleteForSession: async () => undefined }, learningData: { deleteSession: async () => undefined }, sessions: { delete: async () => undefined } },
       keptFiles: { remove: async () => undefined },
       sessionRegistry: { delete: () => undefined }, statusWrites: new Map(), vault: { clearTemp: () => undefined },
+      deliverablesCache: new Map(), appsCache: new Map(), ops: { files: { forget: () => { order.push('files') } } },
     })
     await routes.discardSession('alice' as never, 'sess_a')
     expect(order.slice(0, 2)).toEqual(['drain', 'dispose'])
     expect(order.indexOf('environments')).toBeGreaterThan(order.indexOf('drain'))
+    // Its files go last, when nothing writes to them.
+    expect(order.at(-1)).toBe('files')
     expect(recorded.at(-1)).toMatchObject({ status: 'cancelled' })
   })
 
@@ -120,7 +123,7 @@ describe('deleting an environment', () => {
     const run = await startRun()
     const evict = vi.fn(async () => { order.push('evict'); dead = true })
     const routes = new EnvironmentRoutes({
-      terminals: { closeEnvironment: vi.fn() }, browserLive: { closeEnvironment: vi.fn() }, browserProbes: new Map(),
+      terminals: { closeEnvironment: vi.fn() }, hostTerminals: { closeEnvironment: vi.fn() }, browserLive: { closeEnvironment: vi.fn() }, browserProbes: new Map(),
       sandboxes: new Map([['sandbox', { destroy: vi.fn(async () => { order.push('destroy') }) }]]),
       sandboxPresets: { evict },
       ctx: { logger: { warn: vi.fn() } },

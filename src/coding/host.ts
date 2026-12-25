@@ -3,6 +3,9 @@
  * owner's credential, the time limit and where to record runs. Shared through `globalThis` like the sandbox
  * credentials, because the runner is loaded as a separate module by DSH's preset registry.
  */
+import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
+import type { ExternalApproval } from '../approvals/approval-bridge.ts'
+import type { AcpAgent } from './acp-agents.ts'
 import type { CodingToolId } from './adapter.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
@@ -32,6 +35,8 @@ export interface CodingHost {
   rootSession(sessionId: string): string
   /** The tools this deployment offers. */
   tools: readonly CodingToolId[]
+  /** The owner's own ACP agents (`custom:<id>`), for This computer only; their environment is read only at spawn. Absent: none. */
+  customAgents?(owner: string): Promise<AcpAgent[]>
   /** Which of the offered tools the owner has signed in to. */
   signedIn(owner: string): Promise<CodingToolId[]>
   /** One run of a chat, to continue it. */
@@ -42,8 +47,18 @@ export interface CodingHost {
   defaultModel(owner: string, tool: CodingToolId): Promise<string | undefined>
   /** The git name and email the owner set for coding runs; `undefined` when none (git keeps its own). */
   gitIdentity(owner: string): Promise<GitIdentity | undefined>
+  /**
+   * Names of Vault secrets a run in this sandbox could read, while the owner has not allowed that: those of the chat's
+   * agent, of the helper that made the call, and of the other live chats in the sandbox. Absent or empty: it may start.
+   */
+  secretsInReach?(owner: string, sandboxId: string, rootSessionId: string, callerSessionId: string): Promise<string[]>
   /** Whether the sandbox is a Desktop computer (its environment's template or image, as the desktop tools decide): a run there may use the screen. */
   desktop(owner: string, sandboxId: string): Promise<boolean>
+  /**
+   * The sandbox's browser for a run of the chat `rootSessionId`: the chat's DevTools port (on a Desktop, the screen's
+   * Chromium) and whether it is a Desktop. `undefined` when the chat's agent has the browser off or the sandbox has none.
+   */
+  sandboxBrowser?(owner: string, sandboxId: string, rootSessionId: string): Promise<{ port: number; desktop: boolean } | undefined>
   /**
    * The skills the calling agent has enabled, from the same source and rule the chat itself uses. The caller is the
    * helper or saved agent that made the call when it is known (`callerAgents`), else the chat's own agent.
@@ -59,6 +74,8 @@ export interface CodingHost {
   chats: Map<string, ChatCoding>
   /** Runs a model started per chat since a person last wrote. */
   budget: RunBudget
+  /** Ask the person (through the chat's approval level and card) about something a coding tool wants to do; absent: every such request is refused. */
+  approve?(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
   /** Changes when the owner's sign-ins, "Use for coding" or a tool's default model change (`codingRevision`). */
   revision(owner: string): Promise<string>
   /** What each live chat mounted: its owner and the `revision` it read, so a changed one can be refreshed at the next message. */

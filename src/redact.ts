@@ -5,6 +5,7 @@
  */
 
 import { descriptionOf } from './agent-description.ts'
+import { AGENTRY_BOT_ID } from './agent-kind.ts'
 import { isReferenceOnly } from './mcp-vault-refs.ts'
 import type { OAIAgent, OAIAgentSession, OAIToolConfig } from './types.ts'
 
@@ -39,7 +40,8 @@ export function redactAgentSecrets(agent: OAIAgent): OAIAgent {
   const described = agent.description === undefined && agent.metadata !== undefined
     ? { ...agent, description: descriptionOf(agent) }
     : agent
-  const withServers = described.mcp_servers == null ? { ...described, mcp_servers: [] } : described
+  // `null` for Agentry itself: nothing was picked, so it uses every add-on that is on (`[]` there means none).
+  const withServers = described.mcp_servers == null ? { ...described, mcp_servers: described.id === AGENTRY_BOT_ID ? null : [] } : described
   if (!withServers.tools.some(tool => tool.type === 'mcp')) return withServers
   return { ...withServers, tools: withServers.tools.map(redactTool) }
 }

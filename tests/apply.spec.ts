@@ -37,7 +37,7 @@ function fakeContext(): {
     },
     // No `jobs` service in these tests, so nothing waits on it.
     inject() { return () => {} },
-    logger: { error: (error: unknown) => errors.push(error), warn: () => undefined },
+    logger: { error: (error: unknown) => errors.push(error), warn: () => undefined, exporter: () => () => {} },
     webServer: { register },
   }
   return { ctx: ctx as unknown as Context, register, routes, listeners, byName, effects, errors }
@@ -49,6 +49,7 @@ function call(handler: Handler, url: string): Promise<{ status: number; body: st
     const res = {
       statusCode: 0,
       setHeader() {},
+      once() {},
       writeHead(code: number) {
         status = code
       },
@@ -69,9 +70,9 @@ describe('apply', () => {
     const { ctx, register, listeners, byName, effects } = fakeContext()
     apply(ctx, { auth, prefix: '/v1', workspaces: '/tmp/agentry-apply-spec', database: unreachable, skills: { cacheTtlSeconds: 60, dir: '/tmp/agentry-skills', builtinDir: '/tmp/builtins', workspaceSkills: false }, commands: { cacheTtlSeconds: 60, allow: ["goal", "plan", "compact", "export"] }, composio: { serverLabel: 'composio', approvalVerbs: ['SEND'], approvalSlugs: [], mcpUrl: 'https://connect.composio.dev/mcp' }, workflow: { maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }, browser: { default: false, liveFps: 4 }, channels: { enabled: false, adapters: {} }, uploads: uploadsOff })
     apply(ctx, { auth, prefix: '/v1', workspaces: '/tmp/agentry-apply-spec', database: unreachable, skills: { cacheTtlSeconds: 60, dir: '/tmp/agentry-skills', builtinDir: '/tmp/builtins', workspaceSkills: false }, commands: { cacheTtlSeconds: 60, allow: ["goal", "plan", "compact", "export"] }, composio: { serverLabel: 'composio', approvalVerbs: ['SEND'], approvalSlugs: [], mcpUrl: 'https://connect.composio.dev/mcp' }, workflow: { maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }, browser: { default: false, liveFps: 4 }, channels: { enabled: false, adapters: {} }, uploads: uploadsOff })
-    expect(register).toHaveBeenCalledTimes(8)
-    // Per apply: four approval-bridge listeners (two answerers, session/event, session/disposed), the seven gateway listeners (session/event, tools/pre-execute for call arguments, tools/pre-execute for sandbox changes, tools/pre-execute for desktop recording, tools/pre-execute and tools/post-execute for browser take-over, commands/change, session/disposed), the schedule resolver, and the tool call stream (agent/assistant-stream).
-    expect(listeners).toHaveLength(28)
+    expect(register).toHaveBeenCalledTimes(10)
+    // Per apply: four approval-bridge listeners (two answerers, session/event, session/disposed), the seven gateway listeners (session/event, tools/pre-execute for call arguments, tools/pre-execute for sandbox changes, tools/pre-execute for desktop recording, tools/pre-execute and tools/post-execute for browser take-over, commands/change, session/disposed), the schedule resolver, the tool call stream (agent/assistant-stream), and the computer-use activity (cua/operation-submit).
+    expect(listeners).toHaveLength(30)
     expect(byName.has('schedule/resolve-agent')).toBe(true)
     byName.get('session/event')!({ id: 'missing', header: {} }, { type: 'turn/start', seq: 1, time: 1, data: {} })
     await Promise.all(effects)

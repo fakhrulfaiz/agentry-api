@@ -9,7 +9,9 @@
         prefix: '/v1'
         workspaces: !!js process.env.AGENTRY_WORKSPACES
         database:
+          # Exactly one: Postgres (server edition) or a SQLite file (local edition).
           url: !!js process.env.AGENTRY_DATABASE_URL
+          file: !!js process.env.AGENTRY_DATABASE_FILE
         uploads:
           dir: !!js process.env.AGENTRY_UPLOADS_DIR ?? `${process.env.HOME}/.dsh/agentry-uploads`
         # Seals each owner's connector keys (Composio). At least 32 bytes; unset, the key routes answer 501.
@@ -22,6 +24,8 @@
             owner: dev
           # Optional: also accept Keycloak tokens (the web app's Keycloak live check). Off unless set.
           keycloak: !!js "process.env.AGENTRY_KEYCLOAK_ISSUER ? { issuer: process.env.AGENTRY_KEYCLOAK_ISSUER, audience: process.env.AGENTRY_KEYCLOAK_AUDIENCE ?? 'agentry-api' } : undefined"
+        # Providers whose models are whole agents running outside Agentry (`runs_on`); without their plugin this does nothing.
+        selfContainedProviders: [dock]
         # Chat SDK channels stay disabled until explicitly enabled in the local .env.
         # Provider credentials are passed only to the API process, never the web app.
         channels:

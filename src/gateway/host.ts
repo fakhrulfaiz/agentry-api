@@ -1,5 +1,6 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { Call } from '../on-demand-tools.ts'
 import type { ApprovalLevels } from './approval-levels.ts'
 import type { Vault } from '../secrets/vault.ts'
 import type { ServerResponse } from 'node:http'
@@ -14,6 +15,7 @@ import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider
 import { type EnvdClient } from '@agentry/sandbox/client'
 import { SkillInvalidations } from '../skills/provider.ts'
 import { TerminalHub } from '../sandbox/terminals.ts'
+import type { HostTerminalHub } from '../local/host-terminals.ts'
 import { BrowserLiveHub, type RelayProcess } from '../sandbox/browser-live.ts'
 import { BrowserRecorder } from '../sandbox/browser-recording.ts'
 import { DeliverablesCache } from '../history/deliverables-cache.ts'
@@ -52,18 +54,24 @@ import type { UsageService } from '../usage/service.ts'
 import type { ProblemsService } from '../usage/problems.ts'
 import type { Notifier } from '../notify/service.ts'
 import type { ReplayRecorder } from '../replay/recorder.ts'
+import type { Features } from '../features.ts'
 import type { PublishService } from '../publish/service.ts'
 import type { RoomScheduleInput } from '../mount-bot-tools.ts'
 import { type SetupJob } from './types.ts'
 import type { DelegateSandbox, DelegatePresetLease } from '../delegate/presets.ts'
 import type { SandboxPresetLease } from '../sandbox/presets.ts'
+import type { OutsideDefault, SelfContained } from '../self-contained.ts'
 
 /** Services every gateway module reaches through; the gateway supplies closures over its own state. */
 export interface GatewayHost {
+  /** Which optional features are on. */
+  readonly features: Features
   /** Usage ledger, prices and spending limits. */
   readonly usage: UsageService
   /** Problems for the Inbox. */
   readonly problems: ProblemsService
+  /** Storage, logs, tracing and metrics. */
+  readonly ops: import('../ops/service.ts').Operations
   /** Sites published with `publish_site`. */
   readonly publish: PublishService
   /** Screen recordings of a bot's desktop turns. */
@@ -103,6 +111,16 @@ export interface GatewayHost {
   readonly connectWatcher: ConnectWatcher
   readonly ctx: Context
   readonly defaultModelName: () => string
+  /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
+  readonly outside: SelfContained
+  /** The outside agent the owner's default names, if it names one. */
+  readonly defaultRunsOn: (owner: OwnerId) => Promise<OutsideDefault | undefined>
+  /** The agent, on the owner's default when it is one that follows it and has not chosen where it runs. */
+  readonly withDefault: (owner: OwnerId, agent: OAIAgent) => Promise<OAIAgent>
+  /** The owner's "This computer" environment, where the API runs on the person's own machine; else `undefined`. */
+  readonly thisComputer: (owner: OwnerId) => Promise<string | undefined>
+  /** A chat model that can run now, when the server's own route has no key; `undefined` when that route works or nothing else does. */
+  readonly standInModel: () => Promise<string | undefined>
   /** Delegated work still running per chat. */
   readonly openDelegations: import('../delegation/open.ts').OpenDelegations
   readonly delegatePresets: { acquire(owner: string, agentId: string, sandbox?: DelegateSandbox): Promise<DelegatePresetLease>; evictAgent(agentId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
@@ -119,6 +137,8 @@ export interface GatewayHost {
   readonly handles: Map<string, AgentHandle>
   readonly history: SessionHistory
   readonly hostToolCatalog: () => Promise<ReadonlySet<string>>
+  /** Calls a route here as the owner, for tools that do what the app does. */
+  readonly callAs: (owner: OwnerId) => Call
   readonly hostToolSchemas: () => Promise<ReturnType<Context['tools']['getAll']>>
   readonly ingest: AttachmentIngest
   readonly inlineFileRefs: <T extends EnvironmentTemplateConfig>(owner: OwnerId, config: T) => Promise<T>
@@ -139,6 +159,10 @@ export interface GatewayHost {
   readonly sandboxFailure: (res: ServerResponse, e: unknown) => void
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
   readonly sandboxOfSession: (owner: OwnerId, sessionId: string) => Promise<{ provider: AgentrySandboxProvider; record: EnvironmentRecord; } | undefined>
+  readonly sandboxServices: import('../sandbox/services.ts').SandboxServices | undefined
+  /** @throws AgentsApiRequestError 409 when the sandbox service of an environment is not connected (any more). */
+  readonly requireService: (record: EnvironmentRecord) => void
+  readonly computerServices: import('../bot-computer.ts').ComputerServices | undefined
   readonly sandboxPresets: { acquire(owner: string, sandboxId: string, workspace: string): Promise<SandboxPresetLease>; evict(sandboxId: string): Promise<void>; registered: () => string[]; dispose(): Promise<void>; } | undefined
   readonly sandboxes: SandboxRegistry
   readonly schedule: () => ScheduleService | undefined
@@ -158,6 +182,8 @@ export interface GatewayHost {
   readonly store: Store
   readonly templateFor: (owner: OwnerId, id: string) => Promise<EnvironmentTemplate | undefined>
   readonly terminals: TerminalHub
+  /** Shells on "This computer" (local edition). */
+  readonly hostTerminals: HostTerminalHub
   readonly triggerTurn: (sessionId: string, userText: string, attached?: AttachedFiles) => Promise<void>
   readonly watchHub: WatchHub
   readonly workspacesRoot: string

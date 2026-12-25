@@ -3,14 +3,16 @@
  * line, the environment, how to read the tool's output into steps and an answer, and how it signs in. Adding a tool
  * means adding one adapter here, not another model-facing tool.
  */
+import { ACP_AGENTS, type AcpToolId, type CustomToolId } from './acp-agents.ts'
 import { claudeCodeAdapter } from './claude-code.ts'
 import { codexAdapter } from './codex.ts'
 import type { CodingStep } from './runs.ts'
 
-export type CodingToolId = 'claude-code' | 'codex' | 'opencode' | 'gemini'
+/** A tool id: the closed set the build knows, or `custom:<id>` for the owner's own ACP agent (valid only for that owner, resolved where it runs). */
+export type CodingToolId = 'claude-code' | 'codex' | AcpToolId | CustomToolId
 
-/** Every tool id the product knows; only those with an adapter in {@link ADAPTERS} can run. */
-export const CODING_TOOL_IDS: readonly CodingToolId[] = ['claude-code', 'codex', 'opencode', 'gemini']
+/** Every tool id the build knows (an owner's own agents are not in it); those with an adapter in {@link ADAPTERS} run in sandboxes, the ACP agents (`acp-agents.ts`) run on This computer. */
+export const CODING_TOOL_IDS: readonly CodingToolId[] = ['claude-code', 'codex', ...ACP_AGENTS.map(agent => agent.id)]
 
 /** What a run used, from the tool's own report. Every field is the tool's number; none is computed here. */
 export interface RunUsage {
@@ -33,6 +35,31 @@ export interface PlanWindow {
   status: 'ok' | 'warning' | 'reached'
 }
 
+/** Something a tool asks before it does it, in the shape the chat's approval card needs. */
+export interface HostAsk {
+  kind: 'command' | 'file' | 'other'
+  /** The tool's own name for it (`Bash`, `Write`). */
+  tool: string
+  /** What the person reads. */
+  title: string
+  command?: string
+  file?: string
+  callId?: string
+  input: Record<string, unknown>
+  signal: AbortSignal
+}
+
+/** What Agentry offers a run on "This computer" while it works: answers to what it asks, and the chat's browser. */
+export interface RunHost {
+  approve(ask: HostAsk): Promise<'allowed' | 'rejected' | 'cancelled'>
+  /** One JSON-RPC message to the browser's tool server; its reply (`undefined` for a notification). Absent: no browser. */
+  browser?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
+  /** The same for this computer's screen (`src/screen/brain-screen.ts`), which asks the person itself. Absent: no screen. */
+  screen?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
+  /** The same for the chat's own Agentry tools (`agentry-tools.ts`), which ask the person themselves. Absent: none. */
+  agentry?(message: Record<string, unknown>): Promise<Record<string, unknown> | undefined>
+}
+
 export interface RunInput {
   task: string
   cwd: string
@@ -43,8 +70,14 @@ export interface RunInput {
   sessionId: string
   /** The folder holding the agent's skills for this run (`CodingAdapter.skills`), when there is one. */
   skillsDir?: string
-  /** Set when the run is on a Desktop computer: what to add so the tool can use the screen (`CodingAdapter.screen`) and the note. */
+  /** Set when the run in a sandbox gets the screen (on a Desktop) or the sandbox's browser: what to add (`CodingAdapter.screen`) and the note. */
   screen?: { args: readonly string[]; note: string }
+  /** Set for a run on "This computer" of a tool that can ask and be answered while it works. */
+  host?: RunHost
+  /** The chat's browser as an MCP server on this computer (`browser-relay.ts`), for a tool that calls MCP servers itself; its token is in the environment variable `tokenEnv`. */
+  browserServer?: { url: string; tokenEnv: string }
+  /** This computer's screen the same way (`src/screen/brain-screen.ts`, which asks the person first). */
+  screenServer?: { url: string; tokenEnv: string }
 }
 
 export interface RunIo {
@@ -115,10 +148,11 @@ export interface CodingAdapter {
    */
   afterRun?(session: string): { script: string; args: readonly string[]; parse(out: string): PlanWindow[] }
   /**
-   * The tool's arguments that give it the screen server (`desktop-mcp`) without the `hiddenTools`. Used only for a run
-   * on a Desktop; `argv` places them (and adds the note from `RunInput.screen`). Absent: the tool cannot use the screen.
+   * The tool's arguments that give it MCP servers started inside the sandbox: the screen server (`desktop-mcp`, on a
+   * Desktop) without the `hiddenTools`, and `more` by name (the sandbox's browser). `argv` places them (and adds the note
+   * from `RunInput.screen`). Absent: the tool gets neither.
    */
-  screen?(server: { command: string; args: string[]; env: Record<string, string> }, hiddenTools: readonly string[]): string[]
+  screen?(server: { command: string; args: string[]; env: Record<string, string> } | undefined, hiddenTools: readonly string[], more?: Record<string, { command: string; args: string[]; env: Record<string, string> }>): string[]
   /** Feed the task, read the output and say how the run ended. */
   drive(io: RunIo, input: RunInput): Promise<RunOutcome>
 }

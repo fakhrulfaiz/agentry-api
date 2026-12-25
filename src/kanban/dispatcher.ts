@@ -4,6 +4,7 @@
  * start or chat counts against the card, and three block it.
  */
 import type { OwnerId } from '../auth/authenticator.ts'
+import { pausedBotName } from '../bot-records.ts'
 import type { Store } from '../store/store.ts'
 import { FAILURE_LIMIT, KanbanError, type KanbanCard } from './card.ts'
 import { codingTask, continuedRun, keepsRun, readyOrWait, settleCoding, type CodingCardDeps, type CodingCardResult } from './coding.ts'
@@ -158,7 +159,7 @@ export class KanbanDispatcher {
       .filter(c => c.status === 'ready' && !skip.has(c.id) && (c.assignee !== null || (c.coding ?? null) !== null))
       .sort((a, b) => b.priority - a.priority || a.created_at - b.created_at)
     const claimed: { card: KanbanCard; parents: KanbanCard[]; runId: string }[] = []
-    for (const card of ready) {
+    for (let card of ready) {
       const coding = card.coding ?? null
       if (coding !== null) {
         const waitingFor = await this.#sandboxWait(owner, card, coding.environment_id, sandboxes)
@@ -170,7 +171,14 @@ export class KanbanDispatcher {
         sandboxes.add(coding.environment_id)
       } else {
         const agent = card.assignee!
-        if (busy.has(agent)) continue
+        // A paused bot's card stays Ready, saying why, and starts by itself once the bot is resumed.
+        const paused = await pausedBotName(this.#deps.store, owner, agent)
+        const waitingFor = paused === undefined ? null : `${paused} (paused)`
+        if ((card.waiting_for ?? null) !== waitingFor) {
+          card = { ...card, waiting_for: waitingFor, revision: card.revision + 1, updated_at: this.#now() }
+          await this.#save(owner, [card])
+        }
+        if (paused !== undefined || busy.has(agent)) continue
         if (await this.#deps.store.agents.get(owner, agent) === undefined) {
           await this.#save(owner, moveCard(cards, card, 'blocked', { reason: 'agent_missing', now: this.#now() }))
           continue

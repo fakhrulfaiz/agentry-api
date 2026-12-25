@@ -29,6 +29,9 @@ const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'worki
 export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
 export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
 
+/** What the owner may change on the crowned Agentry bot; the rest of it is ours. */
+const CROWN_OPEN: ReadonlySet<string> = new Set(['presence', 'computer', 'environment_id', 'approval_mode', 'always_allow', 'record_screen'])
+
 /** Invalid bot input, with a message the caller can act on. */
 export class BotInputError extends Error {
   constructor(message: string) {
@@ -72,16 +75,17 @@ export async function getBot(store: Store, owner: OwnerId, id: string): Promise<
  * @returns the bot's computer. Bots made before computers have no stored kind:
  * a set `environment_id` means `sandbox`, none means `server`.
  */
-export function botComputerOf(bot: Pick<BotProfile, 'computer_kind' | 'environment_id'>): BotComputer {
+export function botComputerOf(bot: Pick<BotProfile, 'computer_kind' | 'computer_service' | 'environment_id'>): BotComputer {
   const environmentId = bot.environment_id ?? null
   const kind = bot.computer_kind ?? (environmentId === null ? 'server' : 'sandbox')
-  return { kind, environment_id: kind === 'server' ? null : environmentId }
+  const made = kind !== 'server' && kind !== 'sandbox'
+  return { kind, environment_id: kind === 'server' ? null : environmentId, ...(made && bot.computer_service !== undefined ? { service_id: bot.computer_service } : {}) }
 }
 
 /** @throws BotInputError unless `id` is one of the owner's sandbox environments. */
 export async function requireSandboxEnvironment(store: Store, owner: OwnerId, id: string): Promise<void> {
   const environment = await store.environments.get(owner, id)
-  if (environment === undefined || environment.provider !== 'sandbox') {
+  if (environment === undefined || (environment.provider !== 'sandbox' && environment.provider !== 'host')) {
     throw new BotInputError('environment_id must be one of your sandbox environments')
   }
 }
@@ -154,7 +158,9 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     ...(source.send_policy !== undefined ? { send_policy: source.send_policy } : {}),
     ...(source.skills !== undefined ? { skills: source.skills } : {}),
     ...(source.browser !== undefined ? { browser: source.browser } : {}),
+    ...(source.screen !== undefined ? { screen: source.screen } : {}),
     ...(source.learning !== undefined ? { learning: source.learning } : {}),
+    ...(source.runs_on !== undefined ? { runs_on: source.runs_on } : {}),
     ...(source.hand_over_coding !== undefined ? { hand_over_coding: source.hand_over_coding } : {}),
     ...(source.host_tools !== undefined ? { host_tools: source.host_tools } : {}),
     ...(source.multi_agent !== undefined ? { multi_agent: source.multi_agent } : {}),
@@ -273,7 +279,8 @@ function validateBotPatch(patch: BotUpdate): void {
   if (patch.computer !== undefined) {
     const computer: unknown = patch.computer
     if (typeof computer !== 'object' || computer === null || Array.isArray(computer)) throw new BotInputError('computer must be an object')
-    const { kind, environment_id: environmentId } = computer as { kind?: unknown; environment_id?: unknown }
+    const { kind, environment_id: environmentId, service_id: serviceId } = computer as { kind?: unknown; environment_id?: unknown; service_id?: unknown }
+    if (serviceId !== undefined && typeof serviceId !== 'string') throw new BotInputError('computer.service_id must be a string')
     if (typeof kind !== 'string' || !BOT_COMPUTER_KINDS.some(known => known === kind)) {
       throw new BotInputError(`computer.kind must be one of: ${BOT_COMPUTER_KINDS.join(', ')}`)
     }
@@ -290,8 +297,8 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   const existing = await store.bots.get(owner, id)
   if (existing === undefined) return undefined
   if (isCrownedBot(id)) {
-    const blocked = Object.keys(patch).filter(key => key !== 'presence' && (patch as Record<string, unknown>)[key] !== undefined)
-    if (blocked.length > 0) throw new BotInputError('Agentry is managed by Agentry: only its presence can be changed')
+    const blocked = Object.keys(patch).filter(key => !CROWN_OPEN.has(key) && (patch as Record<string, unknown>)[key] !== undefined)
+    if (blocked.length > 0) throw new BotInputError('Agentry\'s name, look and greeting are fixed; its computer, approvals and tools can be changed')
   }
   const next: BotProfile = { ...existing, updated_at: now() }
   if (patch.name !== undefined) {
@@ -340,7 +347,8 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     next.department_id = patch.department_id
   }
   if (patch.computer !== undefined) {
-    const { kind, environment_id: picked } = patch.computer
+    const { kind, environment_id: picked, service_id: service } = patch.computer
+    delete next.computer_service
     if (kind === 'sandbox') {
       if (typeof picked !== 'string') throw new BotInputError('a sandbox computer needs environment_id')
       await requireSandboxEnvironment(store, owner, picked)
@@ -348,15 +356,19 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     } else if (kind === 'server') {
       next.environment_id = null
     } else {
-      // `own` and `desktop` are made on first use. Keep the bot's own computer only when the kind does not change;
-      // a picked sandbox is never adopted as the bot's own.
+      // `own` and `desktop` are made on first use. Keep the bot's own computer only when neither the kind nor the
+      // service changes; a picked sandbox is never adopted as the bot's own.
       const current = botComputerOf(existing)
-      next.environment_id = current.kind === kind ? current.environment_id : null
+      const on = current.service_id ?? (current.environment_id === null ? undefined : (await store.environments.get(owner, current.environment_id))?.provider_metadata['service_id'])
+      next.environment_id = current.kind === kind && (service === undefined || on === undefined || on === service) ? current.environment_id : null
+      const chosen = service ?? on
+      if (chosen !== undefined) next.computer_service = chosen
     }
     next.computer_kind = kind
   } else if (patch.environment_id !== undefined) {
     if (patch.environment_id !== null) await requireSandboxEnvironment(store, owner, patch.environment_id)
     next.environment_id = patch.environment_id
+    delete next.computer_service
     next.computer_kind = patch.environment_id === null ? 'server' : 'sandbox'
   }
   if (patch.icon !== undefined) next.icon = patch.icon
@@ -372,6 +384,25 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
     await store.agents.update(owner, id, { ...agent, metadata })
   }
   return store.bots.update(owner, id, next)
+}
+
+/**
+ * The one way the server reports what a bot is doing. A bot the owner paused stays paused: only `updateBotProfile`
+ * (the owner, or a tool the owner approved) takes it out of that. A missing bot is left alone.
+ */
+export async function setLivePresence(store: Store, owner: OwnerId, id: string, presence: Exclude<BotPresence, 'paused'>): Promise<void> {
+  const bot = await store.bots.get(owner, id)
+  if (bot === undefined || bot.presence === 'paused') return
+  await store.bots.update(owner, id, { ...bot, presence, updated_at: now() })
+}
+
+/**
+ * A paused bot starts no work on its own or for others; the owner can still talk to it.
+ * @returns the bot's name when `id` is a paused bot, else `undefined` (also for a plain agent's id).
+ */
+export async function pausedBotName(store: Store, owner: OwnerId, id: string): Promise<string | undefined> {
+  const bot = await store.bots.get(owner, id)
+  return bot?.presence === 'paused' ? bot.name : undefined
 }
 
 /** Delete a bot's profile and its copied agent row. @returns whether it existed. */

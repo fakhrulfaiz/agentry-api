@@ -6,10 +6,10 @@
 
 import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
-import { updateBotProfile } from './bot-records.ts'
 import { textFromContent } from './input.ts'
 import { runShowApp, ShowAppError, SHOW_APP_TOOL, type ShowAppKind } from './mount-show-app.ts'
-import { drainRoomQueue, queueRoomLine } from './room-queue.ts'
+import { pageNote } from './room-page.ts'
+import { drainRoomQueue, queueRoomLine, takeQueuedLine } from './room-queue.ts'
 import {
   appendRoomMessage,
   getRoom,
@@ -23,7 +23,7 @@ import type {
   OAIAgentSession,
   RoomMessage,
 } from './types.ts'
-import { getBot, listBots } from './bot-records.ts'
+import { getBot, listBots, setLivePresence } from './bot-records.ts'
 import { resolveBotContacts } from './bot-contacts.ts'
 import { hasOpenWork } from './delegation/busy.ts'
 import { endedFeed, isUserMessage, RoomFollowUps, type FollowedChat, type TurnFeed } from './room-followups.ts'
@@ -53,7 +53,10 @@ export interface RoomTurnEvent {
     }>
   }
   turn?: {
+    id?: string
     status?: string
+    /** Why a failed turn failed. */
+    error?: { message?: string } | null
   }
 }
 
@@ -62,14 +65,17 @@ export interface RoomTurnDeps {
   store: Store
   createSession: (owner: OwnerId, params: CreateSessionParams) => Promise<OAIAgentSession>
   ensureLive: (sessionId: string) => Promise<void>
-  triggerTurn: (sessionId: string, text: string) => Promise<void>
+  /** `files`: staged file ids that go with the message. */
+  triggerTurn: (sessionId: string, text: string, files?: readonly string[]) => Promise<void>
+  /** Gives the running turn one more message, read at its next step. @returns false when no turn runs any more (nothing was sent). */
+  steerTurn?: ((sessionId: string, text: string, files: readonly string[]) => Promise<boolean>) | undefined
   cancelTurn?: ((sessionId: string) => void | Promise<void>) | undefined
   /** Stops a live agent without deleting its log, so setup can be remounted on resume. */
   refreshSession?: ((owner: OwnerId, sessionId: string) => void | Promise<void>) | undefined
   /** @returns the session's workspace folder, so delivered paths can be given relative to it. */
   workspaceOf?: (sessionId: string) => Promise<string | undefined>
   /** Moves a chat's stored and live setup to another model. */
-  retargetSession?: ((owner: OwnerId, sessionId: string, model: string) => Promise<void>) | undefined
+  retargetSession?: ((owner: OwnerId, sessionId: string, model: string | null) => Promise<void>) | undefined
   subscribe: (sessionId: string, listener: (event: RoomTurnEvent) => void) => () => void
   logger?: { warn: (message: string) => void } | undefined
   /**
@@ -111,11 +117,15 @@ export interface RoomTurnDeps {
 
 /** The room operations the gateway routes call. */
 export interface RoomTurnsLike {
+  /** Write what a bot's brain asks while it works into the room; returns what stops it. */
+  watchRun?(chat: { owner: OwnerId; roomId: string; botId: string; sessionId: string; replyTo: string }): () => void
   run(owner: OwnerId, roomId: string, botId: string, triggerMessageId: string): Promise<void>
   replay(owner: OwnerId, roomId: string): Promise<void>
   cancel(owner: OwnerId, roomId: string): Promise<void>
   /** @returns whether this process owns an in-flight turn; a persisted `busy` alone may be stale. */
   isRunning(roomId: string): boolean
+  /** Gives a queued line to the turn that runs now. @returns whether it went in; if not, it waits as before. */
+  sendNow?(owner: OwnerId, roomId: string, messageId: string): Promise<boolean>
   /** @returns the id of the bot's current chat in the room (made when there is none). */
   sessionOf?(owner: OwnerId, roomId: string, botId: string): Promise<string>
   /** The room was deleted: stop listening for results of work it handed over. */
@@ -125,18 +135,30 @@ export interface RoomTurnsLike {
 }
 
 interface Settled {
-  text: string
-  itemId?: string
+  /** Why the turn failed, when it did. */
+  error?: string
+  /**
+   * What the bot said, in order. A result that arrives while the turn still runs makes it speak again, so there can be
+   * more than one answer. `working`: a tool call followed it, so the next text takes its place.
+   */
+  replies: Array<{ text: string; itemId?: string; working?: boolean; replyTo?: string }>
   approvals: Array<{ id: string; prompt: string }>
   /** `show_app` calls of the turn, in order (`appId` once the tool's result named it). */
-  apps: Array<{ itemId?: string; callId: string; title: string; kind: ShowAppKind; html: string; appId?: string }>
+  apps: Array<{ itemId?: string; callId: string; title: string; kind: ShowAppKind; html: string; appId?: string; replyTo?: string }>
   /** `present` and `publish_site` calls of the turn; `output` once the call answered. */
   deliveries: Array<{ callId: string; tool: 'present' | 'publish_site'; args: unknown; output?: string }>
+  /** The line the turn answers now, when one was sent into it while it ran; else the line that started it. */
+  replyTo?: string
 }
+
+/** Stands for the line that started the turn, which the reader of its frames does not know. */
+const STARTED_BY = 'started-by'
 
 /** The live frames for one turn, disposed when it settles or fails. */
 interface TurnWait {
   promise: Promise<Settled>
+  /** A line went into this turn: what the bot says after reading it answers that line. */
+  steered: (messageId: string) => void
   dispose: () => void
   readonly needsYou: boolean
 }
@@ -220,7 +242,7 @@ function presentedFiles(args: unknown, output: string, workspace: string | undef
  * @returns whether a session is an interactive room chat, not a schedule's
  * delivery session. Legacy `kind: 'room'` rows without `schedule` stay usable.
  */
-function isRoomChatSession(row: { body: { metadata: Record<string, string> } | null }): boolean {
+export function isRoomChatSession(row: { body: { metadata: Record<string, string> } | null }): boolean {
   const metadata = row.body?.metadata
   if (metadata === undefined) return false
   return metadata.schedule !== 'true' && (metadata.kind === undefined || metadata.kind === 'room' || metadata.kind === 'room_chat')
@@ -247,6 +269,8 @@ export class RoomTurns implements RoomTurnsLike {
   readonly #deps: RoomTurnDeps
   readonly #locks = new Map<string, Promise<void>>()
   readonly #generations = new Map<string, number>()
+  /** The turn each room runs now, once its message was sent and until it settles. */
+  readonly #live = new Map<string, { sessionId: string; wait: TurnWait }>()
   /** One replay loop per room; requests during it run it again instead of racing. */
   readonly #replays = new Map<string, { promise: Promise<void>; again: boolean }>()
 
@@ -267,6 +291,29 @@ export class RoomTurns implements RoomTurnsLike {
       finished: (chat) => { void this.#followFinished(chat) },
       warn: message => deps.logger?.warn(message),
     })
+  }
+
+  /**
+   * Watch a chat while an agent works in it as the bot's brain (no turn of its own runs): what it asks is written into the room and
+   * the bot shows as needing you until it is answered.
+   * @returns stops watching.
+   */
+  watchRun(chat: FollowedChat): () => void {
+    let needs = false
+    const off = this.#deps.subscribe(chat.sessionId, (event) => {
+      if (event.session === undefined) return
+      const asked = (event.session.required_actions ?? []).filter(action => action.type === 'approval' && action.id !== undefined)
+      for (const action of asked) {
+        if (this.#followUps.claimApproval(chat.sessionId, action.id!)) void this.#approvalLine(chat)({ id: action.id!, prompt: action.prompt ?? '' }).catch((error: unknown) => { this.#deps.logger?.warn(`room ${chat.roomId} approval line failed: ${String(error)}`) })
+      }
+      if (needs === asked.length > 0) return
+      needs = asked.length > 0
+      void this.#presence(chat, needs ? 'needs_you' : 'available')
+    })
+    return () => {
+      off()
+      if (needs) void this.#presence(chat, 'available')
+    }
   }
 
   /** The room was deleted: nothing it handed over can be answered any more. */
@@ -307,9 +354,11 @@ export class RoomTurns implements RoomTurnsLike {
     const profile = await getBot(this.#deps.store, owner, botId)
     const agent = await this.#deps.store.agents.get(owner, botId)
     const environment = this.#deps.botEnvironment === undefined ? profile?.environment_id : await this.#deps.botEnvironment(owner, botId, roomId)
+    const place = (await getRoom(this.#deps.store, owner, roomId))?.place
     const metadata = {
       room_id: roomId,
       bot_id: botId,
+      ...(place === undefined ? {} : { bot_place: place }),
       kind: 'room_chat',
       bot_agent_revision: String(agent?.updated_at ?? ''),
       bot_social_revision: socialRevision(profile?.social_prompt),
@@ -336,8 +385,9 @@ export class RoomTurns implements RoomTurnsLike {
           bot_roster_revision: metadata.bot_roster_revision,
         })
       }
-      // A chat keeps the model it was made with, so a bot's new model is applied to it here.
-      if (agent !== undefined && existing.body !== null && existing.body.agent.model !== agent.model) {
+      // A chat keeps the model it was made with, so a bot's new model is applied to it here. It also stays where it runs:
+      // a bot moved to or from an outside agent since keeps this chat as it is.
+      if (agent !== undefined && existing.body !== null && existing.body.agent.model !== agent.model && (existing.body.agent.runs_on ?? null) === (agent.runs_on ?? null)) {
         await this.#deps.retargetSession?.(owner, existing.id, agent.model)
       }
       return { id: existing.id } as OAIAgentSession
@@ -387,9 +437,13 @@ export class RoomTurns implements RoomTurnsLike {
     let settled: TurnWait | undefined
     let failed = false
     try {
-      await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
-      const queued = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
-      const prompt = await this.#promptFor(owner, roomId, queued, triggerMessageId)
+      await setLivePresence(this.#deps.store, owner, botId, 'working')
+      const drained = await drainRoomQueue(this.#deps.store, owner, roomId, TURN_LINE_LIMIT)
+      // A line with files keeps a turn of its own: its files stay with its words and under the limit per message.
+      const own = drained.findIndex(message => message.files !== undefined && message.id !== triggerMessageId)
+      const queued = own === -1 ? drained : drained.slice(0, own)
+      for (const message of own === -1 ? [] : drained.slice(own)) await queueRoomLine(this.#deps.store, owner, roomId, message.id)
+      const { text: prompt, files } = await this.#promptFor(owner, roomId, queued, triggerMessageId)
       const started = await this.#sessionFor(owner, roomId, botId)
       session = started
       const sessionId = started.id
@@ -401,11 +455,17 @@ export class RoomTurns implements RoomTurnsLike {
         mode: 'room',
         sessionId,
         // Decided in the same step as the turn ends, so a result that wakes the bot next is not missed.
-        onSettle: () => { if (this.#deps.openDelegations?.isOpen(sessionId) === true) this.#followUps.follow(chat) },
+        onSettle: () => {
+          this.#live.delete(roomId)
+          if (this.#deps.openDelegations?.isOpen(sessionId) === true) this.#followUps.follow(chat)
+        },
         // A turn the room did not send, ended while this one waited: someone has to store it.
         onForeign: (feed) => { if (!this.#followUps.isFollowing(sessionId) && this.#followUps.claim(sessionId, feed.turnId)) void this.#capture(chat, feed).catch(() => undefined) },
       })
-      await this.#deps.triggerTurn(sessionId, prompt)
+      let ended = false
+      void settled.promise.then(() => { ended = true }, () => { ended = true })
+      await (files.length === 0 ? this.#deps.triggerTurn(sessionId, prompt) : this.#deps.triggerTurn(sessionId, prompt, files))
+      if (!ended && this.#generation(roomId) === generation) this.#live.set(roomId, { sessionId, wait: settled })
       const result = await settled.promise
       if (this.#generation(roomId) !== generation) return
       await this.#storeTurn(owner, roomId, botId, sessionId, result, triggerMessageId)
@@ -433,6 +493,7 @@ export class RoomTurns implements RoomTurnsLike {
       }
     } finally {
       settled?.dispose()
+      if (settled !== undefined && this.#live.get(roomId)?.wait === settled) this.#live.delete(roomId)
       if (session !== undefined && this.#deps.openDelegations?.isOpen(session.id) === true) {
         this.#followUps.follow({ owner, roomId, botId, sessionId: session.id, replyTo: triggerMessageId })
       }
@@ -440,7 +501,7 @@ export class RoomTurns implements RoomTurnsLike {
         // The bot stays "working" while the room waits for what it handed over.
         const following = session !== undefined && this.#followUps.isFollowing(session.id)
         const presence = settled?.needsYou === true && !failed ? 'needs_you' : following && !failed ? 'working' : 'available'
-        await updateBotProfile(this.#deps.store, owner, botId, { presence })
+        await setLivePresence(this.#deps.store, owner, botId, presence)
         await setRoomBusy(this.#deps.store, owner, roomId, false)
         // Do not await: the next turn is chained on this one's lock.
         void this.replay(owner, roomId).catch((error: unknown) => {
@@ -450,19 +511,45 @@ export class RoomTurns implements RoomTurnsLike {
     }
   }
 
-  /** Builds one prompt from queued lines and the line that woke the room. */
-  async #promptFor(owner: OwnerId, roomId: string, queued: RoomMessage[], triggerMessageId: string): Promise<string> {
+  /** One line of the queue goes into the running turn. It stays queued when no turn runs. */
+  async sendNow(owner: OwnerId, roomId: string, messageId: string): Promise<boolean> {
+    const live = this.#live.get(roomId)
+    // An open card holds the turn: the bot reads nothing before the person answered it.
+    if (live === undefined || live.wait.needsYou || this.#deps.steerTurn === undefined) return false
+    const line = await takeQueuedLine(this.#deps.store, owner, roomId, messageId)
+    if (line === undefined) return false
+    let sent = false
+    try {
+      const { text, files } = await this.#promptFor(owner, roomId, [line], messageId)
+      if (this.#live.get(roomId) === live) sent = await this.#deps.steerTurn(live.sessionId, text, files)
+    } finally {
+      if (sent) live.wait.steered(messageId)
+      else {
+        await queueRoomLine(this.#deps.store, owner, roomId, messageId)
+        void this.replay(owner, roomId).catch((error: unknown) => {
+          this.#deps.logger?.warn(`room ${roomId} queued replay failed: ${String(error)}`)
+        })
+      }
+    }
+    return sent
+  }
+
+  /** Builds one prompt from queued lines and the line that woke the room, with the files that line carries. */
+  async #promptFor(owner: OwnerId, roomId: string, queued: RoomMessage[], triggerMessageId: string): Promise<{ text: string; files: string[] }> {
     const messages = await listRoomMessages(this.#deps.store, owner, roomId)
     const byId = new Map(messages.map(message => [message.id, message]))
     const ids = queued.map(message => message.id)
     if (!ids.includes(triggerMessageId)) ids.push(triggerMessageId)
-    const lines = ids
+    const sent = ids
       .map(id => byId.get(id))
       .filter((message): message is RoomMessage => message !== undefined && message.role === 'user')
-      .map(message => message.text)
-    const text = lines.join('\n')
+    const lines = sent.map(message => message.text)
+    // Only the newest page counts: the notes go before all the lines, so the prompt still ends with what was typed.
+    // A slash command must stay first in its message.
+    const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : pageNote(sent.at(-1)?.page)}${lines.join('\n')}`
+    const files = sent.flatMap(message => (message.files ?? []).map(file => file.id))
     const botId = (await getRoom(this.#deps.store, owner, roomId))?.member_bot_ids[0]
-    return botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`
+    return { text: botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`, files }
   }
 
   /** A bracketed note when the newest line starts an `@handle` of a bot the caller can reach (or cannot). */
@@ -504,9 +591,12 @@ export class RoomTurns implements RoomTurnsLike {
     onApproval: (approval: { id: string; prompt: string }) => Promise<void>,
     options: { mode: 'room' | 'follow'; sessionId: string; onSettle?: () => void; onForeign?: (feed: TurnFeed) => void },
   ): TurnWait {
-    const fresh = (): Settled => ({ text: '', approvals: [], apps: [], deliveries: [] })
+    const fresh = (): Settled => ({ replies: [], approvals: [], apps: [], deliveries: [] })
     let result = fresh()
     let pending = 0
+    /** Lines sent into the turn that it has not read yet, and how many messages it has read (the first started it). */
+    const steered: string[] = []
+    const read = new Set<string>()
     /** The turn being read, once its `turn.created` was seen; without one (a stream that never names turns) everything counts. */
     let turn: { id: string; events: RoomTurnEvent[]; user: boolean } | undefined
     /** A turn that was not ours ended: ignore frames until the next one is created. */
@@ -548,18 +638,30 @@ export class RoomTurns implements RoomTurnsLike {
         turn.events.push(event)
         if (isUserMessage(event)) turn.user = true
       }
+      if (isUserMessage(event)) {
+        read.add(event.item?.id ?? `line ${String(read.size)}`)
+        const line = read.size > 1 ? steered.shift() : undefined
+        if (line !== undefined) {
+          // What was said so far answers the line before.
+          for (const one of [...result.replies, ...result.apps]) one.replyTo ??= result.replyTo ?? STARTED_BY
+          result.replyTo = line
+        }
+      }
       // A tool call is announced as `added` (it waits for its output); its result and replies as `done`.
       if (event.type === 'agent.session.turn.item.added') {
         collectApp(result, event)
         collectDelivery(result, event)
+        const last = result.replies.at(-1)
+        if (event.item?.type === 'function_call' && last !== undefined) last.working = true
       }
       if (event.type === 'agent.session.item.done' || event.type === 'agent.session.turn.item.done') {
         collectApp(result, event)
         collectDelivery(result, event)
         const item = assistantItem(event)
         if (item !== undefined && item.text.length > 0) {
-          result.text = item.text
-          if (item.itemId !== undefined) result.itemId = item.itemId
+          const last = result.replies.at(-1)
+          if (last?.working === true || (last !== undefined && last.itemId === item.itemId)) result.replies.pop()
+          result.replies.push({ text: item.text, ...(item.itemId === undefined ? {} : { itemId: item.itemId }) })
         }
       }
       // Every status frame carries the session's current actions. An answered card
@@ -592,6 +694,8 @@ export class RoomTurns implements RoomTurnsLike {
           pending = 0
           return
         }
+        const error = event.type === 'agent.session.turn.failed' ? event.turn?.error?.message : undefined
+        if (error) result.error = error
         stopTimers()
         options.onSettle?.()
         dispose()
@@ -601,7 +705,7 @@ export class RoomTurns implements RoomTurnsLike {
     detach = attach(onEvent)
     if (over) detach()
     const wrappedDispose = (): void => { stopTimers(); dispose() }
-    return { promise, dispose: wrappedDispose, get needsYou() { return pending > 0 } }
+    return { promise, dispose: wrappedDispose, steered: (messageId) => { steered.push(messageId) }, get needsYou() { return pending > 0 } }
   }
 
   /**
@@ -623,7 +727,7 @@ export class RoomTurns implements RoomTurnsLike {
         }
         if (this.#generation(roomId) !== generation) return
         await setRoomBusy(this.#deps.store, owner, roomId, true)
-        await updateBotProfile(this.#deps.store, owner, botId, { presence: 'working' })
+        await setLivePresence(this.#deps.store, owner, botId, 'working')
         // The room shows a reply right after the user line it answers, so the late result goes after the latest line
         // the bot has been given, not after the one that started the work (that would put it above what came since).
         const replyTo = await this.#latestSentLine(owner, roomId) ?? chat.replyTo
@@ -648,7 +752,7 @@ export class RoomTurns implements RoomTurnsLike {
       } finally {
         wait?.dispose()
         if (this.#generation(roomId) === generation) {
-          if (wait?.needsYou === true && !failed) await updateBotProfile(this.#deps.store, owner, botId, { presence: 'needs_you' }).catch(() => undefined)
+          if (wait?.needsYou === true && !failed) await setLivePresence(this.#deps.store, owner, botId, 'needs_you').catch(() => undefined)
           // Nobody follows the chat: `#followFinished` will not reset the presence this capture set to working.
           else if (!this.#followUps.isFollowing(sessionId)) await this.#followFinished(chat)
           await setRoomBusy(this.#deps.store, owner, roomId, false).catch(() => undefined)
@@ -668,9 +772,9 @@ export class RoomTurns implements RoomTurnsLike {
   }
 
   /** Set a followed bot's presence; a deleted bot has none to set. */
-  async #presence(chat: FollowedChat, presence: 'needs_you' | 'working'): Promise<void> {
+  async #presence(chat: FollowedChat, presence: 'needs_you' | 'working' | 'available'): Promise<void> {
     try {
-      if (await getBot(this.#deps.store, chat.owner, chat.botId) !== undefined) await updateBotProfile(this.#deps.store, chat.owner, chat.botId, { presence })
+      await setLivePresence(this.#deps.store, chat.owner, chat.botId, presence)
     } catch (error: unknown) {
       this.#deps.logger?.warn(`room ${chat.roomId} presence not set: ${String(error)}`)
     }
@@ -680,14 +784,17 @@ export class RoomTurns implements RoomTurnsLike {
   async #followFinished(chat: FollowedChat): Promise<void> {
     try {
       const bot = await getBot(this.#deps.store, chat.owner, chat.botId)
-      if (bot?.presence === 'working') await updateBotProfile(this.#deps.store, chat.owner, chat.botId, { presence: 'available' })
+      if (bot?.presence === 'working') await setLivePresence(this.#deps.store, chat.owner, chat.botId, 'available')
     } catch (error: unknown) {
       this.#deps.logger?.warn(`room ${chat.roomId} presence not reset: ${String(error)}`)
     }
   }
 
   /** Writes the turn's assistant reply to the transcript, tied to the line it answers. */
-  async #storeTurn(owner: OwnerId, roomId: string, botId: string, sessionId: string, result: Settled, triggerMessageId: string): Promise<void> {
+  async #storeTurn(owner: OwnerId, roomId: string, botId: string, sessionId: string, result: Settled, startedBy: string): Promise<void> {
+    // A line sent into the running turn takes over: what comes after it is its answer.
+    const triggerMessageId = result.replyTo ?? startedBy
+    const lineOf = (line: string | undefined): string => line === STARTED_BY ? startedBy : line ?? triggerMessageId
     // Mini apps the bot showed stay in the chat: one `app` line each, before the reply.
     for (const app of result.apps) {
       if (app.appId === undefined) continue
@@ -696,21 +803,32 @@ export class RoomTurns implements RoomTurnsLike {
         role: 'app',
         text: JSON.stringify({ app_id: app.appId, title: app.title, kind: app.kind, html: app.html }),
         session_id: sessionId,
-        reply_to: triggerMessageId,
+        reply_to: lineOf(app.replyTo),
         ...(app.itemId !== undefined ? { item_id: app.itemId } : {}),
       })
     }
-    if (result.text.length > 0) {
+    for (const reply of result.replies) {
       await appendRoomMessage(this.#deps.store, owner, roomId, {
         author: { kind: 'bot', bot_id: botId },
         role: 'assistant',
-        text: result.text,
+        text: reply.text,
         session_id: sessionId,
-        reply_to: triggerMessageId,
-        ...(result.itemId !== undefined ? { item_id: result.itemId } : {}),
+        reply_to: lineOf(reply.replyTo),
+        ...(reply.itemId !== undefined ? { item_id: reply.itemId } : {}),
       })
     }
     await this.#storeDeliveries(owner, roomId, botId, sessionId, result, triggerMessageId)
+    // A model call that failed ends the turn without an answer: the chat says why.
+    if (result.error !== undefined) {
+      const name = (await getBot(this.#deps.store, owner, botId))?.name ?? 'the bot'
+      await appendRoomMessage(this.#deps.store, owner, roomId, {
+        author: { kind: 'bot', bot_id: botId },
+        role: 'activity',
+        text: `${name} could not finish this turn: ${result.error}`,
+        session_id: sessionId,
+        reply_to: triggerMessageId,
+      })
+    }
   }
 
   /** Delivered files and published sites follow the reply that talks about them. */
@@ -799,6 +917,7 @@ export class RoomTurns implements RoomTurnsLike {
 
   /** Cancels the in-flight DSH turn; queued lines survive for the next turn. */
   async cancel(owner: OwnerId, roomId: string): Promise<void> {
+    this.#live.delete(roomId)
     const room = await getRoom(this.#deps.store, owner, roomId)
     if (room === undefined) return
     // Invalidate any starting or in-flight turn before cancelling its DSH handle.

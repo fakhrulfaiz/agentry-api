@@ -12,10 +12,27 @@ export type BrowserInputEvent =
   | { type: 'key'; action: 'down' | 'up'; key: string; code?: string; key_code?: number; text?: string; modifiers?: number }
   | { type: 'text'; text: string }
   | { type: 'resize'; width: number; height: number }
+  /** The person typed an address (http or https only). */
+  | { type: 'navigate'; url: string }
+  | { type: 'history'; action: 'back' | 'forward' | 'reload' }
 
 export interface CdpCommand {
-  method: 'Input.dispatchMouseEvent' | 'Input.dispatchKeyEvent' | 'Input.insertText' | 'Emulation.setDeviceMetricsOverride'
+  method: 'Input.dispatchMouseEvent' | 'Input.dispatchKeyEvent' | 'Input.insertText' | 'Emulation.setDeviceMetricsOverride' | 'Page.navigate' | 'Page.reload' | 'Runtime.evaluate'
   params: Record<string, unknown>
+}
+
+/** The only scripts a history event runs: the page's own back and forward. */
+export const HISTORY_SCRIPTS: Readonly<Record<'back' | 'forward', string>> = { back: 'history.back()', forward: 'history.forward()' }
+
+/** @returns the address when it is a well-formed http or https URL of at most 2000 characters. */
+export function webAddress(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length === 0 || value.length > 2000) return undefined
+  try {
+    const url = new URL(value)
+    return url.protocol === 'http:' || url.protocol === 'https:' ? url.href : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Most events in one request. */
@@ -97,6 +114,14 @@ export function parseInputEvent(raw: unknown): BrowserInputEvent | undefined {
       if (width === undefined || height === undefined) return undefined
       return { type: 'resize', width, height }
     }
+    case 'navigate': {
+      const url = webAddress(e['url'])
+      return url === undefined ? undefined : { type: 'navigate', url }
+    }
+    case 'history': {
+      const action = e['action']
+      return action === 'back' || action === 'forward' || action === 'reload' ? { type: 'history', action } : undefined
+    }
     default:
       return undefined
   }
@@ -153,5 +178,9 @@ export function toCdpCommand(event: BrowserInputEvent): CdpCommand {
       return { method: 'Input.insertText', params: { text: event.text } }
     case 'resize':
       return { method: 'Emulation.setDeviceMetricsOverride', params: { width: event.width, height: event.height, deviceScaleFactor: 1, mobile: false } }
+    case 'navigate':
+      return { method: 'Page.navigate', params: { url: event.url } }
+    case 'history':
+      return event.action === 'reload' ? { method: 'Page.reload', params: {} } : { method: 'Runtime.evaluate', params: { expression: HISTORY_SCRIPTS[event.action] } }
   }
 }

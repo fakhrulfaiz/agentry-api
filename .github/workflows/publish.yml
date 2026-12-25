@@ -104,5 +104,5 @@ jobs:
           sed "s/AGENTRY_API_TAG:-latest}/AGENTRY_API_TAG:-$VERSION}/" docker/compose.yaml > compose.yaml
           grep -q "AGENTRY_API_TAG:-$VERSION}" compose.yaml
           cp docker/agentry-api.env.example agentry-api.env.example
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" "${notes[@]}" compose.yaml agentry-api.env.example
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" "${notes[@]}" compose.yaml agentry-api.env.example docker/token.sh
           echo "Released v$VERSION: image and GitHub Release." >> "$GITHUB_STEP_SUMMARY"

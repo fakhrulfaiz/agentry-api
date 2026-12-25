@@ -19,7 +19,7 @@ import { validateSkillSelection } from '../skills/resolve.ts'
 import { validateMountableTools } from '../mount-function-tools.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
-import { validateHandOverField } from '../coding/hand-over.ts'
+import { validateBrainField, validateHandOverField } from '../coding/hand-over.ts'
 import { validateApprovalFields } from '../approvals/levels.ts'
 import { normalizeLearning, validateLearningField } from '../learning-settings.ts'
 import { findMaskedSecret, MASKED_SECRET, redactAgentSecrets } from '../redact.ts'
@@ -59,11 +59,12 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'outside' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
-    const body = await readBody(req) as unknown as CreateAgentParams
-    if (typeof body.model !== 'string' || body.model === '') {
+    const body = await this.#settled(res, await readBody(req) as unknown as CreateAgentParams, undefined)
+    if (body === undefined) return
+    if (body.runs_on == null && (typeof body.model !== 'string' || body.model === '')) {
       badRequest(res, 'Field "model" is required')
       return
     }
@@ -96,7 +97,7 @@ export class AgentRoutes {
     const query = listQuery(url)
     const page = await listSavedAgents(this.host.store, owner, query)
     // Built-in agents lead the first page (they have no cursor position).
-    const builtins = query.after === undefined ? builtinAgents(this.defaultModelName()) : []
+    const builtins = query.after === undefined ? builtinAgents(this.defaultModelName(), this.host.features) : []
     const pending = await this.learningPending(owner)
     const saved = page.data.map(agent => withPending(redactAgentSecrets(agent), pending))
     json(res, 200, { ...page, data: [...builtins, ...saved] })
@@ -150,7 +151,7 @@ export class AgentRoutes {
 
   async getAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    const builtin = builtinAgent(agentId, this.defaultModelName())
+    const builtin = builtinAgent(agentId, this.defaultModelName(), this.host.features)
     if (builtin) {
       json(res, 200, builtin)
       return
@@ -176,7 +177,8 @@ export class AgentRoutes {
   async updateAgent(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
     if (this.refuseBuiltin(res, agentId)) return
-    const body = await readBody(req) as unknown as UpdateAgentParams
+    const body = await this.#settled(res, await readBody(req) as unknown as UpdateAgentParams, await this.host.store.agents.get(owner, agentId))
+    if (body === undefined) return
     if (body.tools !== undefined && body.tools !== null) {
       const toolError = validateMountableTools(body.tools)
       if (toolError) {
@@ -218,6 +220,17 @@ export class AgentRoutes {
     this.host.skillInvalidations.invalidate(owner)
     await this.host.delegatePresets?.evictAgent(agentId)
     json(res, 200, withPending(redactAgentSecrets(updated), await this.learningPending(owner)))
+  }
+
+  /** The fields with `runs_on` and `model` settled, or `undefined` after a 400 for a choice that cannot be. */
+  async #settled<T extends CreateAgentParams | UpdateAgentParams>(res: ServerResponse, body: T, existing: OAIAgent | undefined): Promise<T | undefined> {
+    try {
+      return await this.host.outside.settle(body, existing, () => this.defaultModelName())
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+      return undefined
+    }
   }
 
   /** The saved agent MCP servers may be added to or removed from, or an error answer (built-in agents and bots: 400). */
@@ -362,15 +375,18 @@ export class AgentRoutes {
    * @param body - agent create or update body.
    * @returns an error message for Agentry's extension fields (`skills`, `apps`, `send_policy`, `browser`), or `undefined`.
    */
-  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; browser?: unknown; learning?: unknown }): string | undefined {
+  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; screen?: unknown; learning?: unknown }): string | undefined {
     const policy = body.send_policy
     if (policy !== undefined && policy !== null && policy !== 'ask' && policy !== 'auto') return 'send_policy must be "ask", "auto", or null'
     const approvalError = validateApprovalFields(body)
     if (approvalError !== undefined) return approvalError
     const handOverError = validateHandOverField(body.hand_over_coding)
     if (handOverError !== undefined) return handOverError
+    const brainError = validateBrainField(body.brain)
+    if (brainError !== undefined) return brainError
     const browserError = validateBrowserField(body.browser)
     if (browserError !== undefined) return browserError
+    if (body.screen !== undefined && body.screen !== null && typeof body.screen !== 'boolean') return 'screen must be a boolean or null'
     const learningError = validateLearningField(body.learning)
     if (learningError !== undefined) return learningError
     return this.validateSkills(body.skills) ?? validateAppGrants(body.apps)

@@ -23,6 +23,9 @@ import { skillVersionCollection } from './postgres-skill-versions.ts'
 import pg from 'pg'
 import type { AppToolRecord } from '../app-tools.ts'
 import { externalRunCollection } from './postgres-external-runs.ts'
+import type { AddonRecord } from '../addons/types.ts'
+import { sandboxServiceStore } from './postgres-sandbox-services.ts'
+import { opsSettingsStore } from './postgres-ops.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -46,7 +49,7 @@ import {
 
 /** Owned-collection table plus the columns copied out of `body`. */
 interface OwnedTable<T> {
-  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'
+  table: 'agents' | 'environment_templates' | 'environments' | 'projects' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'addons' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'
   columns: readonly string[]
   values: (value: T) => unknown[]
 }
@@ -55,7 +58,7 @@ interface OwnedTable<T> {
  * @param table - table without copied columns.
  * @returns its spec.
  */
-function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'): OwnedTable<T> {
+function plainTable<T>(table: 'agents' | 'environment_templates' | 'library_sources' | 'app_tools' | 'bot_profiles' | 'bot_departments' | 'agentry_presets' | 'mcp_servers' | 'addons' | 'kanban_cards' | 'rooms' | 'room_messages' | 'room_queue' | 'workflows'): OwnedTable<T> {
   return { table, columns: [], values: () => [] }
 }
 
@@ -396,6 +399,16 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     await pool.end()
     throw error
   }
+  return storeOverPool(pool, () => pool.end())
+}
+
+/**
+ * Build the `Store` over a pool. The SQLite store passes a `pg.Pool` look-alike here.
+ * @param pool - connection pool (or a compatible adapter).
+ * @param end - releases the pool.
+ * @returns the store.
+ */
+export function storeOverPool(pool: pg.Pool, end: () => Promise<void>): Store {
   let closing: Promise<void> | undefined
   return {
     async ensureOwner(owner) {
@@ -414,6 +427,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     botDepartments: ownedCollection(pool, plainTable<BotDepartment>('bot_departments')),
     agentryPresets: ownedCollection(pool, plainTable<AgentryPreset>('agentry_presets')),
     mcpServers: ownedCollection(pool, plainTable<McpServerRecord>('mcp_servers')),
+    addons: ownedCollection(pool, plainTable<AddonRecord>('addons')),
     kanbanCards: ownedCollection(pool, plainTable<KanbanCard>('kanban_cards')),
     workflows: ownedCollection(pool, plainTable<Workflow>('workflows')),
     workflowVersions: workflowVersionCollection(pool),
@@ -449,6 +463,12 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
     channelBindings: channelBindingStore(pool),
     channelCodes: channelCodeStore(pool),
     channelConfigs: channelConfigStore(pool),
+    sandboxServices: sandboxServiceStore(pool),
+    opsSettings: opsSettingsStore(pool),
+    async databaseInfo() {
+      const result = await pool.query<{ bytes: string }>('select pg_database_size(current_database())::text as bytes')
+      return { name: 'Postgres', bytes: Number(result.rows[0]?.bytes ?? 0) }
+    },
     projects: projectCollection(pool),
     files: fileCollection(pool),
     skills: skillCollection(pool),
@@ -567,6 +587,14 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
         )
         return result.rows.map(sessionFromDb)
       },
+      async unused(owner, before) {
+        const result = await pool.query<{ id: string; body: { metadata?: Record<string, string> } }>(
+          'select id, body from sessions where owner_id = $1 and updated_at < $2 and not (status = any($3::text[])) order by updated_at, id',
+          [owner, before, RESUMABLE_STATUSES],
+        )
+        // Without a setup nothing says what kind of chat it is, so it is not offered.
+        return result.rows.flatMap(row => Object.keys(row.body).length === 0 ? [] : [{ id: row.id, metadata: row.body.metadata ?? {} }])
+      },
       async ownersOf(ids) {
         const owners = new Map<string, OwnerId>()
         if (ids.length === 0) return owners
@@ -585,7 +613,7 @@ export async function openPostgresStore(url: string, onIdleClientError?: (error:
       )
     },
     close() {
-      closing ??= pool.end()
+      closing ??= end()
       return closing
     },
   }

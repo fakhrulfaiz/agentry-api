@@ -22,6 +22,7 @@ import { testGatewayOptions } from './support/fake-session-query.ts'
 vi.mock('@deepseek-ai/dsh-mcp-client', () => ({
   Config: (input: Record<string, unknown>) => ({ ...input }),
   name: 'mcp-client',
+  apply: () => undefined,
 }))
 
 const servers: Server[] = []

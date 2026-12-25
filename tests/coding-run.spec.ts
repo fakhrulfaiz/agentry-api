@@ -237,6 +237,12 @@ describe('one run per sandbox', () => {
     expect(() => reserve('sbx_1', { tool: 'claude-code' })).not.toThrow()
   })
 
+  it('does not start beside Vault secrets the owner did not allow it to read', async () => {
+    setCodingHost(hostWith({ credential: async () => { throw new Error('asked for the sign-in') }, secretsInReach: async (_owner, sandboxId, root) => [`${sandboxId}_${root}`.toUpperCase(), 'B', 'C', 'D', 'E', 'F'] }))
+    await expect(begin('x')).rejects.toThrow(/SBX_1_\w+, B, C, D, E and 1 more/)
+    expect(() => reserve('sbx_1', { tool: 'claude-code' })).not.toThrow()
+  })
+
   it('a run that cannot start frees the sandbox', async () => {
     setCodingHost(hostWith({ credential: async () => { throw new Error('vault down') } }))
     await expect(begin('x')).rejects.toThrow('vault down')
@@ -425,14 +431,14 @@ describe('settings', () => {
     expect(codingConfig({ AGENTRY_CLAUDE_CODE: '1', AGENTRY_CODEX_LOGIN_CLI: '/opt/codex' })?.codexLoginCli).toBe('/opt/codex')
   })
 
-  it('skips an id with no adapter with a warning, and takes the time limit from either setting', () => {
+  it('skips an id that is not a coding tool with a warning, and takes the time limit from either setting', () => {
     const messages: string[] = []
-    const config = codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code, opencode,nonsense', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' }, message => { messages.push(message) })
+    const config = codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code, cursor,nonsense', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' }, message => { messages.push(message) })
     expect(config).toMatchObject({ tools: ['claude-code'], timeoutMs: 20 * 60_000 })
     expect(messages).toHaveLength(2)
-    expect(messages.join(' ')).toMatch(/opencode.*no adapter/su)
+    expect(messages.join(' ')).toMatch(/cursor.*not a coding tool/su)
     expect(codingConfig({ AGENTRY_CODING_TOOLS: 'claude-code', AGENTRY_CODING_TIMEOUT_MINUTES: '5', AGENTRY_CLAUDE_CODE_TIMEOUT_MINUTES: '20' })?.timeoutMs).toBe(5 * 60_000)
-    expect(codingConfig({ AGENTRY_CODING_TOOLS: 'opencode' })).toBeUndefined()
+    expect(codingConfig({ AGENTRY_CODING_TOOLS: 'cursor' })).toBeUndefined()
   })
 
   it('mounts the coding provider in a sandbox preset, with no model-facing tool row', () => {

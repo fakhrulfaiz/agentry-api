@@ -37,6 +37,7 @@ describe('Vault', () => {
     expect((await vault.list(A))[0]).toMatchObject({ agents: ['agent-1'], note: 'repo access' })
     expect(await vault.granted(A, 'agent-1')).toEqual([{ name: 'GITHUB_TOKEN', note: 'repo access', value: 'ghp_secret_value_1' }])
     expect(await vault.granted(A, 'agent-2')).toEqual([])
+    expect([await vault.grantedNames(A, 'agent-1'), await vault.grantedNames(A, 'agent-2')]).toEqual([['GITHUB_TOKEN'], []])
     expect(await vault.remove(A, 'GITHUB_TOKEN')).toBe(true)
     expect(await vault.list(A)).toEqual([])
   })

@@ -7,17 +7,25 @@
 import type { CodingToolId } from './adapter.ts'
 
 /** The tools that write code or run commands; the switch removes them from the agent. */
-export const CODE_WRITING_TOOLS = ['write', 'edit', 'bash', 'workflow', 'sandbox_exec', 'sandbox_push', 'load_workspace_dependencies']
+export const CODE_WRITING_TOOLS = ['write', 'edit', 'bash', 'pwsh', 'workflow', 'sandbox_exec', 'sandbox_push', 'load_workspace_dependencies']
 
 /** What the switch hides: the list above, plus `apply_patch`, which writes files too (a name a setup may lack, dropped quietly). */
 export const HAND_OVER_HIDDEN_TOOLS: readonly string[] = [...CODE_WRITING_TOOLS, 'apply_patch']
 
 /** Display names, for the `@` mention (an id, or the name without spaces, matches). */
-const TOOL_NAMES: Readonly<Record<CodingToolId, string>> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', gemini: 'Gemini CLI' }
+const TOOL_NAMES: Readonly<Record<string, string>> = { 'claude-code': 'Claude Code', codex: 'Codex', opencode: 'OpenCode', gemini: 'Gemini CLI' }
 
 /** @returns an error message, or `undefined` when `hand_over_coding` is absent or a boolean. */
 export function validateHandOverField(value: unknown): string | undefined {
   return value === undefined || typeof value === 'boolean' ? undefined : 'hand_over_coding must be true or false'
+}
+
+/** @returns an error message for a bad `brain` (`{ tool: string }` or null), else `undefined`. */
+export function validateBrainField(value: unknown): string | undefined {
+  if (value === undefined || value === null || value === 'default') return undefined
+  const { tool, model } = typeof value === 'object' ? value as { tool?: unknown; model?: unknown } : {} as { tool?: unknown; model?: unknown }
+  if (model !== undefined && model !== null && (typeof model !== 'string' || model.length > 200 || /\s|^-/u.test(model))) return 'brain.model must be a model id or null'
+  return typeof tool === 'string' && tool.trim() !== '' && tool.length <= 80 ? undefined : 'brain must be { "tool": "<coding tool id>", "model": "<model id>" or null } or null'
 }
 
 /**
@@ -56,6 +64,6 @@ export function leadingCodingMention(text: string, tools: readonly CodingToolId[
   if (match === null || match[2] === undefined) return undefined
   const handle = match[1]!.toLowerCase()
   if (botHandles.some(bot => bot.toLowerCase().replace(/^@/u, '') === handle)) return undefined
-  const tool = tools.find(candidate => norm(candidate) === norm(handle) || norm(TOOL_NAMES[candidate]) === norm(handle))
+  const tool = tools.find(candidate => norm(candidate) === norm(handle) || norm(TOOL_NAMES[candidate] ?? candidate) === norm(handle))
   return tool === undefined ? undefined : { tool, task: match[2].trim() }
 }

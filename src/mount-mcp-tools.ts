@@ -7,7 +7,11 @@
 import { createHash } from 'node:crypto'
 import { validateHeaderName, validateHeaderValue } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
+import { withToolFilter } from './host-tools.ts'
 import type { OAIMcpHttpTransport, OAIMcpStdioTransport, OAIMcpTool, OAIToolConfig } from './types.ts'
+
+/** DSH's own tool of an on-demand server: it adds the server's tools the model names to its tool list. */
+export const LOADER_TOOL = 'load_tools'
 
 const VALID_SERVER_NAME = /^[A-Za-z0-9_-]{1,32}$/
 
@@ -82,7 +86,7 @@ export function validateMcpTool(tool: OAIMcpTool, index: number): string | undef
 interface McpClientModule {
   Config: (input: Record<string, unknown>) => { serverName: string } & Record<string, unknown>
   name?: string
-  apply?: unknown
+  apply?: (ctx: Context, config: unknown) => unknown
   [key: string]: unknown
 }
 
@@ -93,17 +97,19 @@ interface McpClientModule {
  * @param agentCtx - agent-scoped Cordis context from `agents.create` setup.
  * @param tools - validated wire MCP tools.
  * @param sessionCwd - session workspace used as stdio cwd.
+ * @param onDemand - labels of servers whose tools stay out of the prompt until the model loads them.
  */
 export async function mountMcpTools(
   agentCtx: Context,
   tools: readonly OAIMcpTool[],
   sessionCwd: string,
+  onDemand: ReadonlySet<string> = new Set(),
 ): Promise<void> {
   if (tools.length === 0) return
   const timingEnabled = process.env['AGENTRY_DEBUG_TIMING'] === '1'
   const startedAt = performance.now()
   const McpClient = await import('@deepseek-ai/dsh-mcp-client') as unknown as McpClientModule
-  const configs = resolveMcpConfigs(McpClient, tools, sessionCwd)
+  const configs = resolveMcpConfigs(McpClient, tools, sessionCwd, onDemand)
   const timings: Array<{ label: string; ms: number }> = []
   const fibers = configs.map(async (config, i) => {
     const wire = tools[i]
@@ -113,7 +119,7 @@ export async function mountMcpTools(
     const fiberStart = performance.now()
     try {
       // Cordis starts each fiber on plugin(), so independent servers connect in parallel.
-      await agentCtx.plugin(McpClient as never, config as never)
+      await agentCtx.plugin(withAllowedTools(McpClient, wire) as never, config as never)
     } finally {
       timings.push({ label: wire.server_label, ms: Math.round(performance.now() - fiberStart) })
     }
@@ -140,12 +146,14 @@ export async function mountMcpTools(
  * @param McpClient - dynamic mcp-client module.
  * @param tools - validated wire MCP tools (same order as mount).
  * @param sessionCwd - session workspace for stdio servers.
+ * @param onDemand - labels of servers whose tools are loaded when the model asks for them.
  * @returns one mcp-client config per wire entry.
  */
 export function resolveMcpConfigs(
   McpClient: McpClientModule,
   tools: readonly OAIMcpTool[],
   sessionCwd: string,
+  onDemand: ReadonlySet<string> = new Set(),
 ): Array<{ serverName: string } & Record<string, unknown>> {
   const names = new Set<string>()
   return tools.map((tool, index) => {
@@ -157,6 +165,7 @@ export function resolveMcpConfigs(
     }
     names.add(serverName)
     const failOnStartupError = tool.required !== false
+    const loading = onDemand.has(tool.server_label) ? { toolLoading: 'on-demand' } : {}
     const transport = tool.transport
     if (transport.type === 'http') {
       const headers = transport.headers ?? {}
@@ -166,6 +175,7 @@ export function resolveMcpConfigs(
         url: transport.server_url,
         headers,
         failOnStartupError,
+        ...loading,
       }))
       return { ...config, headers }
     }
@@ -178,6 +188,7 @@ export function resolveMcpConfigs(
       env,
       cwd: sessionCwd,
       failOnStartupError,
+      ...loading,
     }))
     return { ...config, env }
   })
@@ -204,6 +215,32 @@ export function parseMcpPublicName(
   return { serverName, rawName }
 }
 
+/**
+ * The client for one server, with only its allowed tools: the others are not registered, so they cost no prompt, and the
+ * list of an on-demand server leaves them out. The guard below stays for a tool whose public name was shortened.
+ */
+function withAllowedTools(McpClient: McpClientModule, wire: OAIMcpTool): McpClientModule {
+  const { apply } = McpClient
+  if (wire.allowed_tools === undefined || wire.allowed_tools === null || typeof apply !== 'function') return McpClient
+  const allowed = new Set(wire.allowed_tools)
+  const prefix = `mcp__${normalizeServerName(wire.server_label)}__`
+  const publicNames = new Set([...allowed, LOADER_TOOL].map(name => `${prefix}${name}`))
+  // A name DSH had to change ends in a hash of its own: it cannot be matched here, so the guard decides.
+  const keep = (name: string): boolean => publicNames.has(name) || /_[0-9a-f]{12}$/u.test(name)
+  return {
+    ...McpClient,
+    apply: (ctx: Context, config: unknown) => apply(withToolFilter(ctx, keep, new Set(), undefined, definition => {
+      const guidance = (definition as { guidance?: { text: (...args: unknown[]) => string } }).guidance
+      if (definition.name !== `${prefix}${LOADER_TOOL}` || guidance === undefined) return definition
+      const text = (...args: unknown[]): string => guidance.text(...args).split('\n').filter((line) => {
+        const listed = /^- (.+?)(?:: |$)/u.exec(line)?.[1]
+        return listed === undefined || allowed.has(listed)
+      }).join('\n')
+      return { ...definition, guidance: { ...guidance, text } }
+    }), config),
+  }
+}
+
 function applyAllowedToolsGuard(
   agentCtx: Context,
   serverName: string,
@@ -216,7 +253,7 @@ function applyAllowedToolsGuard(
   agentCtx.tools.guard((exec) => {
     if (!exec.name.startsWith(prefix)) return undefined
     const parsed = parseMcpPublicName(exec.name)
-    if (parsed !== undefined && allowedRaw.has(parsed.rawName)) return undefined
+    if (parsed !== undefined && (allowedRaw.has(parsed.rawName) || parsed.rawName === LOADER_TOOL)) return undefined
     return `MCP tool "${exec.name}" is not in allowed_tools for server "${label}"`
   })
 }

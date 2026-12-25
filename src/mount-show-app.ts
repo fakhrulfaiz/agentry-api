@@ -246,7 +246,7 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
   if (edits !== undefined) {
     const withPrompt = agentCtx as unknown as { get?: (name: string, strict?: boolean) => unknown; effect?: (fn: () => () => void) => void; systemPrompt?: Context['systemPrompt'] }
     if (withPrompt.get?.('systemPrompt', false) !== undefined && typeof withPrompt.systemPrompt?.context === 'function') {
-      withPrompt.systemPrompt!.context({ name: 'agentry:canvas-apps', order: NOTE_ORDER, text: () => note, required: true })
+      withPrompt.systemPrompt!.context({ name: 'agentry:canvas-apps', order: NOTE_ORDER, text: () => note, required: true, interpolate: false })
     }
     const sessionId = edits.sessionId
     refreshers.set(sessionId, refresh)

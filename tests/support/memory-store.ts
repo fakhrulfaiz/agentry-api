@@ -4,6 +4,9 @@
  */
 
 import type { KanbanCard } from '../../src/kanban/card.ts'
+import type { AddonRecord } from '../../src/addons/types.ts'
+import type { SandboxServiceRow, SandboxServiceStore } from '../../src/sandbox/services.ts'
+import type { OpsSetting, OpsSettingsStore } from '../../src/ops/store.ts'
 import { ACTIVE_RUN_STATUSES, type Workflow, type WorkflowRunRecord, type WorkflowStepRecord, type WorkflowVersionRecord } from '../../src/workflows/types.ts'
 import type { AppToolRecord } from '../../src/app-tools.ts'
 import type { ExternalRun } from '../../src/coding/runs.ts'
@@ -120,6 +123,7 @@ export class MemoryStore implements Store {
   readonly botDepartments: OwnedCollection<BotDepartment> = this.#collection<BotDepartment>()
   readonly agentryPresets: OwnedCollection<AgentryPreset> = this.#collection<AgentryPreset>()
   readonly mcpServers: OwnedCollection<McpServerRecord> = this.#collection<McpServerRecord>()
+  readonly addons: OwnedCollection<AddonRecord> = this.#collection<AddonRecord>()
   readonly #kanbanRecords: OwnedCollection<KanbanCard> = this.#collection<KanbanCard>()
   /** Owner and latest status per card, for `kanbanOwners`. */
   readonly #kanbanSeen = new Map<string, { owner: OwnerId; status: string }>()
@@ -211,6 +215,23 @@ export class MemoryStore implements Store {
     },
     lastScheduled: async (owner, workflowId, triggerNodeId) =>
       (await this.workflowRuns.list(owner, workflowId, { limit: Number.MAX_SAFE_INTEGER })).find(run => run.source === 'schedule' && run.trigger_node_id === triggerNodeId),
+    countFinished: async (owner, before) => this.#finishedRuns(owner, before).length,
+    deleteFinished: async (owner, before) => {
+      const gone = this.#finishedRuns(owner, before)
+      for (const id of gone) {
+        this.#workflowRunRows.splice(this.#workflowRunRows.findIndex(entry => entry.row.id === id), 1)
+        for (let at = this.#workflowStepRows.length - 1; at >= 0; at -= 1) if (this.#workflowStepRows[at]!.row.run_id === id) this.#workflowStepRows.splice(at, 1)
+      }
+      return gone.length
+    },
+  }
+
+  /** Rows have no time here: every finished run is old, except the last scheduled one of a trigger. */
+  #finishedRuns(owner: OwnerId, before: Date): string[] {
+    const mine = this.#workflowRunRows.filter(entry => entry.owner === owner).map(entry => entry.row)
+    if (before.getTime() < Date.now()) return []
+    return mine.filter((run, at) => !ACTIVE_RUN_STATUSES.includes(run.status)
+      && !(run.source === 'schedule' && !mine.slice(at + 1).some(later => later.source === 'schedule' && later.workflow_id === run.workflow_id && later.trigger_node_id === run.trigger_node_id))).map(run => run.id)
   }
 
   readonly workflowSteps: WorkflowStepCollection = {
@@ -300,6 +321,32 @@ export class MemoryStore implements Store {
       this.#channelBindings.set(row.id, row); return structuredClone(row)
     },
     deleteForOwner: async (owner: OwnerId, id: string) => { this.#check(); const row = this.#channelCodes.get(id); return row?.ownerId === owner && row.consumedAt === null ? this.#channelCodes.delete(id) : false },
+  }
+  readonly #ops = new Map<string, OpsSetting>()
+  readonly opsSettings: OpsSettingsStore = {
+    get: async (key) => { this.#check(); return structuredClone(this.#ops.get(key)) },
+    put: async (key, setting) => { this.#check(); this.#ops.set(key, structuredClone(setting)) },
+    list: async (prefix) => { this.#check(); return [...this.#ops].filter(([key]) => key.startsWith(prefix)).map(([key, setting]) => ({ key, ...structuredClone(setting) })) },
+  }
+
+  async databaseInfo(): Promise<{ name: string; bytes: number }> { this.#check(); return { name: 'Memory', bytes: 0 } }
+
+  readonly #sandboxServices = new Map<string, SandboxServiceRow>()
+  readonly sandboxServices: SandboxServiceStore = {
+    list: async () => { this.#check(); return [...this.#sandboxServices.values()].map(row => structuredClone(row)) },
+    put: async (row) => { this.#check(); this.#sandboxServices.set(row.id, structuredClone(row)) },
+    delete: async (id) => { this.#check(); this.#sandboxServices.delete(id) },
+    sandboxes: async () => {
+      this.#check()
+      const rows = [] as Array<{ sandbox_id: string; service_id: string | null }>
+      for (const owner of this.#owners) {
+        for (const env of (await this.environments.list(owner as OwnerId, { limit: 100 })).data) {
+          const { sandbox_id, service_id } = env.provider_metadata
+          if (sandbox_id !== undefined) rows.push({ sandbox_id, service_id: service_id ?? null })
+        }
+      }
+      return rows
+    },
   }
   readonly channelConfigs = {
     list: async () => { this.#check(); return [...this.#channelConfigs.values()].map(row => structuredClone(row)) },
@@ -931,6 +978,12 @@ export class MemoryStore implements Store {
         .filter(row => RESUMABLE_STATUSES.includes(row.status))
         .sort((a, b) => newestFirst(b, a))
         .map(cloneRow)
+    },
+    unused: async (owner, before) => {
+      this.#check()
+      return [...this.#sessions.values()]
+        .filter(row => row.ownerId === owner && row.updatedAt < before && row.body !== null && !['in_progress', 'requires_action'].includes(row.status))
+        .map(row => ({ id: row.id, metadata: { ...(row.body?.metadata ?? {}) } }))
     },
     ownersOf: async ids => {
       this.#check()

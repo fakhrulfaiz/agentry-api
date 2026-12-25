@@ -7,13 +7,16 @@
 # Optional: COMPOSE_PROFILES=sandbox in .env also runs Agentry Sandbox with its own Postgres (see the sandbox service below).
 #
 # Update: change AGENTRY_API_TAG in .env (or the tag below), then `docker compose pull && docker compose up -d`.
-# Logs: `docker compose logs -f api`. Each GitHub Release attaches this file with its tag pinned.
+# Logs: `docker compose logs -f api` (at most 50 MB per container are kept). Each GitHub Release attaches this file with its tag pinned.
 name: agentry-api
 
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: &logging
+      driver: json-file
+      options: { max-size: 10m, max-file: "5" }
     environment:
       POSTGRES_USER: agentry
       POSTGRES_DB: agentry
@@ -29,6 +32,7 @@ services:
   api:
     image: ghcr.io/fakhrulfaiz/agentry-api:${AGENTRY_API_TAG:-latest}
     restart: unless-stopped
+    logging: *logging
     depends_on:
       postgres:
         condition: service_healthy
@@ -59,6 +63,7 @@ services:
     profiles: [sandbox]
     image: ghcr.io/fakhrulfaiz/agentry-sandbox-service:${AGENTRY_SANDBOX_TAG:-latest}
     restart: unless-stopped
+    logging: *logging
     depends_on:
       sandbox-postgres:
         condition: service_healthy
@@ -76,6 +81,7 @@ services:
     profiles: [sandbox]
     image: postgres:16-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: agentry
       POSTGRES_DB: agentry_sandbox

@@ -53,7 +53,8 @@ async function start(roles: Role[]) {
     set: (next) => { for (const [model, kind] of Object.entries(next)) { if (kind === 'chat') kinds.delete(model); else kinds.set(model, kind) } return Promise.resolve() },
     forget: (models) => { for (const model of models) kinds.delete(model); return Promise.resolve() },
   }
-  const routes = new ModelProvidersApi(() => services, live, () => modelKinds).routes()
+  const providersApi = new ModelProvidersApi(() => services, live, () => modelKinds)
+  const routes = providersApi.routes()
   const server = createServer((req, res) => {
     const parts = req.url!.split('/').filter(Boolean)
     const route = routes.find(r => r.method === req.method && r.pattern.split('/').filter(Boolean).length === parts.length)!
@@ -63,25 +64,49 @@ async function start(roles: Role[]) {
   await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
   const base = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/agents/model-providers`
   const call = (method: string, path = '', body?: unknown) => fetch(`${base}${path}`, { method, ...(body === undefined ? {} : { body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }) })
-  return { call, keys, providers, kinds }
+  return { call, keys, providers, kinds, providersApi }
 }
 
 describe('model providers', () => {
+  it('stands another model in for the default only while DeepSeek has no key and another provider works', async () => {
+    const { call, keys, providersApi } = await start(['agentry-admin'])
+    expect(await providersApi.standIn()).toBeUndefined()
+    await call('POST', '/openrouter', { api_key: 'sk', models: ['a/b'] })
+    expect(await providersApi.standIn()).toBe('a/b')
+    keys.set('DEEPSEEK_API_KEY', 'k')
+    expect(await providersApi.standIn()).toBeUndefined()
+  })
+
+  it('says whether the server\'s own DeepSeek route has a key', async () => {
+    const { call, keys } = await start([])
+    expect((await (await call('GET')).json()).default_route).toEqual({ available: false, reason: 'No API key for DeepSeek' })
+    keys.set('DEEPSEEK_API_KEY', 'k')
+    expect((await (await call('GET')).json()).default_route).toEqual({ available: true })
+  })
+
   it('saves, lists and removes a provider without ever returning its key', async () => {
     const { call, keys } = await start(['agentry-admin'])
     expect((await call('POST', '/openrouter', { api_key: 'sk-secret', models: ['a/b'] })).status).toBe(200)
     const listed = await (await call('GET')).text()
     expect(listed).not.toContain('sk-secret')
-    expect(JSON.parse(listed).data[0]).toMatchObject({ id: 'openrouter', has_key: true, models: ['a/b'] })
+    expect(JSON.parse(listed).data[0]).toMatchObject({ id: 'openrouter', has_key: true, models: [{ id: 'a/b', available: true }] })
     expect((await call('DELETE', '/openrouter')).status).toBe(200)
     expect(keys.size).toBe(0)
+  })
+
+  it('marks the models of a provider without a key as unavailable, with the reason', async () => {
+    const { call, keys } = await start(['agentry-admin'])
+    await call('POST', '/openrouter', { api_key: 'sk-secret', models: ['a/b'] })
+    keys.clear()
+    const row = JSON.parse(await (await call('GET')).text()).data[0]
+    expect(row.models).toEqual([{ id: 'a/b', available: false, reason: 'No API key for openrouter' }])
   })
 
   it('adds a model newer than the built-in catalog by naming the protocol and endpoint', async () => {
     const { call, providers } = await start(['agentry-admin'])
     expect((await call('POST', '/openrouter', { api_key: 'k', models: ['new/model'] })).status).toBe(200)
     const listed = await (await call('GET')).json() as { data: unknown[] }
-    expect(listed.data[0]).toMatchObject({ api: 'openai-completions', base_url: 'https://openrouter.ai/api/v1', models: ['new/model'] })
+    expect(listed.data[0]).toMatchObject({ api: 'openai-completions', base_url: 'https://openrouter.ai/api/v1', models: [{ id: 'new/model', available: true }] })
     // Abilities come from the live list; no output limit, which DSH would send with every request.
     expect((providers['openrouter'] as { models: unknown[] }).models).toEqual([
       { id: 'new/model', contextWindow: 5000, input: ['text', 'image'], reasoningEfforts: { off: 'none', low: 'low', high: 'high', max: 'max' } },
@@ -107,5 +132,61 @@ describe('model providers', () => {
     const { call } = await start(['agentry-admin'])
     expect((await call('POST', '/openrouter', { api_key: 'k', models: ['a/b'], kinds: { 'a/b': 'magic' } })).status).toBe(400)
     expect((await call('POST', '/openrouter', { api_key: 'k', models: ['a/b'], kinds: { 'x/y': 'decision' } })).status).toBe(400)
+  })
+})
+
+describe('model check', () => {
+  async function checked(answer: (kind: 'text' | 'image' | 'tool', body: any) => Response) {
+    const providers: Record<string, any> = { local: { apiKeyEnv: 'AGENTRY_LLM_LOCAL', baseURL: 'http://llm.test/v1', api: 'openai-completions', models: [{ id: 'm', contextWindow: 9 }] } }
+    const seen: string[] = []
+    const services = {
+      llm: { listConfigurableProviders: () => [], listProviders: () => [], listModels: () => Promise.resolve([]), discoverModels: () => Promise.resolve([]) },
+      settings: {
+        describe: () => [{ ns: 'llm-pi-ai', value: { providers } }],
+        mutate: (_ns: string, ops: any[]) => { for (const op of ops) providers[op.path[1]][op.path[2]] = op.value; return Promise.resolve() },
+      },
+      credentials: { describe: () => Promise.resolve({ configured: true }), set: () => Promise.resolve(), unset: () => Promise.resolve(), resolve: () => Promise.resolve({ value: 'sk-secret' }) },
+    } as unknown as ModelProviderServices
+    const fake = ((_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      seen.push(String((init.headers as Record<string, string>)['authorization']))
+      const kind = body.tools ? 'tool' : JSON.stringify(body.messages).includes('image_url') ? 'image' : 'text'
+      return Promise.resolve(answer(kind, body))
+    }) as unknown as typeof fetch
+    const api = new ModelProvidersApi(() => services, fake)
+    const route = api.routes().find(r => r.pattern.endsWith('/check'))!
+    const server = createServer((req, res) => { void route.handler(req, res, new URL(req.url!, 'http://x'), { provider_id: 'local' }, { owner: ownerId('a'), roles: new Set<Role>(['agentry-admin']) }) })
+    servers.push(server)
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve) })
+    const url = `http://127.0.0.1:${String((server.address() as AddressInfo).port)}/x`
+    const reply = await fetch(url, { method: 'POST', body: JSON.stringify({ model: 'm' }), headers: { 'content-type': 'application/json' } })
+    return { body: await reply.text(), providers, seen }
+  }
+
+  const chat = (content: string, tool_calls?: unknown) => Response.json({ choices: [{ message: { content, ...(tool_calls ? { tool_calls } : {}) } }] })
+
+  it('saves image input when the model names the colour, detects tools, and never returns the key', async () => {
+    const { body, providers, seen } = await checked(kind => kind === 'image' ? chat('Red.') : kind === 'tool' ? chat('', [{ function: { name: 'get_number' } }]) : chat('OK'))
+    expect(JSON.parse(body)).toEqual({ object: 'model_check', model: 'm', text: { ok: true }, images: { ok: true }, tools: { ok: true } })
+    expect(providers['local'].models).toEqual([{ id: 'm', contextWindow: 9, input: ['text', 'image'] }])
+    expect(body).not.toContain('sk-secret')
+    expect(seen[0]).toBe('Bearer sk-secret')
+  })
+
+  it('answers no with the endpoint\'s message for an image error and leaves input alone', async () => {
+    const { body, providers } = await checked(kind => kind === 'image' ? Response.json({ error: { message: 'image input not supported sk-secret' } }, { status: 400 }) : kind === 'tool' ? chat('no') : chat('OK'))
+    const result = JSON.parse(body)
+    expect(result.images.ok).toBe(false)
+    expect(result.images.reason).toContain('image input not supported')
+    expect(body).not.toContain('sk-secret')
+    expect(result.tools.ok).toBe(false)
+    expect(result.text.ok).toBe(true)
+    expect(providers['local'].models[0].input).toBeUndefined()
+  })
+
+  it('sets image input on save for the models named in images', async () => {
+    const { call, providers } = await start(['agentry-admin'])
+    await call('POST', '/custom', { base_url: 'http://x/v1', api: 'openai-completions', models: ['a', 'b'], images: ['b'] })
+    expect((providers['custom'] as any).models).toEqual([{ id: 'a' }, { id: 'b', input: ['text', 'image'] }])
   })
 })

@@ -30,6 +30,8 @@ export interface MachinesOptions {
   admins: readonly string[]
   sandboxService: { url: string; adminKey?: string } | undefined
   fetch: typeof fetch
+  /** Whether the owner sees `/agents/monitoring`. */
+  canMonitor: (owner: OwnerId) => boolean
 }
 
 
@@ -53,7 +55,7 @@ export class MachineRoutes {
   /** `GET /agents/me`. */
   me(res: ServerResponse, owner: OwnerId): void {
     const isAdmin = this.isAdmin(owner)
-    json(res, 200, { object: 'owner', id: owner, is_admin: isAdmin, can_manage_machines: isAdmin && this.configured !== undefined })
+    json(res, 200, { object: 'owner', id: owner, is_admin: isAdmin, can_manage_machines: isAdmin && this.configured !== undefined, can_monitor: this.options.canMonitor(owner) })
   }
 
   /**

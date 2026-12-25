@@ -21,9 +21,8 @@ const fillDeep = (value: unknown, refs: Refs): unknown => {
   return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, fillDeep(item, refs)]))
 }
 
-export async function runAppStep(deps: AppStepDeps, step: StepContext): Promise<{ output: string }> {
-  const tool = String(step.node.fields.tool ?? '')
-  if (tool === '') throw new Error('choose an action')
+/** The `args` field of a step: a JSON object with its references filled. */
+export function argumentsOf(step: StepContext): Record<string, unknown> {
   let args: unknown
   try {
     args = JSON.parse(String(step.node.fields.args ?? '').trim() || '{}')
@@ -31,7 +30,13 @@ export async function runAppStep(deps: AppStepDeps, step: StepContext): Promise<
     args = undefined
   }
   if (typeof args !== 'object' || args === null || Array.isArray(args)) throw new Error('the arguments must be a JSON object; put references in quotes')
-  const result = await deps.call(step.owner, tool, fillDeep(args, step.refs) as Record<string, unknown>, step.signal)
+  return fillDeep(args, step.refs) as Record<string, unknown>
+}
+
+export async function runAppStep(deps: AppStepDeps, step: StepContext): Promise<{ output: string }> {
+  const tool = String(step.node.fields.tool ?? '')
+  if (tool === '') throw new Error('choose an action')
+  const result = await deps.call(step.owner, tool, argumentsOf(step), step.signal)
   if ('error' in result) throw new Error(result.error)
   return { output: (typeof result.data === 'string' ? result.data : JSON.stringify(result.data) ?? '').slice(0, OUTPUT_CAP) }
 }

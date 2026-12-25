@@ -94,7 +94,7 @@ function fakeContext(initial: ReadonlyMap<string, unknown> = new Map()): {
     },
     inject() { return () => {} },
     webServer: { register: vi.fn(() => () => {}) },
-    logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn() },
+    logger: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), exporter: vi.fn() },
   }
   return { ctx: ctx as unknown as Context, services, listeners, provides, hooks }
 }

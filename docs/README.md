@@ -6,6 +6,12 @@ Package-local reference and change notes for `@agentry/api`.
 
 | Page | Summary |
 | --- | --- |
+| [keys.md](keys.md) | The key you sign in with, and every other key: where it is, where to click to get it |
+| [configuration.md](configuration.md) | Every field of the plugin, the ways to sign in, channels |
+| [add-ons.md](add-ons.md) | Programs that bring chat tools and workflow steps, and how to write one |
+| [operations.md](operations.md) | Storage and auto-delete, logs, health, tracing, Prometheus metrics |
+| [routes.md](routes.md) | The main routes, optional features, the OpenAPI contract |
+| [development.md](development.md) | Installing into a DeepSeek Harness profile, building, testing, the code |
 | [2026-12-01-bot-mascot.md](changes/2026-12-01-bot-mascot.md) | Bot profile API fields for validated Agentry mascot body and face choices; no database migration |
 | [2026-12-01-chat-sdk-channels.md](changes/2026-12-01-chat-sdk-channels.md) | Chat SDK first-party adapter gateway, owner-scoped pairing, API setup and Agentry Web Channels page |
 | [2026-12-01-bots-are-agents.md](changes/2026-12-01-bots-are-agents.md) | Bots read and edit as agents, set themselves up, and can be created from nothing |
@@ -64,8 +70,12 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-11-08-postgres-store.md](changes/2026-11-08-postgres-store.md) | Agents, templates, environments, and the session index in Postgres with forward-only migrations; owner-scoped routes; local `EnvironmentProvider`; Codebox config rejected |
 | [2026-12-06-tool-groups-presets.md](changes/2026-12-06-tool-groups-presets.md) | Tool groups, Agentry presets, fixed tool order, Composio trim |
 | [2026-11-08-keycloak-auth.md](changes/2026-11-08-keycloak-auth.md) | `apiKey` replaced by an `auth` block: Keycloak JWT verification in production, a fixed dev key in development |
-| [2026-09-23-sandbox-rejected.md](changes/2026-09-23-sandbox-rejected.md) | `environment.type: "sandbox"` is an error; the default environment is a local directory |
+| 2026-09-23, sandbox rejected | `environment.type: "sandbox"` is an error; the default environment is a local directory |
 | [2026-09-18-agents-api-parked-function-tools.md](changes/2026-09-18-agents-api-parked-function-tools.md) | Parked wire function tools (design note carried over from the DSH checkout) |
+| [2026-12-22-runs-on.md](changes/2026-12-22-runs-on.md) | `runs_on`: agents, bots and chats on an agent outside Agentry, the owner's default, and two resume fixes |
+| [2026-12-19-local-edition-stage1.md](changes/2026-12-19-local-edition-stage1.md) | Local edition Stage 1: `database.file` (SQLite), channel state on SQLite, Telegram polling, local profile and key |
+| [2026-12-21-dsh-computer-use.md](changes/2026-12-21-dsh-computer-use.md) | This computer's screen on DSH's computer use, with Agentry's switch, approvals and Stop in front |
+| [2026-12-20-local-edition-stage3.md](changes/2026-12-20-local-edition-stage3.md) | Local edition Stage 3: This computer (`host` provider, refused folders, terminals, browser, coding tools on the person's own login) |
 | [2026-12-15-project-sandbox-skills.md](changes/2026-12-15-project-sandbox-skills.md) | Project skills (scope `project`) and a sandbox's own skills (`.agents/skills`) used by chats in it |
 | [2026-12-14-workflows.md](changes/2026-12-14-workflows.md) | Workflows: saved graphs with revisions and versions |
 | [2026-12-12-unified-delegation.md](changes/2026-12-12-unified-delegation.md) | One `delegate` tool, Claude Code and Codex as coding tools, bots that don't block, coding cards, shared bot computer |

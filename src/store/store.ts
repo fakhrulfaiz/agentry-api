@@ -11,6 +11,9 @@ import type { Workflow, WorkflowRunRecord, WorkflowStepRecord, WorkflowStepStatu
 import type { FileAttachmentRef, ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
 import type { AppToolRecord } from '../app-tools.ts'
 import type { ExternalRun } from '../coding/runs.ts'
+import type { AddonRecord } from '../addons/types.ts'
+import type { SandboxServiceStore } from '../sandbox/services.ts'
+import type { OpsSettingsStore, UnusedSession } from '../ops/store.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplate } from '../environment-types.ts'
 import type { ListQuery } from '../http.ts'
@@ -582,6 +585,10 @@ export interface WorkflowRunCollection {
   active(): Promise<Array<{ owner: OwnerId; run: WorkflowRunRecord }>>
   /** The newest scheduled run of one trigger node. */
   lastScheduled(owner: OwnerId, workflowId: string, triggerNodeId: string): Promise<WorkflowRunRecord | undefined>
+  /** How many finished runs started before `before`. The newest scheduled run of a trigger does not count: the schedule goes on from it. */
+  countFinished(owner: OwnerId, before: Date): Promise<number>
+  /** Delete those runs with their steps. @returns how many runs went. */
+  deleteFinished(owner: OwnerId, before: Date): Promise<number>
 }
 
 export interface WorkflowStepCollection {
@@ -625,6 +632,8 @@ export interface Store {
   agentryPresets: OwnedCollection<AgentryPreset>
   /** The owner's MCP server registry (`mcp-servers.ts`). */
   mcpServers: OwnedCollection<McpServerRecord>
+  /** Programs that bring chat tools and workflow nodes (`addons/`). */
+  addons: OwnedCollection<AddonRecord>
   kanbanCards: OwnedCollection<KanbanCard>
   workflows: OwnedCollection<Workflow>
   workflowVersions: WorkflowVersionCollection
@@ -659,6 +668,17 @@ export interface Store {
   channelBindings: ChannelBindingStore
   channelCodes: ChannelCodeStore
   channelConfigs: ChannelConfigStore
+  /** The sandbox services this server is connected to, and which sandbox is on which. */
+  sandboxServices: SandboxServiceStore
+  /** Auto-delete, logs, tracing and metrics settings. */
+  opsSettings: OpsSettingsStore
+  /** Answers a small query, and says which database it is and how large. */
+  databaseInfo(): Promise<{ name: string; bytes: number }>
+  /**
+   * Chat SDK state adapter kept by this store itself (the SQLite store); `undefined` for Postgres, whose channel
+   * runtime opens its own pool state. Typed `unknown` so this file does not import the Chat SDK.
+   */
+  channelState?: (keyPrefix: string) => unknown
   externalRuns: ExternalRunCollection
   /** What each configured model is for; chat models have no row. */
   modelKinds: ModelKindCollection
@@ -715,6 +735,8 @@ export interface Store {
      * @returns rows of every owner whose status is `in_progress` or `requires_action`, oldest first.
      */
     listResumable(): Promise<SessionIndexRow[]>
+    /** The owner's chats without a change since `before`, oldest first; none that runs or waits for an answer. */
+    unused(owner: OwnerId, before: Date): Promise<UnusedSession[]>
     /**
      * @param ids - session ids to look up.
      * @returns owner by id for the ids that exist; unknown ids are absent. An empty input returns an empty map.
@@ -901,6 +923,7 @@ export function guardStore(store: Store): Store {
     botDepartments: guardCollection(store.botDepartments),
     agentryPresets: guardCollection(store.agentryPresets),
     mcpServers: guardCollection(store.mcpServers),
+    addons: guardCollection(store.addons),
     kanbanCards: guardCollection(store.kanbanCards),
     workflows: guardCollection(store.workflows),
     workflowVersions: guardAll(store.workflowVersions),
@@ -931,6 +954,14 @@ export function guardStore(store: Store): Store {
       consume: guard(store.channelCodes.consume.bind(store.channelCodes)),
       deleteForOwner: guard(store.channelCodes.deleteForOwner.bind(store.channelCodes)),
     },
+    sandboxServices: {
+      list: guard(store.sandboxServices.list.bind(store.sandboxServices)),
+      put: guard(store.sandboxServices.put.bind(store.sandboxServices)),
+      delete: guard(store.sandboxServices.delete.bind(store.sandboxServices)),
+      sandboxes: guard(store.sandboxServices.sandboxes.bind(store.sandboxServices)),
+    },
+    opsSettings: guardAll(store.opsSettings),
+    databaseInfo: guard(store.databaseInfo.bind(store)),
     channelConfigs: {
       list: guard(store.channelConfigs.list.bind(store.channelConfigs)),
       get: guard(store.channelConfigs.get.bind(store.channelConfigs)),
@@ -975,6 +1006,7 @@ export function guardStore(store: Store): Store {
       get: guard(sessions.get.bind(sessions)),
       delete: guard(sessions.delete.bind(sessions)),
       list: guard(sessions.list.bind(sessions)),
+      unused: guard(store.sessions.unused.bind(store.sessions)),
       listResumable: guard(sessions.listResumable.bind(sessions)),
       ownersOf: guard(sessions.ownersOf.bind(sessions)),
     },

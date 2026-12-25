@@ -167,10 +167,10 @@ async function harness(options: Options = {}) {
   const agent = { followup: vi.fn(), steer: vi.fn(), session: { id: 'sess_a' } }
   const controllers = new Map<string, AbortController>()
   const subagents = {
-    startActivation: vi.fn(async (spec: { provider: string; delivery: string; request: { parent: unknown; prompt: Array<{ type: 'text'; text: string }> }; signal: AbortSignal }) => {
+    startActivation: vi.fn(async (spec: { provider: string; delivery: string; parent: unknown; prompt: Array<{ type: 'text'; text: string }>; signal: AbortSignal }) => {
       const mine = new AbortController()
       const provider = codingProvider({ name: spec.provider, owner: 'test', sandboxId: 'sbx_1', subprocess, logger: { warn: vi.fn() } })
-      const run = await provider.start!({ cwd: work, signal: AbortSignal.any([spec.signal, mine.signal]), prompt: spec.request.prompt, parent: spec.request.parent } as never)
+      const run = await provider.start!({ cwd: work, signal: AbortSignal.any([spec.signal, mine.signal]), prompt: spec.prompt, parent: spec.parent } as never)
       controllers.set(String(run.id), mine)
       return { childId: String(run.id), result: run.result }
     }),
@@ -235,6 +235,24 @@ const signInClaude = async (h: Awaited<ReturnType<typeof harness>>): Promise<voi
   const started = await h.call('POST', '/agents/coding-tools/claude-code/sign-in')
   expect((await h.call('POST', '/agents/coding-tools/claude-code/sign-in/complete', { id: started.body.id, code: 'GOODCODE#abc' })).status).toBe(200)
 }
+
+describe('default brain setting', () => {
+  it('is null at first, set to an agent and a model, kept by other changes, and cleared with null', async () => {
+    const h = await harness()
+    const first = await h.call('GET', '/agents/coding-tools')
+    expect(first.body.default_brain).toBeNull()
+    matches('GET', '/v1/agents/coding-tools', first)
+    const set = await h.call('POST', '/agents/coding-tools', { default_brain: { tool: 'opencode', model: 'opencode/deepseek-v4.1-flash-free' } })
+    expect(set).toMatchObject({ status: 200, body: { default_brain: { tool: 'opencode', model: 'opencode/deepseek-v4.1-flash-free' } } })
+    matches('POST', '/v1/agents/coding-tools', set)
+    expect((await h.call('POST', '/agents/coding-tools', { git: null })).body.default_brain).toEqual({ tool: 'opencode', model: 'opencode/deepseek-v4.1-flash-free' })
+    expect(first.body.with_secrets).toBe(false)
+    expect(await h.call('POST', '/agents/coding-tools', { with_secrets: 'yes' })).toMatchObject({ status: 400 })
+    expect((await h.call('POST', '/agents/coding-tools', { with_secrets: true })).body).toMatchObject({ with_secrets: true, default_brain: { tool: 'opencode' } })
+    expect(await h.call('POST', '/agents/coding-tools', { default_brain: { tool: '' } })).toMatchObject({ status: 400 })
+    expect((await h.call('POST', '/agents/coding-tools', { default_brain: null })).body.default_brain).toBeNull()
+  })
+})
 
 describe('git identity setting', () => {
   it('is null at first, set with both fields trimmed, kept by a later preferred change, and cleared with null', async () => {
@@ -403,6 +421,23 @@ describe('direct runs', () => {
     for (const argv of [a, b, c]) expect(argv).toEqual(expect.arrayContaining(['--model', 'opus']))
     const stored = await h.store.externalRuns.list(owner, 'sess_a')
     expect(stored.map(r => r.continues)).toEqual([undefined, first.body.id, undefined])
+  })
+
+  it("runs with the model of the chat's own brain, before the owner's default", async () => {
+    const h = await harness()
+    await signInClaude(h)
+    await h.call('POST', '/agents/coding-tools', { default_brain: { tool: 'claude-code', model: 'sonnet' } })
+    const runOnce = async () => untilDirectEnds((await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'one' })).body.id)
+    await runOnce()
+    const get = h.store.sessions.get.bind(h.store.sessions)
+    vi.spyOn(h.store.sessions, 'get').mockImplementation(async (...args) => {
+      const row = await get(...args)
+      return row === undefined ? row : { ...row, body: { agent: { model: 'm', brain: { tool: 'claude-code', model: 'haiku' } } } as never }
+    })
+    await runOnce()
+    const [followed, own] = argvOfCalls()
+    expect(followed).toEqual(expect.arrayContaining(['--model', 'sonnet']))
+    expect(own).toEqual(expect.arrayContaining(['--model', 'haiku']))
   })
 
   it('continues the run it is told to, not the last one', async () => {

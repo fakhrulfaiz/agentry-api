@@ -6,6 +6,7 @@
  * tail turn with the real `interruptedTurnClosers`.
  */
 
+import { testFeatures } from './features.ts'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { SessionId, interruptedTurnClosers, type SessionEvent, type SessionHeader } from '@deepseek-ai/dsh-session'
@@ -126,6 +127,7 @@ export const inertApprovals: ApprovalBridge = {
   pending: () => [],
   answer: () => 'not_found',
   cancelAll: () => undefined,
+  ask: async () => 'cancelled',
   find: () => undefined,
 }
 
@@ -144,6 +146,7 @@ export function testGatewayOptions(sandboxes: SandboxProvider | SandboxRegistry,
     registry.register(sandboxes)
   }
   return {
+    features: testFeatures,
     sandboxes: registry,
     workspacesRoot: join(tmpdir(), 'agentry-gateway-spec-workspaces'),
     history: createSessionHistory(query),

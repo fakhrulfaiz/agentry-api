@@ -8,9 +8,12 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
+import { UploadRejection } from '../files/sniff.ts'
 import { OwnerLock } from '../kanban/lock.ts'
 import { ANNOTATION_KINDS, NODE_KINDS, TRIGGER_TYPES, validateGraph } from '../workflows/graph.ts'
 import type { AppActions } from '../workflows/app-actions.ts'
+import { MAX_RUN_FILES, runInput, type WorkflowFile, type WorkflowFiles } from '../workflows/files.ts'
+import { HookBodyError, readHookBody } from '../workflows/hook-body.ts'
 import type { WorkflowRunner } from '../workflows/runner.ts'
 import { liveWorkflow, publishView } from '../workflows/live.ts'
 import { armSchedules } from '../workflows/schedule.ts'
@@ -34,11 +37,12 @@ export class WorkflowRoutes {
   private readonly lock = new OwnerLock()
 
   constructor(
-    private readonly host: Pick<GatewayHost, 'store'>,
+    private readonly host: Pick<GatewayHost, 'store' | 'outside'>,
     private readonly runner: WorkflowRunner,
     /** `AGENTRY_PUBLIC_URL`, and the path the API is served under. */
     private readonly address: { publicUrl?: string | undefined; prefix: string } = { prefix: '/v1' },
     private readonly actions?: AppActions,
+    private readonly files?: WorkflowFiles,
   ) {}
 
   /** @returns the routes, to be placed before `/agents/:agent_id`. */
@@ -57,6 +61,7 @@ export class WorkflowRoutes {
       { method: 'POST', pattern: `${one}/pause`, handler: (req, res, _url, params, p) => this.pause(req, res, params, p.owner) },
       { method: 'GET', pattern: `${one}/versions`, handler: (_req, res, _url, params, p) => this.versions(res, params, p.owner) },
       { method: 'POST', pattern: `${one}/versions/:version_id/restore`, handler: (req, res, _url, params, p) => this.restore(req, res, params, p.owner) },
+      { method: 'POST', pattern: `${one}/files`, handler: (req, res, _url, params, p) => this.addFiles(req, res, params, p.owner) },
       { method: 'POST', pattern: `${one}/runs`, handler: (req, res, _url, params, p) => this.startRun(req, res, params, p.owner) },
       { method: 'GET', pattern: `${one}/runs`, handler: (_req, res, url, params, p) => this.listRuns(res, url, params, p.owner) },
       { method: 'GET', pattern: `${one}/runs/:run_id`, handler: (_req, res, _url, params, p) => this.getRun(res, params, p.owner) },
@@ -147,27 +152,32 @@ export class WorkflowRoutes {
       notFound(res, 'No such webhook')
       return
     }
-    const chunks: Buffer[] = []
-    let bytes = 0
-    for await (const part of req) {
-      const chunk = Buffer.from(part as Uint8Array)
-      bytes += chunk.length
-      if (bytes > MAX_HOOK_BODY) {
-        writeRequestError(res, new AgentsApiRequestError(`The body is larger than ${String(MAX_HOOK_BODY)} bytes`, 413, 'body_too_large'))
-        return
-      }
-      chunks.push(chunk)
+    let sent
+    try {
+      sent = await readHookBody(req, { text: MAX_HOOK_BODY, files: this.files?.maxBytes ?? MAX_HOOK_BODY })
+    } catch (error: unknown) {
+      if (!(error instanceof HookBodyError)) throw error
+      writeRequestError(res, new AgentsApiRequestError(error.message, error.status, error.status === 413 ? 'body_too_large' : 'bad_request'))
+      return
     }
     const runs = await this.host.store.workflowRuns.list(owner, workflow.id, { limit: 50 })
     if (runs.filter(run => ACTIVE_RUN_STATUSES.includes(run.status)).length >= MAX_HOOK_RUNS) {
       writeRequestError(res, new AgentsApiRequestError('Too many runs of this workflow are unfinished', 429, 'too_many_runs'))
       return
     }
+    const kept: WorkflowFile[] = []
+    try {
+      for (const file of sent.files) kept.push(await this.files!.keep(workflow.id, file))
+    } catch (error: unknown) {
+      if (!(error instanceof UploadRejection)) throw error
+      writeRequestError(res, new AgentsApiRequestError(error.message, error.status, error.code))
+      return
+    }
     const key = req.headers['idempotency-key'] ?? req.headers['x-github-delivery']
     const { run } = await this.runner.start(owner, workflow, {
       source: 'webhook',
       triggerNodeId: nodeId,
-      input: Buffer.concat(chunks).toString('utf8'),
+      input: runInput(sent.text, kept, sent.fields),
       ...(typeof key === 'string' && key !== '' ? { requestId: `hook:${nodeId}:${key.slice(0, 150)}` } : {}),
     })
     json(res, 202, { run_id: run.id })
@@ -249,6 +259,7 @@ export class WorkflowRoutes {
       const runs = await this.host.store.workflowRuns.list(owner, workflow.id, { limit: 1000 })
       for (const run of runs) if (ACTIVE_RUN_STATUSES.includes(run.status)) await this.runner.cancel(owner, run.id)
       await this.host.store.deleteWorkflowData(owner, workflow.id)
+      await this.files?.forget(workflow.id)
       json(res, 200, { id: workflow.id, object: 'workflow.deleted', deleted: true })
     })
   }
@@ -321,6 +332,32 @@ export class WorkflowRoutes {
     })
   }
 
+  /** Brings uploads (`POST /agents/files`) into the workflow, for a run or a step test. */
+  async addFiles(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const raw = await readBody(req)
+    const workflow = await this.workflowFor(res, owner, params)
+    if (workflow === undefined) return
+    const files = await this.takeFiles(res, owner, workflow, raw.file_ids)
+    if (files !== undefined) json(res, 200, { object: 'list', data: files })
+  }
+
+  /** @returns the references, or `undefined` after answering what is wrong. */
+  private async takeFiles(res: ServerResponse, owner: OwnerId, workflow: Workflow, ids: unknown): Promise<WorkflowFile[] | undefined> {
+    if (!Array.isArray(ids) || ids.length > MAX_RUN_FILES || !ids.every(id => typeof id === 'string')) {
+      badRequest(res, `Give at most ${String(MAX_RUN_FILES)} ids of uploaded files`)
+      return undefined
+    }
+    if (ids.length === 0) return []
+    try {
+      return await this.files!.take(owner, workflow.id, ids as string[])
+    } catch (error: unknown) {
+      if (error instanceof UploadRejection) writeRequestError(res, new AgentsApiRequestError(error.message, error.status, error.code))
+      else if (error instanceof AgentsApiRequestError) writeRequestError(res, error)
+      else throw error
+      return undefined
+    }
+  }
+
   async startRun(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const raw = await readBody(req)
     const requestId = requestIdOf(res, raw)
@@ -342,10 +379,12 @@ export class WorkflowRoutes {
       notFound(res, `Node "${fromNodeId}" not found`)
       return
     }
+    const files = await this.takeFiles(res, owner, workflow, raw.files ?? [])
+    if (files === undefined) return
     const { run } = await this.runner.start(owner, workflow, {
       requestId,
       ...(fromNodeId === undefined ? {} : { fromNodeId }),
-      ...(raw.input === undefined ? {} : { input: raw.input as string }),
+      ...(raw.input === undefined && files.length === 0 ? {} : { input: runInput((raw.input as string | undefined) ?? '', files) }),
     })
     json(res, 202, runWire((await this.host.store.workflowRuns.get(owner, run.id)) ?? run))
   }
@@ -490,9 +529,18 @@ export class WorkflowRoutes {
   private async checkedGraph(res: ServerResponse, owner: OwnerId, value: unknown): Promise<WorkflowGraph | undefined> {
     const known = new Set<string>()
     const nodes = (value as { nodes?: unknown } | null)?.nodes
+    await this.withWays(owner, nodes)
     for (const node of Array.isArray(nodes) ? nodes : []) {
       const id = (node as { fields?: { agentId?: unknown } } | null)?.fields?.agentId
-      if (typeof id === 'string' && (builtinAgent(id, '') !== undefined || await this.host.store.agents.get(owner, id) !== undefined)) known.add(id)
+      if (typeof id !== 'string') continue
+      const agent = builtinAgent(id, '') ?? await this.host.store.agents.get(owner, id)
+      if (agent === undefined) continue
+      const refusal = this.host.outside.refusal(agent, 'workflow')
+      if (refusal !== undefined) {
+        writeRequestError(res, refusal)
+        return undefined
+      }
+      known.add(id)
     }
     const check = validateGraph(value, id => known.has(id))
     if (!check.ok) {
@@ -501,6 +549,17 @@ export class WorkflowRoutes {
     }
     const { nodes: graphNodes, edges, strokes } = value as WorkflowGraph
     return { nodes: graphNodes, edges, ...(strokes === undefined ? {} : { strokes }) }
+  }
+
+  /** A step of an add-on that says no ways out (one an agent wrote) gets those the add-on names. */
+  private async withWays(owner: OwnerId, nodes: unknown): Promise<void> {
+    for (const node of Array.isArray(nodes) ? nodes : []) {
+      const item = node as { kind?: unknown; fields?: Record<string, unknown> } | null
+      if (item?.kind !== 'addon' || typeof item.fields !== 'object' || item.fields === null || item.fields.ways !== undefined || typeof item.fields.addon !== 'string') continue
+      const record = await this.host.store.addons.get(owner, item.fields.addon)
+      const ways = record?.manifest.nodes.find(one => one.name === item.fields!.node)?.ways
+      if (ways !== undefined) item.fields.ways = ways.map(way => `${way.name}: ${way.title}`).join('\n')
+    }
   }
 
   private async addVersion(owner: OwnerId, workflow: Workflow, kind: WorkflowVersionKind): Promise<void> {

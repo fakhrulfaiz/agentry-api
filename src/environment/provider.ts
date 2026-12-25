@@ -13,12 +13,18 @@ export interface CreateEnvironmentInput {
   image?: string
   /** Extension: the Agentry Sandbox place to create on. */
   place?: string
+  /** Extension: the sandbox service to create on (`sbs_...`, or `default` for the server's own); absent means the default one. */
+  service_id?: string
   /** Extension: a display name (at most 80 characters). */
   name?: string
   /** Extension: start from this Agentry Sandbox snapshot (`snap_...`; the provider's own, owner-scoped). */
   snapshot_id?: string
   /** Extension: keep the browser profiles of this desktop under this key, across resets and new sandboxes (a bot computer passes the bot id; sandbox provider only). */
   profile_key?: string
+  /** Extension (`host` provider): the folder on this computer the environment works in; absent means the default folder. */
+  workspace_directory?: string
+  /** Extension (`host` provider): `t1` confines writes to the folder (default). */
+  tier?: 't0' | 't1'
   /** Config of the template named by `template_id`, resolved by the caller within the owner's templates. */
   template?: EnvironmentTemplateConfig
 }

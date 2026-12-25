@@ -94,7 +94,7 @@ export function registerSandboxDependencies(ctx: Context, config: SandboxDepende
     },
     execute: () => {
       cached ??= (async () => {
-        const credentials = config.url && config.key ? { url: config.url, key: config.key } : sandboxCredentials()
+        const credentials = config.url && config.key ? { url: config.url, key: config.key } : sandboxCredentials(config.sandboxId)
         if (!credentials) throw new Error('this server has no Agentry Sandbox configured')
         const envd = createSandboxApi({ ...credentials, owner: config.owner }).envd(config.sandboxId)
         const r = await runInEnvd(envd, 'agent', PROBE, { cwd: config.workspace, timeoutMs: 30_000 })

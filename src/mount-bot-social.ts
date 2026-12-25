@@ -20,7 +20,8 @@ function sectionWriter(agentCtx: Context): (section: { name: string; order: numb
   if (agentCtx.get('systemPrompt') === undefined) {
     throw new Error('bot prompt sections require Host ctx.systemPrompt; use a base-backed agents profile')
   }
-  return section => agentCtx.systemPrompt.section(section)
+  // Names, notes and chat lines are people's own words: `{{x}}` in them is text, not a DSH prompt variable.
+  return section => agentCtx.systemPrompt.section({ ...section, interpolate: false })
 }
 
 /** Tells a bot which agent it is, so it can change its own setup. */

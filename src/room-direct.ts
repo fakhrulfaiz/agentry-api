@@ -8,7 +8,10 @@ import type { OwnerId } from './auth/authenticator.ts'
 import type { CodingToolId } from './coding/adapter.ts'
 import { DirectError, untilDirectEnds, type DirectInput } from './coding/direct.ts'
 import { leadingCodingMention } from './coding/hand-over.ts'
+import { AgentsApiRequestError } from './errors.ts'
 import type { ExternalRun } from './coding/runs.ts'
+import type { AttachedFiles } from './files/ingest.ts'
+import { pageNote } from './room-page.ts'
 import { listBots } from './bot-records.ts'
 import { appendRoomMessage } from './room-routing.ts'
 import type { Store } from './store/store.ts'
@@ -20,6 +23,14 @@ export interface RoomDirectDeps {
   signedIn(owner: OwnerId): Promise<CodingToolId[]>
   /** The room's current chat for the bot (made when there is none). */
   sessionOf(owner: OwnerId, roomId: string, botId: string): Promise<string>
+  /** The coding tool the bot uses as its brain, when it has one. */
+  brainOf(owner: OwnerId, botId: string, roomId: string): Promise<{ tool: string; model?: string | null } | undefined>
+  /** What the bot remembers, to hand to an agent that starts a new session as its brain; undefined when it keeps no notes. */
+  notesOf(owner: OwnerId, botId: string): Promise<string | undefined>
+  /** Write what the bot's brain asks into the room while it works; returns what stops it. Absent: only the chat itself shows it. */
+  watch?(chat: { owner: OwnerId; roomId: string; botId: string; sessionId: string; replyTo: string }): () => void
+  /** Copies the message's files into the chat's workspace; its note names them. Absent: files are left out. */
+  attach?(owner: OwnerId, sessionId: string, fileIds: readonly string[]): Promise<AttachedFiles>
   start(input: DirectInput): Promise<ExternalRun>
   /** @returns the run as stored now. */
   reread(owner: OwnerId, sessionId: string, runId: string): Promise<ExternalRun | undefined>
@@ -49,26 +60,54 @@ export class RoomDirect {
   async handle(owner: OwnerId, room: Room, message: RoomMessage): Promise<{ done: Promise<void> } | undefined> {
     const botId = room.member_bot_ids[0]
     if (botId === undefined) return undefined
-    const tools = await this.#deps.signedIn(owner)
-    if (tools.length === 0) return undefined
-    const handles = (await listBots(this.#deps.store(), owner)).map(bot => bot.handle)
-    const mention = leadingCodingMention(message.text, tools, handles)
+    const brain = await this.#deps.brainOf(owner, botId, room.id)
+    // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
+    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: `${pageNote(message.page)}${message.text.trim()}`, ...(brain.model == null ? {} : { model: brain.model }) }, true, message.files) }
+    const mention = await this.#mention(owner, message.text)
     if (mention === undefined) return undefined
-    return { done: this.#run(owner, room.id, botId, message.id, mention) }
+    return { done: this.#run(owner, room.id, botId, message.id, mention, false, message.files) }
   }
 
-  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string }): Promise<void> {
+  async #mention(owner: OwnerId, text: string): Promise<ReturnType<typeof leadingCodingMention>> {
+    const tools = await this.#deps.signedIn(owner)
+    if (tools.length === 0) return undefined
+    return leadingCodingMention(text, tools, (await listBots(this.#deps.store(), owner)).map(bot => bot.handle))
+  }
+
+  /** @returns whether `handle` would take the line, without starting anything. */
+  async takes(owner: OwnerId, room: Room, message: RoomMessage): Promise<boolean> {
+    const botId = room.member_bot_ids[0]
+    if (botId === undefined) return false
+    if (await this.#deps.brainOf(owner, botId, room.id) !== undefined && !/^\s*\//u.test(message.text)) return true
+    return await this.#mention(owner, message.text) !== undefined
+  }
+
+  async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string; model?: string }, viaBrain: boolean, files: RoomMessage['files'] = []): Promise<void> {
     let sessionId: string | undefined
     let text: string
+    let unwatch: (() => void) | undefined
+    let attached: AttachedFiles | undefined
     try {
       sessionId = await this.#deps.sessionOf(owner, roomId, botId)
-      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task: mention.task, newSession: false })
+      // The bot's notes go with the first task of an agent's session in this chat, as background facts.
+      const first = (await this.#deps.store().externalRuns.list(owner, sessionId)).every(run => run.provider !== mention.tool)
+      const notes = first && viaBrain ? await this.#deps.notesOf(owner, botId).catch(() => undefined) : undefined
+      unwatch = this.#deps.watch?.({ owner, roomId, botId, sessionId, replyTo })
+      if (files.length > 0) attached = await this.#deps.attach?.(owner, sessionId, files.map(file => file.id))
+      const task = [notes, mention.task, attached?.note].filter(part => part !== undefined && part !== '').join('\n\n')
+      const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task, newSession: false, ...(viaBrain ? { brain: true } : {}), ...(mention.model === undefined ? {} : { model: mention.model }) })
+      await attached?.commit()
+      attached = undefined
       await untilDirectEnds(started.id)
       const run = await this.#deps.reread(owner, sessionId, started.id)
       text = run === undefined ? `${started.name} finished.` : runLine(run)
     } catch (error) {
-      text = error instanceof DirectError ? error.message : 'The coding tool could not be started.'
-      if (!(error instanceof DirectError)) this.#deps.warn(`room ${roomId} coding mention failed: ${String(error)}`)
+      await attached?.rollback()
+      const said = error instanceof DirectError || error instanceof AgentsApiRequestError
+      text = said ? error.message : 'The coding tool could not be started.'
+      if (!said) this.#deps.warn(`room ${roomId} coding mention failed: ${String(error)}`)
+    } finally {
+      unwatch?.()
     }
     try {
       await appendRoomMessage(this.#deps.store(), owner, roomId, { author: { kind: 'bot', bot_id: botId }, text, session_id: sessionId ?? null, reply_to: replyTo })

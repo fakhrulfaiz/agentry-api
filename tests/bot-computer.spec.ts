@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { describe, expect, it } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { BotComputers, DESKTOP_TEMPLATE_ID, listBotComputers, resolveComputerNote, type ComputerOverview } from '../src/bot-computer.ts'
+import { BotComputers, DESKTOP_TEMPLATE_ID, listBotComputers, resolveComputerNote, type ComputerOverview, type ComputerServices } from '../src/bot-computer.ts'
 import { botComputerOf, createBlankBot, updateBotProfile } from '../src/bot-records.ts'
 import { BUILTIN_TEMPLATES } from '../src/environment/builtin-templates.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
@@ -23,10 +23,15 @@ import type { BotProfile } from '../src/types.ts'
 import { openAuthenticator } from './open-auth.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
+import { botsEnabled } from './support/features.ts'
 
 const alice = ownerId('alice')
 
-async function setup(options: { sandboxes?: () => boolean } = {}) {
+/** No sandbox service, and services by id. */
+const nowhere: ComputerServices = { defaultFor: () => null, serviceOf: () => undefined, get: () => undefined, notConnected: () => new Error('not connected') }
+const connected = (ids: Record<string, string | null>, defaultId: string | null): ComputerServices => ({ ...nowhere, defaultFor: () => defaultId, get: id => ids[id] ?? undefined, notConnected: id => new Error(`${id ?? 'It'} is not connected`) })
+
+async function setup(options: { services?: ComputerServices; thisComputer?: () => Promise<string> } = {}) {
   const store = new MemoryStore()
   await store.ensureOwner(alice)
   const made: Array<{ body: Record<string, unknown>; metadata: Record<string, string> }> = []
@@ -39,7 +44,7 @@ async function setup(options: { sandboxes?: () => boolean } = {}) {
       await store.environments.create(owner, {
         id, object: 'environment', // As the gateway does: a request that names no provider gets the deployment's default, plain folders here.
         provider: typeof body['provider'] === 'string' ? body['provider'] : 'local', status: 'connected', created_at: 1,
-        provider_metadata: { sandbox_id: `sbx_${String(made.length)}`, workspace_directory: '/workspace', name: String(body['name']), ...metadata },
+        provider_metadata: { sandbox_id: `sbx_${String(made.length)}`, workspace_directory: '/workspace', name: String(body['name']), ...(typeof body['service_id'] === 'string' ? { service_id: body['service_id'] } : {}), ...metadata },
       })
       return { id }
     },
@@ -81,9 +86,47 @@ describe('a computer is always a sandbox', () => {
   })
 
   it('without a sandbox service nothing is made and the bot works on the server', async () => {
-    const { made, computers, bot } = await setup({ sandboxes: () => false })
+    const { made, computers, bot } = await setup({ services: nowhere })
     expect(await computers.environmentFor(alice, bot.id)).toBeUndefined()
     expect(made).toHaveLength(0)
+  })
+})
+
+describe('a bot stays where it started', () => {
+  it('works on this computer when a service is connected later, and never falls back to it from a service', async () => {
+    const ids: Record<string, string | null> = {}
+    let standard: string | null = null
+    const services: ComputerServices = { ...connected(ids, null), defaultFor: () => standard }
+    const { store, made, computers, bot } = await setup({ services, thisComputer: async () => 'env_here' })
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_here')
+    // Connected, and even made the default: the bot has worked here, so it stays.
+    ids['sbs_a'] = 'A'
+    standard = 'sbs_a'
+    expect(await computers.environmentFor(alice, bot.id)).toBe('env_here')
+
+    // Moved by its owner, then the service goes away.
+    await updateBotProfile(store, alice, bot.id, { computer: { kind: 'shared', service_id: 'sbs_a' } })
+    const there = await computers.environmentFor(alice, bot.id)
+    expect((await store.environments.get(alice, there!))?.provider_metadata['service_id']).toBe('sbs_a')
+    delete ids['sbs_a']
+    await expect(computers.environmentFor(alice, bot.id)).rejects.toThrow('sbs_a is not connected')
+    // Also when its sandbox was deleted meanwhile.
+    await store.environments.delete(alice, there!)
+    await expect(computers.environmentFor(alice, bot.id)).rejects.toThrow('sbs_a is not connected')
+    expect(made).toHaveLength(1)
+  })
+
+  it('shares one computer per service', async () => {
+    const { store, made, computers, created } = await setup({ services: connected({ sbs_a: 'A', sbs_b: 'B' }, 'sbs_a') })
+    const other = await createBlankBot(store, alice, { model: 'm', name: 'Ember' })
+    await updateBotProfile(store, alice, created.id, { computer: { kind: 'shared', service_id: 'sbs_b' } })
+    const [b, a] = [await computers.environmentFor(alice, created.id), await computers.environmentFor(alice, other.id)]
+    expect(a).not.toBe(b)
+    expect(made.map(({ body }) => body['service_id'])).toEqual(['sbs_b', 'sbs_a'])
+    // Back to a service where it has one already.
+    await updateBotProfile(store, alice, created.id, { computer: { kind: 'shared', service_id: 'sbs_a' } })
+    expect(await computers.environmentFor(alice, created.id)).toBe(a)
+    expect(made).toHaveLength(2)
   })
 })
 
@@ -277,7 +320,7 @@ describe('computers list', () => {
     ])
   })
 
-  it('is routed before any bot id pattern', () => {
+  it.skipIf(!botsEnabled)('is routed before any bot id pattern', () => {
     const gateway = new AgentsGateway({} as unknown as Context, openAuthenticator, '/v1', new MemoryStore(), new SessionRegistry(), testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-bot-computers')), new FakeSessionQuery()))
     const first = gateway.routeTable().find(route => route.method === 'GET' && matchRoute(route.pattern, '/agents/bots/computers') !== null)
     expect(first?.pattern).toBe('/agents/bots/computers')

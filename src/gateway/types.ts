@@ -1,5 +1,6 @@
 /** Public and shared types of the gateway. */
 
+import type { ServerIdentity } from '../server-identity.ts'
 import type { ChannelHealth } from '../channels/config.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { ScheduleService } from '@deepseek-ai/dsh-schedule'
@@ -33,10 +34,13 @@ import type { OAIAgent } from '../types.ts'
 import type { Principal } from '../auth/authenticator.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { ResolvedChannelsConfig } from '../channels/config.ts'
+import type { FeatureId, Features } from '../features.ts'
 
 export interface Route {
   method: string
   pattern: string
+  /** The route belongs to this feature and is left out of the route table when the feature is off. */
+  feature?: FeatureId
   handler: (
     req: IncomingMessage,
     res: ServerResponse,
@@ -48,6 +52,16 @@ export interface Route {
 
 /** Backends wired by plugin apply. */
 export interface GatewayOptions {
+  /** Which optional features are on (default: all). */
+  features?: Features
+  /** Providers whose models are whole agents running outside Agentry (default none). */
+  selfContainedProviders?: readonly string[] | undefined
+  /** This server's identity for the public `GET /agents/server` (without it the route answers 404). */
+  server?: ServerIdentity
+  /** Other computers paired with a one-time code (the local edition); absent: not offered. */
+  devices?: import('../devices/devices.ts').DeviceKeys
+  /** Whether platforms can post to this API (default true). Off in the local edition: channels other than polling ones are unavailable. */
+  publicWebhooks?: boolean
   /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */
   webUrl?: string
   /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */
@@ -75,6 +89,8 @@ export interface GatewayOptions {
   sandboxes: SandboxRegistry
   /** Per-sandbox agent presets; sessions on Agentry Sandbox environments mount theirs. Absent: such sessions cannot start. */
   sandboxPresets?: SandboxPresets
+  /** The connected sandbox services; absent: none can be added and the `sandbox` provider, if any, is the only one. */
+  sandboxServices?: import('../sandbox/services.ts').SandboxServices
   /** Per-target presets for delegated children; absent means delegation cannot start a child. */
   delegatePresets?: DelegatePresets
   /** Owner ids that are admins (`resolveAdmins`); absent means nobody. */
@@ -83,6 +99,10 @@ export interface GatewayOptions {
   sandboxService?: { url: string; adminKey?: string }
   /** Fetch for the sandbox service's admin routes (tests point it at a fake). */
   adminFetch?: typeof fetch
+  /** The log on disk; absent: the log routes answer 501. */
+  logs?: import('../ops/logs.ts').LogBook
+  /** DSH's stored sessions, read at call time, so a deleted chat's log goes too; absent leaves them. */
+  sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** The bundled runtime payload's `runtime.json`, for `GET /agents/environments/runtimes`; absent means none. */

@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
 import { buildAgentSetup, type AgentSetupHost } from '../src/agent-setup.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
+import { createBotMounters } from '../src/bots-mounters.ts'
 import { PendingFunctionCalls } from '../src/pending-function-calls.ts'
 import { toolTokens } from '../src/tool-catalog.ts'
 import { TOOL_GROUPS, groupOfTool } from '../src/tool-groups.ts'
@@ -44,9 +45,11 @@ async function build(subject: OAIAgent, opts: { key?: boolean; tools?: ReturnTyp
   const agentCtx = { tools, systemPrompt, on: () => () => {}, get: (key: string) => key === 'systemPrompt' ? systemPrompt : undefined, plugin: () => Promise.resolve() } as unknown as Context
   const store = new MemoryStore()
   await store.ensureOwner(owner)
+  const ctx = { logger: { warn: vi.fn(), info: vi.fn() } } as unknown as Context
   const host: AgentSetupHost = {
-    ctx: { logger: { warn: vi.fn(), info: vi.fn() } } as unknown as Context,
+    ctx,
     store,
+    bots: createBotMounters({ ctx, store }),
     sandboxes: { get: () => undefined } as never,
     composio: { serverLabel: 'composio', approvalVerbs: [], approvalSlugs: [] },
     schedule: () => ({ deliveryLimits: () => ({ newSessionIntervalSeconds: 60 }) }) as never,

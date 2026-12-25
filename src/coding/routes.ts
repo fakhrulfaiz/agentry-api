@@ -1,8 +1,8 @@
 /**
  * Coding tools over HTTP (Agentry extension, owner scoped): sign-in, settings, direct runs and stopping a delegation.
  *
- * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential.
- * - `POST /agents/coding-tools` `{ preferred?, git? }`: "Use for coding" and the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`); answers like the GET.
+ * - `GET /agents/coding-tools`: `{ object: 'list', data: CodingTool[], preferred, secrets_enabled, git }`; never a credential. A tool run through ACP (`acp-agents.ts`, on `AGENTRY_CODING_TOOLS`) is an entry with `protocol: 'acp'` and `installed` (found on the host's PATH); its `signed_in` means installed, as it uses the person's own login.
+ * - `POST /agents/coding-tools` `{ preferred?, git?, default_brain? }`: "Use for coding", the git name and email runs commit as (`git: null` clears; 400 `bad_git_identity`) and the owner's default brain (`{ tool, model? }`, or null for Agentry's own loop: where a new chat or a bot with no brain of its own thinks); answers like the GET, which also carries `default_brain`.
  * - `POST /agents/coding-tools/{tool}` `{ model }`: the tool's default model (`null` clears); answers the `CodingTool`.
  * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
  * - `POST /agents/coding-tools/{tool}/sign-in/complete` `{ id, code? }`: the `CodingTool`, or 202 `{ pending: true }` while a device sign-in waits.
@@ -13,8 +13,11 @@
  * Without secrets.key sign-in and settings answer 501 `secrets_disabled`.
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Agent } from '@deepseek-ai/dsh-agent'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
+import { SelfContained } from '../self-contained.ts'
 import type { Route } from '../gateway/types.ts'
 import type { LoggedSubagent } from '../history/session-history.ts'
 import { badRequest, errorMessage, json, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
@@ -22,13 +25,17 @@ import { subagentsOf } from '../mount-delegate-tools.ts'
 import { SecretsDisabledError, type OwnerSecrets } from '../secrets/owner-secrets.ts'
 import { SignInError } from '../claude-code/signin.ts'
 import type { SessionIndexRow } from '../store/store.ts'
+import { acpAgent, isCustomToolId, type AcpAgent } from './acp-agents.ts'
+import type { CustomAgents } from './custom-agents.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
 import type { GitIdentity } from './git-identity.ts'
-import { DirectError, startDirect, type DirectDeps } from './direct.ts'
+import { DirectError, startDirect, stopHostRun, type DirectDeps } from './direct.ts'
 import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
+import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
+import { configOf } from '../session-resource.ts'
 import { runResource } from './runs.ts'
-import { effectivePreferred, MODEL_NAME, planOf, type CodingPrefs, type CodingSettings } from './settings.ts'
+import { effectivePreferred, MODEL_NAME, outsideDefault, planOf, readDefaultBrain, toolBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
 
 /** A coding tool as the web app sees it. */
@@ -38,6 +45,8 @@ export interface CodingTool {
   signed_in: boolean
   /** How the person signs in: paste a code, enter a code on the tool's page, or in the sandbox's terminal. */
   sign_in: 'code' | 'device' | 'terminal'
+  /** Signed in with the person's own login on this computer, for chats that run there (only where the API is on their machine). */
+  signed_in_here?: boolean
   /** Epoch seconds of the stored sign-in; `null` when signed out. */
   updated_at: number | null
   /** The default model; `null` for the tool's own. */
@@ -46,13 +55,27 @@ export interface CodingTool {
   plan: PlanWindow[]
   /** Epoch seconds when the newest window was seen, "as of the last run"; `null` with none. */
   plan_seen_at: number | null
+  /** `acp` for a tool run through the Agent Client Protocol on This computer; absent for the others. */
+  protocol?: 'acp'
+  /** ACP tools only: the command that installs the tool. */
+  install_command?: string
+  /** ACP tools only: the program to run in a terminal to sign in. */
+  command?: string
+  /** ACP tools only: the command was found on the host's PATH. */
+  installed?: boolean
+  /** `custom` for the owner's own ACP agent (id `custom:<id>`); absent for the build's tools. */
+  source?: 'custom'
 }
 
 export interface CodingToolsDeps {
   /** The tools the deployment offers, in order (each has an adapter). */
   tools: readonly CodingToolId[]
   secrets: OwnerSecrets
+  /** The owner's own ACP agents, listed after the tools above and run on This computer. Absent: none. */
+  customAgents?: CustomAgents
   settings: CodingSettings
+  /** Checks a default that names an outside agent. Absent: none can be named. */
+  outside?: Pick<SelfContained, 'check'>
   signIns: SignInRegistry
   direct: DirectDeps
   requireSession(res: ServerResponse, owner: OwnerId, sessionId: string): Promise<SessionIndexRow | undefined>
@@ -60,6 +83,10 @@ export interface CodingToolsDeps {
   subagentOf(row: SessionIndexRow, id: string): Promise<LoggedSubagent | undefined>
   /** How long a stop waits for the run to close before answering (default 3 s). */
   stopWaitMs?: number
+  /** Which ACP tools are installed on the host (default: look on its PATH, at most every 30 s). */
+  /** The tools found on the person's own computer, each with whether its own login works there; absent where the API is not on their machine. */
+  hostTools?(): Promise<readonly HostTool[]>
+  detectAcp?(tools: readonly CodingToolId[]): Promise<readonly HostTool[]>
 }
 
 function fail(res: ServerResponse, status: number, code: string, message: string): void {
@@ -84,18 +111,45 @@ export class CodingToolsApi {
     ]
   }
 
+  /** The tools as the list route answers them (for the harness list). */
+  /** Looks again for the programs on this computer at the next read (one was just installed). */
+  forgetFound(): void { this.#acpSeen = undefined }
+
+  async toolsFor(owner: OwnerId): Promise<CodingTool[]> {
+    return (await this.#listBody(owner)).data
+  }
+
   async signedIn(owner: OwnerId): Promise<CodingToolId[]> {
     const signed: CodingToolId[] = []
     for (const tool of this.deps.tools) if ((await this.deps.secrets.status(owner, codingSecret(tool))).configured) signed.push(tool)
     return signed
   }
 
+  #acpSeen: { at: number; found: Promise<readonly HostTool[]> } | undefined
+
+  /** The ACP tools of this deployment found on the host, looked up at most every 30 seconds. */
+  #acpTools(): Promise<readonly HostTool[]> {
+    const now = Date.now()
+    if (this.#acpSeen === undefined || now - this.#acpSeen.at > 30_000) {
+      const wanted = this.deps.tools.filter(tool => acpAgent(tool) !== undefined)
+      this.#acpSeen = { at: now, found: wanted.length === 0 ? Promise.resolve([]) : (this.deps.detectAcp?.(wanted) ?? detectHostTools(systemDetectDeps(), wanted)).catch(() => []) }
+    }
+    return this.#acpSeen.found
+  }
+
   async #tool(tool: CodingToolId, owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool> {
+    const acp = acpAgent(tool)
+    if (acp !== undefined) {
+      const installed = (await this.#acpTools()).find(found => found.tool === tool)?.path !== undefined
+      return { id: tool, name: acp.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[tool] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: acp.command, ...(acp.install === undefined ? {} : { install_command: acp.install }) }
+    }
     const status = await this.deps.secrets.status(owner, codingSecret(tool))
+    const here = (await this.deps.hostTools?.().catch(() => []))?.find(found => found.tool === tool)
     return {
       id: tool,
       name: ADAPTERS.get(tool)?.name ?? tool,
       signed_in: status.configured,
+      ...(here === undefined ? {} : { installed: here.path !== undefined, signed_in_here: here.signedIn }),
       sign_in: this.deps.signIns.get(tool)?.kind ?? 'terminal',
       updated_at: status.updated_at,
       model: prefs.models[tool] ?? null,
@@ -103,10 +157,21 @@ export class CodingToolsApi {
     }
   }
 
+  /** The owner's own ACP agents as tools: `installed` is a PATH check (or the file, for an absolute path). */
+  async #customTools(owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool[]> {
+    const agents: AcpAgent[] = await this.deps.customAgents?.acpAgents(owner) ?? []
+    if (agents.length === 0) return []
+    const found = await detectHostTools(systemDetectDeps(), [], agents).catch(() => [])
+    return agents.map((agent): CodingTool => {
+      const installed = found.find(tool => tool.tool === agent.id)?.path !== undefined
+      return { id: agent.id as CodingToolId, name: agent.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[agent.id as CodingToolId] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: agent.command, source: 'custom' }
+    })
+  }
+
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
-    const data = await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs)))
-    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git }
+    const data = [...await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs))), ...await this.#customTools(owner, prefs)]
+    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git, default_brain: prefs.default_brain, with_secrets: prefs.with_secrets }
   }
 
   /** The tool named in the path, or an answered 404. */
@@ -136,9 +201,33 @@ export class CodingToolsApi {
     const wanted = body['preferred']
     const hasPreferred = wanted !== undefined
     const hasGit = body['git'] !== undefined
-    if (!hasPreferred && !hasGit) {
-      badRequest(res, 'Send preferred, git, or both')
+    const hasBrain = body['default_brain'] !== undefined
+    const withSecrets = body['with_secrets']
+    if (!hasPreferred && !hasGit && !hasBrain && withSecrets === undefined) {
+      badRequest(res, 'Send preferred, git, default_brain, with_secrets, or more than one')
       return
+    }
+    if (withSecrets !== undefined && typeof withSecrets !== 'boolean') {
+      badRequest(res, 'with_secrets must be true or false')
+      return
+    }
+    let brain: DefaultBrain | null | undefined
+    if (hasBrain) {
+      brain = body['default_brain'] === null ? null : readDefaultBrain(body['default_brain'])
+      if (brain === null && body['default_brain'] !== null) {
+        badRequest(res, 'default_brain must be null, { "tool": "<agent id>", "model": "<model id>" or null } or { "runs_on": "<outside agent id>", "model": "<model id>" or null }')
+        return
+      }
+      const outside = outsideDefault(brain)
+      if (outside !== undefined) {
+        try {
+          await (this.deps.outside ?? new SelfContained([], () => undefined)).check(outside)
+        } catch (error: unknown) {
+          if (!(error instanceof AgentsApiRequestError)) throw error
+          writeRequestError(res, error)
+          return
+        }
+      }
     }
     if (hasPreferred && wanted !== null && (typeof wanted !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(wanted))) {
       badRequest(res, `preferred must be null or one of: ${this.deps.tools.join(', ')}`)
@@ -167,7 +256,7 @@ export class CodingToolsApi {
         return
       }
     }
-    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }) })
+    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }), ...(brain === undefined ? {} : { default_brain: brain }), ...(withSecrets === undefined ? {} : { with_secrets: withSecrets }) })
     json(res, 200, await this.#listBody(owner))
   }
 
@@ -262,8 +351,8 @@ export class CodingToolsApi {
     if (row === undefined) return
     const body = await readBody(req)
     const to = body['to']
-    if (typeof to !== 'string' || !(CODING_TOOL_IDS as readonly string[]).includes(to)) {
-      badRequest(res, `Field "to" must be a coding tool: ${CODING_TOOL_IDS.join(', ')}`)
+    if (typeof to !== 'string' || !((CODING_TOOL_IDS as readonly string[]).includes(to) || isCustomToolId(to))) {
+      badRequest(res, `Field "to" must be a coding tool: ${CODING_TOOL_IDS.join(', ')}, or custom:<id> of your own agent`)
       return
     }
     const task = typeof body['task'] === 'string' ? body['task'].trim() : ''
@@ -273,6 +362,11 @@ export class CodingToolsApi {
     }
     if (body['new_session'] !== undefined && typeof body['new_session'] !== 'boolean') {
       badRequest(res, 'Field "new_session" must be true or false')
+      return
+    }
+    const model = body['model']
+    if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL_NAME.test(model))) {
+      badRequest(res, 'Field "model" must be a model id or null')
       return
     }
     const continued = body['continue']
@@ -294,8 +388,12 @@ export class CodingToolsApi {
         return
       }
     }
+    // No model named: a run of the chat's own brain (its saved agent's), else of the owner's default, uses the model chosen there.
+    const own = row.body === null || row.body === undefined ? undefined : configOf(row).agent.brain
+    const brain = typeof model === 'string' ? undefined : own ?? toolBrain((await this.deps.settings.read(owner).catch(() => undefined))?.default_brain)
+    const runModel = typeof model === 'string' ? model : brain?.tool === to && typeof brain.model === 'string' ? brain.model : undefined
     try {
-      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(continued === undefined ? {} : { continueRunId: continued }) })
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))
     } catch (error: unknown) {
       if (error instanceof DirectError) fail(res, error.status, error.code, error.message)
@@ -317,13 +415,17 @@ export class CodingToolsApi {
       return
     }
     const agent = this.deps.direct.liveAgent(row.id)
+    // A run on This computer is not a subagent of a live chat: it has its own stop.
+    const onHost = child.resource.status !== 'closed' && stopHostRun(id)
     // A closed child, or a chat that is not live (nothing of ours can be running), has nothing to stop.
-    if (child.resource.status !== 'closed' && agent !== undefined) {
-      try {
-        subagentsOf(this.deps.direct.ctx).interrupt(id, { kind: 'ancestor', agent })
-      } catch (error: unknown) {
-        fail(res, 409, 'cannot_stop', errorMessage(error))
-        return
+    if (onHost || (child.resource.status !== 'closed' && agent !== undefined)) {
+      if (!onHost) {
+        try {
+          subagentsOf(this.deps.direct.ctx).interrupt(id as SessionId, { kind: 'ancestor', agent: agent as Agent })
+        } catch (error: unknown) {
+          fail(res, 409, 'cannot_stop', errorMessage(error))
+          return
+        }
       }
       const until = Date.now() + (this.deps.stopWaitMs ?? 3000)
       while (Date.now() < until) {

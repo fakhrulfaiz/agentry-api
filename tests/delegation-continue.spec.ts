@@ -2,7 +2,7 @@
  * A follow-up to a helper or saved agent (`delegate { continue }`) is open work until the child has delivered its answer,
  * so a bot chat keeps following the session and a Kanban card stays in Progress. The ledger, the open set and the card
  * watcher are the real classes; the subagent service stands in for DSH's: `sendMessage` accepts the message and
- * `waitForChildren` settles after the child's answer was delivered to the parent.
+ * `waitForTreeWork` settles after the child's answer was delivered to the parent.
  */
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
@@ -20,7 +20,8 @@ function world() {
     startActivation: vi.fn(async () => ({ childId: 'helper_1', result: new Promise((resolve) => { first = resolve }) })),
     sendMessage: vi.fn(async () => 'msg_1'),
     interrupt: vi.fn(),
-    waitForChildren: vi.fn(() => new Promise<boolean>((resolve) => { joined = () => { resolve(true) } })),
+    rootOf: (agent: unknown) => agent,
+    waitForTreeWork: vi.fn(() => new Promise<boolean>((resolve) => { joined = () => { resolve(true) } })),
   }
   const ctx = { get: (name: string) => name === 'subagents' ? subagents : undefined } as unknown as Context
   const exec = { agent: { session: { id: 'chat_1' } }, signal: new AbortController().signal } as never

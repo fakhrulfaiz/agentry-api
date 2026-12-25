@@ -63,6 +63,10 @@ export interface ExternalRun {
   unreported?: boolean
   /** The user sent the task straight to the tool (not a delegation by the model). */
   direct?: boolean
+  /** The tool is who thinks in this chat (its brain), so this is the reply itself and not work handed over. */
+  brain?: boolean
+  /** The tool called the chat's browser through its relay (`browser-relay.ts`), whatever it named the call. */
+  used_browser?: boolean
 }
 
 /**
@@ -85,6 +89,8 @@ export function runResource(run: ExternalRun, now: number = Math.floor(Date.now(
     ...(run.transcript_id === undefined ? {} : { transcript_id: run.transcript_id }),
     task: run.prompt,
     direct: run.direct === true,
+    brain: run.brain === true,
+    ...(run.used_browser === true || (run.steps ?? []).some(step => step.kind === 'tool_call' && step.name.startsWith('mcp__browser__')) ? { used_browser: true } : {}),
     run_status: run.status,
     failure: run.failure ?? null,
     usage: run.usage ?? null,

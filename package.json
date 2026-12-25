@@ -1,7 +1,7 @@
 {
   "name": "@agentry/api",
   "description": "OpenAI Agents API HTTP gateway for DeepSeek Harness",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publishConfig": {
     "access": "public"
   },
@@ -38,6 +38,9 @@
   "files": [
     "lib/*.js",
     "lib/migrations/*.sql",
+    "lib/sqlite/schema.sql",
+    "profiles/local.patch.yml",
+    "scripts/local-key.ts",
     "lib/agent-library/*.md",
     "cordis.patch.yml",
     "lib/types/**/*.d.ts"
@@ -49,6 +52,7 @@
     }
   },
   "dependencies": {
+    "@agentclientprotocol/sdk": "1.4.0",
     "busboy": "^1.6.0",
     "exceljs": "4.4.0",
     "fflate": "0.8.3",
@@ -273,10 +277,12 @@
   },
   "scripts": {
     "dsh:link": "tsx scripts/link-dsh.ts",
+    "show-token": "sh docker/token.sh .env",
     "keys:create": "tsx scripts/keys-create.ts",
     "check:dsh-pin": "tsx scripts/check-dsh-pin.ts",
     "typecheck": "pnpm check:dsh-pin && pnpm dsh:link && tsc -p tsconfig.typecheck.json && tsc -p tsconfig.test.json",
     "test": "pnpm check:dsh-pin && pnpm dsh:link && vitest run",
+    "test:no-bots": "pnpm check:dsh-pin && pnpm dsh:link && AGENTRY_FEATURES_DISABLE=bots vitest run",
     "build": "pnpm check:dsh-pin && pnpm dsh:link && tsdown && tsc -p tsconfig.types.json"
   }
 }

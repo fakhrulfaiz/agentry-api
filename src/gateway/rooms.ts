@@ -5,7 +5,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { getBot } from '../bot-records.ts'
-import { badRequest, json, listQuery, notFound, readBody, routeParam } from '../http.ts'
+import { AgentsApiRequestError } from '../errors.ts'
+import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import type { WireProjector } from '../history/projector.ts'
 import { RoomQueueError, queueRoomLine } from '../room-queue.ts'
 import {
@@ -24,6 +25,7 @@ import {
   titleRoom,
 } from '../room-routing.ts'
 import type { RoomDirect } from '../room-direct.ts'
+import { parsePage } from '../room-page.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { Store } from '../store/store.ts'
 import type { OAISessionItem, Room, RoomMessage } from '../types.ts'
@@ -31,6 +33,10 @@ import type { GatewayHost } from './host.ts'
 
 /** @returns a 400 for room input errors, else false. */
 function rejectInput(res: ServerResponse, error: unknown): boolean {
+  if (error instanceof AgentsApiRequestError) {
+    writeRequestError(res, error)
+    return true
+  }
   if (!(error instanceof RoomInputError) && !(error instanceof RoomQueueError)) throw error
   badRequest(res, error.message)
   return true
@@ -47,7 +53,7 @@ function roomWire(room: Room): Omit<Room, 'owner_id'> {
 /** Rooms and room turns. */
 export class RoomRoutes {
   constructor(
-    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'schedule'>,
+    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'schedule' | 'ingest' | 'outside'>,
     private readonly turns: RoomTurnsLike,
     private readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>,
   ) {}
@@ -142,6 +148,7 @@ export class RoomRoutes {
         ...(typeof body.kind === 'string' ? { kind: body.kind as 'dm' } : {}),
         ...(typeof body.name === 'string' || body.name === null ? { name: body.name } : {}),
         member_bot_ids: members,
+        ...(body.place === undefined || body.place === null ? {} : { place: body.place as 'app' }),
       })
       json(res, 200, roomWire(room))
     } catch (error) {
@@ -170,13 +177,24 @@ export class RoomRoutes {
       badRequest(res, 'Field "text" is required')
       return
     }
+    const ids: unknown = body.files ?? []
+    if (!Array.isArray(ids) || !ids.every((one): one is string => typeof one === 'string')) {
+      badRequest(res, 'Field "files" must be a list of file ids')
+      return
+    }
+    const botId = room.member_bot_ids[0]
+    const agent = ids.length === 0 || botId === undefined ? undefined : await this.host.store.agents.get(owner, botId)
+    const refusal = agent === undefined ? undefined : this.host.outside.refusal(agent, 'files')
     try {
-      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text })
+      if (refusal !== undefined) throw refusal
+      const files = (await this.host.ingest.validate(owner, ids)).map(row => ({ id: row.id, name: row.name, media_type: row.mediaType, bytes: row.bytes }))
+      const page = parsePage(body.page)
+      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text, files, ...(page === undefined ? {} : { page }) })
       if (message === undefined) {
         notFound(res, 'Room not found')
         return
       }
-      await titleRoom(this.host.store, owner, id, body.text)
+      await titleRoom(this.host.store, owner, id, body.text.trim() === '' ? files[0]?.name ?? '' : body.text)
       // A persisted busy flag without an in-memory turn is stale (an API restart or a
       // failed start), so it must not keep every new line queued forever.
       const running = this.turns.isRunning(id)
@@ -204,6 +222,22 @@ export class RoomRoutes {
     } catch (error) {
       rejectInput(res, error)
     }
+  }
+
+  /** A queued line goes into the running turn; `sent: false` means it waits as before (the turn just ended, or a card is open). */
+  async sendNow(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    const messageId = routeParam(params, 'message_id')
+    const room = await getRoom(this.host.store, owner, id)
+    const line = room === undefined ? undefined : await this.host.store.roomMessages.get(owner, messageId)
+    if (room === undefined || line === undefined || line.room_id !== id || line.role !== 'user') {
+      notFound(res, 'Message not found')
+      return
+    }
+    // A line for another agent (`@codex ...`, or a bot that runs on one) is never for the bot's own model.
+    const forAgent = await this.#direct?.takes(owner, room, line) === true
+    const sent = !forAgent && await this.turns.sendNow?.(owner, id, messageId) === true
+    json(res, 200, { id: messageId, object: 'room.message.sent', sent })
   }
 
   async stop(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

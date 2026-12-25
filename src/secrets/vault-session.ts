@@ -52,6 +52,10 @@ export class SecretMasker {
     return this.#values.size
   }
 
+  names(): string[] {
+    return [...new Set(this.#values.values())]
+  }
+
   mask(text: string): string {
     if (this.#values.size === 0 || text === '') return text
     let out = text
@@ -85,6 +89,11 @@ export function setVaultSandboxRunner(run: SandboxRunner | undefined): void {
 export function maskerFor(sessionId: string): SecretMasker | undefined {
   const state = sessions.get(sessionId)
   return state !== undefined && state.masker.size > 0 ? state.masker : undefined
+}
+
+/** Names of the Vault secrets that live sessions hold in a sandbox. */
+export function secretsInSandbox(sandboxId: string): string[] {
+  return [...new Set([...sessions.values()].flatMap(state => state.sandboxId === sandboxId ? state.masker.names() : []))]
 }
 
 /** The sandbox's helper restarted (its `/tmp` may be empty): rewrite the files of its sessions before their next tool. */
@@ -174,11 +183,11 @@ export async function mountVaultSession(agentCtx: Context, options: VaultSession
   const ctx = agentCtx as unknown as {
     get?: (name: string, strict?: boolean) => unknown
     on?: (event: string, listener: unknown) => void
-    systemPrompt?: { section: (s: { name: string; order: number; text: () => string }) => void }
+    systemPrompt?: { section: (s: { name: string; order: number; text: () => string; interpolate?: boolean }) => void }
   }
   let names: Listed[] = initial.map(s => ({ name: s.name, note: s.note, ...(s.login === undefined ? {} : { login: s.login }) }))
   if (ctx.get?.('systemPrompt', false) !== undefined) {
-    ctx.systemPrompt!.section({ name: SECTION, order: SECTION_ORDER, text: () => names.length === 0 && options.sandbox !== undefined ? 'Vault: if a task needs a key or token you do not have, call secret_request with its name and why; the person saves it and it appears in $DSH_SECRETS_DIR.' : promptText(names, options.sandbox !== undefined) })
+    ctx.systemPrompt!.section({ name: SECTION, order: SECTION_ORDER, interpolate: false, text: () => names.length === 0 && options.sandbox !== undefined ? 'Vault: if a task needs a key or token you do not have, call secret_request with its name and why; the person saves it and it appears in $DSH_SECRETS_DIR.' : promptText(names, options.sandbox !== undefined) })
   }
   if (sessionId === undefined || typeof ctx.on !== 'function') return
   const state: SessionState = { owner: options.owner, sandboxId: options.sandbox?.sandboxId, masker: new SecretMasker(), written: 0 }

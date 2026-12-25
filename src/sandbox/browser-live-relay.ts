@@ -222,9 +222,11 @@ function relayCommands(line) {
     return [{ method: 'Emulation.clearDeviceMetricsOverride', params: {} }]
   }
   if (msg.type !== 'input' || !Array.isArray(msg.commands)) return []
-  const allowed = ['Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Emulation.setDeviceMetricsOverride']
+  const allowed = ['Input.dispatchMouseEvent', 'Input.dispatchKeyEvent', 'Input.insertText', 'Emulation.setDeviceMetricsOverride', 'Page.navigate', 'Page.reload', 'Runtime.evaluate']
+  // Navigation only to a web address, and only the page's own back and forward as a script.
+  const fits = (c) => c.method === 'Page.navigate' ? ['http://', 'https://'].some((p) => String(c.params.url).toLowerCase().startsWith(p)) : c.method === 'Runtime.evaluate' ? c.params.expression === 'history.back()' || c.params.expression === 'history.forward()' : true
   return msg.commands
-    .filter((c) => c && typeof c === 'object' && allowed.includes(c.method) && c.params && typeof c.params === 'object' && !Array.isArray(c.params))
+    .filter((c) => c && typeof c === 'object' && allowed.includes(c.method) && c.params && typeof c.params === 'object' && !Array.isArray(c.params) && fits(c))
     .slice(0, 100)
     .map((c) => ({ method: c.method, params: c.params }))
 }

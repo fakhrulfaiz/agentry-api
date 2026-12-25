@@ -22,10 +22,12 @@ import { writeEvent, writeSSEHeaders } from '../sse.ts'
 import type { EnvironmentRecord } from '../environment-types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+import { HOST_PROVIDER } from '../local/computer.ts'
+import type { HostTerminalHub } from '../local/host-terminals.ts'
 
 /** Environment start/stop/reset, terminals and port preview. */
 export class TerminalRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'browserLive' | 'browserProbes' | 'getEnvironment' | 'sandboxFailure' | 'sandboxes' | 'snapshotTarget' | 'store' | 'terminals'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'browserLive' | 'browserProbes' | 'getEnvironment' | 'hostTerminals' | 'sandboxFailure' | 'sandboxes' | 'snapshotTarget' | 'store' | 'terminals'>) {}
 
   /**
    * Start, stop or reset an environment's sandbox (Agentry Sandbox only; `local` has no lifecycle).
@@ -131,7 +133,27 @@ export class TerminalRoutes {
     }
   }
 
+  /** The terminal hub of an environment: this computer's own shells for a `host` environment, else the sandbox hub. */
+  hubFor(record: EnvironmentRecord): Pick<HostTerminalHub, 'attach' | 'input' | 'resize' | 'close'> {
+    return record.provider === HOST_PROVIDER ? this.host.hostTerminals : this.host.terminals
+  }
+
+  /** `POST .../terminals` on "This computer": the person's own shell in the environment's folder. */
+  async openHostTerminal(req: IncomingMessage, res: ServerResponse, record: EnvironmentRecord, owner: OwnerId): Promise<void> {
+    const body = await readBody(req).catch(() => ({})) as { cols?: unknown; rows?: unknown }
+    const cwd = record.provider_metadata['workspace_directory']
+    if (cwd === undefined) return badRequest(res, `environment ${record.id} has no folder`)
+    try {
+      const id = await this.host.hostTerminals.open(owner, record.id, { cwd, cols: body.cols, rows: body.rows })
+      json(res, 200, { id, object: 'environment.terminal', environment_id: record.id })
+    } catch (error) {
+      this.terminalError(res, error)
+    }
+  }
+
   async openTerminal(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const stored = await this.host.store.environments.get(owner, routeParam(params, 'environment_id'))
+    if (stored?.provider === HOST_PROVIDER) return this.openHostTerminal(req, res, stored, owner)
     const target = await this.terminalTarget(res, params, owner)
     if (!target) return
     const body = await readBody(req).catch(() => ({})) as { cols?: unknown; rows?: unknown }
@@ -151,7 +173,8 @@ export class TerminalRoutes {
 
   async streamTerminal(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const environmentId = routeParam(params, 'environment_id')
-    if (!await this.host.store.environments.get(owner, environmentId)) {
+    const stored = await this.host.store.environments.get(owner, environmentId)
+    if (!stored) {
       notFound(res, 'environment not found')
       return
     }
@@ -159,7 +182,7 @@ export class TerminalRoutes {
     try {
       writeSSEHeaders(res)
       const open = (): boolean => !res.writableEnded && !res.destroyed
-      detach = this.host.terminals.attach(owner, environmentId, routeParam(params, 'terminal_id'), (event) => {
+      detach = this.hubFor(stored).attach(owner, environmentId, routeParam(params, 'terminal_id'), (event) => {
         if (!open()) return
         if (event.kind === 'output') writeEvent(res, 'output', { data: Buffer.from(event.data).toString('base64') })
         else writeEvent(res, 'exit', { code: event.code })
@@ -178,16 +201,18 @@ export class TerminalRoutes {
 
   async terminalCall(req: IncomingMessage | undefined, res: ServerResponse, params: Record<string, string>, owner: OwnerId, action: 'input' | 'resize' | 'close'): Promise<void> {
     const environmentId = routeParam(params, 'environment_id')
-    if (!await this.host.store.environments.get(owner, environmentId)) {
+    const stored = await this.host.store.environments.get(owner, environmentId)
+    if (!stored) {
       notFound(res, 'environment not found')
       return
     }
+    const hub = this.hubFor(stored)
     const id = routeParam(params, 'terminal_id')
     try {
       const body = req ? await readBody(req).catch(() => ({})) as { data?: unknown; cols?: unknown; rows?: unknown } : {}
-      if (action === 'input') await this.host.terminals.input(owner, environmentId, id, body.data)
-      else if (action === 'resize') await this.host.terminals.resize(owner, environmentId, id, body.cols, body.rows)
-      else this.host.terminals.close(owner, environmentId, id)
+      if (action === 'input') await hub.input(owner, environmentId, id, body.data)
+      else if (action === 'resize') await hub.resize(owner, environmentId, id, body.cols, body.rows)
+      else hub.close(owner, environmentId, id)
       json(res, 200, { id, object: 'environment.terminal', ...(action === 'close' ? { deleted: true } : {}) })
     } catch (error) {
       this.terminalError(res, error)

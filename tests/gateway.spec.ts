@@ -1,3 +1,4 @@
+import { botsEnabled } from './support/features.ts'
 import { healthResponse } from '../src/index.ts'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { EventEmitter } from 'node:events'
@@ -30,6 +31,7 @@ import { fakeLlm, fakeModel, type FakeModel } from './support/fake-model.ts'
 vi.mock('@deepseek-ai/dsh-mcp-client', () => ({
   Config: (input: Record<string, unknown>) => ({ ...input }),
   name: 'mcp-client',
+  apply: () => undefined,
 }))
 
 const servers: Server[] = []
@@ -89,7 +91,7 @@ function fakeContext(options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
-  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
+  activationCalls: Array<{ label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }>
 } {
   mountedAgentTools.length = 0
   mountedPresets.length = 0
@@ -99,7 +101,7 @@ function fakeContext(options?: {
   const restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }> = []
   const promptSections: Array<{ name: string; order: number; text: string }> = []
   const pluginCalls: Array<Record<string, unknown>> = []
-  const activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }> = []
+  const activationCalls: Array<{ label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }> = []
   const ctx = {
     agents: {
       create: async ({
@@ -112,7 +114,7 @@ function fakeContext(options?: {
           systemPrompt?: { section: (section: { name: string; order: number; text: string }) => void; getSectionOrder: (name: string) => number }
           plugin: (plugin: unknown, config: Record<string, unknown>) => Promise<void>
           subagents?: {
-            startActivation: (spec: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => Promise<{ childId: string; result: Promise<unknown> }>
+            startActivation: (spec: { label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }) => Promise<{ childId: string; result: Promise<unknown> }>
           }
           tools: {
             register: (definition: { name: string; execute: (args: unknown, exec: { callId: string; signal: AbortSignal }) => Promise<unknown> }) => () => void
@@ -151,8 +153,8 @@ function fakeContext(options?: {
               pluginCalls.push(config)
             },
             subagents: {
-              startActivation: async ({ label, request }: { label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }) => {
-                activationCalls.push({ label, request })
+              startActivation: async (spec: { label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }) => {
+                activationCalls.push(spec)
                 return { childId: 'session_child', result: Promise.resolve({ status: 'completed' }) }
               },
             },
@@ -165,7 +167,7 @@ function fakeContext(options?: {
               },
               restrict: (filter) => {
                 if (filter.deny?.includes('missing_host_tool') || filter.allow?.includes('missing_host_tool')) {
-                  throw new Error('tools.restrict() names unknown global tool "missing_host_tool"; known global tools: web_search, web_fetch')
+                  throw new Error('tools.restrict() names unknown inherited tool "missing_host_tool"; known inherited tools: web_search, web_fetch')
                 }
                 restrictCalls.push(filter)
                 return () => undefined
@@ -232,7 +234,7 @@ function gateway(apiKey = '', options?: {
   restrictCalls: Array<{ allow?: readonly string[]; deny?: readonly string[] }>
   promptSections: Array<{ name: string; order: number; text: string }>
   pluginCalls: Array<Record<string, unknown>>
-  activationCalls: Array<{ label: string; request: { agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } } }>
+  activationCalls: Array<{ label: string; agentPreset: string; prompt: Array<{ text: string }>; agentOptions: { model: string } }>
 } {
   const { ctx, agents, registeredTools, restrictCalls, promptSections, pluginCalls, activationCalls } = fakeContext(options)
   const store = new MemoryStore()
@@ -366,10 +368,11 @@ describe('AgentsGateway', () => {
     const { base, store, agents } = gateway()
     const root = await base
     expect((await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: '{}' })).status).toBe(400)
-    expect((await fetch(`${root}/v1/agents/sessions`, {
+    const unnamed = await (await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
       body: JSON.stringify({ agent: { instructions: 'x' } }),
-    })).status).toBe(400)
+    })).json() as { agent: { model: string } }
+    expect(unnamed.agent.model).toBe('deepseek-flash')
     expect((await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
       body: JSON.stringify({ agent_id: 'missing' }),
@@ -663,6 +666,7 @@ describe('AgentsGateway', () => {
     const chunks: Buffer[] = []
     const res = {
       setHeader() {},
+      once() {},
       writeHead(_status: number, _headers?: unknown) {},
       write(chunk: string | Buffer) {
         chunks.push(Buffer.from(chunk))
@@ -683,6 +687,7 @@ describe('AgentsGateway', () => {
     const prefixChunks: Buffer[] = []
     const prefixRes = {
       setHeader() {},
+      once() {},
       writeHead() {},
       write(chunk: string | Buffer) {
         prefixChunks.push(Buffer.from(chunk))
@@ -712,6 +717,7 @@ describe('AgentsGateway', () => {
     const streamChunks: Buffer[] = []
     const streamRes = {
       setHeader() {},
+      once() {},
       writeHead() {},
       flushHeaders() {},
       write(chunk: string | Buffer) {
@@ -737,6 +743,7 @@ describe('AgentsGateway', () => {
     const jsonChunks: Buffer[] = []
     const jsonRes = {
       setHeader() {},
+      once() {},
       writeHead() {},
       write(chunk: string | Buffer) {
         jsonChunks.push(Buffer.from(chunk))
@@ -949,7 +956,7 @@ describe('AgentsGateway', () => {
         environment: { type: 'none' },
       }),
     })).status).toBe(200)
-    expect(restrictCalls).toEqual([{ deny: ['web_search', 'plugin_manager', ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] }])
+    expect(restrictCalls).toEqual([{ deny: ['web_search', 'plugin_manager', ...(botsEnabled ? [] : ['agentry_bots']), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] }])
 
     expect((await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -961,7 +968,7 @@ describe('AgentsGateway', () => {
         environment: { type: 'none' },
       }),
     })).status).toBe(200)
-    expect(restrictCalls.at(-1)).toEqual({ allow: ['web_fetch'], deny: ['web_search', 'plugin_manager', ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] })
+    expect(restrictCalls.at(-1)).toEqual({ allow: ['web_fetch'], deny: ['web_search', 'plugin_manager', ...(botsEnabled ? [] : ['agentry_bots']), ...OLD_DELEGATION_TOOLS, ...REPLACED_CONTROL_TOOLS] })
 
     await expectSetupFailed(store, await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -988,6 +995,7 @@ describe('AgentsGateway', () => {
       name: 'agents-api:instructions',
       order: 10,
       text: 'be brief',
+      interpolate: false,
     }])
 
     promptSections.length = 0
@@ -1617,6 +1625,7 @@ describe('session create answers before the agent setup finishes', () => {
   const message = (text: string) => ({
     events: [{ type: 'agent.session.input.message', input: [{ role: 'user', content: [{ type: 'input_text', text }] }] }],
   })
+  const CANCEL = { events: [{ type: 'agent.session.input.cancel' }] }
   const texts = (agent: FakeAgent | undefined): string[] => (agent?.followup.mock.calls ?? [])
     .map(call => JSON.stringify(call[0]))
   const settled = async <T>(promise: Promise<T>): Promise<boolean> => {
@@ -1677,7 +1686,7 @@ describe('session create answers before the agent setup finishes', () => {
     expect(sent[1]).toContain('second')
   })
 
-  it('holds a cancel sent during setup, then drops the queued first message', async () => {
+  it('answers a cancel sent during setup at once, and drops the queued first message', async () => {
     const slow = gate()
     const { base, agents, store } = gateway('', { createGate: slow.promise })
     const root = await base
@@ -1685,15 +1694,51 @@ describe('session create answers before the agent setup finishes', () => {
       method: 'POST',
       body: JSON.stringify({ agent: { model: 'deepseek-chat' }, input: 'never mind' }),
     })).json() as { id: string }
-    const cancel = fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify({ events: [{ type: 'agent.session.input.cancel' }] }) })
-    expect(await settled(cancel)).toBe(false)
-    slow.open()
-    const answered = await cancel
+    // The setup never ends here: Stop must not wait for it.
+    const answered = await fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(CANCEL), signal: AbortSignal.timeout(2000) })
     expect(answered.status).toBe(200)
     expect(await answered.json()).toMatchObject({ status: 'idle' })
+    expect(await (await fetch(`${root}/v1/agents/sessions/${id}`)).json()).toMatchObject({ status: 'idle' })
+    slow.open()
+    await vi.waitFor(() => { expect(agents.get(id)).toBeDefined() })
+    await new Promise(resolve => setTimeout(resolve, 30))
     expect(agents.get(id)?.followup).not.toHaveBeenCalled()
-    expect(agents.get(id)?.cancel).toHaveBeenCalledOnce()
-    await vi.waitFor(async () => { expect((await store.sessions.get(id, TEST_OWNER))?.status).toBe('idle') })
+    expect((await store.sessions.get(id, TEST_OWNER))?.status).toBe('idle')
+  })
+
+  it('a cancel drops a message still waiting for the agent; a later message goes through', async () => {
+    const slow = gate()
+    const { base, agents } = gateway('', { createGate: slow.promise })
+    const root = await base
+    const events = (body: unknown) => fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(body) })
+    const { id } = await (await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent: { model: 'deepseek-chat' } }) })).json() as { id: string }
+    const waiting = events(message('taken back'))
+    expect(await settled(waiting)).toBe(false)
+    expect((await events(CANCEL)).status).toBe(200)
+    const later = events(message('sent after'))
+    expect(await settled(later)).toBe(false)
+    slow.open()
+    const refused = await waiting
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).toMatchObject({ error: { code: 'message_cancelled' } })
+    expect((await later).status).toBe(200)
+    expect(texts(agents.get(id))).toHaveLength(1)
+    expect(texts(agents.get(id))[0]).toContain('sent after')
+  })
+
+  it('answers 503 when a chat takes too long to start, and does not send the message later', async () => {
+    const slow = gate()
+    const { base, api, agents } = gateway('', { createGate: slow.promise })
+    const root = await base
+    ;(api as unknown as { sessionEvents: { startWaitMs: number } }).sessionEvents.startWaitMs = 40
+    const { id } = await (await fetch(`${root}/v1/agents/sessions`, { method: 'POST', body: JSON.stringify({ agent: { model: 'deepseek-chat' } }) })).json() as { id: string }
+    const answered = await fetch(`${root}/v1/agents/sessions/${id}/events`, { method: 'POST', body: JSON.stringify(message('too slow')), signal: AbortSignal.timeout(2000) })
+    expect(answered.status).toBe(503)
+    expect(await answered.json()).toMatchObject({ error: { code: 'session_start_timeout' } })
+    slow.open()
+    await vi.waitFor(() => { expect(agents.get(id)).toBeDefined() })
+    await new Promise(resolve => setTimeout(resolve, 30))
+    expect(agents.get(id)?.followup).not.toHaveBeenCalled()
   })
 
   it('marks the session failed and emits error and failed events when setup fails', async () => {
@@ -2277,11 +2322,9 @@ describe('saved-agent delegation', () => {
     expect(acquire).toHaveBeenCalledWith(TEST_OWNER, writer.id, undefined)
     expect(activationCalls).toMatchObject([{
       label: 'Writer',
-      request: {
-        agentPreset: delegatePresetId(TEST_OWNER, writer.id),
-        prompt: [{ text: 'Draft the notes' }],
-        agentOptions: { model: 'm2' },
-      },
+      agentPreset: delegatePresetId(TEST_OWNER, writer.id),
+      prompt: [{ text: 'Draft the notes' }],
+      agentOptions: { model: 'm2' },
     }])
     expect(JSON.parse(await call({ to: 'Nobody (Yours)', task: 'x' }, exec) as string)).toMatchObject({ error: /Unknown target/ })
 

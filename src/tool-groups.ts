@@ -82,9 +82,23 @@ export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = [
   {
     id: 'bot_departments',
     block: 'kind',
-    label: 'Bot departments',
-    summary: 'Create, rename and delete the folders bots are filed in.',
-    tools: ['bot_department_list', 'bot_department_create', 'bot_department_rename', 'bot_department_delete'],
+    label: 'Bot departments and settings',
+    summary: 'Create, rename and delete the folders bots are filed in, and change the settings of bots.',
+    tools: ['agentry_bots', 'bot_department_list', 'bot_department_create', 'bot_department_rename', 'bot_department_delete'],
+  },
+  {
+    id: 'workflows',
+    block: 'kind',
+    label: 'Workflows',
+    summary: 'Build, run, test and repair workflows.',
+    tools: ['agentry_workflows'],
+  },
+  {
+    id: 'kanban',
+    block: 'kind',
+    label: 'Kanban board',
+    summary: 'Read the board, add cards, start them and send them back.',
+    tools: ['agentry_kanban'],
   },
   {
     id: 'routines',
@@ -183,15 +197,15 @@ export function groupOfTool(tool: string, extra?: ReadonlyMap<string, string>): 
 
 /**
  * What the server defaults are when config says nothing: every group loaded (what agents had before
- * groups existed), except the bot-only tools for plain saved agents (they never use them) and the bot-department tools,
+ * groups existed), except workflows and Kanban (each switched on per agent or bot), the bot-only tools for plain saved agents (they never use them) and the bot-department tools,
  * which only the built-in Agentry bot and assistant keep.
  */
 export function shippedDefaults(): Record<ToolKind, Record<string, ToolMode>> {
   const all = (): Record<string, ToolMode> => Object.fromEntries(TOOL_GROUP_IDS.map(id => [id, 'loaded' as ToolMode]))
   return {
     // Plain saved agents leave out the bot-only tools; bots have everything but the department tools.
-    agent: { ...all(), bots: 'off', bot_departments: 'off' },
-    bot: { ...all(), bot_departments: 'off' },
+    agent: { ...all(), bots: 'off', bot_departments: 'off', workflows: 'off', kanban: 'off' },
+    bot: { ...all(), bot_departments: 'off', workflows: 'off', kanban: 'off' },
     builtin: all(),
   }
 }
@@ -267,6 +281,11 @@ export function hiddenToolNames(modes: Readonly<Record<string, ToolMode>>): stri
   const names: string[] = []
   for (const group of TOOL_GROUPS) if (modes[group.id] === 'off') names.push(...group.tools)
   return names
+}
+
+/** The tools of the bot groups (`bots`, `bot_departments`): hidden for every chat while the `bots` feature is off. */
+export function botGroupToolNames(): string[] {
+  return TOOL_GROUPS.filter(group => group.id === 'bots' || group.id === 'bot_departments').flatMap(group => [...group.tools])
 }
 
 /**

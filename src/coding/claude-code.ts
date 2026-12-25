@@ -3,6 +3,9 @@
  * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
+import { BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines, sdkArgs, sdkServers } from './claude-control.ts'
+import { SCREEN_NOTE } from '../screen/brain-screen.ts'
+import { BRIDGE_NOTE } from './agentry-tools.ts'
 import { SCREEN_SERVER_NAME } from './screen.ts'
 import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
@@ -73,14 +76,22 @@ export function claudeCodeAdapter(): CodingAdapter {
         '--settings', NO_ATTRIBUTION,
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
         ...(input.model === undefined ? [] : ['--model', input.model]),
+        ...(input.host === undefined ? [] : CONTROL_ARGS),
+        // One note for what the host lends (the flag is given once), on one line: a `claude.cmd` cannot carry a line break.
+        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE].filter(note => note !== undefined).join(' ')]),
+        ...sdkArgs(sdkServers(input.host)),
         // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
         ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
       ]
     },
-    screen(server, hiddenTools) {
+    screen(server, hiddenTools, more = {}) {
+      const servers = Object.fromEntries([
+        ...(server === undefined ? [] : [[SCREEN_SERVER_NAME, server] as const]),
+        ...Object.entries(more),
+      ].map(([name, value]) => [name, { type: 'stdio', command: value.command, args: value.args, env: value.env }]))
       return [
-        '--disallowedTools', ...hiddenTools.map(tool => `mcp__${SCREEN_SERVER_NAME}__${tool}`),
-        '--mcp-config', JSON.stringify({ mcpServers: { [SCREEN_SERVER_NAME]: { type: 'stdio', command: server.command, args: server.args, env: server.env } } }),
+        ...(server === undefined ? [] : ['--disallowedTools', ...hiddenTools.map(tool => `mcp__${SCREEN_SERVER_NAME}__${tool}`)]),
+        '--mcp-config', JSON.stringify({ mcpServers: servers }),
       ]
     },
     env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
@@ -94,14 +105,19 @@ export function claudeCodeAdapter(): CodingAdapter {
     },
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       io.session(input.resume ?? input.sessionId)
-      io.write(input.task)
-      io.endInput()
+      // With a host the input stays open for its answers until the run reports its result.
+      const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) })
+      if (control === undefined) {
+        io.write(input.task)
+        io.endInput()
+      } else io.write(openingLines(input.task, sdkServers(input.host)))
       const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
       let result: Record<string, unknown> | undefined
       let rejected: { resetsAt: number | null } | undefined
       for await (const line of io.lines) {
-        parser.write(`${line}\n`)
         const frame = frameOf(line)
+        if (frame !== undefined && control?.handle(frame) === true) continue
+        parser.write(`${line}\n`)
         if (frame?.['type'] === 'system' && frame['subtype'] === 'init' && typeof frame['session_id'] === 'string') io.session(frame['session_id'])
         else if (frame?.['type'] === 'rate_limit_event') {
           const window = windowOfRateLimit(object(frame['rate_limit_info']) ?? {})
@@ -111,10 +127,12 @@ export function claudeCodeAdapter(): CodingAdapter {
           }
         } else if (frame?.['type'] === 'result') {
           result = frame
+          if (control !== undefined) { control.close(); io.endInput() }
           const usage = usageOfResult(frame)
           if (usage !== undefined) io.usage(usage)
         }
       }
+      control?.close()
       parser.end()
       // A window the tool rejected is the reason only when the run did not finish.
       if (result !== undefined) return outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)

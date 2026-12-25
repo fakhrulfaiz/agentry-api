@@ -2,7 +2,7 @@
 
 import type { PublishedSnapshot } from './live.ts'
 
-export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'code' | 'http' | 'set' | 'app' | 'condition' | 'switch' | 'wait' | 'approval' | 'output' | 'text' | 'note' | 'shape'
+export type WorkflowNodeKind = 'trigger' | 'prompt' | 'agent' | 'llm' | 'code' | 'http' | 'set' | 'app' | 'addon' | 'tool' | 'condition' | 'switch' | 'wait' | 'approval' | 'output' | 'text' | 'note' | 'shape'
 export type WorkflowTriggerType = 'manual' | 'schedule' | 'webhook' | 'message' | 'workflow'
 export type WorkflowOutputTarget = 'notify'
 

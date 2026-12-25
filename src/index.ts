@@ -19,8 +19,14 @@
  * @module @agentry/api
  */
 
+import { screenActivity } from './screen/computer-use.ts'
+import { hostComputerUse } from './screen/host-switch.ts'
 import { fileURLToPath } from 'node:url'
-import { dirname, join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { createHostBrowserProvider, resolvePlaywrightMcp } from './browser/host-browser.ts'
+import { createHostProvider, defaultThisComputerFolder, HOST_PROVIDER } from './local/computer.ts'
 import { loadBuiltins, type BuiltinSkill } from './skills/resolve.ts'
 import { ComposioRelay, RELAY_ROUTE_PATH, relayEnabled } from './composio-relay.ts'
 import { resolveToolsConfig, type ToolsConfigInput } from './tool-presets.ts'
@@ -28,8 +34,10 @@ import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_COMPOSIO_MCP_URL } from './mount-owner-composio.ts'
 import { validateSecretsKey } from './secrets/owner-secrets.ts'
 import { DEFAULT_IMPORT_HOSTS } from './agent-import/fetch.ts'
+import { LogBook } from './ops/logs.ts'
+import type { SessionLogs } from './ops/session-files.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import { Context } from '@deepseek-ai/cordis'
+import { Context, Logger } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-agent'
@@ -44,27 +52,32 @@ import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { firstThen, type Authenticator, type OwnerId } from './auth/authenticator.ts'
 import { API_KEY_HASH_PATTERN, createApiKeyAuthenticator, type ApiKeyEntry } from './auth/api-keys.ts'
 import { createKeycloakAuthenticator } from './auth/keycloak.ts'
+import { DeviceKeys } from './devices/devices.ts'
+import { LOCAL_OWNER } from './local/bootstrap.ts'
 import { createStaticKeyAuthenticator } from './auth/static-key.ts'
 import { claimAgent, installApprovalBridge } from './approvals/approval-bridge.ts'
 import { CallTracker } from './approvals/levels.ts'
 import { bridgeChildSessionEvent, mintEventId } from './bridge.ts'
 import { createLocalProvider, directorySegment } from './environment/local.ts'
 import { resolveAdmins } from './gateway/machines.ts'
-import { createAgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
+import { createRoutedSandboxProvider } from './sandbox/routed-provider.ts'
+import { SandboxServices } from './sandbox/services.ts'
 import { setCodingHost } from './coding/host.ts'
 import { collectSandboxLeftover } from './sandbox/leftover.ts'
 import { codingConfig } from './coding/service.ts'
-import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike, type SandboxPresets } from './sandbox/presets.ts'
+import { agentryPresetRows, codingRows, createSandboxPresets, setSandboxCredentials, setSandboxPrepare, type PresetRegistryLike } from './sandbox/presets.ts'
 import { createDelegatePresets, type DelegatePresets } from './delegate/presets.ts'
 import { helperAgentOf, setDelegateRuntimeHost } from './delegate/host.ts'
 import { copySkillsInto } from './sandbox/skills-copy.ts'
 import { invalidateSandbox, setVaultSandboxRunner } from './secrets/vault-session.ts'
-import { createSandboxApi, runInEnvd } from '@agentry/sandbox/client'
+import { runInEnvd } from '@agentry/sandbox/client'
 import { SandboxRegistry } from './sandbox/registry.ts'
 import { DEFAULT_ALLOWED_MEDIA_TYPES, stagingDirectory, validateUploads, type UploadsConfig } from './files/config.ts'
 import { createFilesystemFileStore, type FileStore } from './files/file-store.ts'
 import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
+import { packageVersion, resolveServerIdentity } from './server-identity.ts'
+import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
@@ -80,6 +93,7 @@ import { CodeboxRemovedError, resolveRuntimeConfig, type RuntimeConfigInput } fr
 import { SessionRegistry } from './session-registry.ts'
 import { migrate } from './store/migrate.ts'
 import { openPostgresStore } from './store/postgres.ts'
+import { openSqliteStore } from './store/sqlite/open.ts'
 import { StoreStartError, type Store } from './store/store.ts'
 import { channelStartError, resolveChannels, type ChannelHealth, type ResolvedChannelsConfig } from './channels/config.ts'
 import { startChannelRuntime } from './channels/runtime.ts'
@@ -100,6 +114,7 @@ export * from './schedule-resolver.ts'
 export * from './approvals/approval-bridge.ts'
 export * from './session-resource.ts'
 export * from './gateway.ts'
+export { FEATURE_IDS, FeatureConfigError, resolveFeatures, type FeatureId, type Features } from './features.ts'
 export * from './channels/catalog.ts'
 export * from './channels/config.ts'
 export * from './errors.ts'
@@ -273,12 +288,18 @@ export interface Config extends RuntimeConfigInput {
     /** Most step attempts one run may make (default 500). */
     maxStepsPerRun?: number
   }
+  /** Optional areas, all on by default: `features: { bots: false }`. `AGENTRY_FEATURES_DISABLE` (comma list) wins. Unknown ids fail startup. */
+  features?: Partial<Record<FeatureId, boolean>>
+  /** Model providers whose models are whole agents that run outside Agentry (default none). Agents choose one with `runs_on`; see `src/self-contained.ts`. */
+  selfContainedProviders?: string[]
   /** API path prefix (default `/v1`). */
   prefix?: string
-  /** Agentry's Postgres database. Required. */
+  /** Agentry's database: exactly one of `url` (Postgres, the server edition) or `file` (SQLite, the local edition). */
   database?: {
-    /** Connection URL, for example `postgres://agentry:…@postgres:5432/agentry`. */
-    url: string
+    /** Postgres connection URL, for example `postgres://agentry:…@postgres:5432/agentry`. */
+    url?: string
+    /** SQLite database file; a relative path is under the DSH home (`DSH_HOME`, default `~/.dsh`). */
+    file?: string
   }
   /** Rejected with `CodeboxRemovedError`: Codebox was removed. */
   codebox?: unknown
@@ -297,7 +318,26 @@ export type ResolvedConfig = Omit<Config, 'auth' | 'prefix' | 'database' | 'code
   composio: { serverLabel: string; approvalVerbs: string[]; approvalSlugs: string[]; mcpUrl: string }
   uploads: UploadsConfig
   prefix: string
-  database: { url: string }
+  database: DatabaseConfig
+}
+
+/** Where Agentry keeps its records: Postgres (server edition) or a SQLite file (local edition). */
+export type DatabaseConfig = { url: string } | { file: string }
+
+/**
+ * Pick the database from `database.url` / `database.file` (env `AGENTRY_DATABASE_URL` / `AGENTRY_DATABASE_FILE` in the bundled patch).
+ * @param database - the `database` block; blank values count as unset.
+ * @returns the one that is set; a relative file resolves against the DSH home.
+ * @throws when neither or both are set.
+ */
+export function resolveDatabase(database: { url?: string | null; file?: string | null }): DatabaseConfig {
+  const url = database.url?.trim() ?? ''
+  const file = database.file?.trim() ?? ''
+  if (url !== '' && file !== '') throw new Error('agents-api: set either "database.url" (Postgres) or "database.file" (SQLite), not both')
+  if (url === '' && file === '') throw new Error('agents-api: "database.url" (Postgres) or "database.file" (SQLite) is required')
+  if (url !== '') return { url }
+  const home = process.env['DSH_HOME']?.trim()
+  return { file: resolve(home === undefined || home === '' ? join(process.env['HOME'] ?? '', '.dsh') : home, file) }
 }
 
 /** Installed skills folder when `skills.dir` is not set. */
@@ -393,8 +433,11 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
     maxStepsPerRun: z.number().default(500),
   }).default({ maxConcurrentSteps: 4, stepTimeoutMs: 1_800_000, scheduleTickMs: 30_000, maxStepsPerRun: 500 }),
   prefix: z.string().default('/v1'),
+  features: z.dict(z.boolean()).default(ABSENT),
+  selfContainedProviders: z.array(z.string()).default([]),
   database: z.object({
-    url: z.string().required(),
+    url: z.string(),
+    file: z.string(),
   }).required(),
   // Declared only so the transform can reject them by name.
   dataDir: z.any(),
@@ -415,6 +458,7 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   }).default(ABSENT),
 }), (config) => {
   validateAuth(config.auth as ResolvedAuthConfig | undefined)
+  const database = resolveDatabase(config.database as { url?: string | null; file?: string | null })
   if (typeof config.workspaces !== 'string' || config.workspaces.trim() === '') throw new Error('agents-api: "workspaces" must not be empty')
   const ttl = (config.skills as { cacheTtlSeconds: number }).cacheTtlSeconds
   if (!Number.isFinite(ttl) || ttl < 0) throw new Error('agents-api: "skills.cacheTtlSeconds" must be a finite number >= 0')
@@ -431,7 +475,8 @@ export const Config: z<Config, ResolvedConfig> = z.transform(z.object({
   if (config.dataDir !== undefined && config.dataDir !== null) {
     throw new Error('agents-api: "dataDir" was removed; agents, environments, and the session index live in Postgres (database.url)')
   }
-  return { ...config, channels: resolveChannels(config.channels) }
+  resolveFeatures({ config: config.features ?? {} })
+  return { ...config, database, features: config.features ?? {}, channels: resolveChannels(config.channels) }
 }, true) as unknown as z<Config, ResolvedConfig>
 
 /** Roles accepted in `auth.apiKeys[].roles`. */
@@ -517,6 +562,28 @@ export function createAuthenticator(auth: ResolvedAuthConfig, warn: (message: st
 export function apply(ctx: Context, config: ResolvedConfig): void {
   const prefix = config.prefix
   const runtime = resolveRuntimeConfig(config)
+  // Private to the service: not below the folders agents work in.
+  const identityDir = 'file' in config.database
+    ? dirname(config.database.file)
+    : (config.uploads.dir?.trim() || join(process.env['DSH_HOME']?.trim() || join(process.env['HOME'] ?? '', '.dsh'), 'agentry'))
+  // First, so the log on disk has the whole start.
+  const logs = new LogBook(join(identityDir, 'logs'))
+  const logFormat = { colors: false as const, maxLength: 8000 }
+  ctx.logger.exporter({
+    ...logFormat,
+    levels: logs.levels,
+    export: (message) => {
+      let text: string
+      try {
+        text = Logger.format(logFormat as never, message)
+      } catch {
+        // A value that cannot be written as JSON.
+        text = message.args.map(String).join(' ')
+      }
+      logs.write({ at_ms: message.ts, level: message.type, source: message.name, text })
+    },
+  })
+  ctx.effect(() => () => { void logs.close() }, 'agents-api: log files')
   const stagingDir = stagingDirectory(config.uploads, runtime.workspacesRoot)
   const staging = stagingDir === undefined ? undefined : createFilesystemFileStore(stagingDir)
   const sessionRegistry = new SessionRegistry()
@@ -555,6 +622,21 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const coding = codingConfig(process.env, message => ctx.logger.warn(message))
   const sandboxes = new SandboxRegistry('local')
   sandboxes.register(createLocalProvider(runtime.workspacesRoot))
+  // The local edition (a SQLite file) also offers "This computer": the machine itself, in a folder the person chose.
+  // A Postgres server can offer it too for one person's own machine: AGENTRY_HOST_PROVIDER=1 (off by default; on a shared
+  // server every user would reach the server's own disk).
+  const hostOnServer = process.env['AGENTRY_HOST_PROVIDER'] === '1'
+  if ('file' in config.database || hostOnServer) {
+    const appData = process.env['AGENTRY_APP_DATA_DIR']?.trim()
+    const appDataDir = appData || ('file' in config.database ? dirname(config.database.file) : dirname(runtime.workspacesRoot))
+    sandboxes.register(createHostProvider({
+      dataDir: [appDataDir, ...(process.env['DSH_HOME']?.trim() ? [process.env['DSH_HOME'].trim()] : [])],
+      home: process.env['AGENTRY_HOST_HOME']?.trim() || homedir(),
+      profilesDir: appDataDir,
+      browser: createHostBrowserProvider({ platform: process.platform, env: process.env, dataDir: appDataDir, exists: existsSync, playwrightMcp: () => resolvePlaywrightMcp(process.env, existsSync) }),
+      defaultFolder: owner => defaultThisComputerFolder(runtime.workspacesRoot, owner),
+    }))
+  }
   const patch = fileURLToPath(new URL('../cordis.patch.yml', import.meta.url))
   const presetRows = agentryPresetRows(patch)
   const delegatePresets: DelegatePresets = createDelegatePresets({
@@ -562,33 +644,49 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     rows: () => presetRows,
   })
   ctx.effect(() => () => { void delegatePresets.dispose(); setDelegateRuntimeHost(undefined) })
-  let sandboxPresets: SandboxPresets | undefined
-  if (runtime.sandbox !== undefined) {
-    const sandboxConfig = runtime.sandbox
-    sandboxes.register(createAgentrySandboxProvider({ ...sandboxConfig, workspacesRoot: runtime.workspacesRoot }))
-    setSandboxCredentials(sandboxConfig)
-    ctx.effect(() => () => { setSandboxCredentials(undefined) })
-    // Vault files are written through envd; values travel in the process environment, never in the script.
-    setVaultSandboxRunner(async (owner, sandboxId, user, script, env) => await runInEnvd(createSandboxApi({ ...sandboxConfig, owner }).envd(sandboxId), user, script, { env, timeoutMs: 30_000 }))
-    ctx.effect(() => () => { setVaultSandboxRunner(undefined) })
-    // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
-    setSandboxPrepare(async (owner, sandboxId) => {
-      invalidateSandbox(sandboxId)
-      const api = createSandboxApi({ ...sandboxConfig, owner })
-      const copied = await copySkillsInto(api, sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
-      ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
-      // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
-      await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
-    })
-    ctx.effect(() => () => { setSandboxPrepare(undefined) })
-    sandboxPresets = createSandboxPresets({
-      presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
-      rows: () => presetRows,
-      // The coding provider in sandbox chats, only with AGENTRY_CODING_TOOLS (or AGENTRY_CLAUDE_CODE=1).
-      ...(coding === undefined ? {} : { extraRows: codingRows }),
-    })
-    ctx.effect(() => () => { void sandboxPresets?.dispose() })
+  // The store is attached asynchronously.
+  let sessionStore: Store | undefined
+  // The connected sandbox services; the `sandbox` provider is there while at least one is.
+  const sandboxServices = new SandboxServices({
+    env: runtime.sandbox,
+    store: () => sessionStore!.sandboxServices,
+    secretsKey: config.secrets?.key ?? undefined,
+    workspacesRoot: runtime.workspacesRoot,
+    here: sandboxes.get(HOST_PROVIDER) !== undefined,
+    warn: message => ctx.logger.warn(message),
+  })
+  const routedSandbox = createRoutedSandboxProvider(sandboxServices)
+  let unregisterSandbox: (() => void) | undefined
+  const syncSandboxProvider = () => {
+    if (sandboxServices.size > 0) unregisterSandbox ??= sandboxes.register(routedSandbox)
+    else {
+      unregisterSandbox?.()
+      unregisterSandbox = undefined
+    }
   }
+  syncSandboxProvider()
+  sandboxServices.onChange(syncSandboxProvider)
+  setSandboxCredentials(sandboxId => sandboxServices.credentials(sandboxId))
+  ctx.effect(() => () => { setSandboxCredentials(undefined) })
+  // Vault files are written through envd; values travel in the process environment, never in the script.
+  setVaultSandboxRunner(async (owner, sandboxId, user, script, env) => await runInEnvd(routedSandbox.api(owner).envd(sandboxId), user, script, { env, timeoutMs: 30_000 }))
+  ctx.effect(() => () => { setVaultSandboxRunner(undefined) })
+  // Skills are copied whenever a sandbox's helper starts (first use, after a stop, reset or idle close).
+  setSandboxPrepare(async (owner, sandboxId) => {
+    invalidateSandbox(sandboxId)
+    const copied = await copySkillsInto(routedSandbox.api(owner), sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
+    ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
+    // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
+    await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
+  })
+  ctx.effect(() => () => { setSandboxPrepare(undefined) })
+  const sandboxPresets = createSandboxPresets({
+    presets: () => ctx.get('agentPresets') as PresetRegistryLike | undefined,
+    rows: () => presetRows,
+    // The coding provider in sandbox chats, only with AGENTRY_CODING_TOOLS (or AGENTRY_CLAUDE_CODE=1).
+    ...(coding === undefined ? {} : { extraRows: codingRows }),
+  })
+  ctx.effect(() => () => { void sandboxPresets.dispose() })
   const relay = relayEnabled()
     ? new ComposioRelay({
       serverLabel: config.composio.serverLabel,
@@ -599,8 +697,21 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     : undefined
   let restartChannelRuntime: (() => Promise<void>) | undefined
   let channelHealth: ChannelHealth = { state: 'off' }
-  const gateway = new AgentsGateway(ctx, createAuthenticator(config.auth, message => ctx.logger.warn(message)), prefix, undefined, sessionRegistry, {
+  const features = resolveFeatures({ config: config.features, env: process.env['AGENTRY_FEATURES_DISABLE'] })
+  // Platforms post to a public address; the local edition has none, so only polling channels run there (`AGENTRY_PUBLIC_WEBHOOKS=1` overrides).
+  const publicWebhooks = process.env['AGENTRY_PUBLIC_WEBHOOKS'] === undefined || process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '' ? 'url' in config.database : process.env['AGENTRY_PUBLIC_WEBHOOKS'] === '1'
+  const server = resolveServerIdentity({ env: { id: process.env['AGENTRY_SERVER_ID'], label: process.env['AGENTRY_SERVER_LABEL'] }, dir: identityDir, version: packageVersion() })
+  server.apiKeys = config.auth.mode !== 'production'
+  // The local edition lets other computers pair with a one-time code; each gets its own key (see devices/devices.ts).
+  const devices = 'file' in config.database ? new DeviceKeys({ dir: identityDir, owner: LOCAL_OWNER }) : undefined
+  const baseAuth = createAuthenticator(config.auth, message => ctx.logger.warn(message))
+  const gateway = new AgentsGateway(ctx, devices === undefined ? baseAuth : firstThen(baseAuth, devices.authenticator()), prefix, undefined, sessionRegistry, {
+    features,
+    selfContainedProviders: config.selfContainedProviders,
+    server,
+    ...(devices === undefined ? {} : { devices }),
     channels: config.channels,
+    publicWebhooks,
     workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
     ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
@@ -609,7 +720,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     restartChannelRuntime: async () => { await restartChannelRuntime?.() },
     channelHealth: () => channelHealth,
     sandboxes,
-    ...(sandboxPresets === undefined ? {} : { sandboxPresets }),
+    sandboxPresets,
+    sandboxServices,
     delegatePresets,
     admins: resolveAdmins(config.auth),
     ...(runtime.sandbox === undefined ? {} : { sandboxService: { url: runtime.sandbox.url, ...(runtime.sandbox.adminKey === undefined ? {} : { adminKey: runtime.sandbox.adminKey }) } }),
@@ -652,6 +764,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
     learningLimits: () => selfLearningLimits(ctx),
+    logs,
+    sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
   })
 
   ctx.effect(() => () => {
@@ -669,10 +783,13 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   const sweep = staging === undefined
     ? undefined
     : { staging, ttlMs: config.uploads.stagedTtlMinutes * 60_000, intervalMs: config.uploads.sweepIntervalMinutes * 60_000 }
-  // The self-learning adapter resolves session owners from this index; the store is attached asynchronously.
-  let sessionStore: Store | undefined
-  ctx.effect(() => openStore(ctx, config.database.url, gateway, sweep, async (attached) => {
+  ctx.effect(() => openStore(ctx, config.database, gateway, sweep, async (attached) => {
     sessionStore = attached
+    await sandboxServices.load()
+    await gateway.ops.load()
+    await gateway.screenRoutes.load()
+    // DSH's computer use stays off while no agent or bot has the screen switch on (src/screen/host-switch.ts).
+    const stopWatching = hostComputerUse.attach(ctx, attached, [LOCAL_OWNER as OwnerId])
     let stopChannels: () => Promise<void> = async () => undefined
     const reloadChannels = async () => {
       const stopCurrent = stopChannels
@@ -688,7 +805,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       channelHealth = { state: channels.enabled ? 'starting' : 'off' }
       if (!channels.enabled) return
       try {
-        stopChannels = await startChannelRuntime({ ctx, config: channels, databaseUrl: config.database.url, gateway, store: attached })
+        stopChannels = await startChannelRuntime({ ctx, config: channels, ...('url' in config.database ? { databaseUrl: config.database.url } : {}), ...(attached.channelState === undefined ? {} : { state: attached.channelState('agentry-channels') }), publicWebhooks, gateway, store: attached, features })
         channelHealth = { state: 'running' }
       } catch (error: unknown) {
         channelHealth = { state: 'failed', error: channelStartError(error) }
@@ -721,6 +838,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       clearTimeout(retry)
       restartChannelRuntime = undefined
       sessionStore = undefined
+      stopWatching()
       await stopChannels()
     }
   }), 'agents-api: postgres store')
@@ -771,6 +889,19 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     return () => { clearInterval(timer) }
   }, 'agents-api: problem sweep')
 
+  ctx.effect(() => {
+    // Chats and workflow runs past the days their owner chose, and old log files.
+    const run = () => { void gateway.ops.sweep() }
+    const first = setTimeout(run, 300_000)
+    const timer = setInterval(run, 3_600_000)
+    first.unref()
+    timer.unref()
+    return () => {
+      clearTimeout(first)
+      clearInterval(timer)
+    }
+  }, 'agents-api: auto-delete')
+
   ctx.on('session/event', (session: Session, event: SessionEvent) => {
     const parent = session.header?.parentSession
     if (session.header?.origin === 'subagent' && parent && sessionRegistry.get(parent)) {
@@ -801,6 +932,8 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     disposeSelfLearning()
     disposeHostMarker()
   }, 'agents-api: self-learning adapter')
+  // DSH's computer use: who is using the screen, and the tray's Stop (src/screen/computer-use.ts).
+  screenActivity.watch(ctx)
   // The approval request carries no arguments; keep each call's so a command or app action can be matched against "Always allow".
   ctx.on('tools/pre-execute', (async (exec: { name: string; callId?: unknown; arguments: unknown }, next: () => Promise<unknown>) => {
     calls.record(typeof exec.callId === 'string' ? exec.callId : undefined, exec.name, exec.arguments)
@@ -860,6 +993,21 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
       },
     }),
     'agents-api: /health',
+  )
+
+  // Numbers for Prometheus: 404 until an admin turns them on, then with a token of their own.
+  ctx.effect(
+    () => ctx.webServer.register({
+      kind: 'exact',
+      path: '/metrics',
+      auth: 'anonymous',
+      handler: async (req: IncomingMessage, res: ServerResponse) => {
+        const { status, text } = req.method === 'GET' ? await gateway.ops.scrape(req.headers.authorization) : { status: 405, text: 'Send GET\n' }
+        res.writeHead(status, { 'Content-Type': 'text/plain; version=0.0.4; charset=utf-8', 'Cache-Control': 'no-store' })
+        res.end(text)
+      },
+    }),
+    'agents-api: /metrics',
   )
 
   if (relay !== undefined) {
@@ -937,7 +1085,7 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
 /**
  * Migrate, open, and attach the store; the returned disposer detaches and closes it.
  * @param ctx - plugin context, for logging.
- * @param url - Postgres connection URL.
+ * @param database - Postgres URL or SQLite file.
  * @param gateway - gateway that serves from the store.
  * @param sweep - staging bytes, TTL, and interval of the upload sweeper started once the store is attached; `undefined` when uploads are off.
  * @param onAttach - notified when the store is attached; its disposer runs before the store closes.
@@ -946,15 +1094,19 @@ export async function verifyStaging(staging: FileStore, dir: string): Promise<()
  */
 async function openStore(
   ctx: Context,
-  url: string,
+  database: DatabaseConfig,
   gateway: AgentsGateway,
   sweep: { staging: FileStore; ttlMs: number; intervalMs: number } | undefined,
   onAttach?: (store: Store) => void | (() => void) | Promise<void | (() => void)>,
 ): Promise<() => Promise<void>> {
   let store: Store
   try {
-    await migrate(url)
-    store = await openPostgresStore(url, error => ctx.logger.warn(`agents-api: idle Postgres connection failed: ${error.message}`))
+    if ('file' in database) {
+      store = await openSqliteStore(database.file)
+    } else {
+      await migrate(database.url)
+      store = await openPostgresStore(database.url, error => ctx.logger.warn(`agents-api: idle Postgres connection failed: ${error.message}`))
+    }
   } catch (error: unknown) {
     const failure = new StoreStartError(error)
     gateway.failStore(failure.message)

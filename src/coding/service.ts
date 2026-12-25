@@ -1,6 +1,6 @@
 /**
  * Deployment settings of the coding tools, and the recorder that turns runs into synthetic subagents.
- * `AGENTRY_CODING_TOOLS` lists the tools to offer (default `claude-code,codex` when `AGENTRY_CLAUDE_CODE=1`, else none).
+ * `AGENTRY_CODING_TOOLS` lists the tools to offer (default `claude-code,codex` when `AGENTRY_CLAUDE_CODE=1`, else none); an ACP agent (`acp-agents.ts`, for example `gemini`) is switched on by naming it here.
  */
 import { accessSync, constants } from 'node:fs'
 import { createRequire } from 'node:module'
@@ -9,6 +9,7 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import type { SessionRegistry } from '../session-registry.ts'
 import { mintEventId } from '../bridge.ts'
 import type { Store } from '../store/store.ts'
+import { acpAgent } from './acp-agents.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId } from './adapter.ts'
 import { runItems, runResource, runTurn, type ExternalRun } from './runs.ts'
 
@@ -37,7 +38,7 @@ export function codingConfig(env: NodeJS.ProcessEnv = process.env, warn: (messag
   const tools: CodingToolId[] = []
   for (const id of ids) {
     if (!(CODING_TOOL_IDS as readonly string[]).includes(id)) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which is not a coding tool; skipped`)
-    else if (!ADAPTERS.has(id as CodingToolId)) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which has no adapter in this build; skipped`)
+    else if (!ADAPTERS.has(id as CodingToolId) && acpAgent(id) === undefined) warn(`agents-api: AGENTRY_CODING_TOOLS names "${id}", which has no adapter in this build; skipped`)
     else tools.push(id as CodingToolId)
   }
   if (tools.length === 0) return undefined

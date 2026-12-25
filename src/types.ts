@@ -241,7 +241,7 @@ export interface OAIAgent {
   /** One-line summary used by the Agents page and the delegation catalog. */
   description?: string
   instructions: string | null
-  model: string
+  model: string | null
   metadata: Record<string, string>
   tools: OAIToolConfig[]
   /** DSH extension: Host profile tool allow/deny mask. */
@@ -255,10 +255,16 @@ export interface OAIAgent {
   always_allow?: string[]
   /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
   hand_over_coding?: boolean
+  /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
+  brain?: { tool: string; model?: string | null } | null
+  /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. Absent: not chosen. Not together with `brain`. */
+  runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
+  screen?: boolean | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -316,6 +322,8 @@ export interface BotProfile {
   environment_id?: string | null
   /** How the bot gets its computer. Absent on bots made before computers: `sandbox` when `environment_id` is set, else `server`. */
   computer_kind?: BotComputerKind
+  /** The sandbox service its `shared`, `own` or `desktop` computer is on; set by the owner's choice, or when that computer is first made. */
+  computer_service?: string
   /** Folder under `/workspace/bots/` the bot works in on the shared computer; set when first used, then never changed. */
   computer_folder?: string
   /** Department folder; `null` or absent means the Bots section. */
@@ -349,18 +357,22 @@ export type BotComputerKind = 'own' | 'desktop' | 'shared' | 'sandbox' | 'server
 export interface BotComputer {
   kind: BotComputerKind
   environment_id: string | null
+  /** The sandbox service of a `shared`, `own` or `desktop` computer. */
+  service_id?: string
 }
 
 /** A chat's computer override: the owner's shared computer, a sandbox or the server. */
 export interface RoomComputer {
   kind: 'shared' | 'sandbox' | 'server'
   environment_id: string | null
+  /** The sandbox service of the `shared` computer; absent: the bot's. */
+  service_id?: string
 }
 
 /** Fields of `BotProfile` a caller may change. */
 export interface BotUpdate {
   /** Sets the computer; `environment_id` is read only for `sandbox`. */
-  computer?: { kind: BotComputerKind; environment_id?: string | null }
+  computer?: { kind: BotComputerKind; environment_id?: string | null; service_id?: string }
   environment_id?: string | null
   department_id?: string | null
   record_screen?: boolean
@@ -394,15 +406,34 @@ export interface Room {
   busy: boolean
   /** The computer this chat uses instead of the bot's; absent or `null` uses the bot's. */
   computer?: RoomComputer | null
+  /** `app`: a chat of the Ask Agentry button, over the app's own pages. Absent: a chat in Bot mode or a channel. */
+  place?: RoomPlace
   created_at: string
   updated_at: string
 }
+
+/** Where a bot chat lives when it is not in Bot mode. The Agentry bot's tools depend on it. */
+export type RoomPlace = 'app'
 
 /** Who wrote a room line. The human owner is not a member row. */
 export type RoomMessageAuthor = { kind: 'you' } | { kind: 'bot'; bot_id: string }
 
 /** Kinds of line kept in a room transcript. */
 export type RoomMessageRole = 'user' | 'assistant' | 'system' | 'activity' | 'approval' | 'app' | 'files' | 'site'
+
+/** A file the user sent with a room line. */
+export interface RoomFile {
+  id: string
+  name: string
+  media_type: string
+  bytes: number
+}
+
+/** The Agentry page a room line was sent from; `path` is the address inside the app. */
+export interface RoomPage {
+  path: string
+  title?: string
+}
 
 /** One durable line in a room transcript. */
 export interface RoomMessage {
@@ -424,6 +455,10 @@ export interface RoomMessage {
   reply_to?: string
   /** On an `approval` line: the action asked, and how it ended once it has. */
   action?: { id: string; status?: 'approved' | 'denied' | 'answered' | 'skipped' | 'cancelled'; answer?: string }
+  /** On a user line: the files sent with it (`text` may then be empty). */
+  files?: RoomFile[]
+  /** On a user line: the page it was sent from. */
+  page?: RoomPage
   /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
   queued?: boolean
   created_at: string
@@ -441,7 +476,8 @@ export interface RoomQueueEntry {
 
 /** Body for `POST /v1/agents`. */
 export interface CreateAgentParams {
-  model: string
+  /** Required unless `runs_on` names an outside agent, whose default model null (or absent) is. */
+  model: string | null
   name?: string | null
   description?: string
   instructions?: string | null
@@ -457,10 +493,16 @@ export interface CreateAgentParams {
   always_allow?: string[]
   /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
   hand_over_coding?: boolean
+  /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
+  brain?: { tool: string; model?: string | null } | null
+  /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. Absent: not chosen. Not together with `brain`. */
+  runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
+  screen?: boolean | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -480,7 +522,7 @@ export interface CreateAgentParams {
 
 /** Body for `POST /v1/agents/{agent_id}`. Omitted fields keep their saved values. */
 export interface UpdateAgentParams {
-  model?: string
+  model?: string | null
   name?: string | null
   description?: string
   instructions?: string | null
@@ -496,10 +538,17 @@ export interface UpdateAgentParams {
   always_allow?: string[]
   /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
   hand_over_coding?: boolean
+  /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
+  /** On update, the string `default` removes the agent's own choice, so it follows the owner's default brain again. */
+  brain?: { tool: string; model?: string | null } | 'default' | null
+  /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. `'default'` removes the choice; omitted keeps it. Not together with `brain`. */
+  runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
   skills?: AgentSkillSelection | null
   /** Agentry extension: the web browser (Playwright MCP, sandbox chats only); absent or `null` is auto: the browser when the chat's sandbox has it (server default `browser.default`). */
   browser?: boolean | null
+  /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
+  screen?: boolean | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -586,6 +635,8 @@ export type OAIRequiredAction =
     questions?: AskUserQuestionItem[]
     /** Set when a subagent of this session asked (its Host session id, as in `/subagents`). */
     subagent_id?: string
+    /** Set when a run of an agent such as Claude Code asked (its run id): it works outside the chat's own turns. */
+    run_id?: string
     /** Whether "Always allow" can remember this request (false for always-ask items and questions). */
     can_remember?: boolean
     /** What "Always allow" would remember (`cmd:<command>`, `composio:<SLUG>`, `tool:<name>`); absent when `can_remember` is false. */
@@ -630,10 +681,10 @@ export interface SessionConfig {
 }
 
 /**
- * Inline or overlay agent fields on session create.
- * `model` is required when `agent_id` is omitted.
+ * Inline or overlay agent fields on session create. With no `agent_id`, no `model` and no `runs_on`, the chat runs where
+ * the owner's default says, else on the server's default model.
  */
-export type SessionAgentParams = Omit<CreateAgentParams, 'model'> & { model?: string }
+export type SessionAgentParams = Omit<CreateAgentParams, 'model'> & { model?: string | null }
 
 /** Body for `POST /v1/agents/sessions`. */
 export interface CreateSessionParams {
@@ -666,6 +717,8 @@ export interface CreateSessionParams {
 export interface UpdateSessionParams {
   agent?: {
     model?: string | null
+    /** Only the value the chat already has: a chat stays where it runs. */
+    runs_on?: string | null
     reasoning?: { effort?: ReasoningEffort | null }
     service_tier?: ServiceTier | null
   }
@@ -1088,6 +1141,10 @@ export interface OAISubagent {
   task?: string
   /** Agentry extension, coding runs only: the user sent the task straight to the tool, so it is also their message. */
   direct?: boolean
+  /** Agentry extension, coding runs: the tool is the chat's brain, so the run is the reply itself. */
+  brain?: boolean
+  /** Agentry extension, coding runs: the run has used the chat's browser. */
+  used_browser?: boolean
   /** Agentry extension, coding runs only: the run's own status word (`status` stays `active` or `closed`). */
   run_status?: 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
   /** Agentry extension, coding runs only: why it did not complete; `null` when it completed, was stopped or still runs. */
@@ -1233,6 +1290,10 @@ export interface McpServerRecord {
   required: boolean
   tools: McpServerTool[] | null
   last_test: McpLastTest | null
+  /** The add-on (`addons/`) that brought it; its address, key and on/off follow that. */
+  addon_id?: string
+  /** Its add-on is switched off: kept, with who uses it, but no chat mounts it. */
+  off?: true
   created_at: number
   updated_at: number
 }

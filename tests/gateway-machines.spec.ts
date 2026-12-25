@@ -51,8 +51,8 @@ const SERVICE = { url: 'http://sandbox.test', adminKey: 'adm-secret' }
 describe('machines (admin)', () => {
   it('answers /agents/me for an admin and a non-admin', async () => {
     const { call } = await start(SERVICE)
-    expect(await (await call('/me')).json()).toEqual({ object: 'owner', id: 'root', is_admin: true, can_manage_machines: true })
-    expect(await (await call('/me', { owner: 'bob' })).json()).toEqual({ object: 'owner', id: 'bob', is_admin: false, can_manage_machines: false })
+    expect(await (await call('/me')).json()).toEqual({ object: 'owner', id: 'root', is_admin: true, can_manage_machines: true, can_monitor: true })
+    expect(await (await call('/me', { owner: 'bob' })).json()).toEqual({ object: 'owner', id: 'bob', is_admin: false, can_manage_machines: false, can_monitor: false })
     const off = await start({ url: 'http://sandbox.test' })
     expect(await (await off.call('/me')).json()).toMatchObject({ is_admin: true, can_manage_machines: false })
   })

@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { runsOnHost } from '../environment/local.ts'
 import { readdir } from 'node:fs/promises'
 import { posix } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -98,7 +99,7 @@ export class EnvironmentFileRoutes {
     const dir = folder === undefined ? root : posix.join(root, folder)
     try {
       let names: string[]
-      if (provider.kind === 'local') {
+      if (runsOnHost(provider.kind)) {
         try {
           names = (await readdir(dir, { withFileTypes: true })).filter(e => e.isDirectory()).map(e => e.name)
         } catch (error: unknown) {

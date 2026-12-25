@@ -4,6 +4,11 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { installComputerUseGate } from '../screen/computer-use.ts'
+import { runsOnHost } from '../environment/local.ts'
+import { browserProfileDir } from '../browser/host-browser.ts'
+import { NoBrowserError } from '../browser/provider.ts'
+import { HOST_PROVIDER, type HostChat, type HostComputerProvider } from '../local/computer.ts'
 import { sheetDataOf } from '../files/sheet-data.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { AgentSetup } from '@deepseek-ai/dsh-agent'
@@ -44,14 +49,20 @@ import { mountDelegation } from '../delegation/tool.ts'
 import { codingHost } from '../coding/host.ts'
 import { handOverText, withoutCoders } from '../coding/hand-over.ts'
 import { codingNeedsSandbox, codingTargets } from '../coding/targets.ts'
+import { detectHostTools, hostCodingTargets, hostCodingUnavailable, systemDetectDeps, type ChatBrowser, type HostTool } from '../coding/host-target.ts'
 import { isBotAgent } from '../agent-kind.ts'
-import { isCrownedBot } from '../bot-records.ts'
+import { isCrownedBot, pausedBotName } from '../bot-records.ts'
+import { createBotMounters } from '../bots-mounters.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
 import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
 import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
+import { BOT_SETTINGS } from '../bot-settings-tools.ts'
+import { KANBAN_BOARD } from '../kanban/tools.ts'
+import { mountOnDemandTool } from '../on-demand-tools.ts'
+import { WORKFLOW_BUILDER } from '../workflows/mcp.ts'
 import { kanbanLock } from '../kanban/lock.ts'
 import { mountKanbanTools } from '../mount-kanban-tools.ts'
 import type { GatewayHost } from './host.ts'
@@ -79,7 +90,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'agentOptionsFor' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'sandboxPresets' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -120,7 +131,7 @@ export class SessionSetup {
     const sandbox = environmentId === undefined ? undefined : createSandboxSkillSource(
       async () => {
         const record = await this.host.store.environments.get(owner, environmentId)
-        const provider = record === undefined || record.provider === 'local' ? undefined : this.host.sandboxes.get(record.provider)
+        const provider = record === undefined || runsOnHost(record.provider) ? undefined : this.host.sandboxes.get(record.provider)
         return record === undefined || provider === undefined ? [] : listSandboxSkills(provider, record)
       },
       message => { this.host.ctx.logger.warn(message) },
@@ -159,13 +170,14 @@ export class SessionSetup {
     const environmentId = environment?.type === 'sandbox' ? environment.environment_id : undefined
     const record = environmentId === undefined ? undefined : await this.host.store.environments.get(owner, environmentId)
     if (environmentId !== undefined && record === undefined) throw new Error(`environment ${environmentId} no longer exists; this session cannot run`)
-    if (record === undefined || record.provider === 'local') {
+    if (record === undefined || runsOnHost(record.provider)) {
       await mountDefaultPreset(agentCtx)
       return undefined
     }
     // Never fall back to the host for a non-local environment: an unroutable session fails.
     const sandboxId = record.provider_metadata['sandbox_id']
     if (sandboxId === undefined) throw new Error(`environment ${record.id} has no sandbox (${record.status}${record.error ? `: ${record.error}` : ''}); this session cannot run`)
+    this.host.requireService(record)
     if (this.host.sandboxPresets === undefined) throw new Error('Agentry Sandbox sessions need an agent preset registry')
     const workspace = record.provider_metadata['workspace_directory']
     if (workspace === undefined) throw new Error(`environment ${record.id} has no workspace path`)
@@ -197,9 +209,13 @@ export class SessionSetup {
    * MCP inside the sandbox through the stdio bridge (in memory, never in the
    * saved config); in a local chat, no tools and a prompt line saying why.
    */
-  async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined): Promise<void> {
+  async mountBrowser(agentCtx: Context, resolved: OAIAgent, sandbox: BrowserSandbox | undefined, hostChat?: HostChat): Promise<void> {
+    if (hostChat !== undefined) {
+      this.mountHostScreen(agentCtx, resolved, hostChat)
+      return this.mountHostBrowser(agentCtx, resolved, hostChat)
+    }
     const mode = browserMode(resolved, this.host.browserDefault)
-    const credentials = sandboxCredentials()
+    const credentials = sandbox === undefined ? undefined : sandboxCredentials(sandbox.sandboxId)
     // A desktop session always gets the desktop tools (the screen is the point of a desktop), even with the browser off.
     if (sandbox?.desktop === true && credentials !== undefined) await this.mountDesktop(agentCtx, sandbox, credentials, resolved.name ?? 'The agent', resolved.id)
     if (mode === 'off') return
@@ -220,6 +236,55 @@ export class SessionSetup {
       // `required: false` already tolerates a server that fails to start; this covers the client itself.
       this.host.ctx.logger.warn(`agents-api: the web browser did not start for sandbox ${sandbox.sandboxId}: ${errorMessage(error)}`)
     }
+  }
+
+  /**
+   * The chat's "This computer" environment, when it runs on one: the folder it works in and the key its browser
+   * profile is kept under (the bot, else the chat).
+   */
+  async hostChat(owner: OwnerId, environment: OAIEnvironmentConfig | undefined, key: string | undefined, cwd: string | undefined, chatId?: string): Promise<HostChat | undefined> {
+    if (environment?.type !== 'sandbox' || environment.environment_id === undefined || key === undefined) return undefined
+    const record = await this.host.store.environments.get(owner, environment.environment_id)
+    if (record?.provider !== HOST_PROVIDER) return undefined
+    const workspace = cwd ?? record.provider_metadata['workspace_directory']
+    return workspace === undefined ? undefined : { owner, environmentId: record.id, workspace, key, ...(chatId === undefined ? {} : { chatId }) }
+  }
+
+  /**
+   * The browser of a chat on "This computer": the desktop app's own, else the person's installed Edge or Chrome through Playwright MCP, headless,
+   * with the bot's or chat's own profile. With none installed the chat gets a notice that there is no browser and goes on.
+   */
+  async mountHostBrowser(agentCtx: Context, resolved: OAIAgent, chat: HostChat): Promise<void> {
+    if (browserMode(resolved, this.host.browserDefault) === 'off') return
+    const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
+    if (provider?.browser === undefined || provider.profilesDir === undefined) return
+    try {
+      const started = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+      mountBrowserGuidance(agentCtx, 'host', false, undefined, started.mcp.transport.type === 'http')
+      await mountMcpTools(agentCtx, [started.mcp], chat.workspace)
+    } catch (error: unknown) {
+      mountBrowserGuidance(agentCtx, 'none', false, error instanceof NoBrowserError ? error.message : 'a browser that could not start,')
+      if (!(error instanceof NoBrowserError)) this.host.ctx.logger.warn(`agents-api: the web browser did not start on this computer: ${errorMessage(error)}`)
+    }
+  }
+
+  /**
+   * This computer's screen in a chat on This computer of the desktop app: DSH's computer use is already mounted in the
+   * host, so only Agentry's rules go on top of it (`src/screen/computer-use.ts`).
+   */
+  mountHostScreen(agentCtx: Context, resolved: OAIAgent, chat: HostChat): void {
+    if (chat.chatId === undefined) return
+    installComputerUseGate(agentCtx, { screen: resolved.screen === true, sessionId: chat.chatId, approve: codingHost()?.approve })
+  }
+
+  /** The desktop app's browser for a tool that works in this chat: the same page and profile the chat itself uses. */
+  async chatBrowser(agent: OAIAgent, chat: HostChat): Promise<ChatBrowser | undefined> {
+    if (browserMode(agent, this.host.browserDefault) === 'off') return undefined
+    const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
+    if (provider?.browser === undefined || provider.profilesDir === undefined) return undefined
+    const { mcp } = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+    // Playwright MCP (no app browser) is a program of its own and not reachable this way.
+    return mcp.transport.type === 'http' ? { url: mcp.transport.server_url, headers: mcp.transport.headers ?? {} } : undefined
   }
 
   /** Record the browser and desktop tools this chat now has, for `GET /agents/tool_groups` (never fails a chat). */
@@ -283,25 +348,46 @@ export class SessionSetup {
         // A chat the kanban dispatcher started for a card can finish, block or comment on that card.
         const cardId = metadata?.kanban_card
         if (cardId !== undefined) mountKanbanTools(scopeCtx, { owner, store: this.host.store, cardId, sessionId, lock: kanbanLock, coding: metadata?.kanban_coding === 'true' })
+        // Workflows, the board and bots' settings, one small tool each. A workflow's own step or a card's chat never gets
+        // them: it could start itself again.
+        if (cardId === undefined && metadata?.source !== 'workflow') {
+          for (const spec of [WORKFLOW_BUILDER, KANBAN_BOARD, ...(this.host.features.enabled('bots') ? [BOT_SETTINGS] : [])]) mountOnDemandTool(scopeCtx, spec, this.host.callAs(owner))
+        }
         const sandboxOf = sandbox === undefined ? undefined : {
           owner: sandbox.owner,
           sandboxId: sandbox.sandboxId,
           workspace: sandbox.workspace,
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
-        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata)
+        const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd, sessionId) : undefined
+        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata, hostChat)
       },
     })
   }
+
+  /** The coding tools installed on this computer and whether each is signed in, looked up at most every 30 seconds; with an owner, their own ACP agents too. */
+  async hostCodingTools(owner?: OwnerId, refresh = false): Promise<readonly HostTool[]> {
+    const now = Date.now()
+    if (refresh || this.hostToolsCache === undefined || now - this.hostToolsCache.at > 30_000) {
+      const tools = codingHost()?.tools
+      this.hostToolsCache = { at: now, tools: detectHostTools(systemDetectDeps(), tools) }
+    }
+    const fixed = await this.hostToolsCache.tools
+    // The owner's own agents are looked up each time (a stat of the program): they change as the person edits them.
+    const custom = owner === undefined ? [] : await codingHost()?.customAgents?.(owner).catch(() => []) ?? []
+    return custom.length === 0 ? fixed : [...fixed, ...await detectHostTools(systemDetectDeps(), [], custom)]
+  }
+
+  private hostToolsCache: { at: number; tools: Promise<readonly HostTool[]> } | undefined
 
   /**
    * Register `delegate` and `delegations`: the helpers, the saved agents the chat may delegate to and, for a bot, the bots
    * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
    */
-  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>): Promise<void> {
+  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>, hostChat?: HostChat): Promise<void> {
     const roomId = metadata?.room_id
     const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
-    const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger), forkTarget(agentCtx, ledger)]]
+    const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger, model => this.host.outside.providerOf(model) === undefined ? undefined : `"${model}" is an agent, not a model a helper can use. Delegate to a saved agent that runs on it.`), forkTarget(agentCtx, ledger)]]
     const presets = this.host.delegatePresets
     /** Hold a preset lease for as long as the child runs. */
     const withLease = async (agentId: string, run: (presetId: string) => Promise<DelegateStart>): Promise<DelegateStart> => {
@@ -331,19 +417,24 @@ export class SessionSetup {
         defaultModel: this.host.defaultModelName(),
         delegation: resolved.delegation,
         multiAgentEnabled: resolved.multi_agent?.enabled,
-      }), (target, task, exec) => withLease(target.id, presetId => delegateActivation(agentCtx, target, task, exec, presetId))))
+      }), (target, task, exec) => withLease(target.id, async presetId => delegateActivation(agentCtx, target, task, exec, presetId, { route: this.host.outside.route(target) }))))
       // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
-      if (isBotAgent(resolved)) {
+      if (isBotAgent(resolved) && this.host.features.enabled('bots')) {
         sources.push(async () => botTargets({
           contacts: await resolveBotContacts(this.host.store, owner, resolved.id, this.host.defaultModelName()),
           ledger,
+          pausedName: id => pausedBotName(this.host.store, owner, id),
           // A bot's own chat goes on while the other bot works; schedules and kanban cards wait inside the call, as before.
           background: roomId !== undefined && metadata?.schedule !== 'true' && metadata?.kanban_card === undefined,
-          start: (target, task, exec, delivery) => withLease(target.id, presetId => delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery })),
+          start: (target, task, exec, delivery) => withLease(target.id, async (presetId) => {
+            const agent = await this.host.store.agents.get(owner, target.id)
+            const route = agent === undefined ? undefined : this.host.outside.route(await this.host.withDefault(owner, agent))
+            return delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery, route })
+          }),
         }))
       }
     }
-    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true, withoutHelpers: isCrownedBot(resolved.id), hiddenGroups })
+    const kinds = allowedKinds(resolved.host_tools, { builtIn: resolved.built_in === true && !isCrownedBot(resolved.id), withoutHelpers: isCrownedBot(resolved.id) && metadata?.bot_place === 'app', hiddenGroups })
     // Coding tools: only in a sandbox chat, signed-in tools the agent may use. Helpers under this chat read the same setting.
     const coding = codingHost()
     if (coding !== undefined) {
@@ -354,6 +445,15 @@ export class SessionSetup {
     if (coding !== undefined && sandboxOf !== undefined) {
       const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
       sources.push(async () => codingTargets({ owner, sandboxId: sandboxOf.sandboxId, delegation, signedIn: await coding.signedIn(owner), wait: false, agentCtx, ledger }))
+      coding.chats.set(sessionId, { owner, delegation })
+      ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
+    }
+    // On "This computer": the person's own installed tools, signed in as they are, in the chat's folder.
+    let hostTools: readonly HostTool[] = []
+    if (coding !== undefined && sandboxOf === undefined && hostChat !== undefined) {
+      hostTools = await this.hostCodingTools(owner)
+      const delegation = kinds.has('coding') && resolved.multi_agent?.enabled !== false ? resolved.delegation : { mode: 'off' as const, agent_ids: [] }
+      sources.push(async () => hostCodingTargets({ owner, workspace: hostChat.workspace, delegation, tools: await this.hostCodingTools(owner), wait: false, agentCtx, ledger, browser: () => this.chatBrowser(resolved, hostChat), screen: resolved.screen === true }))
       coding.chats.set(sessionId, { owner, delegation })
       ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { coding.chats.delete(sessionId) })
     }
@@ -370,7 +470,7 @@ export class SessionSetup {
       section?.section({ name: 'agents-api:hand-over-coding', order: 12, text: handOverText({ sandbox: sandboxOf !== undefined, tools: codingLabels, preferred: preferredCoding }) })
     }
     const unavailable = coding !== undefined && sandboxOf === undefined && kinds.has('coding') && resolved.multi_agent?.enabled !== false
-      ? codingNeedsSandbox(resolved.delegation, await coding.signedIn(owner))
+      ? (hostChat === undefined ? codingNeedsSandbox(resolved.delegation, await coding.signedIn(owner)) : hostCodingUnavailable(resolved.delegation, hostTools))
       : []
     /** Why a child's last turn failed (a model without balance, a limit), as its own log says. */
     const reasonOf = (id: string): string | undefined => {
@@ -419,8 +519,9 @@ export class SessionSetup {
    */
   async applyDelegateSetup(agentCtx: Context, config: { owner: string; agentId: string; sandbox?: { owner: string; sandboxId: string; workspace: string; environmentId?: string | undefined } }): Promise<void> {
     const owner = config.owner as OwnerId
-    const agent = builtinAgent(config.agentId, this.host.defaultModelName()) ?? await this.host.store.agents.get(owner, config.agentId)
-    if (agent === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
+    const saved = builtinAgent(config.agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, config.agentId)
+    if (saved === undefined) throw new Error(`saved agent ${config.agentId} no longer exists; this delegation cannot start`)
+    const agent = await this.host.withDefault(owner, saved)
     const setup = buildAgentSetup(this.setupHost(agent, owner), {
       agent,
       owner,
@@ -446,7 +547,19 @@ export class SessionSetup {
       tools: this.host.toolsConfig,
       ...(this.host.skillsGithub === undefined ? {} : { skillsGithub: this.host.skillsGithub }),
       schedule: this.host.schedule,
-      createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
+      ...(this.host.features.enabled('bots') ? { bots: createBotMounters({
+        ctx: this.host.ctx,
+        store: this.host.store,
+        createRoomSchedule: (owner, input) => this.host.createRoomSchedule(owner, input),
+        botComputerNote: (owner, botId, roomId, environmentId) => {
+          const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+          return resolveComputerNote({
+            store: this.host.store,
+            overview: async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined,
+            allowedBrowsers: () => this.host.allowedDesktopBrowsers(),
+          }, owner, botId, roomId, environmentId)
+        },
+      }) } : {}),
       builtinSkills: this.host.builtinSkills,
       builtinAgentIds: () => builtinAgents('').map(agent => agent.id),
       mountAgentrySkills: (agentCtx, agentId, owner, chat) => this.mountAgentrySkills(agentCtx, agentId, owner, chat),
@@ -454,9 +567,18 @@ export class SessionSetup {
       emitLearning: (sessionId, event) => { this.host.sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
       hostToolSchemas: () => this.host.hostToolSchemas(),
       schemasForAgent: (agent) => this.host.ctx.tools.getAll(agent as Parameters<Context['tools']['getAll']>[0]),
-      checkModel: async (model) => {
+      checkModel: async (model, target) => {
         try {
-          await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, model })) })
+          if (target !== undefined && this.host.outside.route(target) !== undefined) {
+            await this.host.outside.settle({ model }, target, () => model)
+            return undefined
+          }
+        } catch (error: unknown) {
+          return errorMessage(error)
+        }
+        if (this.host.outside.providerOf(model) !== undefined) return `"${model}" is an agent, not a model; the user chooses it with Runs on`
+        try {
+          await this.host.ctx.llm.resolveCallConfig({ ...(await this.host.agentOptionsFor({ ...agent, runs_on: null, model })) })
           return undefined
         } catch {
           return `model "${model}" is not available`
@@ -475,15 +597,8 @@ export class SessionSetup {
       destroyEnvironment: (record) => this.host.destroyEnvironment(record),
       ownerComposioKey: (owner) => this.ownerComposioKey(owner),
       mountSessionPreset: (agentCtx, owner, environment) => this.mountSessionPreset(agentCtx, owner, environment),
-      mountBrowser: (agentCtx, agent, sandbox) => this.mountBrowser(agentCtx, agent, sandbox),
-      botComputerNote: (owner, botId, roomId, environmentId) => {
-        const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
-        return resolveComputerNote({
-          store: this.host.store,
-          overview: async () => typeof provider?.overview === 'function' ? provider.overview(owner) : undefined,
-          allowedBrowsers: () => this.host.allowedDesktopBrowsers(),
-        }, owner, botId, roomId, environmentId)
-      },
+      mountBrowser: (agentCtx, agent, sandbox, hostChat) => this.mountBrowser(agentCtx, agent, sandbox, hostChat),
+      hostChat: (owner, environment, key, cwd, chatId) => this.hostChat(owner, environment, key, cwd, chatId),
       storedAppTools: (owner) => this.storedAppTools(owner),
       appsOf: (sessionId) => this.host.history.apps(sessionId),
       sheetData: sheetDataOf(this.host.keptFiles),

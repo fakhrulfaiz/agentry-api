@@ -28,6 +28,8 @@ export interface UsageDeps {
   catalog?: () => Promise<CatalogPrice | undefined>
   /** Milliseconds; tests replace it. */
   now?: () => number
+  /** Which optional features are on; with `bots` off the bot report group and per-bot limits are empty. */
+  features?: import('../features.ts').Features
   /** The default model name, for the price table. */
   warn: (message: string) => void
 }
@@ -177,7 +179,7 @@ export class UsageService {
     const month = utcMonthStart(now)
     const dayKey = utcDayKey(now)
     const list: Array<{ scope: string; label: string; limit: number; since: number; spend: { botId?: string; agentId?: string }; period: string; kind: 'daily' | 'monthly' }> = []
-    const botLimit = botId === null ? undefined : limits.per_bot[botId]?.daily_usd
+    const botLimit = botId === null || this.#deps.features?.enabled('bots') === false ? undefined : limits.per_bot[botId]?.daily_usd
     if (botId !== null && botLimit !== undefined && botLimit !== null) list.push({ scope: `bot:${botId}`, label: `${names.bot ?? 'This bot'}'s daily limit`, limit: botLimit, since: day, spend: { botId }, period: dayKey, kind: 'daily' })
     const agentLimit = agentId === null ? undefined : limits.per_agent[agentId]?.daily_usd
     if (agentId !== null && agentLimit !== undefined && agentLimit !== null) list.push({ scope: `agent:${agentId}`, label: `${names.agent ?? 'This agent'}'s daily limit`, limit: agentLimit, since: day, spend: { agentId }, period: dayKey, kind: 'daily' })
@@ -305,7 +307,7 @@ export class UsageService {
         case 'day': return dayKeyIn(event.at, zone)
         case 'model': return event.model
         case 'agent': return event.agentId ?? ''
-        case 'bot': return event.botId ?? undefined
+        case 'bot': return this.#deps.features?.enabled('bots') === false ? undefined : event.botId ?? undefined
         case 'session': return event.sessionId
       }
     }

@@ -116,7 +116,7 @@ async function harness(extra: Partial<RoomTurnDeps> = {}) {
   }
 
   return {
-    store, owner, turns, bot, prompts, sent, refresh,
+    store, owner, turns, bot, prompts, sent, refresh, deps,
     setReply: (text: string) => { reply = text },
     setApproval: (value: boolean) => { approval = value },
     setDuringTurn: (fn: (() => void | Promise<void>) | undefined) => { duringTurn = fn },
@@ -162,6 +162,41 @@ async function line(store: MemoryStore, owner: OwnerId, roomId: string, text: st
 }
 
 describe('room turns', () => {
+  it('leaves a paused bot paused while it answers its owner', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    await updateBotProfile(h.store, h.owner, profile.id, { presence: 'paused' })
+    const trigger = await line(h.store, h.owner, room.id, 'are you there?')
+    let during: string | undefined
+    h.setDuringTurn(async () => { during = (await getBot(h.store, h.owner, profile.id))?.presence })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    expect(during).toBe('paused')
+    expect((await getBot(h.store, h.owner, profile.id))?.presence).toBe('paused')
+    expect(h.sent).toHaveLength(1)
+  })
+
+  it('gives a queued line with files a turn of its own, so its files stay with its words', async () => {
+    const files: Array<readonly string[] | undefined> = []
+    const h = await harness()
+    const own = h.deps.triggerTurn
+    h.deps.triggerTurn = async (sessionId, text, ids) => { files.push(ids); await own(sessionId, text, ids) }
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const file = { id: 'file_1', name: 'a.txt', media_type: 'text/plain', bytes: 1 }
+    const queued = await appendRoomMessage(h.store, h.owner, room.id, { author: { kind: 'you' }, text: 'read this', files: [file] })
+    await queueRoomLine(h.store, h.owner, room.id, queued!.id)
+    const trigger = await line(h.store, h.owner, room.id, 'now answer')
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+    await vi.waitFor(() => expect(h.sent).toHaveLength(2))
+
+    expect(h.sent).toEqual(['now answer', 'read this'])
+    expect(files).toEqual([undefined, ['file_1']])
+  })
+
   it('feeds queued lines into the next prompt and stores the bot reply with the session id', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada')
@@ -186,6 +221,47 @@ describe('room turns', () => {
         reply_to: trigger.id,
       }),
     ]))
+  })
+
+  it('gives a queued line to the running turn, and files what follows under that line', async () => {
+    const steered: string[] = []
+    const h = await harness({ steerTurn: async (_id, text) => { steered.push(text); return true } })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const first = await line(h.store, h.owner, room.id, 'make a plan')
+    const user = (id: string) => h.emit({ type: 'agent.session.turn.item.done', item: { id, type: 'message', role: 'user' } })
+    const say = (id: string, text: string) => h.emit({ type: 'agent.session.turn.item.done', item: { id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
+    h.deps.triggerTurn = async () => { user('u1'); say('a1', 'Here is the plan') }
+    const turn = h.turns.run(h.owner, room.id, profile.id, first.id)
+    await vi.waitFor(async () => {
+      const second = (await listRoomMessages(h.store, h.owner, room.id)).find(one => one.text === 'shorter please') ?? await line(h.store, h.owner, room.id, 'shorter please')
+      await queueRoomLine(h.store, h.owner, room.id, second.id)
+      expect(await h.turns.sendNow(h.owner, room.id, second.id)).toBe(true)
+    })
+    expect(steered).toEqual(['shorter please'])
+    user('u2'); say('a2', 'Shorter plan'); h.emit({ type: 'agent.session.idle' })
+    await turn
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.map(one => one.text)).toEqual(['make a plan', 'Here is the plan', 'shorter please', 'Shorter plan'])
+    expect(messages.some(one => one.queued === true)).toBe(false)
+  })
+
+  it('keeps a line queued when the turn ended before it could go in', async () => {
+    const h = await harness({ steerTurn: async () => false })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const waiting = await line(h.store, h.owner, room.id, 'and this')
+    await queueRoomLine(h.store, h.owner, room.id, waiting.id)
+    expect(await h.turns.sendNow(h.owner, room.id, waiting.id)).toBe(false)
+    expect(await listRoomMessages(h.store, h.owner, room.id)).toEqual([expect.objectContaining({ id: waiting.id, queued: true })])
+    // With a turn that ends in the same moment, the line runs as a turn of its own.
+    const first = await line(h.store, h.owner, room.id, 'start')
+    let asked = false
+    h.setDuringTurn(async () => { setTimeout(() => { void h.turns.sendNow(h.owner, room.id, waiting.id).then(() => { asked = true }) }, 0) })
+    await h.turns.run(h.owner, room.id, profile.id, first.id)
+    await vi.waitFor(() => { expect(asked).toBe(true) })
+    await vi.waitFor(async () => { expect((await listRoomMessages(h.store, h.owner, room.id)).some(one => one.queued === true)).toBe(false) })
+    expect(h.sent.join('\n')).toContain('and this')
   })
 
   it('lets a bot that keeps working run past the quiet limit, and stores its answer', async () => {
@@ -287,6 +363,26 @@ describe('room turns', () => {
     const app = messages.find(message => message.role === 'app')
     expect(JSON.parse(app?.text ?? '{}')).toEqual({ app_id: 'app_aaaaaaaaaaaa', title: 'Tip', kind: 'app', html: '<p>tip</p>' })
     expect(app).toMatchObject({ item_id: 'item_call_1', reply_to: trigger.id })
+  })
+
+  it('keeps every answer of a turn, but not the words before a tool call', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const trigger = await line(h.store, h.owner, room.id, 'two jobs')
+    const say = (id: string, text: string) => h.emit({ type: 'agent.session.turn.item.done', item: { id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
+    h.setDuringTurn(() => {
+      say('item_1', 'Let me see')
+      h.emit({ type: 'agent.session.turn.item.added', item: { id: 'item_2', type: 'function_call', call_id: 'c1', name: 'delegate', arguments: '{}' } })
+      say('item_3', 'Two helpers are on it')
+      say('item_4', 'The primes are 2, 3 and 5')
+    })
+
+    await h.turns.run(h.owner, room.id, profile.id, trigger.id)
+
+    const said = (await listRoomMessages(h.store, h.owner, room.id)).filter(message => message.role === 'assistant')
+    expect(said.map(message => message.text)).toEqual(['A reply from the bot', 'Two helpers are on it', 'The primes are 2, 3 and 5'])
+    expect(said.slice(1).map(message => message.item_id)).toEqual(['item_3', 'item_4'])
   })
 
   it('keeps delivered files and published sites as their own lines', async () => {
@@ -568,6 +664,15 @@ describe('room turns', () => {
       reply_to: trigger.id,
     })
     expect((await getRoom(h.store, h.owner, room.id))?.busy).toBe(false)
+  })
+
+  it('says why when the model call failed, which ends the turn without an answer', async () => {
+    const h = await harness()
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    h.setDuringTurn(() => { h.emit({ type: 'agent.session.turn.failed', turn: { id: 'turn_1', error: { message: 'The service is not reachable' } } }) })
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'hello')).id)
+    expect((await listRoomMessages(h.store, h.owner, room.id)).at(-1)).toMatchObject({ role: 'activity', text: 'Ada could not finish this turn: The service is not reachable' })
   })
 
   it('leaves the room idle and says why when a session cannot be created', async () => {

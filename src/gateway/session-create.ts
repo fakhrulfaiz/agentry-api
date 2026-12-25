@@ -15,6 +15,7 @@ import type {} from '@deepseek-ai/dsh-tools'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-llm'
 import { SessionId } from '@deepseek-ai/dsh-session'
+import { agentryAt } from '../agentry-bot.ts'
 import { materializeAgent } from '../agent-records.ts'
 import { mintEventId } from '../bridge.ts'
 import { AgentsApiRequestError, SessionCreateError } from '../errors.ts'
@@ -34,11 +35,12 @@ import { validateBrowserField } from '../mount-browser.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { type AttachedFiles } from '../files/ingest.ts'
 import { frameSseId, WireProjector, type ProjectionBase } from '../history/projector.ts'
+import { runsOutside } from '../self-contained.ts'
 import { NO_STORED_CONFIG } from '../recovery.ts'
 import { baseOf, configOf } from '../session-resource.ts'
 import { resolveProjectDefaults } from '../session-project.ts'
 import { writeEvent, writeSSEHeaders } from '../sse.ts'
-import { directorySegment } from '../environment/local.ts'
+import { directorySegment, runsOnHost } from '../environment/local.ts'
 import { normalizeTemplateConfig, parseTemplateInput, unsupportedFields } from '../environment/template-compat.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { EnvironmentRecord, OAISandboxEnvironment } from '../environment-types.ts'
@@ -100,7 +102,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -115,7 +117,7 @@ export class SessionCreate {
         const saved = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
         await this.host.usage.assertCanStart({ owner, agentId: saved, botId: body.metadata?.['bot_id'] ?? null })
       }
-      provisioned = await this.provisionSession(owner, body, { queued: (userText !== undefined && userText !== '') || fileIds.length > 0 })
+      provisioned = await this.provisionSession(owner, body, { queued: (userText !== undefined && userText !== '') || fileIds.length > 0, files: fileIds.length > 0 })
     } catch (error: unknown) {
       if (error instanceof AgentsApiRequestError) {
         writeRequestError(res, error)
@@ -211,13 +213,13 @@ export class SessionCreate {
    * A Sandbox environment's preset is still checked before the row is written.
    * @param owner - owner recorded on the session.
    * @param body - session body; `input` and `stream` are ignored.
-   * @param background - build the agent after answering; `queued` says whether a first message waits for it.
+   * @param background - build the agent after answering; `queued` says whether a first message waits for it, `files` whether it carries any.
    * @returns the session id, its live projector and projection base, the resolved agent, and `start` for a background create.
    * @throws AgentsApiRequestError 400 for an invalid agent, tool, workspace, or reasoning effort, or 404 for an unknown `agent_id`.
    * @throws SessionCreateError when `agents.create` or the index insert fails; the projector, handle, and agent are removed first.
    * @throws StoreUnavailableError when the store is unavailable, after the same cleanup.
    */
-  async provisionSession(owner: OwnerId, body: CreateSessionParams, background?: { queued: boolean }): Promise<ProvisionedSession> {
+  async provisionSession(owner: OwnerId, body: CreateSessionParams, background?: { queued: boolean; files?: boolean }): Promise<ProvisionedSession> {
     const requestedProject = sessionProjectId(body.project_id)
     const project = requestedProject === null || requestedProject === undefined ? null : await this.host.activeProject(owner, requestedProject)
     body = resolveProjectDefaults(body, project)
@@ -228,12 +230,15 @@ export class SessionCreate {
     const withTools = withChatTools(await this.resolveSessionAgent(body, owner), body)
     // The chat's own server list replaces the agent's for this chat (stored in the session's config, so a resume mounts the same).
     const resolved = body.mcp_servers == null ? withTools : { ...withTools, mcp_servers: [...body.mcp_servers] }
+    const refusal = background?.files === true ? this.host.outside.refusal(resolved, 'files') : undefined
+    if (refusal !== undefined) throw refusal
     const toolError = validateMountableTools(resolved.tools)
     if (toolError) throw new AgentsApiRequestError(toolError, 400, 'bad_request')
     const hostToolsError = validateHostTools(resolved.host_tools)
     if (hostToolsError) throw new AgentsApiRequestError(hostToolsError, 400, 'bad_request')
     const browserError = validateBrowserField(resolved.browser)
     if (browserError) throw new AgentsApiRequestError(browserError, 400, 'bad_request')
+    if (resolved.screen !== undefined && resolved.screen !== null && typeof resolved.screen !== 'boolean') throw new AgentsApiRequestError('screen must be a boolean or null', 400, 'bad_request')
 
     const sessionId = SessionId(`sess_${randomUUID().replaceAll('-', '')}`)
     let cwd: string
@@ -246,7 +251,7 @@ export class SessionCreate {
       if (error instanceof AgentsApiRequestError) throw error
       throw new AgentsApiRequestError(errorMessage(error), 400, 'bad_request')
     }
-    assertChatModel(await this.host.store.modelKinds.all(), resolved.model)
+    assertChatModel(await this.host.store.modelKinds.all(), this.host.outside.modelId(resolved))
     const agentOptions = await this.agentOptionsFor(resolved)
     if (resolved.reasoning?.effort != null) {
       try {
@@ -315,7 +320,7 @@ export class SessionCreate {
       dshSessionId: sessionId,
       status,
       lastError: null,
-      model: resolved.model,
+      model: this.host.outside.modelId(resolved),
       reasoningEffort: resolved.reasoning?.effort ?? null,
       body: config,
       createdAt: now,
@@ -460,16 +465,27 @@ export class SessionCreate {
   async resumeSession(row: SessionIndexRow): Promise<void> {
     const config = configOf(row)
     const cwd = await this.host.history.workspace(row.id)
-    if (cwd === undefined) throw new Error('the session log has no working directory')
+    // The index row is written before the log's first entry: a chat cut off in between has nothing to go on from.
+    if (cwd === undefined) throw new AgentsApiRequestError('Nothing of this chat was saved, so it cannot go on. Start a new chat.', 409, 'session_not_resumable')
     const projector = await this.host.history.fold(baseOf(row))
     const pending = new PendingFunctionCalls()
     this.host.sessionRegistry.register(projector, cwd)
     try {
+      const options = await this.agentOptionsFor(config.agent)
       const handle = await this.host.ctx.agents.resume({
         resumeSessionId: SessionId(row.id),
-        agentOptions: await this.agentOptionsFor(config.agent),
+        agentOptions: options,
         setup: this.host.buildAgentSetup(row.id, config.agent, pending, cwd, row.ownerId, config.environment, config.metadata),
       })
+      // The log brings back the model the chat ran on before. When that is the default and it has no key, the one standing in for it is chosen.
+      if (options.model !== this.host.outside.modelId(config.agent)) {
+        try {
+          const live = this.host.ctx.agents.get(SessionId(row.id)) as { model?: { select(route: { provider: string; model: string }): void } } | undefined
+          live?.model?.select({ provider: options.provider, model: options.model })
+        } catch (error: unknown) {
+          this.host.ctx.logger.warn(`agents-api: could not move chat ${row.id} to ${options.model}: ${error instanceof Error ? error.message : String(error)}`)
+        }
+      }
       if (await this.host.store.sessions.get(row.id, 'any') === undefined) {
         // Deleted while the resume was in flight: undo it.
         this.host.sessionRegistry.delete(row.id)
@@ -537,19 +553,36 @@ export class SessionCreate {
    * @param body - session body.
    * @param owner - owner whose saved agents are searched.
    * @returns the resolved agent.
-   * @throws AgentsApiRequestError 404 for an unknown `agent_id`, 400 when neither `agent` nor `agent_id` is usable.
+   * An agent that has not chosen where it runs, and an inline one that names neither `model` nor `runs_on`, take the owner's
+   * default. The outcome is stored with the chat, so a later change of the default does not reach it.
+   * @throws AgentsApiRequestError 404 for an unknown `agent_id`, 400 when neither `agent` nor `agent_id` is usable or the agent it runs on is not available.
    */
   async resolveSessionAgent(body: CreateSessionParams, owner: OwnerId): Promise<OAIAgent> {
+    const outside = this.host.outside
+    const defaultModel = this.host.defaultModelName()
+    if (body.agent?.runs_on === 'default') throw new AgentsApiRequestError('Leave "agent.runs_on" out to follow the default', 400, 'bad_request')
     if (typeof body.agent_id === 'string' && body.agent_id !== '') {
-      const saved = builtinAgent(body.agent_id, this.host.defaultModelName()) ?? await this.host.store.agents.get(owner, body.agent_id)
-      if (!saved) throw new AgentsApiRequestError(`Agent "${body.agent_id}" not found`, 404, 'resource_not_found')
-      return body.agent ? overlayAgent(saved, body.agent) : saved
+      const found = builtinAgent(body.agent_id, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, body.agent_id)
+      if (!found) throw new AgentsApiRequestError(`Agent "${body.agent_id}" not found`, 404, 'resource_not_found')
+      const saved = agentryAt(found, body.metadata?.['bot_place'])
+      if (body.agent === undefined || (body.agent.model === undefined && body.agent.runs_on === undefined)) {
+        const own = outside.split(body.agent === undefined ? saved : overlayAgent(saved, body.agent))
+        const placed = await this.host.withDefault(owner, own)
+        if (runsOutside(placed)) await outside.check(placed, placed !== own)
+        return placed
+      }
+      // The chat's own choice wins over whatever the agent runs on, a brain included.
+      const settled = overlayAgent(saved, await outside.settle(body.agent, { runs_on: saved.runs_on, model: saved.model }, () => defaultModel))
+      if (runsOutside(settled)) delete settled.brain
+      return settled
     }
     if (body.agent) {
-      if (typeof body.agent.model !== 'string' || body.agent.model === '') {
-        throw new AgentsApiRequestError('Field "agent.model" is required when agent_id is omitted', 400, 'bad_request')
-      }
-      return materializeAgent({ ...body.agent, model: body.agent.model })
+      if (body.agent.model === '') throw new AgentsApiRequestError('Field "agent.model" cannot be empty', 400, 'bad_request')
+      const agent = await outside.settle(body.agent, undefined, () => defaultModel)
+      if (agent.runs_on != null || agent.model != null) return materializeAgent({ ...agent, model: agent.model ?? null })
+      const standard = agent.runs_on === null ? undefined : await this.host.defaultRunsOn(owner)
+      if (standard !== undefined) await outside.check(standard, true)
+      return materializeAgent({ ...agent, ...(standard ?? { model: defaultModel }) })
     }
     throw new AgentsApiRequestError('Field "agent" or "agent_id" is required', 400, 'bad_request')
   }
@@ -602,7 +635,8 @@ export class SessionCreate {
       const provider = this.host.sandboxes.get(record.provider)
       if (provider === undefined) throw bad(`sandbox provider "${record.provider}" is not available`, 'bad_request')
       needsExec(provider)
-      if (record.status === 'failed') throw new AgentsApiRequestError(`environment ${record.id} failed${record.error ? `: ${record.error}` : ''}; create a new one`, 409, 'environment_failed')
+      this.host.requireService(record)
+      if (record.status === 'failed') throw new AgentsApiRequestError(`The sandbox could not be made${record.error ? `: ${record.error}` : ''}. Try again, or choose another.`, 409, 'environment_failed')
       const directory = record.provider_metadata['workspace_directory']
       if (directory === undefined) throw bad(`environment ${record.id} has no host workspace`, 'sandbox_exec_unavailable')
       const folder = this.sessionFolder(spec)
@@ -672,7 +706,7 @@ export class SessionCreate {
   async ensureFolder(owner: OwnerId, record: EnvironmentRecord, provider: SandboxProvider, cwd: string): Promise<void> {
     const unavailable = (detail: string) => new AgentsApiRequestError(`the folder "${cwd}" is not available: ${detail}`, 409, 'directory_unavailable')
     try {
-      if (provider.kind === 'local') {
+      if (runsOnHost(provider.kind)) {
         await mkdir(cwd, { recursive: true })
         return
       }
@@ -695,18 +729,24 @@ export class SessionCreate {
   }
 
   /**
-   * Model route a session's agent starts with: the profile default, or the
-   * first provider that lists the model.
+   * Model route a session's agent starts with: the outside agent it runs on, else the profile default, or the
+   * first provider that lists the model. This is the one place that turns `runs_on` and `model` into a DSH route.
    * @param agent - session agent.
    */
   async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> {
+    // An outside agent is never replaced by another model, and has no reasoning effort for Agentry to set.
+    const outside = this.host.outside.route(agent)
+    if (outside !== undefined) return outside
     const defaults = this.host.ctx.agentDefaultModel.currentSelection()
-    const provider = await providerForModel(this.host.ctx, agent.model, defaults.provider)
+    const chosen = agent.model ?? this.host.defaultModelName()
+    // An agent or bot nobody chose a model for has the server's default. With no key for that, it uses one that works.
+    const model = chosen === this.host.defaultModelName() ? await this.host.standInModel().catch(() => undefined) ?? chosen : chosen
+    const provider = await providerForModel(this.host.ctx, model, defaults.provider)
     const effort = agent.reasoning?.effort
     const reasoningEffort = effort == null ? defaults.reasoningEffort : ReasoningEffortId(effort)
     return {
       provider,
-      model: agent.model,
+      model,
       ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     }
   }

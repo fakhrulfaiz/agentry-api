@@ -14,7 +14,8 @@ import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type 
 import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
-import { HIDDEN_SCREEN_TOOLS, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
+import { HIDDEN_SCREEN_TOOLS, SANDBOX_BROWSER_NOTE, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
+import { BROWSER_SERVER_LABEL, runBrowserServer } from '../mount-browser.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
 import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 
@@ -47,6 +48,8 @@ export interface CodingRunOptions {
   continueRun?: ExternalRun
   /** The user started this run directly: the model is told its result with the next message. */
   unreported?: boolean
+  /** The tool is the chat's brain (`ExternalRun.brain`). */
+  brain?: boolean
   /**
    * What to send when there is no session of the tool to resume (the earlier run kept none, or the sandbox was reset and
    * the tool no longer has it): the whole task. The run's own task may be only a follow-up to the earlier session.
@@ -237,7 +240,7 @@ export function resultText(outcome: RunOutcome, changes: readonly ChangedFile[],
 }
 
 /** stdout as bounded lines: a line over the limit is dropped whole. */
-async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<string> {
+export async function* boundedLines(stream: NodeJS.ReadableStream, limit: number = MAX_LINE): AsyncGenerator<string> {
   const decoder = new StringDecoder('utf8')
   let buffer = ''
   let skipping = false
@@ -247,7 +250,7 @@ async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<stri
       const line = buffer.slice(0, at)
       buffer = buffer.slice(at + 1)
       if (skipping) skipping = false
-      else if (line.length <= MAX_LINE) yield line.endsWith('\r') ? line.slice(0, -1) : line
+      else if (line.length <= limit) yield line.endsWith('\r') ? line.slice(0, -1) : line
       at = buffer.indexOf('\n')
     }
   }
@@ -255,14 +258,14 @@ async function* boundedLines(stream: NodeJS.ReadableStream): AsyncGenerator<stri
     for await (const chunk of stream) {
       buffer += decoder.write(typeof chunk === 'string' ? Buffer.from(chunk) : chunk as Buffer)
       yield* complete()
-      if (buffer.length > MAX_LINE) { buffer = ''; skipping = true }
+      if (buffer.length > limit) { buffer = ''; skipping = true }
     }
   } catch (error: unknown) {
     // The stream is cut after the tool exited when something it started keeps the pipe open: what was read stands.
     if ((error as { code?: unknown } | null)?.code !== 'ERR_STREAM_PREMATURE_CLOSE') throw error
   }
   buffer += decoder.end()
-  if (!skipping && buffer !== '' && buffer.length <= MAX_LINE) yield buffer
+  if (!skipping && buffer !== '' && buffer.length <= limit) yield buffer
 }
 
 const SNAPSHOT = [
@@ -378,10 +381,16 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   const adapter = ADAPTERS.get(options.tool)
   if (adapter === undefined) throw new CodingError(`${options.tool} cannot run on this server.`)
   const { subprocess, owner } = deps
+  const callerId = String(request.parent?.session?.id ?? '')
+  const secrets = await host.secretsInReach?.(owner, deps.sandboxId, host.rootSession(callerId), callerId) ?? []
+  if (secrets.length > 0) {
+    const named = `${secrets.slice(0, 5).join(', ')}${secrets.length > 5 ? ` and ${String(secrets.length - 5)} more` : ''}`
+    throw new CodingError(`${adapter.name} did not start: it could read the Vault secrets of this sandbox (${named}). In the Vault, let only other agents use them, or turn on "Run beside Vault secrets" in Plugins, Connect agents.`)
+  }
   const credential = await host.credential(owner, options.tool)
   const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined })
   const task = textOf(request.prompt)
-  const parentId = String(request.parent?.session?.id ?? '')
+  const parentId = callerId
   const rootId = host.rootSession(parentId)
   // The agent's skills, rebuilt for every run (outside the workspace and the user's own tool settings).
   let skillsDir: string | undefined
@@ -393,10 +402,16 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     }
   }
   // On a Desktop computer the tool may use its screen (the host knows from the environment's template or image).
-  const screen = adapter.screen !== undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
-    ? { args: adapter.screen(structuredClone(SCREEN_SERVER), HIDDEN_SCREEN_TOOLS), note: SCREEN_NOTE }
-    : undefined
   const id = randomUUID()
+  // On a Desktop computer the tool may use its screen; wherever the sandbox has the browser, the tool gets it too.
+  const desktop = adapter.screen !== undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
+  const browser = adapter.screen === undefined ? undefined : await host.sandboxBrowser?.(owner, deps.sandboxId, rootId).catch(() => undefined)
+  const screen = adapter.screen === undefined || (!desktop && browser === undefined)
+    ? undefined
+    : {
+        args: adapter.screen(desktop ? structuredClone(SCREEN_SERVER) : undefined, HIDDEN_SCREEN_TOOLS, browser === undefined ? {} : { [BROWSER_SERVER_LABEL]: runBrowserServer({ runId: id, port: browser.port, desktop: browser.desktop, workspace: request.cwd }) }),
+        note: [desktop ? SCREEN_NOTE : undefined, browser === undefined ? undefined : SANDBOX_BROWSER_NOTE].filter(part => part !== undefined).join('\n\n'),
+      }
   const before = await snapshot(subprocess, request.cwd)
 
   const abort = new AbortController()
@@ -419,6 +434,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
     created_at: now(),
     ...(options.continueRun === undefined ? {} : { continues: options.continueRun.id }),
     ...(options.unreported === true ? { unreported: true, direct: true } : {}),
+    ...(options.brain === true ? { brain: true } : {}),
   }
   let steps: CodingStep[] = []
   let usage: RunUsage | undefined

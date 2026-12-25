@@ -9,10 +9,12 @@ import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
 import { badRequest, json, readBody, routeParam } from '../http.ts'
-import { BrowserLiveError, recordingsDirOf, type LiveEvent } from '../sandbox/browser-live.ts'
+import { BrowserLiveError, recordingsDirOf, type LiveEvent, type LiveKey, type RelayProcess } from '../sandbox/browser-live.ts'
 import { parseInputEvents } from '../sandbox/browser-input.ts'
 import { browserLookNote, browserToolGate, type BrowserGateDecision } from '../sandbox/browser-control.ts'
 import { browserPorts, browserMode } from '../mount-browser.ts'
+import { appBrowser, startHostRelay } from '../browser/host-relay.ts'
+import { THIS_COMPUTER_ID } from '../local/computer.ts'
 import { configOf } from '../session-resource.ts'
 import { writeEvent, writeSSEHeaders } from '../sse.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -21,6 +23,14 @@ import type { GatewayHost } from './host.ts'
 /** Live browser view, take-over, input, and the take-over gate for browser tools. */
 export class BrowserRoutes {
   constructor(private readonly host: Pick<GatewayHost, 'browserDefault' | 'browserLive' | 'requireSession' | 'sandboxOfSession' | 'startBrowserRelay'>) {}
+
+  /** The desktop app's own browser, for a chat that uses it: on This computer, with the browser not off. */
+  private appBrowserOf(row: Parameters<typeof configOf>[0], inSandbox: boolean): ReturnType<typeof appBrowser> {
+    const config = configOf(row)
+    const environment = config.environment
+    const here = environment?.type === 'sandbox' && environment.environment_id !== undefined
+    return inSandbox || !here || browserMode(config.agent, this.host.browserDefault) === 'off' ? undefined : appBrowser()
+  }
 
   /**
    * `GET /agents/sessions/{id}/browser/live`: the chat's browser as SSE `frame` events (base64 JPEG, url,
@@ -43,28 +53,34 @@ export class BrowserRoutes {
       else res.end()
     }
     let detach: (() => void) | undefined
+    let refused = false
+    const attach = (key: LiveKey, start: () => RelayProcess): void => {
+      writeSSEHeaders(res)
+      try {
+        detach = this.host.browserLive.attach(key, start, send)
+      } catch (error) {
+        if (!(error instanceof BrowserLiveError)) throw error
+        writeEvent(res, 'error', { code: error.code, message: error.message })
+        res.end()
+        refused = true
+      }
+    }
+    const app = this.appBrowserOf(row, sandbox !== undefined)
     if (sandbox !== undefined && sandboxId !== undefined && browserMode(configOf(row).agent, this.host.browserDefault) !== 'off') {
       const envd = sandbox.provider.api(owner).envd(sandboxId)
       const port = browserPorts.portOf(sandboxId, sessionId)
-      try {
-        writeSSEHeaders(res)
-        detach = this.host.browserLive.attach(
-          { owner, sessionId, environmentId: sandbox.record.id },
-          () => this.host.startBrowserRelay(envd, port, this.host.browserLive.intervalMs, sandbox.record.provider_metadata['workspace_directory'] === undefined ? undefined : recordingsDirOf(sandbox.record.provider_metadata['workspace_directory'])),
-          send,
-        )
-      } catch (error) {
-        if (error instanceof BrowserLiveError) {
-          writeEvent(res, 'error', { code: error.code, message: error.message })
-          res.end()
-          return
-        }
-        throw error
-      }
+      attach(
+        { owner, sessionId, environmentId: sandbox.record.id },
+        () => this.host.startBrowserRelay(envd, port, this.host.browserLive.intervalMs, sandbox.record.provider_metadata['workspace_directory'] === undefined ? undefined : recordingsDirOf(sandbox.record.provider_metadata['workspace_directory'])),
+      )
+    } else if (app !== undefined) {
+      // A chat on This computer in the desktop app: the app's own browser, through the same hub (viewers, control, limits).
+      attach({ owner, sessionId, environmentId: THIS_COMPUTER_ID }, () => startHostRelay({ ...app, chat: sessionId }))
     } else {
       writeSSEHeaders(res)
       send({ kind: 'idle', reason: sandbox === undefined ? 'not_sandbox' : 'browser_off' })
     }
+    if (refused) return
     const ping = setInterval(() => { if (!res.writableEnded) res.write(': ping\n\n') }, 20_000)
     req.on('close', () => {
       clearInterval(ping)
@@ -75,7 +91,7 @@ export class BrowserRoutes {
   /**
    * `POST /agents/sessions/{id}/browser/control` with `action` `take` (optional `force`) or `release`
    * (optional `control_id`): the user takes control of the chat's browser from the agent, or hands it back.
-   * Taking needs an open live view of a sandbox chat whose agent has the browser.
+   * Taking needs an open live view of a chat (in a sandbox, or on This computer in the desktop app) whose agent has the browser.
    */
   async browserControl(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const sessionId = routeParam(params, 'session_id')
@@ -93,7 +109,8 @@ export class BrowserRoutes {
       badRequest(res, 'action must be "take" or "release"')
       return
     }
-    if (await this.host.sandboxOfSession(owner, sessionId) === undefined || browserMode(configOf(row).agent, this.host.browserDefault) === 'off') {
+    const inSandbox = await this.host.sandboxOfSession(owner, sessionId) !== undefined
+    if ((!inSandbox && this.appBrowserOf(row, false) === undefined) || browserMode(configOf(row).agent, this.host.browserDefault) === 'off') {
       json(res, 409, { error: { type: 'invalid_request_error', code: 'browser_unavailable', message: 'This chat has no browser to control.' } })
       return
     }

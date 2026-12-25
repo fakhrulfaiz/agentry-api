@@ -17,5 +17,5 @@ export default defineConfig({
     alwaysBundle: [/^@agentry\/sandbox/, /^@connectrpc\//, /^@bufbuild\//, /^zod/],
   },
   // The built-in agent Library is read at runtime from `lib/agent-library` (see src/agent-import/builtin-library.ts).
-  copy: [{ from: 'src/store/migrations/*.sql', to: 'lib/migrations' }, { from: 'src/agent-import/agent-library/*.md', to: 'lib/agent-library' }],
+  copy: [{ from: 'src/store/migrations/*.sql', to: 'lib/migrations' }, { from: 'src/store/sqlite/schema.sql', to: 'lib/sqlite' }, { from: 'src/agent-import/agent-library/*.md', to: 'lib/agent-library' }],
 })

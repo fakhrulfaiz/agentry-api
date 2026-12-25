@@ -75,8 +75,8 @@ export const SHIPPED_PRESETS: readonly ShippedPresetConfig[] = [
   {
     id: 'manager',
     name: 'Manager',
-    description: 'Manage Agentry, sandboxes and routines: the Agentry assistant\'s set.',
-    tool_groups: { manage: 'loaded', sandboxes: 'loaded', routines: 'loaded', apps: 'loaded', helpers: 'loaded' },
+    description: 'Manage Agentry, workflows, the Kanban board, sandboxes and routines: the Agentry assistant\'s set.',
+    tool_groups: { manage: 'loaded', workflows: 'loaded', kanban: 'loaded', sandboxes: 'loaded', routines: 'loaded', apps: 'loaded', helpers: 'loaded' },
   },
 ]
 

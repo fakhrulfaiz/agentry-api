@@ -4,6 +4,9 @@
  * It is kept between chats; one that was deleted is made again. `sandbox` is one the owner picked and `server`
  * has none. `shared` bots all use one environment per owner ("Bots' computer", found by a metadata marker, made on
  * first need and again when deleted), each in its own folder `bots/<folder>` of its workspace. A chat may override the bot's computer with a sandbox or the server.
+ *
+ * With several sandbox services a bot stays where it started: its service is kept on its profile, a service that is
+ * gone is an error it can read, and this machine is never used in its place.
  */
 
 import type { OwnerId } from './auth/authenticator.ts'
@@ -22,9 +25,40 @@ export interface BotComputerDeps {
   store: Store
   /** Creates a sandbox environment and waits for it; `metadata` is kept on the record. */
   provision: (owner: OwnerId, body: Record<string, unknown>, metadata: Record<string, string>) => Promise<{ id: string }>
-  /** Whether this deployment has the sandbox provider; without it a bot works on the server (default yes). */
-  sandboxes?: (() => boolean) | undefined
+  /** The owner's "This computer" environment, where the API runs on the person's own machine: the server is that computer, so a bot "on the server" works on it. */
+  thisComputer?: ((owner: OwnerId) => Promise<string | undefined>) | undefined
+  /** The connected sandbox services; absent: there is one, and it needs no name. */
+  services?: ComputerServices | undefined
   logger?: { warn: (message: string) => void } | undefined
+}
+
+/** What a bot's computer needs to know of the sandbox services (`sandbox/services.ts`). */
+export interface ComputerServices {
+  /** Where a bot made at `since` (seconds) works while nobody chose: a service, or `null` for this machine. */
+  defaultFor(since: number): string | null
+  /** The service a sandbox is on. */
+  serviceOf(sandboxId: string): string | undefined
+  get(id: string): unknown
+  notConnected(id: string | undefined): Error
+}
+
+/**
+ * Where a bot's `shared`, `own` or `desktop` computer is: the service it chose or started on, else the default.
+ * @returns `null` for this machine; an unnamed service when the deployment has only one.
+ */
+export async function locateComputer(store: Store, owner: OwnerId, bot: Pick<BotProfile, 'computer_kind' | 'computer_service' | 'environment_id' | 'created_at'>, services: ComputerServices | undefined): Promise<{ service?: string } | null> {
+  if (services === undefined) return {}
+  const { environment_id: id, service_id: chosen } = botComputerOf(bot)
+  if (chosen !== undefined) return { service: chosen }
+  if (id === null) {
+    const service = services.defaultFor(bot.created_at)
+    return service === null ? null : { service }
+  }
+  // It had a sandbox: the service of that one, also when the sandbox itself was deleted.
+  const made = (await store.environments.get(owner, id))?.provider_metadata
+  const service = made?.['service_id'] ?? services.serviceOf(made?.['sandbox_id'] ?? '')
+  if (service === undefined) throw services.notConnected(undefined)
+  return { service }
 }
 
 /** Metadata marker of the owner's shared computer (found by it, never by name). */
@@ -51,16 +85,31 @@ export class BotComputers {
    * @returns the environment id the turn runs in, or `undefined` for the server.
    */
   async environmentFor(owner: OwnerId, botId: string, roomId?: string): Promise<string | undefined> {
-    const override = roomId === undefined ? undefined : (await getRoom(this.#deps.store, owner, roomId))?.computer
-    if (override?.kind === 'shared') return this.#available() ? this.#serial(owner, () => this.#ensureShared(owner, botId)) : undefined
-    if (override != null) return override.kind === 'sandbox' ? override.environment_id ?? undefined : undefined
+    const room = roomId === undefined ? undefined : await getRoom(this.#deps.store, owner, roomId)
+    // A chat over the app's pages sets things up: it has no shell, so no computer is started for it.
+    if (room?.place === 'app') return this.#deps.thisComputer?.(owner)
+    const override = room?.computer
+    if (override != null && override.kind !== 'shared') return override.kind === 'sandbox' ? override.environment_id ?? undefined : this.#deps.thisComputer?.(owner)
     const bot = await getBot(this.#deps.store, owner, botId)
     if (bot === undefined) return undefined
     const computer = botComputerOf(bot)
-    if (computer.kind !== 'sandbox' && computer.kind !== 'server' && !this.#available()) return undefined
-    if (computer.kind === 'own' || computer.kind === 'desktop') return this.ensure(owner, bot)
-    if (computer.kind === 'shared') return this.#serial(owner, () => this.#ensureShared(owner, bot.id))
-    return computer.environment_id ?? undefined
+    if (override == null && computer.kind === 'server') return this.#deps.thisComputer?.(owner)
+    if (override == null && computer.kind === 'sandbox') return computer.environment_id ?? undefined
+    const at = override?.service_id === undefined ? await this.#locate(owner, bot) : { service: override.service_id }
+    if (at === null) return this.#deps.thisComputer?.(owner)
+    if (at.service !== undefined && this.#deps.services?.get(at.service) === undefined) throw this.#deps.services!.notConnected(at.service)
+    if (override == null && (computer.kind === 'own' || computer.kind === 'desktop')) return this.ensure(owner, bot, at.service)
+    return this.#serial(owner, () => this.#ensureShared(owner, bot.id, at.service))
+  }
+
+  /** {@link locateComputer}; a bot nobody chose a computer for stays on this machine once it has worked here. */
+  async #locate(owner: OwnerId, bot: BotProfile): Promise<{ service?: string } | null> {
+    const kind = botComputerOf(bot).kind
+    // A chat of a bot on this machine or on a picked sandbox, set to the shared computer.
+    const other = kind === 'server' || kind === 'sandbox'
+    const at = await locateComputer(this.#deps.store, owner, other ? { created_at: bot.created_at, computer_kind: 'shared' } : bot, this.#deps.services)
+    if (at === null && !other) await this.#deps.store.bots.update(owner, bot.id, { ...bot, computer_kind: 'server' })
+    return at
   }
 
   /**
@@ -76,8 +125,6 @@ export class BotComputers {
       return `bots/${await this.#folderOf(owner, bot)}`
     })
   }
-
-  #available(): boolean { return this.#deps.sandboxes?.() !== false }
 
   #serial<T>(owner: OwnerId, work: () => Promise<T>): Promise<T> {
     const previous = this.#shared.get(owner) ?? Promise.resolve()
@@ -100,37 +147,43 @@ export class BotComputers {
   }
 
   /** The owner's shared computer: the one with the marker that still works, else a new one. */
-  async #ensureShared(owner: OwnerId, botId: string): Promise<string | undefined> {
+  async #ensureShared(owner: OwnerId, botId: string, service: string | undefined): Promise<string | undefined> {
     const store = this.#deps.store
     let id: string | undefined
     let after: string | undefined
     scan: for (;;) {
       const page = await store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
       for (const record of page.data) {
-        if (record.provider_metadata[SHARED_MARKER] === '1' && await this.#usable(owner, record.id)) { id = record.id; break scan }
+        if (record.provider_metadata[SHARED_MARKER] === '1' && this.#isOn(record, service) && await this.#usable(owner, record.id)) { id = record.id; break scan }
       }
       if (!page.has_more || page.last_id === null) break
       after = page.last_id
     }
-    id ??= (await this.#deps.provision(owner, { provider: 'sandbox', name: SHARED_NAME, profile_key: SHARED_PROFILE }, { [SHARED_MARKER]: '1', computer: 'shared' })).id
+    id ??= (await this.#deps.provision(owner, { provider: 'sandbox', name: SHARED_NAME, profile_key: SHARED_PROFILE, ...(service === undefined ? {} : { service_id: service }) }, { [SHARED_MARKER]: '1', computer: 'shared' })).id
     // Re-read: the owner may have changed the bot's computer while this one was being made.
     const fresh = await getBot(store, owner, botId)
-    if (fresh !== undefined && botComputerOf(fresh).kind === 'shared') {
+    const computer = fresh === undefined ? undefined : botComputerOf(fresh)
+    if (fresh !== undefined && computer?.kind === 'shared' && (computer.service_id ?? service) === service) {
       const folder = await this.#folderOf(owner, fresh)
       const latest = await getBot(store, owner, botId) ?? fresh
-      if (latest.environment_id !== id) await store.bots.update(owner, botId, { ...latest, environment_id: id, computer_folder: folder })
+      if (latest.environment_id !== id || latest.computer_service !== service) await store.bots.update(owner, botId, { ...latest, environment_id: id, computer_folder: folder, ...(service === undefined ? {} : { computer_service: service }) })
     }
     return id
   }
 
   /** @returns the bot's own/desktop environment id, creating it once when it is missing. */
-  ensure(owner: OwnerId, bot: BotProfile): Promise<string | undefined> {
+  ensure(owner: OwnerId, bot: BotProfile, service?: string): Promise<string | undefined> {
     const key = `${owner}:${bot.id}`
     const running = this.#making.get(key)
     if (running !== undefined) return running
-    const task = this.#ensure(owner, bot.id).finally(() => { this.#making.delete(key) })
+    const task = this.#ensure(owner, bot.id, service).finally(() => { this.#making.delete(key) })
     this.#making.set(key, task)
     return task
+  }
+
+  /** Whether an environment is on this service (always, when there is only one). */
+  #isOn(record: EnvironmentRecord, service: string | undefined): boolean {
+    return service === undefined || (record.provider_metadata['service_id'] ?? this.#deps.services?.serviceOf(record.provider_metadata['sandbox_id'] ?? '')) === service
   }
 
   async #usable(owner: OwnerId, id: string): Promise<boolean> {
@@ -141,34 +194,35 @@ export class BotComputers {
   }
 
   /** An earlier computer of this bot and kind (kept when the owner switched kinds and back). */
-  async #findOwned(owner: OwnerId, botId: string, kind: string): Promise<string | undefined> {
+  async #findOwned(owner: OwnerId, botId: string, kind: string, service: string | undefined): Promise<string | undefined> {
     let after: string | undefined
     for (;;) {
       const page = await this.#deps.store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
       for (const record of page.data) {
-        if (record.provider_metadata['bot_id'] === botId && record.provider_metadata['computer'] === kind && await this.#usable(owner, record.id)) return record.id
+        if (record.provider_metadata['bot_id'] === botId && record.provider_metadata['computer'] === kind && this.#isOn(record, service) && await this.#usable(owner, record.id)) return record.id
       }
       if (!page.has_more || page.last_id === null) return undefined
       after = page.last_id
     }
   }
 
-  async #ensure(owner: OwnerId, botId: string): Promise<string | undefined> {
+  async #ensure(owner: OwnerId, botId: string, service: string | undefined): Promise<string | undefined> {
     const store = this.#deps.store
     const bot = await getBot(store, owner, botId)
     if (bot === undefined) return undefined
     const { kind, environment_id: current } = botComputerOf(bot)
     if (kind !== 'own' && kind !== 'desktop') return current ?? undefined
     if (current !== null && await this.#usable(owner, current)) return current
-    let id = await this.#findOwned(owner, bot.id, kind)
+    let id = await this.#findOwned(owner, bot.id, kind, service)
     if (id === undefined) {
       const name = `${bot.name.slice(0, 60)}'s computer`
       // The provider is named: the deployment's default may be plain folders on the server, which is no computer.
-      id = (await this.#deps.provision(owner, { provider: 'sandbox', name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}) }, { bot_id: bot.id, computer: kind })).id
+      id = (await this.#deps.provision(owner, { provider: 'sandbox', name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}), ...(service === undefined ? {} : { service_id: service }) }, { bot_id: bot.id, computer: kind })).id
     }
     // Re-read: the owner may have changed the bot's computer while this one was being made.
     const fresh = await getBot(store, owner, bot.id)
-    if (fresh !== undefined && botComputerOf(fresh).kind === kind) await store.bots.update(owner, bot.id, { ...fresh, environment_id: id })
+    const now = fresh === undefined ? undefined : botComputerOf(fresh)
+    if (fresh !== undefined && now?.kind === kind && (now.service_id ?? service) === service) await store.bots.update(owner, bot.id, { ...fresh, environment_id: id, ...(service === undefined ? {} : { computer_service: service }) })
     return id
   }
 }
@@ -191,6 +245,8 @@ export interface BotComputerRow {
   place: string | null
   state: ComputerState
   state_at: number | null
+  /** The sandbox service it is on (absent on this machine). */
+  service_id?: string
 }
 
 /**
@@ -201,6 +257,7 @@ export async function listBotComputers(
   store: Store,
   owner: OwnerId,
   overview: () => Promise<ComputerOverview | undefined>,
+  here?: { environmentId: string | undefined; services?: ComputerServices | undefined },
 ): Promise<BotComputerRow[]> {
   const bots = (await store.bots.list(owner, { limit: 100 })).data
   const rooms = await listRooms(store, owner)
@@ -208,9 +265,14 @@ export async function listBotComputers(
   const service = (): Promise<ComputerOverview | undefined> => (loaded ??= overview())
   const names = new Map(bots.map(bot => [bot.id, bot.name]))
 
-  const row = async (botId: string, kind: BotComputerKind, environmentId: string | null, roomId?: string): Promise<BotComputerRow> => {
-    const base = { bot_id: botId, ...(roomId === undefined ? {} : { room_id: roomId }), kind, environment_id: environmentId }
+  const row = async (botId: string, asked: BotComputerKind, environmentId: string | null, on: { service?: string } | null, roomId?: string): Promise<BotComputerRow> => {
+    const kind = on === null && asked !== 'sandbox' ? 'server' : asked
+    const made = environmentId === null ? undefined : (await store.environments.get(owner, environmentId))?.provider_metadata
+    const at = kind === 'server' ? undefined : (kind === 'sandbox' ? undefined : on?.service) ?? made?.['service_id'] ?? (made?.['sandbox_id'] === undefined ? undefined : here?.services?.serviceOf(made['sandbox_id']))
+    const base = { bot_id: botId, ...(roomId === undefined ? {} : { room_id: roomId }), kind, environment_id: environmentId, ...(at === undefined ? {} : { service_id: at }) }
     const none = (name: string): BotComputerRow => ({ ...base, name, place: null, state: 'none', state_at: null })
+    // Where the API runs on the person's own machine, "the server" is that computer.
+    if (here?.environmentId !== undefined && kind === 'server') return { ...base, environment_id: here.environmentId, name: 'This computer', place: null, state: 'ready', state_at: null }
     if (kind === 'server') return none('This server')
     const record = environmentId === null ? undefined : await store.environments.get(owner, environmentId)
     if (record === undefined) return none(kind === 'shared' ? SHARED_NAME : `${names.get(botId) ?? 'Bot'}'s computer`)
@@ -218,6 +280,8 @@ export async function listBotComputers(
     const known = { ...base, name }
     const changedAt = record.updated_at ?? record.created_at
     const sandboxId = record.provider_metadata['sandbox_id']
+    // A folder on this computer is simply there.
+    if (record.provider === 'host') return { ...known, place: null, state: 'ready', state_at: null }
     if (sandboxId === undefined) {
       return record.status === 'failed' ? { ...known, place: null, state: 'unreachable', state_at: changedAt } : { ...known, place: null, state: 'starting', state_at: changedAt }
     }
@@ -234,12 +298,14 @@ export async function listBotComputers(
   const rows: BotComputerRow[] = []
   for (const bot of bots) {
     const computer = botComputerOf(bot)
-    rows.push(await row(bot.id, computer.kind, computer.environment_id))
+    // A service that is gone still has its row: the computer is unreachable, not somewhere else.
+    const on = await locateComputer(store, owner, bot, here?.services).catch(() => ({}))
+    rows.push(await row(bot.id, computer.kind, computer.environment_id, on))
     for (const room of rooms) {
       const override = room.computer
       if (override == null || !room.member_bot_ids.includes(bot.id)) continue
-      if (override.kind === computer.kind && (override.kind === 'shared' || override.environment_id === computer.environment_id)) continue
-      rows.push(await row(bot.id, override.kind, override.environment_id, room.id))
+      if (override.kind === computer.kind && (override.kind === 'shared' ? override.service_id === undefined || override.service_id === computer.service_id : override.environment_id === computer.environment_id)) continue
+      rows.push(await row(bot.id, override.kind, override.environment_id, override.kind === 'shared' ? override.service_id === undefined ? on : { service: override.service_id } : {}, room.id))
     }
   }
   return rows
@@ -322,5 +388,5 @@ export async function resolveComputerNote(deps: ComputerNoteDeps, owner: OwnerId
 /** Registers the "Your computer" section for a bot chat; after the bot's other sections and before the room transcript. */
 export function mountBotComputerNote(agentCtx: Context, text: string): void {
   if (agentCtx.get('systemPrompt') === undefined) return
-  agentCtx.systemPrompt.section({ name: BOT_COMPUTER_SECTION, order: 13.5, text })
+  agentCtx.systemPrompt.section({ name: BOT_COMPUTER_SECTION, order: 13.5, text, interpolate: false })
 }

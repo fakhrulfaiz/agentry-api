@@ -111,6 +111,7 @@ export class EnvdSshConnection extends Service {
   private readonly config: Required<EnvdSshConfig>
   private readonly envd: EnvdClient
   private readonly api: SandboxApi
+  private readonly service: string
   private lifetime = new AbortController()
   private ready: Promise<Hello>
   private readonly sockets = new Set<{ destroy(error?: Error): void }>()
@@ -128,7 +129,8 @@ export class EnvdSshConnection extends Service {
 
   constructor(ctx: Context, config: EnvdSshConfig) {
     super(ctx, 'ssh')
-    const credentials = (globalThis as Record<symbol, unknown>)[Symbol.for('agentry.sandbox.credentials')] as { url: string; key: string } | undefined
+    const credentials = ((globalThis as Record<symbol, unknown>)[Symbol.for('agentry.sandbox.credentials')] as ((sandboxId: string) => { url: string; key: string; name?: string } | undefined) | undefined)?.(config.sandboxId)
+    this.service = credentials?.name ?? 'Agentry Sandbox'
     const url = config.url ?? credentials?.url
     const key = config.key ?? credentials?.key
     if (!url || !key) throw new Error('Agentry Sandbox is not configured (sandbox.url / sandbox.key)')
@@ -279,7 +281,7 @@ export class EnvdSshConnection extends Service {
         throw new Error('this sandbox has no DeepSeek Harness runtime at /opt/agentry/dsh (Agentry Sandbox injects it unless AGENTRY_SANDBOX_DSH_RUNTIME_IMAGE is none)')
       }
       if (/ failed: \d{3}\b/.test(message)) throw new Error(`Agentry Sandbox refused sandbox ${this.config.sandboxId}: ${message}`)
-      throw new Error(`Agentry Sandbox is not reachable for sandbox ${this.config.sandboxId}: ${message}`)
+      throw new Error(`${this.service} is not reachable, and this chat's sandbox is on it. Start the service, then send the message again. (${this.config.sandboxId}: ${message})`)
     }
     const manifest = manifestSchema.parse(JSON.parse(Buffer.from(raw).toString('utf8')))
     this.manifest = manifest

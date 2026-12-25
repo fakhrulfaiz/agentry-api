@@ -33,16 +33,23 @@ export const sandboxPresetId = (sandboxId: string) => `agentry-sbx-${sandboxId}`
 
 const CREDENTIALS = Symbol.for('agentry.sandbox.credentials')
 
-/** Server-side Agentry Sandbox credentials for `@agentry/api/sandbox-runtime` (kept out of preset rows). */
-export function setSandboxCredentials(credentials: { url: string; key: string } | undefined): void {
-  ;(globalThis as Record<symbol, unknown>)[CREDENTIALS] = credentials
+/** `name`: what the owner calls the service, for messages. */
+type Credentials = { url: string; key: string; name?: string }
+
+/**
+ * Server-side Agentry Sandbox credentials for `@agentry/api/sandbox-runtime` (kept out of preset rows): those of the
+ * service a sandbox is on, or one pair for every sandbox.
+ */
+export function setSandboxCredentials(credentials: Credentials | ((sandboxId?: string) => Credentials | undefined) | undefined): void {
+  ;(globalThis as Record<symbol, unknown>)[CREDENTIALS] = typeof credentials === 'object' ? () => credentials : credentials
 }
 /** What to refresh inside a sandbox whenever its helper (re)starts — the API copies skills here. */
 export function setSandboxPrepare(prepare: ((owner: string, sandboxId: string) => Promise<void>) | undefined): void {
   ;(globalThis as Record<symbol, unknown>)[Symbol.for('agentry.sandbox.prepare')] = prepare
 }
-export function sandboxCredentials(): { url: string; key: string } | undefined {
-  return (globalThis as Record<symbol, unknown>)[CREDENTIALS] as { url: string; key: string } | undefined
+/** The address and key of the service `sandboxId` is on. */
+export function sandboxCredentials(sandboxId: string): Credentials | undefined {
+  return ((globalThis as Record<symbol, unknown>)[CREDENTIALS] as ((sandboxId?: string) => Credentials | undefined) | undefined)?.(sandboxId)
 }
 
 /** The `agentry` preset's plugin rows from a `cordis.patch.yml`, with `!!js` kept as loader expressions. */
@@ -57,6 +64,9 @@ export function agentryPresetRows(patchPath: string): PresetRow[] {
   throw new Error(`no preset-agentry rows in ${patchPath}`)
 }
 
+/** The shell of a sandbox is always bash, also when the API runs on Windows and its own chats get PowerShell. */
+const SHELL_OFF: Record<string, boolean> = { 'tool-bash': false, 'tool-pwsh': true }
+
 /** The sandbox preset's rows: the agentry rows inside one isolated group with the sandbox runtime. */
 export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: string; sandboxId: string; workspace: string }, extra: readonly PresetRow[] = []): PresetRow[] {
   return [{
@@ -69,7 +79,7 @@ export function sandboxPresetRows(base: readonly PresetRow[], sandbox: { owner: 
       { id: 'agentry-sbx-runtime', name: '@agentry/api/sandbox-runtime', config: { owner: sandbox.owner, sandboxId: sandbox.sandboxId, workspace: sandbox.workspace } },
       { id: 'agentry-sbx-working-directory', name: '@deepseek-ai/dsh-working-directory' },
       { id: 'agentry-sbx-bash', name: '@deepseek-ai/dsh-bash-sandbox', config: { timeoutMs: 60000 } },
-      ...base,
+      ...base.map(row => typeof row['id'] === 'string' && row['id'] in SHELL_OFF ? { ...row, disabled: SHELL_OFF[row['id']] } : row),
       ...extra,
     ],
   }]

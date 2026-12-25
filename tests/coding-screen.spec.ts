@@ -12,7 +12,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { codexAdapter } from '../src/coding/codex.ts'
 import { setCodingHost } from '../src/coding/host.ts'
 import { activeRun, codingProvider, release, reserve, type CodingRunOptions } from '../src/coding/run.ts'
-import { SCREEN_NOTE, SCREEN_SERVER, screenRefusal } from '../src/coding/screen.ts'
+import { SANDBOX_BROWSER_NOTE, SCREEN_NOTE, SCREEN_SERVER, screenRefusal } from '../src/coding/screen.ts'
 import { mountScreenGuard } from '../src/mount-desktop.ts'
 import { hostWith } from './support/coding-host.ts'
 import { localSubprocess as subprocess } from './support/local-subprocess.ts'
@@ -76,9 +76,9 @@ afterEach(() => {
 const calls = (): Array<{ argv: string[]; stdin: string; secretsDir: string | null }> =>
   readFileSync(outFile, 'utf8').trim().split('\n').map(line => JSON.parse(line) as never)
 
-async function begin(tool: CodingRunOptions['tool'], desktop: boolean, signal = new AbortController().signal, sandboxId = 'sbx_1') {
+async function begin(tool: CodingRunOptions['tool'], desktop: boolean, signal = new AbortController().signal, sandboxId = 'sbx_1', browser?: { port: number; desktop: boolean }) {
   process.env['FAKE_TOOL'] = tool
-  setCodingHost(hostWith({ tools: ['claude-code', 'codex'], credential: async () => (tool === 'codex' ? JSON.stringify({ tokens: { access_token: 'a', refresh_token: 'r' } }) : 'tok'), desktop: async () => desktop }))
+  setCodingHost(hostWith({ tools: ['claude-code', 'codex'], credential: async () => (tool === 'codex' ? JSON.stringify({ tokens: { access_token: 'a', refresh_token: 'r' } }) : 'tok'), desktop: async () => desktop, ...(browser === undefined ? {} : { sandboxBrowser: async () => browser }) }))
   reserve(sandboxId, { tool })
   const provider = codingProvider({ name: `coding-${sandboxId}`, owner: 'o1', sandboxId, subprocess, logger: { warn } })
   return await provider.start!({ cwd: work, signal, prompt: [{ type: 'text', text: 'build a page' }], parent: { session: { id: 'sess_a' } } } as never)
@@ -237,5 +237,29 @@ describe('the chat\'s own screen while a run holds it', () => {
     const provider = codingProvider({ name: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1', subprocess, logger: { warn } })
     await expect(provider.start!({ cwd: work, signal: new AbortController().signal, prompt: [], parent: { session: { id: 's' } } } as never)).rejects.toThrow()
     expect(activeRun('sbx_1')).toBeUndefined()
+  })
+})
+
+describe('the sandbox browser for a coding run', () => {
+  it('Claude Code on a plain sandbox gets the browser on the chat\'s port, with no screen', async () => {
+    await (await begin('claude-code', false, undefined, 'sbx_1', { port: 9333, desktop: false })).result
+    const argv = calls()[0]!.argv
+    expect(argv).toContain(SANDBOX_BROWSER_NOTE)
+    expect(argv).not.toContain('--disallowedTools')
+    const config = JSON.parse(argv.at(-1)!) as { mcpServers: Record<string, { command: string; args: string[]; env: Record<string, string> }> }
+    expect(Object.keys(config.mcpServers)).toEqual(['browser'])
+    expect(config.mcpServers['browser']!.command).toBe('/bin/sh')
+    expect(config.mcpServers['browser']!.env['AGENTRY_MCP_PORT']).toBe('9333')
+    expect(config.mcpServers['browser']!.env['DISPLAY']).toBeUndefined()
+  })
+
+  it('Codex on a Desktop gets the screen and the browser attached to the screen\'s Chromium', async () => {
+    await (await begin('codex', true, undefined, 'sbx_1', { port: 9222, desktop: true })).result
+    const argv = calls()[0]!.argv.join(' ')
+    expect(argv).toContain('mcp_servers.desktop.command=')
+    expect(argv).toContain('mcp_servers.browser.command="/bin/sh"')
+    const env = calls()[0]!.argv.find(arg => arg.startsWith('mcp_servers.browser.env='))!
+    expect(env).toContain('AGENTRY_MCP_PORT="9222"')
+    expect(env).toContain('DISPLAY=":99"')
   })
 })
