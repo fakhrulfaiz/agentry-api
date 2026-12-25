@@ -161,6 +161,8 @@ import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { addonRoutes } from './gateway/addons.ts'
 import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
 import { computerRoutes } from './gateway/computers.ts'
+import { voiceRoutes } from './gateway/voice.ts'
+import { Voice } from './voice/voice.ts'
 import { Computers, linkAddress } from './computers/computers.ts'
 import { DirectComputers } from './computers/direct.ts'
 import { LOCAL_OWNER as LOCAL } from './local/bootstrap.ts'
@@ -1254,6 +1256,7 @@ export class AgentsGateway {
         here: () => this.sandboxes.get('host') !== undefined,
       }),
       ...operationsRoutes(() => this.ops, isAdmin),
+      ...voiceRoutes({ voice: new Voice(options.speech ?? (() => undefined)), isAdmin }),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },

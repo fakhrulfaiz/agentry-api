@@ -1002,6 +1002,50 @@ paths:
       tags: [Agents]
       responses:
         "200": { description: The ids started. }
+  /v1/agents/voice:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show whether speech can become text here
+      description: "Extension. `here` is a model on this machine, `deepseek` DeepSeek's paid cloud, which gets the recordings. 404 when this Agentry has no speech service."
+      tags: [Agents]
+      responses:
+        "200": { description: The state., content: { application/json: { schema: { $ref: "#/components/schemas/Voice" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    post:
+      summary: Choose where speech becomes text
+      description: "Extension. Admins only (403 for anyone else); on a person's own computer that is its owner."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [place], properties: { place: { type: string, enum: [here, deepseek] } } } } } }
+      responses:
+        "200": { description: The state after the change., content: { application/json: { schema: { $ref: "#/components/schemas/Voice" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/voice/setup:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Download the speech model and get it ready
+      description: "Extension. Admins only. Answers at once; read `GET /v1/agents/voice` for progress."
+      tags: [Agents]
+      responses:
+        "200": { description: The state., content: { application/json: { schema: { $ref: "#/components/schemas/Voice" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+    delete:
+      summary: Stop the download
+      description: "Extension. Admins only."
+      tags: [Agents]
+      responses:
+        "200": { description: The state., content: { application/json: { schema: { $ref: "#/components/schemas/Voice" } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+  /v1/audio/transcriptions:
+    post:
+      summary: Turn a recording into text
+      description: "OpenAI's route. `file` is a WAV recording (16 kHz, one channel, 16 bit) of at most 120 seconds; `model` is accepted and ignored. The recording is not stored."
+      tags: [Agents]
+      requestBody: { required: true, content: { multipart/form-data: { schema: { type: object, required: [file], properties: { file: { type: string, format: binary }, language: { type: string, description: "Such as `en`; found from the speech when absent." }, model: { type: string } } } } } }
+      responses:
+        "200": { description: The words., content: { application/json: { schema: { type: object, required: [text, usage], properties: { text: { type: string }, usage: { type: object, properties: { type: { const: duration }, seconds: { type: integer } } } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/computers:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -10187,6 +10231,18 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    Voice:
+      type: object
+      required: [object, status, place, places, progress, problem, max_seconds, can_set_up]
+      properties:
+        object: { const: agent.voice }
+        status: { type: string, enum: [ready, setup, preparing, failed, sign_in], description: "`setup`: the model is not downloaded; `sign_in`: the cloud has no DeepSeek key." }
+        place: { type: string, enum: [here, deepseek] }
+        places: { type: array, items: { type: string, enum: [here, deepseek] } }
+        progress: { type: [object, "null"], properties: { done: { type: integer }, total: { type: [integer, "null"] } } }
+        problem: { type: [string, "null"] }
+        max_seconds: { type: integer }
+        can_set_up: { type: boolean }
     OwnComputer:
       type: object
       required: [id, object, name, connected, windows, created_at, service_id]

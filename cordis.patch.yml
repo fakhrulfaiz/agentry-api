@@ -82,6 +82,20 @@
 - id: working-directory
   disabled: true
 
+# Speech to text for `/v1/audio/transcriptions`. The local model is the default and not DSH's `auto`, which sends recordings to
+# DeepSeek's paid cloud as soon as there is a key. Nothing is downloaded or loaded before an admin sets it up.
+- insert:
+    - id: speech-to-text
+      name: '@deepseek-ai/dsh-experimental-speech-to-text'
+      config:
+        defaultProvider: sensevoice-local
+    - id: speech-to-text-sensevoice
+      name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'
+      config:
+        dataRoot: !!js dshHomePath('speech-to-text', 'sensevoice')
+    - id: speech-to-text-deepseek
+      name: '@deepseek-ai/dsh-speech-to-text-deepseek'
+
 - insert:
     - id: agentry-working-directory
       name: '@agentry/api/working-directory'

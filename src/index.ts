@@ -78,6 +78,7 @@ import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
 import { packageVersion, resolveServerIdentity } from './server-identity.ts'
 import type { ProviderRegistry } from './computers/models.ts'
+import type { SpeechLike } from './voice/voice.ts'
 import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
@@ -768,6 +769,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ...(runtime.artifacts === undefined ? {} : { artifacts: runtime.artifacts }),
     ...(staging === undefined ? {} : { files: { staging, limits: config.uploads } }),
     attachments: () => ctx.get('attachments'),
+    speech: () => ctx.get('speechToText') as unknown as SpeechLike | undefined,
     officeToPdf: () => ctx.get('officeKit') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,

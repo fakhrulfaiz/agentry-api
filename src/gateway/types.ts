@@ -1,5 +1,6 @@
 /** Public and shared types of the gateway. */
 
+import type { SpeechLike } from '../voice/voice.ts'
 import type { ServerIdentity } from '../server-identity.ts'
 import type { ChannelHealth } from '../channels/config.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -170,6 +171,8 @@ export interface GatewayOptions {
   files?: FilesRuntime
   /** The DSH attachment service when the profile provides one, read at call time. */
   attachments?: () => AttachmentsPort | undefined
+  /** DSH's speech service; absent in a profile without it. */
+  speech?: () => SpeechLike | undefined
   /** DSH's Office-to-PDF service when the profile provides one, read at call time (absent: renders answer 503). */
   officeToPdf?: () => OfficeToPdfLike | undefined
   /** DSH's workspace-changes service when the profile provides one, read at call time (absent: local chats list no changes). */
