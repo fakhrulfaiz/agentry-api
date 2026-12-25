@@ -29,7 +29,7 @@ describe('the computers of a person', () => {
     await expect(computers.remove('bob', laptop!.id)).rejects.toThrow(/no such computer/)
 
     const [look] = await computers.tools('alice', 'look')
-    expect(look!.allowed_tools).toEqual(['computer_list', 'computer_read'])
+    expect(look!.allowed_tools).toEqual(['computer_list', 'computer_read', 'computer_zoom'])
     expect(look!.transport).toMatchObject({ headers: { 'X-Agentry-Owner': 'alice' } })
     expect((await computers.tools('alice', 'use'))[0]!.allowed_tools).toContain('computer_click')
 

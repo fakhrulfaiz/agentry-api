@@ -20,7 +20,7 @@ export function validateComputersField(value: unknown): string | undefined {
 export interface OwnComputer extends WireComputer { service_id: string }
 export interface ComputerCode { code: string; expires_at: number; service_id: string; address: string; /** False: the service is older and gives chats no tools for it. */ tools: boolean }
 
-const LOOK_TOOLS = ['computer_list', 'computer_read']
+const LOOK_TOOLS = ['computer_list', 'computer_read', 'computer_zoom']
 /** The server names the tools come under: `computer`, and `computer_2` and so on for more services. */
 const label = (index: number): string => (index === 0 ? 'computer' : `computer_${String(index + 1)}`)
 /** The address for Agentry Link, which keeps only the origin and takes https alone, except on the same computer. */
