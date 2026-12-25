@@ -114,9 +114,13 @@ export class DirectComputers {
     const offer = readOffer(body)
     const before = this.#all.get(key)
     const known = [...offer.models, ...(before?.known ?? []).filter(one => !offer.models.some(now => sameModel(now, one)))].slice(0, MOST_MODELS)
+    // An app that was installed again is a new device under the old name: its offline twin goes. If that is a second real
+    // computer, it is back with its next connection.
+    const twins = [...this.#all.values()].filter(one => one.key !== key && one.owner === owner && one.name === name && !this.#live.has(one.key))
+    for (const one of twins) this.#all.delete(one.key)
     this.#all.set(key, { key, owner, name, known, ...offer })
-    if (before !== undefined && before.name === name && JSON.stringify([before.models, before.known]) === JSON.stringify([offer.models, known])) return
-    if (before === undefined && offer.models.length === 0) return
+    if (twins.length === 0 && before !== undefined && before.name === name && JSON.stringify([before.models, before.known]) === JSON.stringify([offer.models, known])) return
+    if (twins.length === 0 && before === undefined && offer.models.length === 0) return
     this.#save()
     this.#options.changed?.()
   }

@@ -104,5 +104,9 @@ describe('local models of a person\'s computer', () => {
     await until(() => again.profiles.length > 0)
     expect(again.models.list('ann')).toMatchObject([{ id, available: false, reason: 'Büro PC is offline' }])
     expect((await chat(again, 'ann-1', id)).text).toContain('Büro PC is offline.')
+    // The app was installed again: one entry, the one that is on.
+    again.people['ann'] = 'ann'
+    await fetch(again.base, { method: 'POST', headers: { authorization: 'ann', 'x-agentry-device': 'installed-again', 'x-agentry-device-name': encodeURIComponent('Büro PC') }, body: JSON.stringify({ models: [{ program: 'ollama', id: 'llama3:8b' }] }) })
+    expect(again.models.list('ann')).toMatchObject([{ available: true }])
   })
 })
