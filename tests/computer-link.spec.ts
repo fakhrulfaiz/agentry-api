@@ -1,5 +1,5 @@
 /** A person's computer reaches the sandbox service through this API: whose it becomes, and what ends the connection. */
-import { createServer, type Server } from 'node:http'
+import { createServer, get, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import { startTestService, type TestService } from '@agentry/sandbox/testing'
@@ -51,6 +51,10 @@ async function open(path: string, headers: Record<string, string>): Promise<{ sa
   return { said, gone }
 }
 const app = (key: string, device = 'device-0001') => open('/app', { authorization: `Bearer ${key}`, 'x-agentry-device': device, 'x-agentry-device-name': encodeURIComponent('Büro PC') })
+/** The answer to one try; Node's own WebSocket asks twice after a 401, the app's client once. */
+const refusal = (key: string) => new Promise<number | undefined>((done) => {
+  get({ host: '127.0.0.1', port: (server.address() as AddressInfo).port, path: '/app', headers: { authorization: `Bearer ${key}`, 'x-agentry-device': 'device-0001', connection: 'Upgrade', upgrade: 'websocket', 'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } }, (res) => { res.resume(); done(res.statusCode) })
+})
 const names = async (owner: string) => (await computers.list(owner)).data.map(computer => [computer.name, computer.connected])
 
 it('the desktop app shares a computer without a code; it is one computer of that person, also after it comes back', async () => {
@@ -86,7 +90,7 @@ it('ends when the key is taken back; a removed computer is refused once, then ma
   expect(again.said).toBe('hello')
   await computers.remove('alice', (await computers.list('alice')).data[0]!.id)
   await again.gone
-  expect((await app('key-alice')).said).toBe('closed')
+  expect(await refusal('key-alice')).toBe(401)
   expect((await app('key-alice')).said).toBe('hello')
   expect(await names('alice')).toHaveLength(1)
 })
