@@ -318,6 +318,8 @@ export interface BotProfile {
   /** Agentry mascot face design. */
   mascot_face?: BotMascotFace
   presence: BotPresence
+  /** The server this bot was moved to; it is paused here. */
+  moved_to?: string
   /** `null` means every bot of this owner; otherwise an explicit allow-list. */
   contact_scope: string[] | null
   /** Sandbox environment the bot works in; `null` or absent runs on this server. */

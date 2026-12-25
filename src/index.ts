@@ -717,6 +717,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     selfContainedProviders: config.selfContainedProviders,
     server,
     computersFile: join(identityDir, 'computers.json'),
+    movesDir: join(identityDir, 'moves'),
     ...(devices === undefined ? {} : { devices }),
     channels: config.channels,
     publicWebhooks,
@@ -1148,6 +1149,11 @@ async function openStore(
     throw failure
   }
   gateway.attachStore(store)
+  try {
+    await gateway.recoverMoves()
+  } catch (error: unknown) {
+    ctx.logger.warn(`agents-api: could not end a broken-off move: ${errorMessage(error)}`)
+  }
   let detach: void | (() => void)
   try {
     detach = await onAttach?.(store)

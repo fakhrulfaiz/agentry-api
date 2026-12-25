@@ -1032,6 +1032,121 @@ paths:
         "401": { description: The key is not good or the computer was removed. }
         "409": { description: There is no sandbox service or it did not take the computer. }
         "502": { description: The sandbox service is not reachable. }
+  /v1/agents/moves/out:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: "What a move of this computer's bots would take along"
+      description: "Extension, local edition only. `state` is `here`, `copying` or `moved`; `goes` counts, `stays` names what has to be set up again on the server."
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+        "501": { description: "Not a computer of a person." }
+    post:
+      summary: "Pause the bots here and begin"
+      description: "Extension. Body `{ id, to }`; the answer is the body that `POST /v1/agents/moves` of the server takes, with the same `id`. 409 `chats_running` while a chat works."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "Something still works." }
+    delete:
+      summary: "Go on here"
+      description: "Extension. Ends a move before its switch, or undoes it: bots and schedules that were paused for it work again."
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+  /v1/agents/moves/out/{move_id}/records:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+    get:
+      summary: "Everything that moves, one JSON record per line"
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "The move is over." }
+  /v1/agents/moves/out/{move_id}/done:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+    post:
+      summary: "The switch: the server works from now on"
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+        "409": { description: "The move is over." }
+  /v1/agents/moves:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: "Bots that came from the person's computers"
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+    post:
+      summary: "Begin to take bots over"
+      description: "Extension. Body `{ id, format, from, root, sessions }`. Everything gets new ids; an earlier copy that was never started goes."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object } } } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "The start is not complete or of another version." }
+  /v1/agents/moves/{move_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+    delete:
+      summary: "Take a copy away that was never started"
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+        "404": { description: "No such move." }
+        "409": { description: "The bots work here already." }
+  /v1/agents/moves/{move_id}/parts/{number}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+      - { name: number, in: path, required: true, schema: { type: integer, minimum: 0 } }
+    put:
+      summary: "The next piece of the records"
+      description: "Extension. At most 2 MiB, cut anywhere; the same piece may be sent again when its answer was lost."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/x-ndjson: { schema: { type: string } } } }
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "Not the next piece or not readable." }
+        "409": { description: "The server was started again; begin anew." }
+        "413": { description: "Too large." }
+  /v1/agents/moves/{move_id}/finish:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+    post:
+      summary: "Everything has arrived"
+      description: "Extension. The copy rests; `summary` names the bots (`new_name` where the name was taken), and models and servers that are missing here."
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+        "400": { description: "Something is missing." }
+  /v1/agents/moves/{move_id}/start:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+    post:
+      summary: "The bots begin to work here"
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
+  /v1/agents/moves/{move_id}/stop:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: move_id, in: path, required: true, schema: { type: string, pattern: "^mv_[0-9a-f]{32}$" } }
+    post:
+      summary: "Undo: the copy rests, nothing is deleted"
+      tags: [Environments]
+      responses:
+        "200": { description: "OK" }
   /v1/agents/computers/direct:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -11761,6 +11876,7 @@ components:
         presence:
           type: string
           enum: [available, working, needs_you, paused]
+        moved_to: { type: string, description: "The server this bot was moved to; it is paused here." }
         contact_scope:
           description: "Null means every bot of this owner; otherwise an explicit allow-list of bot ids."
           oneOf:

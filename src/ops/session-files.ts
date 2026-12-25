@@ -151,6 +151,12 @@ export class SessionFiles {
     return failed
   }
 
+  /** Remove DSH's logs of these sessions, and nothing else. */
+  async removeLogs(ids: readonly string[]): Promise<void> {
+    const gone = new Set(ids)
+    for (const entry of await this.entries()) if (gone.has(entry.id)) await this.#removeLog(entry, entry.id)
+  }
+
   async #removeLog(entry: LogEntry, chat: string): Promise<void> {
     if (entry.dir === undefined) return
     await rm(entry.dir, { recursive: true, force: true, maxRetries: 3 })

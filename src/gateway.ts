@@ -1,6 +1,7 @@
 import { stat } from 'node:fs/promises'
 import type { ActionOutcome } from './approvals/approval-bridge.ts'
 import { recordRoomActionOutcome } from './room-routing.ts'
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
@@ -162,6 +163,11 @@ import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
 import { computerRoutes } from './gateway/computers.ts'
 import { Computers, linkAddress } from './computers/computers.ts'
 import { DirectComputers } from './computers/direct.ts'
+import { LOCAL_OWNER as LOCAL } from './local/bootstrap.ts'
+import { MoveIn } from './move/in.ts'
+import { MoveOut } from './move/out.ts'
+import type { LogStore } from './move/records.ts'
+import { moveRoutes } from './move/routes.ts'
 import { ComputerLink, fromDevice } from './computers/link.ts'
 import { OwnModels } from './computers/models.ts'
 import { Addons } from './addons/addons.ts'
@@ -274,6 +280,9 @@ export class AgentsGateway {
   readonly directComputers: DirectComputers
   /** The local models among it, as a DSH provider; mounted by `index.ts`. */
   readonly ownModels: OwnModels
+  /** Bots that go from this computer to a server, and bots that come here. */
+  private readonly moveOut: MoveOut | undefined
+  private readonly moveIn: MoveIn | undefined
   private readonly vault: Vault
   private readonly vaultRoutes: VaultRoutes
   private readonly vaultSourceRoutes: VaultSourceRoutes
@@ -631,6 +640,30 @@ export class AgentsGateway {
       file: options.computersFile, changed: () => { this.ownModels.refresh() },
       who: async (req) => { const auth = requireAnyRole(await authenticator.authenticate(req), ['agentry-user', 'agentry-admin']); return auth.ok ? auth.principal.owner : undefined },
     })
+    const { movesDir } = options
+    if (movesDir !== undefined) {
+      const shared = {
+        store: () => this.store, logs: () => options.sessionLogs?.() as unknown as LogStore | undefined, attachments: () => options.attachments?.(), schedule: options.schedule,
+        workspacesRoot: options.workspacesRoot, skillsRoot: options.skillsRoot ?? '',
+      }
+      // Only a person's own computer is moved away from.
+      if (options.devices !== undefined) this.moveOut = new MoveOut({
+        ...shared, file: join(movesDir, 'out.json'), name: hostname(), notifyFlags: owner => this.notifier.taskFlags(owner),
+        running: () => { const { running, waiting } = this.sessionRegistry.activity(); return running + waiting },
+      })
+      this.moveIn = new MoveIn({
+        ...shared, dir: movesDir, reservedSkills: () => this.installDeps().reserved(), defaultModel: () => this.defaultModelName(),
+        notify: (owner, id) => this.notifier.setTaskFlag(owner, id, true),
+        missingModel: async (agent) => {
+          if (runsOutside(agent)) return this.outside.check(agent, false).then(() => undefined, () => agent.runs_on ?? agent.brain?.tool ?? undefined)
+          if (agent.model === null) return undefined
+          return (await lookUpModel(this.ctx, agent.model, '')).known === false ? agent.model : undefined
+        },
+        discardSession: (owner, id) => this.discardSession(owner, id),
+        forgetLogs: ids => this.ops.files.removeLogs(ids),
+        changed: owner => { this.installDeps().invalidate(owner) },
+      })
+    }
     this.ownModels = new OwnModels(this.directComputers, async (sessionId) => {
       let root = sessionId
       for (let parent = this.sessionRegistry.parentOf(root); parent !== undefined; parent = this.sessionRegistry.parentOf(root)) root = parent
@@ -1212,6 +1245,7 @@ export class AgentsGateway {
       ...learningApi.routes(),
       ...addonRoutes(this.addons),
       ...this.directComputers.routes(),
+      ...moveRoutes(() => this.moveOut, () => this.moveIn),
       ...computerRoutes({ computers: this.computers, services: owner => this.sandboxServices?.list(owner).length ?? 0 }),
       ...sandboxServiceRoutes({
         services: this.sandboxServices,
@@ -1749,6 +1783,13 @@ export class AgentsGateway {
   private async requireSession(res: ServerResponse, owner: OwnerId, sessionId: string): Promise<SessionIndexRow | undefined> { return this.sessionRoutes.requireSession(res, owner, sessionId) }
 
   private async changeSettings(row: SessionIndexRow, owner: OwnerId, body: UpdateSessionParams): Promise<OAIAgentSession | undefined> { return this.sessionRoutes.changeSettings(row, owner, body) }
+
+  /** At the start: a move that was broken off is over, on both sides of it. */
+  async recoverMoves(): Promise<void> {
+    if (await this.moveOut?.recover(LOCAL as OwnerId) === true) this.ctx.logger.info('agents-api: a move to a server was broken off; the bots here go on')
+    const gone = await this.moveIn?.recover() ?? 0
+    if (gone > 0) this.ctx.logger.info(`agents-api: ${String(gone)} incomplete move(s) taken away`)
+  }
 
   async discardSession(owner: OwnerId, sessionId: string): Promise<void> { return this.sessionRoutes.discardSession(owner, sessionId) }
 
