@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-25: `POST /rooms/{room_id}/messages/{message_id}/send_now`: a queued line goes into the bot's running turn, which reads it at its next step. The answer that follows belongs to that line. `sent: false` means it waits as before.
 - 2026-12-25: **A display of their own for bots** (desktop app, Linux with GNOME on Wayland): `GET`/`POST /agents/screen/own-display`, off by default. GNOME makes a second display that no monitor shows, and windows a bot opens are moved there. It goes away on Stop, with the switch, and after ten minutes without a step; GNOME then puts the windows back. Mouse and keyboard stay shared. Needs cua-driver's GNOME helper 13 or newer.
 - 2026-12-25: **Big MCP servers no longer fill the prompt.** A registry server or add-on with over 30 tools or 3,000 tokens is mounted with DSH's on-demand loading: the chat gets one line per tool and a `load_tools` tool, and the tools it loads keep their own names, so approvals and "Always allow" stay as they were. `GET /agents/{id}/tools` says so (`on_demand`) and counts the list. Inline servers, whose tools are not known before the start, load as before.
 - 2026-12-25: Tools that `allowed_tools` leaves out are not registered. They were only refused when called, and still cost their tokens in every chat.

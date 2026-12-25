@@ -63,12 +63,23 @@ export class RoomDirect {
     const brain = await this.#deps.brainOf(owner, botId, room.id)
     // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
     if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: `${pageNote(message.page)}${message.text.trim()}`, ...(brain.model == null ? {} : { model: brain.model }) }, true, message.files) }
-    const tools = await this.#deps.signedIn(owner)
-    if (tools.length === 0) return undefined
-    const handles = (await listBots(this.#deps.store(), owner)).map(bot => bot.handle)
-    const mention = leadingCodingMention(message.text, tools, handles)
+    const mention = await this.#mention(owner, message.text)
     if (mention === undefined) return undefined
     return { done: this.#run(owner, room.id, botId, message.id, mention, false, message.files) }
+  }
+
+  async #mention(owner: OwnerId, text: string): Promise<ReturnType<typeof leadingCodingMention>> {
+    const tools = await this.#deps.signedIn(owner)
+    if (tools.length === 0) return undefined
+    return leadingCodingMention(text, tools, (await listBots(this.#deps.store(), owner)).map(bot => bot.handle))
+  }
+
+  /** @returns whether `handle` would take the line, without starting anything. */
+  async takes(owner: OwnerId, room: Room, message: RoomMessage): Promise<boolean> {
+    const botId = room.member_bot_ids[0]
+    if (botId === undefined) return false
+    if (await this.#deps.brainOf(owner, botId, room.id) !== undefined && !/^\s*\//u.test(message.text)) return true
+    return await this.#mention(owner, message.text) !== undefined
   }
 
   async #run(owner: OwnerId, roomId: string, botId: string, replyTo: string, mention: { tool: CodingToolId; task: string; model?: string }, viaBrain: boolean, files: RoomMessage['files'] = []): Promise<void> {

@@ -223,6 +223,47 @@ describe('room turns', () => {
     ]))
   })
 
+  it('gives a queued line to the running turn, and files what follows under that line', async () => {
+    const steered: string[] = []
+    const h = await harness({ steerTurn: async (_id, text) => { steered.push(text); return true } })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const first = await line(h.store, h.owner, room.id, 'make a plan')
+    const user = (id: string) => h.emit({ type: 'agent.session.turn.item.done', item: { id, type: 'message', role: 'user' } })
+    const say = (id: string, text: string) => h.emit({ type: 'agent.session.turn.item.done', item: { id, type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] } })
+    h.deps.triggerTurn = async () => { user('u1'); say('a1', 'Here is the plan') }
+    const turn = h.turns.run(h.owner, room.id, profile.id, first.id)
+    await vi.waitFor(async () => {
+      const second = (await listRoomMessages(h.store, h.owner, room.id)).find(one => one.text === 'shorter please') ?? await line(h.store, h.owner, room.id, 'shorter please')
+      await queueRoomLine(h.store, h.owner, room.id, second.id)
+      expect(await h.turns.sendNow(h.owner, room.id, second.id)).toBe(true)
+    })
+    expect(steered).toEqual(['shorter please'])
+    user('u2'); say('a2', 'Shorter plan'); h.emit({ type: 'agent.session.idle' })
+    await turn
+    const messages = await listRoomMessages(h.store, h.owner, room.id)
+    expect(messages.map(one => one.text)).toEqual(['make a plan', 'Here is the plan', 'shorter please', 'Shorter plan'])
+    expect(messages.some(one => one.queued === true)).toBe(false)
+  })
+
+  it('keeps a line queued when the turn ended before it could go in', async () => {
+    const h = await harness({ steerTurn: async () => false })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    const waiting = await line(h.store, h.owner, room.id, 'and this')
+    await queueRoomLine(h.store, h.owner, room.id, waiting.id)
+    expect(await h.turns.sendNow(h.owner, room.id, waiting.id)).toBe(false)
+    expect(await listRoomMessages(h.store, h.owner, room.id)).toEqual([expect.objectContaining({ id: waiting.id, queued: true })])
+    // With a turn that ends in the same moment, the line runs as a turn of its own.
+    const first = await line(h.store, h.owner, room.id, 'start')
+    let asked = false
+    h.setDuringTurn(async () => { setTimeout(() => { void h.turns.sendNow(h.owner, room.id, waiting.id).then(() => { asked = true }) }, 0) })
+    await h.turns.run(h.owner, room.id, profile.id, first.id)
+    await vi.waitFor(() => { expect(asked).toBe(true) })
+    await vi.waitFor(async () => { expect((await listRoomMessages(h.store, h.owner, room.id)).some(one => one.queued === true)).toBe(false) })
+    expect(h.sent.join('\n')).toContain('and this')
+  })
+
   it('lets a bot that keeps working run past the quiet limit, and stores its answer', async () => {
     // A long computer task: frames keep coming for longer than the quiet limit, then the turn settles.
     const h = await harness({ timeoutMs: 80, maxTurnMs: 5_000 })

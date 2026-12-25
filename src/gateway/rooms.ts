@@ -224,6 +224,22 @@ export class RoomRoutes {
     }
   }
 
+  /** A queued line goes into the running turn; `sent: false` means it waits as before (the turn just ended, or a card is open). */
+  async sendNow(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const id = routeParam(params, 'room_id')
+    const messageId = routeParam(params, 'message_id')
+    const room = await getRoom(this.host.store, owner, id)
+    const line = room === undefined ? undefined : await this.host.store.roomMessages.get(owner, messageId)
+    if (room === undefined || line === undefined || line.room_id !== id || line.role !== 'user') {
+      notFound(res, 'Message not found')
+      return
+    }
+    // A line for another agent (`@codex ...`, or a bot that runs on one) is never for the bot's own model.
+    const forAgent = await this.#direct?.takes(owner, room, line) === true
+    const sent = !forAgent && await this.turns.sendNow?.(owner, id, messageId) === true
+    json(res, 200, { id: messageId, object: 'room.message.sent', sent })
+  }
+
   async stop(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const id = routeParam(params, 'room_id')
     const result = await stopRoom(this.host.store, owner, id)

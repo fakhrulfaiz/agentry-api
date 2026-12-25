@@ -2449,6 +2449,46 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/rooms/{room_id}/messages/{message_id}/send_now:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+      - name: message_id
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Give a queued line to the turn that runs now
+      description: The bot reads the line at its next step, without stopping. `sent` is false when the line waits as before (the turn just ended, a card is open, or the line is for another agent).
+      tags:
+        - Rooms
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  object:
+                    const: room.message.sent
+                  sent:
+                    type: boolean
+                required:
+                  - id
+                  - object
+                  - sent
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/rooms/{room_id}/stop:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

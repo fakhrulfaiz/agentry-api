@@ -406,6 +406,7 @@ export class AgentsGateway {
         await g.ensureLive(row)
       },
       triggerTurn: async (sessionId, text, files = []) => g.triggerTurn(sessionId, text, files.length === 0 ? undefined : await g.attachToChat(sessionId, files)),
+      steerTurn: async (sessionId, text, files) => g.sessionEvents.steerTurn(sessionId, text, files.length === 0 ? undefined : await g.attachToChat(sessionId, files)),
       get defaultModel() { return String(g.ctx.agentDefaultModel.currentSelection().model) },
       botEnvironment: (owner, botId, roomId) => g.botComputers?.environmentFor(owner, botId, roomId) ?? Promise.resolve(undefined),
       botDirectory: (owner, botId, environmentId) => g.botComputers?.directoryFor(owner, botId, environmentId) ?? Promise.resolve(undefined),
@@ -1063,6 +1064,7 @@ export class AgentsGateway {
       { feature: 'bots', method: 'DELETE', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).delete(res, params, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => need(this.roomRoutes).listMessages(res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => need(this.roomRoutes).postMessage(req, res, params, p.owner) },
+      { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages/:message_id/send_now', handler: (_req, res, _url, params, p) => need(this.roomRoutes).sendNow(res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/stop', handler: (_req, res, _url, params, p) => need(this.roomRoutes).stop(res, params, p.owner) },
       { method: 'POST', pattern: '/agents', handler: (req, res, _url, _params, p) => this.agentRoutes.createAgent(req, res, p.owner) },
       { method: 'GET', pattern: '/agents', handler: (_req, res, url, _params, p) => this.agentRoutes.listAgents(res, url, p.owner) },

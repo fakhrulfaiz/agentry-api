@@ -520,6 +520,29 @@ export class SessionEvents {
     return this.#send(sessionId, userText, attached)
   }
 
+  /**
+   * Gives the running turn one more message; its agent reads it at the next step.
+   * @returns false when no turn runs: nothing was sent, and the files are taken back.
+   */
+  async steerTurn(sessionId: string, userText: string, attached?: AttachedFiles): Promise<boolean> {
+    const agent = this.host.ctx.agents.get(SessionId(sessionId))
+    // Nothing is awaited between this check and the message, so it can never start a turn of its own.
+    if (agent === undefined || this.host.sessionRegistry.get(sessionId)?.projector.status !== 'in_progress') {
+      await attached?.rollback()
+      return false
+    }
+    codingHost()?.budget.reset(sessionId)
+    agent.steer(createUserMessage({
+      content: [
+        ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
+        ...(attached === undefined ? [] : [...attached.blocks, { type: 'text' as const, text: attached.note }]),
+      ],
+      source: { kind: 'user' },
+    }))
+    await attached?.commit()
+    return true
+  }
+
   async #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
     // A person (or a Kanban start) wrote: the coding runs a model may start in this chat count from here.
     codingHost()?.budget.reset(sessionId)
