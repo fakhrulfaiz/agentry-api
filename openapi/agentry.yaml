@@ -4026,7 +4026,7 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
     post:
       summary: Choose the tool coding work goes to
-      description: Agentry extension. Send `preferred`, `git`, `default_brain` or several; the others stay. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
+      description: Agentry extension. Send `preferred`, `git`, `default_brain`, `with_secrets` or several; the others stay. `preferred` null returns to the default (the first tool signed in). Signing out of the chosen tool clears the choice.
       tags:
         - Agents
       requestBody:
@@ -4050,6 +4050,9 @@ paths:
                     - type: "null"
                     - $ref: "#/components/schemas/DefaultBrain"
                     - $ref: "#/components/schemas/OutsideDefault"
+                with_secrets:
+                  description: Let coding runs start in a sandbox that holds Vault secrets. They run as the same user there and can read them. Off by default; such a run is refused with the names of the secrets.
+                  type: boolean
               minProperties: 1
       responses:
         "200":
@@ -10234,7 +10237,10 @@ components:
             - type: "null"
             - $ref: "#/components/schemas/DefaultBrain"
             - $ref: "#/components/schemas/OutsideDefault"
-      required: [object, data, preferred, secrets_enabled, git, default_brain]
+        with_secrets:
+          description: Whether coding runs may start in a sandbox that holds Vault secrets.
+          type: boolean
+      required: [object, data, preferred, secrets_enabled, git, default_brain, with_secrets]
     DefaultBrain:
       type: object
       properties:

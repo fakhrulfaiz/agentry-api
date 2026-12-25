@@ -314,6 +314,13 @@ export class Vault {
     return await this.#collect(owner, agentId, sessionId)
   }
 
+  /** The names of what {@link granted} gives, without opening a value. */
+  async grantedNames(owner: OwnerId, agentId: string, sessionId?: string): Promise<string[]> {
+    const held = sessionId === undefined ? undefined : this.#temp.get(sessionId)
+    const saved = (await this.list(owner)).filter(secret => secret.agents === 'all' || secret.agents.includes(agentId)).map(secret => secret.name)
+    return [...new Set([...saved, ...(held?.owner === owner ? held.logins.keys() : [])])]
+  }
+
   /**
    * Every secret of the owner with its plain value, whoever may use it. Only for testing an MCP server before it is
    * saved; never put a value in a response, a log line or a saved config.

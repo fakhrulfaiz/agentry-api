@@ -58,7 +58,7 @@ describe('sandboxes on several services', () => {
     const onB = b.handle!['sandbox_id']!
     expect((await provider.api(alice).get(onB)).name).toBe('b')
     expect((await provider.overview(alice))?.sandboxes.size).toBe(2)
-    expect(services.credentials(onB)).toEqual({ url: two.url, key: two.key })
+    expect(services.credentials(onB)).toMatchObject({ url: two.url, key: two.key, name: expect.any(String) })
     expect(await services.counts()).toEqual(new Map([[ENV_SERVICE, 1], [id, 1]]))
 
     // One service away: the other's sandboxes are still listed, and the lost one says so.

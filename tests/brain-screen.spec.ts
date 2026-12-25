@@ -79,7 +79,7 @@ describe('which server a brain gets', () => {
   })
   it('Linux: the shipped cua-driver, telemetry off, only when the app passed it and it exists', () => {
     const screen = appScreen({ platform: 'linux', env: { AGENTRY_CUA_DRIVER: '/app/cua/cua-driver', DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', AGENTRY_SECRETS_KEY: 'x', DEEPSEEK_API_KEY: 'y' }, exists: here })
-    expect(screen).toMatchObject({ command: '/app/cua/cua-driver', args: ['mcp'], env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' } })
+    expect(screen).toMatchObject({ command: '/app/cua/cua-driver', args: ['mcp', '--no-overlay'], env: { DISPLAY: ':0', WAYLAND_DISPLAY: 'wayland-0', CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' } })
     expect(Object.keys(screen!.env)).not.toContain('AGENTRY_SECRETS_KEY')
     expect(Object.keys(screen!.env)).not.toContain('DEEPSEEK_API_KEY')
     expect(appScreen({ platform: 'linux', env: {}, exists: here })).toBeUndefined()

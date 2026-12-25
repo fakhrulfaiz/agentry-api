@@ -28,7 +28,7 @@ export interface SandboxServiceStore {
   sandboxes(): Promise<Array<{ sandbox_id: string; service_id: string | null }>>
 }
 
-export interface Connection { url: string; key: string }
+export interface Connection { url: string; key: string; name?: string }
 interface Service extends Connection { id: string; name: string; managed: boolean; holdsOld: boolean; createdBy?: string; createdAt: number; provider: AgentrySandboxProvider }
 
 export type ServiceProblem = 'invalid-url' | 'insecure' | 'key-empty' | 'refused' | 'timeout' | 'key-rejected' | 'not-sandbox' | 'server-error'
@@ -197,7 +197,7 @@ export class SandboxServices {
   /** Address and key for one sandbox, for the parts that talk to it directly. */
   credentials(sandboxId: string | undefined): Connection | undefined {
     const service = this.#services.get((sandboxId === undefined ? this.forNew() : this.serviceOf(sandboxId)) ?? '')
-    return service === undefined ? undefined : { url: service.url, key: service.key }
+    return service === undefined ? undefined : { url: service.url, key: service.key, name: service.name }
   }
 
   /** Whether a service answers and can start chats, asked at most every 10 seconds. */

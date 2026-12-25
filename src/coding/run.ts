@@ -381,10 +381,16 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   const adapter = ADAPTERS.get(options.tool)
   if (adapter === undefined) throw new CodingError(`${options.tool} cannot run on this server.`)
   const { subprocess, owner } = deps
+  const callerId = String(request.parent?.session?.id ?? '')
+  const secrets = await host.secretsInReach?.(owner, deps.sandboxId, host.rootSession(callerId), callerId) ?? []
+  if (secrets.length > 0) {
+    const named = `${secrets.slice(0, 5).join(', ')}${secrets.length > 5 ? ` and ${String(secrets.length - 5)} more` : ''}`
+    throw new CodingError(`${adapter.name} did not start: it could read the Vault secrets of this sandbox (${named}). In the Vault, let only other agents use them, or turn on "Run beside Vault secrets" in Plugins, Connect agents.`)
+  }
   const credential = await host.credential(owner, options.tool)
   const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined })
   const task = textOf(request.prompt)
-  const parentId = String(request.parent?.session?.id ?? '')
+  const parentId = callerId
   const rootId = host.rootSession(parentId)
   // The agent's skills, rebuilt for every run (outside the workspace and the user's own tool settings).
   let skillsDir: string | undefined

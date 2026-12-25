@@ -47,6 +47,11 @@ export interface CodingHost {
   defaultModel(owner: string, tool: CodingToolId): Promise<string | undefined>
   /** The git name and email the owner set for coding runs; `undefined` when none (git keeps its own). */
   gitIdentity(owner: string): Promise<GitIdentity | undefined>
+  /**
+   * Names of Vault secrets a run in this sandbox could read, while the owner has not allowed that: those of the chat's
+   * agent, of the helper that made the call, and of the other live chats in the sandbox. Absent or empty: it may start.
+   */
+  secretsInReach?(owner: string, sandboxId: string, rootSessionId: string, callerSessionId: string): Promise<string[]>
   /** Whether the sandbox is a Desktop computer (its environment's template or image, as the desktop tools decide): a run there may use the screen. */
   desktop(owner: string, sandboxId: string): Promise<boolean>
   /**

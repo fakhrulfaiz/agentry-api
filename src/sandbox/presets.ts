@@ -33,7 +33,8 @@ export const sandboxPresetId = (sandboxId: string) => `agentry-sbx-${sandboxId}`
 
 const CREDENTIALS = Symbol.for('agentry.sandbox.credentials')
 
-type Credentials = { url: string; key: string }
+/** `name`: what the owner calls the service, for messages. */
+type Credentials = { url: string; key: string; name?: string }
 
 /**
  * Server-side Agentry Sandbox credentials for `@agentry/api/sandbox-runtime` (kept out of preset rows): those of the

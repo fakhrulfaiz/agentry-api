@@ -26,6 +26,8 @@ export interface CodingPrefs {
   git: GitIdentity | null
   /** Where a new chat or bot thinks unless it chose otherwise: a coding agent, an outside agent (a null model is the agent's own), or `null` for Agentry's own loop. */
   default_brain: DefaultBrain | null
+  /** Runs may start in a sandbox that holds Vault secrets, which they can then read (they run as the same user). Off unless the owner turns it on. */
+  with_secrets: boolean
 }
 
 /** The owner's default: a coding agent used as a brain (`tool`), or an outside agent (`runs_on`). */
@@ -95,7 +97,7 @@ export class CodingSettings {
       if (windows.length > 0) plan[tool] = windows
     }
     const checked = meta['git'] === undefined || meta['git'] === null ? undefined : checkGitIdentity(meta['git'])
-    return { preferred, models, plan, git: checked?.ok === true ? checked.identity : null, default_brain: readDefaultBrain(meta['default_brain']) }
+    return { preferred, models, plan, git: checked?.ok === true ? checked.identity : null, default_brain: readDefaultBrain(meta['default_brain']), with_secrets: meta['with_secrets'] === true }
   }
 
   /** Run `change` after every earlier change has finished. */
@@ -106,7 +108,7 @@ export class CodingSettings {
   }
 
   async #save(owner: OwnerId, next: CodingPrefs): Promise<void> {
-    const meta = { preferred: next.preferred, models: next.models, plan: next.plan, git: next.git, default_brain: next.default_brain }
+    const meta = { preferred: next.preferred, models: next.models, plan: next.plan, git: next.git, default_brain: next.default_brain, with_secrets: next.with_secrets }
     if (!await this.secrets.setMeta(owner, ROW, meta)) await this.secrets.set(owner, ROW, PLACEHOLDER, meta)
   }
 
@@ -114,10 +116,10 @@ export class CodingSettings {
    * Change one setting; the others stay.
    * @throws SecretsDisabledError without `secrets.key`.
    */
-  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null }; git?: GitIdentity | null; default_brain?: DefaultBrain | null }): Promise<CodingPrefs> {
+  write(owner: OwnerId, change: { preferred?: CodingToolId | null; model?: { tool: CodingToolId; model: string | null }; git?: GitIdentity | null; default_brain?: DefaultBrain | null; with_secrets?: boolean }): Promise<CodingPrefs> {
     return this.#serial(async () => {
       const current = await this.read(owner)
-      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models }, git: change.git === undefined ? current.git : change.git, default_brain: change.default_brain === undefined ? current.default_brain : change.default_brain }
+      const next: CodingPrefs = { ...current, preferred: change.preferred === undefined ? current.preferred : change.preferred, models: { ...current.models }, git: change.git === undefined ? current.git : change.git, default_brain: change.default_brain === undefined ? current.default_brain : change.default_brain, with_secrets: change.with_secrets ?? current.with_secrets }
       if (change.model !== undefined) {
         if (change.model.model === null) delete next.models[change.model.tool]
         else next.models[change.model.tool] = change.model.model

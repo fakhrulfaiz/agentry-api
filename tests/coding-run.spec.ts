@@ -237,6 +237,12 @@ describe('one run per sandbox', () => {
     expect(() => reserve('sbx_1', { tool: 'claude-code' })).not.toThrow()
   })
 
+  it('does not start beside Vault secrets the owner did not allow it to read', async () => {
+    setCodingHost(hostWith({ credential: async () => { throw new Error('asked for the sign-in') }, secretsInReach: async (_owner, sandboxId, root) => [`${sandboxId}_${root}`.toUpperCase(), 'B', 'C', 'D', 'E', 'F'] }))
+    await expect(begin('x')).rejects.toThrow(/SBX_1_\w+, B, C, D, E and 1 more/)
+    expect(() => reserve('sbx_1', { tool: 'claude-code' })).not.toThrow()
+  })
+
   it('a run that cannot start frees the sandbox', async () => {
     setCodingHost(hostWith({ credential: async () => { throw new Error('vault down') } }))
     await expect(begin('x')).rejects.toThrow('vault down')

@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 import { askToUseScreen, screenActivity, SCREEN_STOPPED_REASON, stepLabel, type ScreenActivity } from './computer-use.ts'
+import { personQuiet } from './person-quiet.ts'
 
 /** The server name every brain sees (`mcp__screen__...`). */
 export const SCREEN_NAME = 'screen'
@@ -70,7 +71,7 @@ export function appScreen(options: AppScreenOptions = {}): ScreenChild | undefin
   if (platform === 'linux') {
     const driver = env['AGENTRY_CUA_DRIVER']
     if (driver === undefined || driver === '' || !exists(driver)) return undefined
-    return { command: driver, args: ['mcp'], env: { ...pick(env), CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' } }
+    return { command: driver, args: ['mcp', '--no-overlay'], env: { ...pick(env), CUA_DRIVER_RS_TELEMETRY_ENABLED: '0' } }
   }
   if (platform !== 'win32' && platform !== 'darwin') return undefined
   // Only the desktop app has a screen: its shell marks the API process.
@@ -204,6 +205,8 @@ export function gatedScreen(input: GatedScreenInput): GatedScreen {
       if (activity.stopped) return refusal(message['id'], SCREEN_STOPPED_REASON)
       const refused = await askToUseScreen({ sessionId: input.sessionId, approve: input.ask, runId: input.runId, signal: input.signal })
       if (refused !== undefined) return refusal(message['id'], refused)
+      const busy = await personQuiet.before((message['params'] as Message | undefined)?.['arguments'], input.signal)
+      if (busy !== undefined) return refusal(message['id'], busy)
       activity.touch(input.sessionId)
     }
     const params = message['method'] === 'tools/call' ? (message['params'] ?? {}) as Message : undefined
@@ -211,6 +214,7 @@ export function gatedScreen(input: GatedScreenInput): GatedScreen {
     // Reading the reference or resetting does nothing on the screen.
     const ended = params === undefined || NOT_STEPS.has(name) ? undefined : activity.step(stepLabel(name, params['arguments']))
     const reply = await server.send(message, input.signal, timeoutMs)
+    personQuiet.after(params?.['arguments'])
     ended?.(reply === undefined || reply['error'] !== undefined || (reply['result'] as Message | undefined)?.['isError'] === true)
     if (reply === undefined && message['id'] !== undefined) return { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The screen did not answer.' } }
     return reply

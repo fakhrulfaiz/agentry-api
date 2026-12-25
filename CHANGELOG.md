@@ -5,6 +5,9 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-25: **Claude Code, Codex and other agents do not start in a sandbox that holds Vault secrets**, unless the owner allows it (`with_secrets` on `/agents/coding-tools`, off by default). They run there as the same user and could read them. The refusal names the secrets. Agents on This computer never got them. Reading what a chat may use now has `Vault.grantedNames`, which opens no value.
+- 2026-12-25: A chat whose sandbox service is off names that service, as new sandboxes and bots do, instead of "Agentry Sandbox is not reachable for sandbox sbx_...".
+- 2026-12-25: Screen on Linux: a step that needs a window in front waits until the person has not used mouse and keyboard for a second, and gives up after ten (GNOME). cua-driver starts without its drawn cursor (`--no-overlay`).
 - 2026-12-24: Deleting a chat also removes the working folder Agentry made for it, DSH's log of it and of its subagents, and its lines in the learning index. They stayed on disk before. A folder the person chose, or one another chat works in, is never removed.
 - 2026-12-24: `GET /agents/storage`: what the owner's chats use, the largest chats, and what chats deleted earlier left behind; `POST /agents/storage/clear` removes that.
 - 2026-12-24: `GET/PUT /agents/storage/auto-delete`: delete chats and finished workflow runs not used for a number of days. Off by default. Starred, running, waiting and scheduled chats and those of bots and Kanban cards stay.

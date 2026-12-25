@@ -8,6 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
+import { personQuiet } from './person-quiet.ts'
 
 /** DSH's computer-use tools: the program tool, and the raw one of a `cua` preset. */
 export const CUA_TOOLS: ReadonlySet<string> = new Set(['cua_run_code', 'cua'])
@@ -176,6 +177,8 @@ export function installComputerUseGate(agentCtx: Context, gate: ComputerUseGate)
     if (activity.stopped) return { kind: 'deny' as const, reason: SCREEN_STOPPED_REASON }
     const refused = await askToUseScreen({ sessionId: gate.sessionId, approve: gate.approve, signal: exec.signal })
     if (refused !== undefined) return { kind: 'deny' as const, reason: refused }
+    const busy = await personQuiet.before(exec.arguments, exec.signal)
+    if (busy !== undefined) return { kind: 'deny' as const, reason: busy }
     activity.touch(gate.sessionId)
     activity.begin(exec.agent)
     return next()
@@ -189,6 +192,7 @@ export function installComputerUseGate(agentCtx: Context, gate: ComputerUseGate)
       failed = (result as { isError?: boolean } | undefined)?.isError === true
       return result
     } finally {
+      personQuiet.after(exec.arguments)
       ended(failed)
     }
   }) as never)

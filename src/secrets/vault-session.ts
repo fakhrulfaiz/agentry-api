@@ -52,6 +52,10 @@ export class SecretMasker {
     return this.#values.size
   }
 
+  names(): string[] {
+    return [...new Set(this.#values.values())]
+  }
+
   mask(text: string): string {
     if (this.#values.size === 0 || text === '') return text
     let out = text
@@ -85,6 +89,11 @@ export function setVaultSandboxRunner(run: SandboxRunner | undefined): void {
 export function maskerFor(sessionId: string): SecretMasker | undefined {
   const state = sessions.get(sessionId)
   return state !== undefined && state.masker.size > 0 ? state.masker : undefined
+}
+
+/** Names of the Vault secrets that live sessions hold in a sandbox. */
+export function secretsInSandbox(sandboxId: string): string[] {
+  return [...new Set([...sessions.values()].flatMap(state => state.sandboxId === sandboxId ? state.masker.names() : []))]
 }
 
 /** The sandbox's helper restarted (its `/tmp` may be empty): rewrite the files of its sessions before their next tool. */

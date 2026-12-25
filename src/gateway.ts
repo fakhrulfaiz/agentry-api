@@ -147,6 +147,7 @@ import { NotificationRoutes } from './gateway/notifications.ts'
 import { UsageLimitError, UsageService } from './usage/service.ts'
 import { loadCatalogPrice } from './usage/catalog-price.ts'
 import { MachineRoutes } from './gateway/machines.ts'
+import { secretsInSandbox } from './secrets/vault-session.ts'
 import { Vault } from './secrets/vault.ts'
 import { builtinAgent, builtinAgents } from './builtin-agents.ts'
 import { isRoomChatSession, RoomTurns, type RoomTurnsLike } from './room-turns.ts'
@@ -862,6 +863,12 @@ export class AgentsGateway {
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
         gitIdentity: async owner => (await codingSettings.read(owner as OwnerId)).git ?? undefined,
         desktop: (owner, sandboxId) => this.sandboxIsDesktop(owner as OwnerId, sandboxId),
+        secretsInReach: async (owner, sandboxId, rootSessionId, callerSessionId) => {
+          if (!this.vault.enabled || (await codingSettings.read(owner as OwnerId)).with_secrets) return []
+          const agents = [this.sessionRegistry.get(rootSessionId)?.projector.base.agent.id, callerAgents.get(callerSessionId)]
+          const names = await Promise.all(agents.flatMap(id => id === undefined ? [] : [this.vault.grantedNames(owner as OwnerId, id, rootSessionId)]))
+          return [...new Set([...names.flat(), ...secretsInSandbox(sandboxId)])]
+        },
         sandboxBrowser: (owner, sandboxId, rootSessionId) => this.sandboxBrowserFor(owner as OwnerId, sandboxId, rootSessionId),
         findRun: async (owner, rootSessionId, runId) => (await this.store.externalRuns.list(owner as OwnerId, rootSessionId)).find(run => run.id === runId),
         // The caller's agent when a saved agent made the call, else the chat's own agent (the default chat has none).

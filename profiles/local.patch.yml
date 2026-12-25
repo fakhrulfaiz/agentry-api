@@ -59,4 +59,5 @@
       disabled: !!js "process.platform !== 'linux' || !process.env.AGENTRY_CUA_DRIVER"
       config:
         command: !!js process.env.AGENTRY_CUA_DRIVER ?? 'cua-driver'
-        args: [mcp]
+        # Its drawn cursor is a window over the whole screen on X11, and once took the person's mouse and keyboard.
+        args: [mcp, --no-overlay]

@@ -171,7 +171,7 @@ export class CodingToolsApi {
   async #listBody(owner: OwnerId) {
     const prefs = await this.deps.settings.read(owner)
     const data = [...await Promise.all(this.deps.tools.map(tool => this.#tool(tool, owner, prefs))), ...await this.#customTools(owner, prefs)]
-    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git, default_brain: prefs.default_brain }
+    return { object: 'list' as const, data, preferred: effectivePreferred(prefs.preferred, data.filter(tool => tool.signed_in && tool.protocol === undefined).map(tool => tool.id)) ?? null, secrets_enabled: this.deps.secrets.enabled, git: prefs.git, default_brain: prefs.default_brain, with_secrets: prefs.with_secrets }
   }
 
   /** The tool named in the path, or an answered 404. */
@@ -202,8 +202,13 @@ export class CodingToolsApi {
     const hasPreferred = wanted !== undefined
     const hasGit = body['git'] !== undefined
     const hasBrain = body['default_brain'] !== undefined
-    if (!hasPreferred && !hasGit && !hasBrain) {
-      badRequest(res, 'Send preferred, git, default_brain, or more than one')
+    const withSecrets = body['with_secrets']
+    if (!hasPreferred && !hasGit && !hasBrain && withSecrets === undefined) {
+      badRequest(res, 'Send preferred, git, default_brain, with_secrets, or more than one')
+      return
+    }
+    if (withSecrets !== undefined && typeof withSecrets !== 'boolean') {
+      badRequest(res, 'with_secrets must be true or false')
       return
     }
     let brain: DefaultBrain | null | undefined
@@ -251,7 +256,7 @@ export class CodingToolsApi {
         return
       }
     }
-    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }), ...(brain === undefined ? {} : { default_brain: brain }) })
+    await this.deps.settings.write(owner, { ...(hasPreferred ? { preferred: wanted as CodingToolId | null } : {}), ...(git === undefined ? {} : { git }), ...(brain === undefined ? {} : { default_brain: brain }), ...(withSecrets === undefined ? {} : { with_secrets: withSecrets }) })
     json(res, 200, await this.#listBody(owner))
   }
 
