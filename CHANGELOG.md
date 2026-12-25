@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-25: Agents on a desktop are told to use apps by name (`read`, then `part`) where the desktop's image can, and to go by what an action says it did. Needs a desktop made with the new image of Agentry Sandbox; older ones work as before.
 - 2026-12-25: Stopping a workflow, or a step's time limit, also stops the work at an add-on: `DELETE /api/addon/requests/{request_id}` in the contract (`docs/add-ons.md`), optional for add-ons. Agent dock has it.
 - 2026-12-25: `POST /rooms/{room_id}/messages/{message_id}/send_now`: a queued line goes into the bot's running turn, which reads it at its next step. The answer that follows belongs to that line. `sent: false` means it waits as before.
 - 2026-12-25: **A display of their own for bots** (desktop app, Linux with GNOME on Wayland): `GET`/`POST /agents/screen/own-display`, off by default. GNOME makes a second display that no monitor shows, and windows a bot opens are moved there. It goes away on Stop, with the switch, and after ten minutes without a step; GNOME then puts the windows back. Mouse and keyboard stay shared. Needs cua-driver's GNOME helper 13 or newer.
