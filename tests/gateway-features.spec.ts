@@ -99,10 +99,10 @@ describe('routes follow the bots feature', () => {
   it('with bots on (default) routeTable() has every bot route, computers before :bot_id', () => {
     const table = gateway().routeTable()
     const patterns = table.map(route => route.pattern)
-    expect(patterns.filter(pattern => BOT_ROUTE.test(pattern)).length).toBe(22)
+    expect(patterns.filter(pattern => BOT_ROUTE.test(pattern)).length).toBe(23)
     expect(patterns.indexOf('/agents/bots/computers')).toBeLessThan(patterns.indexOf('/bots/:bot_id'))
     expect(table.length).toBeGreaterThan(200)
-    expect(gateway(noBots()).routeTable().length).toBe(table.length - 22)
+    expect(gateway(noBots()).routeTable().length).toBe(table.length - 23)
   })
 
   it('routeTable() with bots off contains no pattern starting /bots, /rooms, /bot-departments', () => {
