@@ -44,6 +44,8 @@ export class OwnModels {
   sign(call: { provider: string; sessionId?: unknown }, headers: Headers): void {
     if (call.provider !== OWN_MODELS) return
     headers.set(TOKEN, this.#token)
+    // The adapter refuses a call without a key or this header.
+    headers.set('authorization', 'Bearer none')
     if (call.sessionId !== undefined) headers.set(CHAT, String(call.sessionId))
   }
 

@@ -28,6 +28,7 @@ interface Profile {
   baseURL?: string
   api?: string
   displayName?: string
+  headers?: Record<string, string>
   models?: ModelEntry[]
 }
 
@@ -315,7 +316,10 @@ export class ModelProvidersApi {
       const unknown = ids.filter(model => !known.has(model))
       if (unknown.length > 0) live = await liveAbilities(this.get, gateway, unknown)
     }
+    // An endpoint without a key (Ollama): the adapter refuses a call that has neither a key nor this header.
+    const keyless = !catalog && ref === undefined
     const fields: Profile = {
+      ...(keyless ? { headers: { ...current?.headers, authorization: 'Bearer none' } } : {}),
       ...(apiKey === undefined || ref === undefined ? {} : { apiKeyEnv: ref }),
       ...(baseURL === undefined ? {} : { baseURL }),
       ...(api === undefined ? {} : { api }),
@@ -330,7 +334,10 @@ export class ModelProvidersApi {
     // An existing profile is edited field by field, so nothing set elsewhere is rewritten.
     const write = (next: Profile) => services.settings.mutate(NS, current === undefined
       ? [{ op: 'set', path: ['providers', id], value: next }]
-      : Object.entries(next).map(([key, value]) => ({ op: 'set' as const, path: ['providers', id, key], value })))
+      : [
+          ...Object.entries(next).map(([key, value]) => ({ op: 'set' as const, path: ['providers', id, key], value })),
+          ...(!keyless && current.headers?.['authorization'] === 'Bearer none' ? [{ op: 'unset' as const, path: ['providers', id, 'headers', 'authorization'] }] : []),
+        ])
     try {
       if (apiKey !== undefined && ref !== undefined) await services.credentials.set(ref, apiKey)
       await write(fields).catch((error: unknown) => {

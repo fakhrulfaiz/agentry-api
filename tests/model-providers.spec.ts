@@ -113,6 +113,14 @@ describe('model providers', () => {
     ])
   })
 
+  it('gives an endpoint without a key the header the adapter asks for, and a provider with a key none', async () => {
+    const { call, providers } = await start(['agentry-admin'])
+    expect((await call('POST', '/ollama', { base_url: 'http://localhost:11434/v1', api: 'openai-completions', models: ['qwen3:8b'] })).status).toBe(200)
+    expect(providers['ollama']).toMatchObject({ headers: { authorization: 'Bearer none' } })
+    await call('POST', '/other', { base_url: 'http://localhost:9/v1', api: 'openai-completions', models: ['m'], api_key: 'k' })
+    expect(providers['other']).not.toHaveProperty('headers')
+  })
+
   it('refuses a non-admin and a name another adapter owns', async () => {
     expect((await (await start(['agentry-user'])).call('POST', '/openrouter', { models: ['m'] })).status).toBe(403)
     expect((await (await start(['agentry-admin'])).call('POST', '/deepseek-official', { models: ['m'] })).status).toBe(409)
