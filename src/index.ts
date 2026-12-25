@@ -793,10 +793,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
   )
 
-  // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['subprocess'], (child) => {
     child.effect(() => leashSpeech(child.subprocess as never), 'agents-api: speech program ends with the host')
   })
+
+  // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {
     jobsCtx.effect(() => watchJobs(jobsCtx.get('jobs') as JobRegistryLike, (sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, event) }, mintEventId), 'agents-api: job events')
   })
