@@ -31,6 +31,8 @@ npx openapi-typescript openapi/agentry.yaml -o src/api/agentry.d.ts
 | `POST` | `/agents/environments/templates/{id}` | Update one template's name or config. |
 | `DELETE` | `/agents/environments/templates/{id}` | Delete one template. |
 | `GET` | `/agents/environments/providers` | List sandbox providers, their capabilities, the default, and `available` / `reason` / `version` ([docs/sandbox.md](sandbox.md)). |
+| `POST` | `/audio/transcriptions` | Speech to text in OpenAI's shape: a WAV (16 kHz, one channel, 16 bit) of at most 120 seconds. The recording is not stored. |
+| `GET` `POST` | `/agents/voice` · `POST` `DELETE` `/agents/voice/setup` | Voice: its state, where speech becomes text (this machine or DeepSeek's paid cloud), and the download of the speech model (admins). |
 | `GET` `POST` | `/agents/sandbox-services` · `/{id}` · `/{id}/check` · `/test` · `/agents/sandbox-default` | Sandbox services: list with state, add, change, remove, ask again, try before adding, and where new work runs. Changes are for admins ([docs/sandbox.md](sandbox.md)). |
 | `GET` `POST` `PUT` | `/agents/storage` · `/clear` · `/auto-delete` | What the owner's chats use, clearing leftovers, deleting old chats ([Storage, logs and monitoring](operations.md)) |
 | `GET` `PUT` `POST` `DELETE` | `/agents/monitoring/health` · `/logs` · `/tracing` · `/metrics` | For admins: health, log, traces, Prometheus |
