@@ -81,7 +81,7 @@ async function both() {
     await writeSkill(skillDir(where.skillsRoot, row), pkg)
   }
   await pc.schedules.service.create({ title: 'Morning', prompt: 'News', timing: { every_seconds: 60 }, target: { kind: 'session', sessionId: chat } })
-  const outOf = () => new MoveOut({ store: () => pc.store, logs: () => pc.logs, attachments: () => undefined, schedule: () => pc.schedules.service, notifyFlags: async () => new Set(), workspacesRoot: pc.workspacesRoot, skillsRoot: pc.skillsRoot, file: join(pc.root, 'out.json'), name: 'Laptop', running: () => 0 })
+  const outOf = (hasSchedules = () => true) => new MoveOut({ store: () => pc.store, logs: () => pc.logs, attachments: () => undefined, schedule: () => (hasSchedules() ? pc.schedules.service : undefined), notifyFlags: async () => new Set(), workspacesRoot: pc.workspacesRoot, skillsRoot: pc.skillsRoot, file: join(pc.root, 'out.json'), name: 'Laptop', running: () => 0 })
   const into = () => new MoveIn({
     store: () => server.store, logs: () => server.logs, attachments: () => undefined, schedule: () => server.schedules.service, notify: async () => undefined, workspacesRoot: server.workspacesRoot, skillsRoot: server.skillsRoot,
     reservedSkills: () => new Set(), dir: join(server.root, 'moves'), defaultModel: () => 'm', missingModel: async one => one.model ?? undefined,
@@ -154,6 +154,14 @@ describe('moving bots to a server', () => {
       expect(existsSync(join(t.server.workspacesRoot, 'ann')) ? (await import('node:fs')).readdirSync(join(t.server.workspacesRoot, 'ann')) : []).toEqual([])
     }
     await expect(t.outOf().done(ME, MOVE)).rejects.toThrow('over')
+
+    // The schedule service of a computer that was started again comes later than we do.
+    await t.copy(t.outOf(), t.into(), 4)
+    let ready = false
+    expect(await t.outOf(() => ready).recover(ME)).toBe(true)
+    expect(await t.working()).toEqual({ pc: false, server: false })
+    ready = true
+    await expect.poll(async () => (await t.working()).pc, { timeout: 3000 }).toBe(true)
   })
 
   it('never leaves the person\'s folder, also with the paths of a Windows computer', () => {

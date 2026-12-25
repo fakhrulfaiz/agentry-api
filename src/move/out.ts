@@ -25,6 +25,9 @@ const EVENTS = 100
 /** Made again by the tools that made them. */
 const SKIPPED = new Set(['node_modules', '.venv', '__pycache__'])
 
+/** How soon a start that found no schedules looks again. */
+const AGAIN_MS = 500
+
 interface OutState { id: string; to: string; phase: 'copying' | 'moved'; at: number; bots: Array<{ id: string; presence: BotPresence }>; schedules: string[] }
 
 export interface MoveOutDeps {
@@ -184,7 +187,11 @@ export class MoveOut {
 
   async #setSchedules(all: ReadonlyArray<{ entry: ScheduleCatalogEntry }>, ids: ReadonlySet<string>, active: boolean): Promise<void> {
     const service = this.#deps.schedule()
-    for (const { entry } of all) if (ids.has(String(entry.id))) await service?.edit({ id: entry.id, action: 'update', patch: { active } })
+    for (const { entry } of all) {
+      if (!ids.has(String(entry.id))) continue
+      // One that cannot run any more (its chat is gone) does not hold up the others.
+      try { await service?.edit({ id: entry.id, action: 'update', patch: { active } }) } catch (error) { if (!active) throw error }
+    }
   }
 
   #require(id: string): OutState {
@@ -330,16 +337,24 @@ export class MoveOut {
       const { moved_to: _moved, ...bot } = row
       await store.bots.update(owner, id, { ...bot, presence })
     }
+    // The move stays noted until the schedules run again too: at the start of the API their service comes later than we do.
+    if (state.schedules.length > 0 && this.#deps.schedule() === undefined) throw new Error('The schedules are not ready yet')
     await this.#setSchedules(await this.#schedules(owner), new Set(state.schedules), true)
     this.#write(undefined)
   }
 
+  #again(owner: OwnerId, id: string): void {
+    setTimeout(() => {
+      const state = this.#state()
+      if (state?.id === id && state.phase === 'copying') void this.goOn(owner).catch(() => { this.#again(owner, id) })
+    }, AGAIN_MS).unref()
+  }
+
   /** At the start of the API: a move that never got to its switch is over. */
   async recover(owner: OwnerId): Promise<boolean> {
-    if (this.#state()?.phase !== 'copying') return false
-    await this.goOn(owner)
+    const state = this.#state()
+    if (state?.phase !== 'copying') return false
+    try { await this.goOn(owner) } catch { this.#again(owner, state.id) }
     return true
   }
 }
-
-export const moveFile = (dir: string): string => join(dir, 'moved.json')
