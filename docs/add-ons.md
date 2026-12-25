@@ -49,6 +49,10 @@ The same `request_id` can come again after a lost connection: do not do the work
 
 The same answer, waiting up to that many seconds.
 
+### `DELETE /api/addon/requests/{request_id}`
+
+Optional. Agentry sends it when the person stops the workflow or the step took longer than its time limit, also when `POST` has not answered yet. Stop the work of that request, answer when it has ended, and let a later request with the same id begin again. With nothing to stop, answer `404`. An add-on without it finishes its work as before.
+
 ## Limits
 
 20 add-ons for each owner, 50 steps in each, 1 MB for the description, 1 MB for a result. Requests go only to the address that the owner typed.

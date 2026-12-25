@@ -9,6 +9,7 @@ const MANIFEST_TIMEOUT_MS = 10_000
 /** One request of a node: a first answer comes within half a minute, and the rest is asked for again. */
 const REQUEST_TIMEOUT_MS = 90_000
 const JOB_WAIT_SECONDS = 20
+const STOP_TIMEOUT_MS = 30_000
 const NAME = /^[a-z][a-z0-9_-]{0,63}$/
 /** Fields may be named as a program names its inputs. */
 const FIELD = /^[A-Za-z_][\w-]{0,63}$/
@@ -34,13 +35,13 @@ export function addonAddress(given: unknown): string {
   return `${url.origin}${url.pathname}`.replace(/\/+$/u, '')
 }
 
-async function ask({ address, key }: AddonConnection, path: string, options: { body?: unknown; signal?: AbortSignal; timeoutMs: number; most: number }): Promise<unknown> {
+async function ask({ address, key }: AddonConnection, path: string, options: { method?: 'DELETE'; body?: unknown; signal?: AbortSignal; timeoutMs: number; most: number }): Promise<unknown> {
   const signal = AbortSignal.any([AbortSignal.timeout(options.timeoutMs), ...(options.signal === undefined ? [] : [options.signal])])
   let response: Response
   let text = ''
   try {
     response = await fetch(`${address}${path}`, {
-      method: options.body === undefined ? 'GET' : 'POST',
+      method: options.method ?? (options.body === undefined ? 'GET' : 'POST'),
       headers: { authorization: `Bearer ${key}`, accept: 'application/json', ...(options.body === undefined ? {} : { 'content-type': 'application/json' }) },
       ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
       // The key goes to the address the owner typed and nowhere else.
@@ -113,8 +114,29 @@ export async function readManifest(connection: AddonConnection): Promise<AddonMa
   }
 }
 
-/** Runs one node and waits for it. The same `requestId` is never work done twice. */
+/** Work that is being stopped, by request: trying it again waits, so that it does not meet its own end. */
+const stopping = new Map<string, Promise<unknown>>()
+
+/**
+ * Runs one node and waits for it. The same `requestId` is never work done twice. When `signal` aborts (the workflow
+ * was stopped, or the step took too long), the add-on is asked to stop too; one that cannot goes on as before.
+ */
 export async function runNode(connection: AddonConnection, node: string, fields: Record<string, unknown>, requestId: string, signal: AbortSignal): Promise<NodeResult> {
+  await stopping.get(requestId)
+  signal.throwIfAborted()
+  const stop = (): void => {
+    const asked = ask(connection, `/api/addon/requests/${encodeURIComponent(requestId)}`, { method: 'DELETE', timeoutMs: STOP_TIMEOUT_MS, most: MAX_OUTPUT }).catch(() => undefined).finally(() => { stopping.delete(requestId) })
+    stopping.set(requestId, asked)
+  }
+  signal.addEventListener('abort', stop, { once: true })
+  try {
+    return await work(connection, node, fields, requestId, signal)
+  } finally {
+    signal.removeEventListener('abort', stop)
+  }
+}
+
+async function work(connection: AddonConnection, node: string, fields: Record<string, unknown>, requestId: string, signal: AbortSignal): Promise<NodeResult> {
   const limits = { signal, timeoutMs: REQUEST_TIMEOUT_MS, most: MAX_OUTPUT }
   let answer = await ask(connection, `/api/addon/nodes/${encodeURIComponent(node)}`, { ...limits, body: { fields, request_id: requestId } }) as Record<string, unknown>
   for (let away = 0; answer.status === 'working';) {

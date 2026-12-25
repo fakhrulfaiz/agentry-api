@@ -36,7 +36,7 @@ async function listen(server: Server): Promise<string> {
 /** An add-on whose Extract answers as a job first, and an MCP server with one tool. */
 async function fakeAddon() {
   const seen: Array<{ path: string; body: any }> = []
-  const state = { key: 'good', asked: 0 }
+  const state = { key: 'good', asked: 0, holds: false }
   const address = await listen(createServer((req, res) => {
     let raw = ''
     req.on('data', (chunk: Buffer) => { raw += chunk.toString() })
@@ -54,7 +54,8 @@ async function fakeAddon() {
           ],
         })
       } else if (req.url === '/api/addon/nodes/extract') answer({ status: 'working', job: 'j1' })
-      else if (req.url!.startsWith('/api/addon/jobs/j1')) answer({ status: 'done', way: 'needs_review', output: { total: 12 } })
+      else if (req.method === 'DELETE' && req.url!.startsWith('/api/addon/requests/')) answer({ status: 'stopped' })
+      else if (req.url!.startsWith('/api/addon/jobs/j1')) answer(state.holds ? { status: 'working', job: 'j1' } : { status: 'done', way: 'needs_review', output: { total: 12 } })
       else if (req.url === '/mcp') {
         if (body.id === undefined) { res.writeHead(202).end(); return }
         const result = body.method === 'initialize' ? { protocolVersion: '2025-03-26', capabilities: {}, serverInfo: { name: 'p', version: '1' } } : { content: [{ type: 'text', text: `found ${String(body.params.arguments.q)}` }] }
@@ -87,7 +88,7 @@ async function start() {
   }
   const settled = async (id: string, run: string) => {
     let found: any
-    await vi.waitFor(async () => { found = (await call('GET', `/agents/workflows/${id}/runs/${run}`)).body; expect(['done', 'failed']).toContain(found.run.status) }, { timeout: 5000 })
+    await vi.waitFor(async () => { found = (await call('GET', `/agents/workflows/${id}/runs/${run}`)).body; expect(['done', 'failed', 'stopped']).toContain(found.run.status) }, { timeout: 5000 })
     return found
   }
   return { store, origin, call, upload, settled }
@@ -157,6 +158,25 @@ describe('add-ons', () => {
     await call('POST', `/agents/addons/${added.id}`, { enabled: false })
     const off = (await call('POST', `/agents/workflows/${flow.id}/runs`, { requestId: 'r3', files: [await upload()] })).body
     expect((await settled(flow.id, off.id)).run.error).toContain('Papers is switched off')
+  })
+
+  it('stops the work at the add-on when the person stops the workflow', async () => {
+    const { call, upload, settled } = await start()
+    const addon = await fakeAddon()
+    addon.state.holds = true
+    const added = (await call('POST', '/agents/addons', { address: addon.address, key: 'good' })).body
+    const graph = {
+      nodes: [node('Start', 'trigger', { triggerType: 'manual' }), node('Read', 'addon', { addon: added.id, node: 'extract', 'with.app': 'invoice', 'with.file': '{{input.files.0}}' })],
+      edges: [edge('Start', 'Read')],
+    }
+    const flow = (await call('POST', '/agents/workflows', { title: 'Invoices', graph })).body
+    const run = (await call('POST', `/agents/workflows/${flow.id}/runs`, { requestId: 'r1', files: [await upload()] })).body
+    await vi.waitFor(() => { expect(addon.seen.some(one => one.path.startsWith('/api/addon/jobs/'))).toBe(true) }, 5000)
+    await call('POST', `/agents/workflows/${flow.id}/runs/${run.id}/cancel`)
+    const { steps } = await settled(flow.id, run.id)
+    const read = steps.find((step: any) => step.node_id === 'Read')
+    expect(read.status).toBe('stopped')
+    await vi.waitFor(() => { expect(addon.seen.filter(one => one.path === `/api/addon/requests/${read.id}`)).toHaveLength(1) }, 5000)
   })
 
   it('goes every way an item went, for a list of files', async () => {
