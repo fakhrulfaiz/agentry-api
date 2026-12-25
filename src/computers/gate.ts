@@ -29,7 +29,8 @@ export interface ComputersGate {
   sessionId: string
   /** A run that nobody watches (a schedule, a workflow, a card): it cannot ask. */
   unattended: boolean
-  approve: ((sessionId: string, request: ExternalApproval) => Promise<ApprovalOutcome>) | undefined
+  /** The chat's approvals: they apply "Always allow" before they ask. */
+  approve(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
   /** The owner's computers now. */
   computers(): Promise<readonly OwnComputer[]>
 }
@@ -54,7 +55,7 @@ export function mountComputersGate(agentCtx: Context, gate: ComputersGate): void
     if (!allowed.has(key)) {
       const window = computer.windows.find(one => one.id === id)!
       const name = plain(computer.name, 60)
-      const answer = gate.approve === undefined ? 'unavailable' : await gate.approve(gate.sessionId, {
+      const answer = await gate.approve(gate.sessionId, {
         source: `computer:${gate.sessionId}`, toolName: USE_COMPUTER, input: { id: computer.id, name },
         prompt: `Use ${name} in this chat: the windows you share from it, now "${plain(window.title, 80)}" (${plain(window.app, 40)})`,
         unattended: gate.unattended, ...(exec.signal === undefined ? {} : { signal: exec.signal }),
