@@ -1061,16 +1061,56 @@ paths:
         "200": { description: The services., content: { application/json: { schema: { $ref: "#/components/schemas/SandboxServiceList" } } } }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+  /v1/agents/sandbox-services/keys:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Make a key of the caller's own for the default sandbox service
+      description: "Extension. For the caller's own computer: the key opens the caller's sandboxes only and is in this answer only. The desktop app asks for it; a web page must not. 409 when the service is too old or this server has no service key for it."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [name], properties: { name: { type: string, maxLength: 100 } } } } } }
+      responses:
+        "201": { description: The key., content: { application/json: { schema: { type: object, required: [object, id, key, owner, address, service_id], properties: { object: { const: agent.sandbox_key }, id: { type: string }, key: { type: string }, owner: { type: string }, address: { type: string, description: "The public address of the service, or the one this server uses." }, service_id: { type: string } } } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/agents/sandbox-services/keys/{key_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: key_id, in: path, required: true, schema: { type: string } }
+      - { name: service_id, in: query, schema: { type: string } }
+    delete:
+      summary: Revoke one of the caller's own keys
+      tags: [Environments]
+      responses:
+        "200": { description: Revoked., content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "409": { $ref: "#/components/responses/Conflict" }
+  /v1/agents/environments/elsewhere:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the caller's sandboxes that this Agentry did not make
+      description: "Extension. Made by another Agentry with a key of the same person, or on the service's own page."
+      tags: [Environments]
+      responses:
+        "200": { description: The sandboxes., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { type: object, required: [id, object, name, state, place, created_at], properties: { id: { type: string }, object: { const: agent.sandbox }, name: { type: string }, state: { type: string }, place: { type: string }, created_at: { type: integer }, service_id: { type: string } } } } } } } } }
+    post:
+      summary: Use one of them here too
+      description: "Extension. Makes an environment for it with `made_elsewhere: \"1\"` in its metadata. Deleting that environment only forgets it; the sandbox stays."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [sandbox_id], properties: { sandbox_id: { type: string } } } } } }
+      responses:
+        "201": { description: The environment., content: { application/json: { schema: { type: object, additionalProperties: true } } } }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/agents/sandbox-services/test:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
     post:
       summary: Try the address and key of a sandbox service
-      description: "Extension. Admin only. Saves nothing. `chat_helper` says whether Agentry chats can run in its sandboxes; `unknown` is an older service."
+      description: "Extension. Admin only. Saves nothing. `key` says whose key it is; an access key is refused (`one-person`) where more than one person can sign in. `chat_helper` says whether Agentry chats can run in its sandboxes; `unknown` is an older service."
       tags: [Environments]
       requestBody: { required: true, content: { application/json: { schema: { type: object, required: [address, key], properties: { address: { type: string }, key: { type: string, writeOnly: true } } } } } }
       responses:
-        "200": { description: What it answered., content: { application/json: { schema: { type: object, required: [object, ok], properties: { object: { const: agent.sandbox_service.test }, ok: { type: boolean }, chat_helper: { type: string, enum: [ready, missing, unknown] }, code: { type: string, enum: [invalid-url, insecure, key-empty, refused, timeout, key-rejected, not-sandbox, server-error] }, message: { type: string } } } } } }
+        "200": { description: What it answered., content: { application/json: { schema: { type: object, required: [object, ok], properties: { object: { const: agent.sandbox_service.test }, ok: { type: boolean }, chat_helper: { type: string, enum: [ready, missing, unknown] }, code: { type: string, enum: [invalid-url, insecure, key-empty, refused, timeout, key-rejected, not-sandbox, server-error, one-person] }, message: { type: string } } } } } }
         "403": { $ref: "#/components/responses/Forbidden" }
   /v1/agents/sandbox-services/{service_id}:
     parameters:
@@ -9952,6 +9992,7 @@ components:
               message: { type: string }
               address: { type: string, description: Admins only. }
               sandboxes: { type: integer, description: Admins only. }
+              key: { type: object, required: [kind], description: "Admins only: whose key it is. Absent when the service is too old to say.", properties: { kind: { type: string, enum: [service, access] }, owner: { type: string, description: Of an access key. } } }
     Addon:
       type: object
       required: [id, object, address, enabled, manifest, servers, last_check, open_url, created_at, updated_at]

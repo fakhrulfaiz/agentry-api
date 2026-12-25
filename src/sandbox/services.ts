@@ -31,8 +31,10 @@ export interface SandboxServiceStore {
 export interface Connection { url: string; key: string; name?: string }
 interface Service extends Connection { id: string; name: string; managed: boolean; holdsOld: boolean; createdBy?: string; createdAt: number; provider: AgentrySandboxProvider }
 
-export type ServiceProblem = 'invalid-url' | 'insecure' | 'key-empty' | 'refused' | 'timeout' | 'key-rejected' | 'not-sandbox' | 'server-error'
-export type ServiceCheck = { ok: true; chat_helper: 'ready' | 'missing' | 'unknown' } | { ok: false; code: ServiceProblem; message: string }
+export type ServiceProblem = 'invalid-url' | 'insecure' | 'key-empty' | 'refused' | 'timeout' | 'key-rejected' | 'not-sandbox' | 'server-error' | 'one-person'
+/** Whose key it is: `service` names each person itself, `access` belongs to one owner; `null` when the service is too old to say. */
+export type KeyKind = { kind: 'service' } | { kind: 'access'; owner: string } | null
+export type ServiceCheck = { ok: true; chat_helper: 'ready' | 'missing' | 'unknown'; key: KeyKind } | { ok: false; code: ServiceProblem; message: string }
 
 const WORDS: Record<ServiceProblem, string> = {
   'invalid-url': 'That is not a web address',
@@ -43,6 +45,7 @@ const WORDS: Record<ServiceProblem, string> = {
   'key-rejected': 'The sandbox service rejected the key',
   'not-sandbox': 'That address is not an Agentry sandbox service',
   'server-error': 'The sandbox service answered with an error',
+  'one-person': 'This key belongs to one person, so everyone here would share their sandboxes and computers. Use the service key',
 }
 
 /** A request the person can put right. */
@@ -96,7 +99,25 @@ export async function checkService({ url, key }: Connection, doFetch: typeof fet
   const body = await res.json().catch(() => undefined) as { object?: unknown; chat_helper?: unknown } | undefined
   if (res.status >= 500) return no('server-error')
   if (res.status !== 200 || body?.object !== 'limits') return no('not-sandbox')
-  return { ok: true, chat_helper: body.chat_helper === 'ready' || body.chat_helper === 'missing' ? body.chat_helper : 'unknown' }
+  return { ok: true, chat_helper: body.chat_helper === 'ready' || body.chat_helper === 'missing' ? body.chat_helper : 'unknown', key: await keyKind({ url, key }, doFetch) }
+}
+
+async function keyKind({ url, key }: Connection, doFetch: typeof fetch): Promise<KeyKind> {
+  const said = await ask({ url, key }, 'agentry', 'GET', '/v1/me', undefined, doFetch).catch(() => undefined) as { kind?: unknown; owner?: unknown } | undefined
+  return said?.kind === 'service' ? { kind: 'service' } : said?.kind === 'access' && typeof said.owner === 'string' ? { kind: 'access', owner: said.owner } : null
+}
+
+/** One call to a service in the name of an owner. @throws SandboxApiError */
+export async function ask(at: Connection, owner: string, method: string, path: string, body?: unknown, doFetch: typeof fetch = fetch): Promise<unknown> {
+  let res: Response
+  try {
+    res = await doFetch(`${at.url}${path}`, { method, headers: { accept: 'application/json', authorization: `Bearer ${at.key}`, 'x-agentry-owner': owner, ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }), redirect: 'manual', signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) })
+  } catch {
+    throw new SandboxApiError(0, 'unreachable', `${at.name ?? 'The sandbox service'} is not reachable`)
+  }
+  const answer = await res.json().catch(() => undefined) as { error?: { code?: string; message?: string } } | undefined
+  if (!res.ok) throw new SandboxApiError(res.status, answer?.error?.code ?? 'error', answer?.error?.message ?? `${at.name ?? 'The sandbox service'} answered ${String(res.status)}`)
+  return answer
 }
 
 export interface SandboxServicesOptions {
@@ -108,6 +129,8 @@ export interface SandboxServicesOptions {
   workspacesRoot: string
   /** Whether this machine is the person's own ("This computer"): then it is the default until another is chosen. */
   here: boolean
+  /** Whether only one person can sign in here: an access key, which belongs to one person, is refused where more can. */
+  onePerson?: boolean
   fetch?: typeof fetch
   warn?: (message: string) => void
 }
@@ -206,14 +229,35 @@ export class SandboxServices {
     if (service === undefined) return Promise.resolve({ ok: false, code: 'refused', message: WORDS.refused })
     const known = this.#checks.get(id)
     if (!again && known !== undefined && Date.now() - known.at < CHECK_FRESH_MS) return known.answer
-    const answer = checkService(service, this.options.fetch)
+    const answer = checkService(service, this.options.fetch).then(found => this.#fits(found))
     this.#checks.set(id, { at: Date.now(), answer })
     return answer
   }
 
+  /** A key of one person where several work is a refusal, also when it was saved before this was checked. */
+  #fits(answer: ServiceCheck): ServiceCheck {
+    return answer.ok && answer.key?.kind === 'access' && this.options.onePerson === false ? { ok: false, code: 'one-person', message: WORDS['one-person'] } : answer
+  }
+
+  /**
+   * A key of the owner's own, for their computer: from the default service or the one asked for.
+   * @returns the key (shown only now) and where it is good; `address` is what the service calls itself, else what this server uses.
+   */
+  async keyFor(owner: string, name: string, id = this.forNew()): Promise<{ id: string; key: string; owner: string; address: string; service_id: string }> {
+    const service = id === undefined ? undefined : this.#services.get(id)
+    if (service === undefined) throw this.notConnected(id)
+    const made = await ask(service, owner, 'POST', '/v1/keys', { name }, this.options.fetch) as { id: string; key: string; owner: string; address: string | null }
+    return { id: made.id, key: made.key, owner: made.owner, address: made.address ?? service.url, service_id: service.id }
+  }
+  async revokeKey(owner: string, keyId: string, id = this.forNew()): Promise<void> {
+    const service = id === undefined ? undefined : this.#services.get(id)
+    if (service === undefined) throw this.notConnected(id)
+    await ask(service, owner, 'DELETE', `/v1/keys/${encodeURIComponent(keyId)}`, undefined, this.options.fetch)
+  }
+
   async test(given: { address: unknown; key: unknown }): Promise<ServiceCheck> {
     try {
-      return await checkService({ url: serviceAddress(given.address), key: keyOf(given.key) }, this.options.fetch)
+      return this.#fits(await checkService({ url: serviceAddress(given.address), key: keyOf(given.key) }, this.options.fetch))
     } catch (error: unknown) {
       if (error instanceof SandboxServiceError && error.code in WORDS) return { ok: false, code: error.code as ServiceProblem, message: error.message }
       throw error
@@ -221,7 +265,7 @@ export class SandboxServices {
   }
 
   async #working(connection: Connection): Promise<void> {
-    const answer = await checkService(connection, this.options.fetch)
+    const answer = this.#fits(await checkService(connection, this.options.fetch))
     if (!answer.ok) throw problem(answer.code)
   }
 

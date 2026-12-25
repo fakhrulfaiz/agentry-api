@@ -548,6 +548,11 @@ export function createAuthenticator(auth: ResolvedAuthConfig, warn: (message: st
   return (local ?? verifier)!
 }
 
+/** Whether the sign-in settings let in one owner only: a Keycloak realm can always have more. */
+export function isOnePerson({ keycloak, devKey, apiKeys }: ResolvedAuthConfig): boolean {
+  return keycloak === undefined && new Set(apiKeys?.map(entry => entry.owner) ?? (devKey === undefined ? [] : [devKey.owner])).size === 1
+}
+
 /**
  * Register the Agents API prefix route and Session-event bridge, then migrate,
  * open the Postgres store, and recover sessions that were running at shutdown
@@ -653,6 +658,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     secretsKey: config.secrets?.key ?? undefined,
     workspacesRoot: runtime.workspacesRoot,
     here: sandboxes.get(HOST_PROVIDER) !== undefined,
+    onePerson: 'file' in config.database || isOnePerson(config.auth),
     warn: message => ctx.logger.warn(message),
   })
   const routedSandbox = createRoutedSandboxProvider(sandboxServices)

@@ -8,13 +8,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
+import { createSandboxApi } from '@agentry/sandbox/client'
 import { startTestService, type TestService } from '@agentry/sandbox/testing'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import type { EnvironmentRecord } from '../src/environment-types.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { createRoutedSandboxProvider } from '../src/sandbox/routed-provider.ts'
-import { ENV_SERVICE, serviceAddress, SandboxServices } from '../src/sandbox/services.ts'
+import { ask, ENV_SERVICE, serviceAddress, SandboxServices } from '../src/sandbox/services.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { FakeSessionQuery, testGatewayOptions } from './support/fake-session-query.ts'
 import { MemoryStore } from './support/memory-store.ts'
@@ -127,6 +128,17 @@ describe('adding a service', () => {
     expect(serviceAddress('http://box.tail1234.ts.net:3090/')).toBe('http://box.tail1234.ts.net:3090')
   })
 
+  it('refuses a key of one person where several can sign in, also one saved before', async () => {
+    const { key } = await ask(two, 'alice', 'POST', '/v1/keys', { name: 'mine' }) as { key: string }
+    const { services } = await open()
+    expect(await services.test({ address: two.url, key })).toMatchObject({ ok: true, key: { kind: 'access', owner: 'alice' } })
+    const id = await services.add({ name: 'Mine', address: two.url, key }, alice)
+    const several = new SandboxServices({ env: undefined, store: () => store.sandboxServices, secretsKey: 'x'.repeat(32), workspacesRoot: root, here: false, onePerson: false, warn: () => undefined })
+    await several.load()
+    expect(await several.check(id)).toMatchObject({ ok: false, code: 'one-person' })
+    await expect(several.add({ name: 'Again', address: one.url, key: (await ask(one, 'bob', 'POST', '/v1/keys', { name: 'b' }) as { key: string }).key }, alice)).rejects.toMatchObject({ code: 'one-person' })
+  })
+
   it('is the admin\'s, and no answer holds a key', async () => {
     const { services, provider } = await open()
     const authenticator: Authenticator = { authenticate: req => Promise.resolve({ ok: true as const, principal: { owner: ownerId(String(req.headers['x-owner'])), roles: new Set(['agentry-user' as const]) } }) }
@@ -157,6 +169,25 @@ describe('adding a service', () => {
       expect((await call('bob', 'POST', '/environments', { name: 'b', service_id: 'sbs_gone' })).status).toBe(400)
       await expect.poll(async () => (await call('bob', 'GET', `/environments/${made.body.id}`)).body.status).toBe('connected')
       expect((await call('alice', 'GET', '/sandbox-services')).body.data[1]).toMatchObject({ sandboxes: 1, address: two.url })
+
+      // A key for a person's own computer, and what they make with it there.
+      expect((await call('alice', 'GET', '/sandbox-services')).body.data[1]).toMatchObject({ key: { kind: 'service' } })
+      expect(seen.data[1].key).toBeUndefined()
+      const own = await call('bob', 'POST', '/sandbox-services/keys', { name: 'Laptop' })
+      expect(own).toMatchObject({ status: 201, body: { owner: 'bob', service_id: ENV_SERVICE, address: one.url } })
+      const laptop = createSandboxApi({ url: one.url, key: own.body.key, owner: 'someone' })
+      const there = await laptop.create({ name: 'from the laptop' })
+      expect((await call('alice', 'GET', '/environments/elsewhere')).body.data).toEqual([])
+      expect((await call('alice', 'POST', '/environments/elsewhere', { sandbox_id: there.id })).status).toBe(404)
+      expect((await call('bob', 'GET', '/environments/elsewhere')).body.data).toMatchObject([{ id: there.id, name: 'from the laptop', service_id: ENV_SERVICE }])
+      const used = await call('bob', 'POST', '/environments/elsewhere', { sandbox_id: there.id })
+      expect(used).toMatchObject({ status: 201, body: { name: 'from the laptop', provider_metadata: { made_elsewhere: '1' } } })
+      expect((await call('bob', 'GET', '/environments/elsewhere')).body.data).toEqual([])
+      expect((await call('bob', 'DELETE', `/environments/${used.body.id}?delete_snapshots=true`)).status).toBe(200)
+      expect((await laptop.get(there.id)).id).toBe(there.id)
+      expect((await call('alice', 'DELETE', `/sandbox-services/keys/${own.body.id}`)).status).toBe(409)
+      expect((await call('bob', 'DELETE', `/sandbox-services/keys/${own.body.id}`)).status).toBe(200)
+      await expect(laptop.list()).rejects.toMatchObject({ status: 401 })
 
       // A service that is off: what could not be made there still says which one it was.
       const third = await startTestService()

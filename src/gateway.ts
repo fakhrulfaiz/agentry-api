@@ -1094,6 +1094,8 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/environments/templates/:template_id', handler: (_req, res, _url, params, p) => this.environmentRoutes.getTemplate(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/environments/templates/:template_id', handler: (req, res, _url, params, p) => this.environmentRoutes.updateTemplate(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/environments/templates/:template_id', handler: (_req, res, _url, params, p) => this.environmentRoutes.deleteTemplate(res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/environments/elsewhere', handler: (_req, res, _url, _params, p) => this.environmentRoutes.listElsewhere(res, p.owner) },
+      { method: 'POST', pattern: '/agents/environments/elsewhere', handler: (req, res, _url, _params, p) => this.environmentRoutes.useElsewhere(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/environments/runtimes', handler: async (_req, res) => { json(res, 200, await readRuntimeInfo(this.runtimeInfoPath)) } },
       { method: 'GET', pattern: '/agents/environments/providers', handler: async (_req, res) => { json(res, 200, { object: 'list', data: await providerRows(this.sandboxes) }) } },
       { method: 'GET', pattern: '/agents/environments/snapshots', handler: (_req, res, _url, _params, p) => this.snapshotRoutes.listAllSnapshots(res, p.owner) },
