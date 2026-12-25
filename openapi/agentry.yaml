@@ -1032,6 +1032,36 @@ paths:
         "401": { description: The key is not good or the computer was removed. }
         "409": { description: There is no sandbox service or it did not take the computer. }
         "502": { description: The sandbox service is not reachable. }
+  /v1/agents/computers/direct:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    post:
+      summary: Share local models and folders (stays open)
+      description: "Extension. Opened by the desktop app with the person's Agentry key, `x-agentry-device` and `x-agentry-device-name`; the body says what is shared. The answer is a stream of `ready`, `ask` (`{ id, do: model | folder, ... }`) and `stop` (`{ id }`). It ends within 15 seconds of the key being taken back. Only the same person's chats are ever asked for."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ComputerOffer" } } } }
+      responses:
+        "200": { description: The questions., content: { text/event-stream: { schema: { type: string } } } }
+        "400": { description: The device id is not good. }
+    put:
+      summary: Change what is shared
+      tags: [Environments]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/ComputerOffer" } } } }
+      responses:
+        "200": { description: Taken. }
+        "409": { description: This computer is not connected. }
+  /v1/agents/computers/direct/{ask_id}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - { name: ask_id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Answer one question
+      description: "Extension. One line `{ \"status\": 200 }`, then the bytes as they come. Something must be sent within 10 seconds, or the computer counts as offline."
+      tags: [Environments]
+      requestBody: { required: true, content: { application/octet-stream: { schema: { type: string, format: binary } } } }
+      responses:
+        "200": { description: Taken. }
+        "404": { $ref: "#/components/responses/NotFound" }
   /v1/computers/link:
     post:
       summary: Trade a code for the key of a computer
@@ -9839,6 +9869,11 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
   schemas:
+    ComputerOffer:
+      type: object
+      properties:
+        models: { type: array, maxItems: 100, items: { type: object, required: [program, id], properties: { program: { enum: [ollama, lmstudio] }, id: { type: string }, context: { type: integer, description: Tokens it holds now. }, images: { type: boolean } } } }
+        folders: { type: array, maxItems: 20, items: { type: object, required: [id, name], properties: { id: { type: string }, name: { type: string }, write: { type: boolean } } } }
     LogLevel: { type: string, enum: [error, warn, info, debug] }
     Storage:
       type: object

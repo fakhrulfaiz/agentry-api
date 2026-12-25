@@ -77,6 +77,7 @@ import { createFilesystemFileStore, type FileStore } from './files/file-store.ts
 import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
 import { packageVersion, resolveServerIdentity } from './server-identity.ts'
+import type { ProviderRegistry } from './computers/models.ts'
 import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
@@ -715,6 +716,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     features,
     selfContainedProviders: config.selfContainedProviders,
     server,
+    computersFile: join(identityDir, 'computers.json'),
     ...(devices === undefined ? {} : { devices }),
     channels: config.channels,
     publicWebhooks,
@@ -778,6 +780,14 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     setCodingHost(undefined)
     void gateway.disposeClaudeSignIn()
   }, 'agents-api: coding tools')
+
+  // Local models of people's computers: one more provider of DSH's general adapter, which tells the relay whose chat asks.
+  ctx.inject(['piAiProviders'], (child) => {
+    child.effect(() => gateway.ownModels.attach(child.get('piAiProviders') as ProviderRegistry), 'agents-api: models of people\'s computers')
+  })
+  ;(ctx.on as (event: string, listener: (call: { provider: string; sessionId?: unknown }, headers: Headers, next: () => Headers) => Headers) => unknown)(
+    'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
+  )
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {

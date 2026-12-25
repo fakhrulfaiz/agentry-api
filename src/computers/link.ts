@@ -19,7 +19,7 @@ import type { Computers } from './computers.ts'
 
 export const DEVICE_HEADER = 'x-agentry-device'
 const NAME_HEADER = 'x-agentry-device-name'
-const DEVICE = /^[\w-]{8,64}$/u
+export const DEVICE = /^[\w-]{8,64}$/u
 const SECRET = 'computer:'
 /** `agl_<service id>.<the service's own key of that computer>`. */
 const LINK_KEY = /^agl_([\w-]+)\.(.+)$/u
@@ -30,6 +30,11 @@ const WRONG_TRIES = 5
 const WRONG_MS = 60_000
 
 interface Saved { service_id: string; id: string; name: string; key: string }
+
+/** What the desktop app calls its computer. */
+export function deviceName(req: IncomingMessage): string {
+  try { return decodeURIComponent(String(req.headers[NAME_HEADER] ?? '')).replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, 60) } catch { return '' }
+}
 
 /** The desktop app a request came from. */
 const from = new AsyncLocalStorage<{ owner: string; device: string }>()
@@ -120,8 +125,7 @@ export class ComputerLink {
       const { owner } = auth.principal
       const device = req.headers[DEVICE_HEADER]
       if (typeof device !== 'string' || !DEVICE.test(device)) return refuseUpgrade(socket, 400, 'invalid_device', `${DEVICE_HEADER} must be 8 to 64 letters, digits, - or _`)
-      let name = ''
-      try { name = decodeURIComponent(String(req.headers[NAME_HEADER] ?? '')) } catch { /* no name */ }
+      const name = deviceName(req)
       await this.#options.known?.(owner)
       const mine = await this.#own(owner, device, name)
       const service = this.#options.services!.get(mine.service_id)!

@@ -160,6 +160,7 @@ export interface GatewayHost {
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
   readonly sandboxOfSession: (owner: OwnerId, sessionId: string) => Promise<{ provider: AgentrySandboxProvider; record: EnvironmentRecord; } | undefined>
   readonly sandboxServices: import('../sandbox/services.ts').SandboxServices | undefined
+  readonly directComputers: import('../computers/direct.ts').DirectComputers
   /** @throws AgentsApiRequestError 409 when the sandbox service of an environment is not connected (any more). */
   readonly requireService: (record: EnvironmentRecord) => void
   readonly computerServices: import('../bot-computer.ts').ComputerServices | undefined

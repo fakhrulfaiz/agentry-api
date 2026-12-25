@@ -161,7 +161,9 @@ import { addonRoutes } from './gateway/addons.ts'
 import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
 import { computerRoutes } from './gateway/computers.ts'
 import { Computers, linkAddress } from './computers/computers.ts'
+import { DirectComputers } from './computers/direct.ts'
 import { ComputerLink, fromDevice } from './computers/link.ts'
+import { OwnModels } from './computers/models.ts'
 import { Addons } from './addons/addons.ts'
 import { runAddonStep, runToolStep } from './workflows/addon.ts'
 import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
@@ -268,6 +270,10 @@ export class AgentsGateway {
   private readonly ownerSecrets: OwnerSecrets
   private readonly computers: Computers
   private readonly computerLink: ComputerLink
+  /** What desktop apps share with this server itself: local models and folders. */
+  readonly directComputers: DirectComputers
+  /** The local models among it, as a DSH provider; mounted by `index.ts`. */
+  readonly ownModels: OwnModels
   private readonly vault: Vault
   private readonly vaultRoutes: VaultRoutes
   private readonly vaultSourceRoutes: VaultSourceRoutes
@@ -621,6 +627,15 @@ export class AgentsGateway {
     })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
     this.computers = new Computers(this.sandboxServices, fetch, linkAddress(options.publicUrl))
+    this.directComputers = new DirectComputers({
+      file: options.computersFile, changed: () => { this.ownModels.refresh() },
+      who: async (req) => { const auth = requireAnyRole(await authenticator.authenticate(req), ['agentry-user', 'agentry-admin']); return auth.ok ? auth.principal.owner : undefined },
+    })
+    this.ownModels = new OwnModels(this.directComputers, async (sessionId) => {
+      let root = sessionId
+      for (let parent = this.sessionRegistry.parentOf(root); parent !== undefined; parent = this.sessionRegistry.parentOf(root)) root = parent
+      return (await this.store.sessions.ownersOf([root])).get(root)
+    }, message => this.ctx.logger.warn(message))
     this.computerLink = new ComputerLink({ authenticator, services: this.sandboxServices, computers: this.computers, secrets: this.ownerSecrets, known: async (owner) => { await this.store.ensureOwner(owner) }, warn: message => this.ctx.logger.warn(message) })
     const bitwarden = new Bitwarden({ secrets: this.ownerSecrets, dir: join(options.workspacesRoot, '.bitwarden') })
     this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined, bitwarden)
@@ -1196,6 +1211,7 @@ export class AgentsGateway {
       ...filesApi.routes(),
       ...learningApi.routes(),
       ...addonRoutes(this.addons),
+      ...this.directComputers.routes(),
       ...computerRoutes({ computers: this.computers, services: owner => this.sandboxServices?.list(owner).length ?? 0 }),
       ...sandboxServiceRoutes({
         services: this.sandboxServices,
@@ -1305,6 +1321,7 @@ export class AgentsGateway {
       sandboxOfSession: ((...args: unknown[]) => Reflect.apply(g.sandboxOfSession, g, args)) as GatewayHost['sandboxOfSession'],
       get sandboxPresets() { return g.sandboxPresets },
       get sandboxServices() { return g.sandboxServices },
+      get directComputers() { return g.directComputers },
       get computerServices() { return g.computerServices },
       requireService: record => g.requireService(record),
       get sandboxes() { return g.sandboxes },
@@ -1765,7 +1782,7 @@ export class AgentsGateway {
     return this.#modelProviders ??= new ModelProvidersApi(() => {
       const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
       return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
-    }, fetch, () => this.store.modelKinds)
+    }, fetch, () => this.store.modelKinds, owner => this.ownModels.list(owner))
   }
 
   private async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> { return this.sessionCreate.agentOptionsFor(agent) }
