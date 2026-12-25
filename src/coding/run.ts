@@ -11,10 +11,13 @@ import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
+import type { AgentryCall } from './agentry-tools.ts'
+import { TOOLS_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
 import { HIDDEN_SCREEN_TOOLS, SANDBOX_BROWSER_NOTE, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
+import { openSandboxRelay } from './sandbox-relay.ts'
 import { BROWSER_SERVER_LABEL, runBrowserServer } from '../mount-browser.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
 import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
@@ -22,6 +25,8 @@ import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 /** The answer handed to the parent is cut here; the card keeps the whole of it. */
 export const MAX_RESULT_ANSWER = 4000
 const MAX_LINE = 64 * 1024
+/** With the chat's tools on the pipe a line can hold a whole call; one that is dropped would never be answered. */
+const MAX_TOOL_LINE = 16 * 1024 * 1024
 const MAX_CHANGES = 200
 const MAX_LISTED_CHANGES = 30
 
@@ -464,7 +469,18 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
       let note = installNote
       let outcome: RunOutcome = { ok: false, answer: '', failure: 'other' }
       let exitCode: number | null = null
+      let agentry: AgentryCall | undefined
+      let relay: BrowserRelay | undefined
       try {
+        // The chat's own tools, for the chat's brain: Claude Code asks for them over its open pipes, Codex calls a server beside it.
+        agentry = options.brain === true ? host.chatTools?.(rootId, id, abort.signal) : undefined
+        if (agentry !== undefined && adapter.id === 'codex') {
+          relay = await openSandboxRelay(subprocess, request.cwd, agentry).catch((error: unknown) => { deps.logger.warn(`coding: run ${id} goes on without the chat's tools: ${error instanceof Error ? error.message : 'error'}`); return undefined })
+        }
+        // What the program may do in its sandbox is not asked about, as before; the chat's tools ask the person themselves.
+        const tools = agentry === undefined ? {} : adapter.id === 'claude-code'
+          ? { host: { approve: async () => 'allowed' as const, agentry } }
+          : relay === undefined ? {} : { agentryServer: { url: relay.url, tokenEnv: TOOLS_TOKEN_ENV } }
         let resume = options.continueRun?.transcript_id
         let sent = task
         // A new session starts with the whole task, not with a follow-up to a session it does not have.
@@ -478,8 +494,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           startOver()
         }
         for (let attempt = 0; attempt < 2; attempt += 1) {
-          const input = { task: sent, cwd: request.cwd, ...(screen === undefined ? {} : { screen }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
-          const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
+          const input = { task: sent, cwd: request.cwd, ...tools, ...(screen === undefined ? {} : { screen }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+          const attemptRun = await runOnce(deps, adapter, input, credential, relay === undefined ? {} : { [TOOLS_TOKEN_ENV]: relay.token }, abort.signal, {
             step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
             session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
             usage: (value) => { usage = value },
@@ -503,6 +519,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         deps.logger.warn(`coding: run ${id} failed: ${error instanceof Error ? error.name : 'error'}`)
         outcome = { ok: false, answer: '', failure: 'other' }
       }
+      agentry?.close()
+      await relay?.close().catch(() => undefined)
       try {
         // A credential the tool refreshed while it ran: keep it when it is newer than what is stored now.
         if (adapter.files !== undefined && credentialFile !== undefined && credential !== undefined) {
@@ -599,6 +617,7 @@ async function runOnce(
   adapter: CodingAdapter,
   input: Parameters<CodingAdapter['drive']>[1],
   credential: string | undefined,
+  relayEnv: Record<string, string>,
   signal: AbortSignal,
   sink: { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void },
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
@@ -610,7 +629,7 @@ async function runOnce(
     graceMs: 3000,
     // The credential reaches this one process only: not the sandbox's persistent environment.
     // The owner's git name and email reach this one process too: they win over a repository's own user.name.
-    env: { ...adapter.env(credential), ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
+    env: { ...adapter.env(credential), ...relayEnv, ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
   }) as Handle
   let exited = false
   const exit = Promise.resolve(child.done).then(
@@ -639,7 +658,7 @@ async function runOnce(
     write: (text) => { child.stdin?.write(text) },
     endInput: () => { child.stdin?.end() },
     lines: (async function* () {
-      if (child.stdout !== undefined) yield* boundedLines(child.stdout)
+      if (child.stdout !== undefined) yield* boundedLines(child.stdout, input.host === undefined ? MAX_LINE : MAX_TOOL_LINE)
       await stderrEnded
     })(),
     step: sink.step,

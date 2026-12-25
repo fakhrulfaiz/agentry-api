@@ -15,7 +15,10 @@ export const RELAY_TOKEN_ENV = 'AGENTRY_BROWSER_TOKEN'
 /** The same for the screen's relay. */
 export const SCREEN_TOKEN_ENV = 'AGENTRY_SCREEN_RUN_TOKEN'
 
-const MAX_BODY = 8 * 1024 * 1024
+/** For the chat's own Agentry tools. */
+export const TOOLS_TOKEN_ENV = 'AGENTRY_TOOLS_TOKEN'
+
+export const MAX_RELAY_BODY = 8 * 1024 * 1024
 
 export interface BrowserRelay {
   url: string
@@ -28,24 +31,34 @@ async function readBody(req: IncomingMessage): Promise<string | undefined> {
   let size = 0
   for await (const chunk of req) {
     size += (chunk as Buffer).length
-    if (size > MAX_BODY) return undefined
+    if (size > MAX_RELAY_BODY) return undefined
     parts.push(chunk as Buffer)
   }
   return Buffer.concat(parts).toString('utf8')
+}
+
+/** What a relay answers to one posted body: a JSON-RPC message or a batch. */
+export async function answerRelayed(body: string | undefined, call: NonNullable<RunHost['browser']>, onToolCall?: () => void): Promise<{ status: number; body?: string }> {
+  const answer = async (message: Record<string, unknown>): Promise<Record<string, unknown> | undefined> => {
+    if (message['method'] === 'tools/call') onToolCall?.()
+    try {
+      return await call(message)
+    } catch {
+      return message['id'] === undefined ? undefined : { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The tool server did not answer.' } }
+    }
+  }
+  let parsed: unknown
+  try { parsed = body === undefined ? undefined : JSON.parse(body) } catch { parsed = undefined }
+  const messages = Array.isArray(parsed) ? parsed : [parsed]
+  if (parsed === undefined || messages.some(message => typeof message !== 'object' || message === null)) return { status: 400 }
+  const replies = (await Promise.all((messages as Array<Record<string, unknown>>).map(answer))).filter(reply => reply !== undefined)
+  return replies.length === 0 ? { status: 202 } : { status: 200, body: JSON.stringify(Array.isArray(parsed) ? replies : replies[0]) }
 }
 
 /** @returns a running relay to `call`; `onToolCall` hears each `tools/call` that goes through. */
 export async function openBrowserRelay(call: NonNullable<RunHost['browser']>, onToolCall?: () => void): Promise<BrowserRelay> {
   const token = randomBytes(32).toString('base64url')
   const expected = Buffer.from(`Bearer ${token}`)
-  const answer = async (message: Record<string, unknown>): Promise<Record<string, unknown> | undefined> => {
-    if (message['method'] === 'tools/call') onToolCall?.()
-    try {
-      return await call(message)
-    } catch {
-      return message['id'] === undefined ? undefined : { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The browser did not answer.' } }
-    }
-  }
   const server = createServer((req, res) => {
     void (async () => {
       const auth = Buffer.from(req.headers.authorization ?? '')
@@ -53,14 +66,9 @@ export async function openBrowserRelay(call: NonNullable<RunHost['browser']>, on
       if ((req.url ?? '').split('?')[0] !== '/mcp') { res.writeHead(404).end(); return }
       if (req.method === 'DELETE') { res.writeHead(200).end(); return }
       if (req.method !== 'POST') { res.writeHead(405, { allow: 'POST, DELETE' }).end(); return }
-      const body = await readBody(req)
-      let parsed: unknown
-      try { parsed = body === undefined ? undefined : JSON.parse(body) } catch { parsed = undefined }
-      const messages = Array.isArray(parsed) ? parsed : [parsed]
-      if (parsed === undefined || messages.some(message => typeof message !== 'object' || message === null)) { res.writeHead(400).end(); return }
-      const replies = (await Promise.all((messages as Array<Record<string, unknown>>).map(answer))).filter(reply => reply !== undefined)
-      if (replies.length === 0) { res.writeHead(202).end(); return }
-      res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(Array.isArray(parsed) ? replies : replies[0]))
+      const { status, body } = await answerRelayed(await readBody(req), call, onToolCall)
+      if (body === undefined) res.writeHead(status).end()
+      else res.writeHead(status, { 'content-type': 'application/json' }).end(body)
     })().catch(() => { if (!res.headersSent) res.writeHead(500).end() })
   })
   await new Promise<void>((resolve, reject) => {

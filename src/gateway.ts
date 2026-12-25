@@ -761,10 +761,7 @@ export class AgentsGateway {
           // The screen follows the agent as it is now (a bot changed since the chat began included).
           const live = this.sessionRegistry.get(row.id)?.projector.base.agent ?? agent
           // Looked up when the run starts: the chat is made live first.
-          const bridge = (runId: string, signal: AbortSignal): AgentryCall | undefined => {
-            const running = this.ctx.agents.get(SessionId(row.id))
-            return running === undefined ? undefined : agentryTools({ ctx: this.ctx, agent: running, sessionId: row.id, runId, signal, ask: (sessionId, request) => this.approvals.ask(sessionId, request) })
-          }
+          const bridge = (runId: string, signal: AbortSignal): AgentryCall | undefined => this.chatTools(row.id, runId, signal)
           return chat === undefined ? undefined : { workspace: chat.workspace, browser: () => this.sessionSetup.chatBrowser(agent, chat), screen: live.screen === true, bridge }
         },
         tools: owner => this.sessionSetup.hostCodingTools(owner),
@@ -846,6 +843,7 @@ export class AgentsGateway {
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
       setCodingHost({
         timeoutMs: coding.timeoutMs,
+        chatTools: (sessionId, runId, signal) => this.chatTools(sessionId, runId, signal),
         credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
         saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
         record: async (owner, run) => {
@@ -1384,6 +1382,12 @@ export class AgentsGateway {
     if (services === undefined || record.provider !== 'sandbox') return
     const id = record.provider_metadata['service_id'] ?? services.serviceOf(record.provider_metadata['sandbox_id'] ?? '')
     if (id === undefined || services.get(id) === undefined) throw new AgentsApiRequestError(`${services.notConnected(id).message}. This chat cannot run until it is connected again.`, 409, 'sandbox_service_not_connected')
+  }
+
+  /** A live chat's own tools for one run of an agent brain. */
+  private chatTools(sessionId: string, runId: string, signal: AbortSignal): AgentryCall | undefined {
+    const running = this.ctx.agents.get(SessionId(sessionId))
+    return running === undefined ? undefined : agentryTools({ ctx: this.ctx, agent: running, sessionId, runId, signal, ask: (id, request) => this.approvals.ask(id, request) })
   }
 
   /** What bots ask of the sandbox services. Without a list of them there is the one provider, or none. */

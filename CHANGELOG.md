@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-25: **Claude Code and Codex as a chat's brain have the chat's own tools in a sandbox too** (connected apps, notes, artifacts, bots), as Claude Code already had on This computer. Every tool's own rules and questions apply. Claude Code asks for them over its open pipes; Codex calls a small server on the sandbox's own loopback that takes only that run's token and ends with the run, so a sandbox needs no way to Agentry. Another program of that sandbox could read the token while the run goes on. Needs Node in the sandbox for Codex.
 - 2026-12-25: **Whose key a sandbox service was given is known.** `GET /agents/sandbox-services` and its test say `key: { kind: "service" | "access", owner }` for an admin. Where more than one person can sign in, a service connected with an access key is only for the person who connected it (`only_you`); the others neither see nor use it. One set in `AGENTRY_SANDBOX_KEY`, or saved before this, belongs to nobody there and shows as down (`one-person`).
 - 2026-12-25: `POST /agents/sandbox-services/keys`: a key of the caller's own for the default service, for their desktop app. Needs Agentry Sandbox with `/v1/keys`.
 - 2026-12-25: `GET /agents/environments/elsewhere` lists the caller's sandboxes that this Agentry did not make; `POST` uses one here too. Deleting it here only forgets it.

@@ -78,10 +78,10 @@ export function claudeCodeAdapter(): CodingAdapter {
         ...(input.model === undefined ? [] : ['--model', input.model]),
         ...(input.host === undefined ? [] : CONTROL_ARGS),
         // One note for what the host lends (the flag is given once), on one line: a `claude.cmd` cannot carry a line break.
-        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE].filter(note => note !== undefined).join(' ')]),
-        ...sdkArgs(sdkServers(input.host)),
-        // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
-        ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
+        ...(sdkServers(input.host).length === 0 && input.screen === undefined ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE, input.screen?.note].filter(note => note !== undefined).join(' ')]),
+        // The variadic flags last, so they cannot take a later argument; `screen.args` ends with `--mcp-config` and takes ours after it.
+        ...(input.screen?.args ?? []),
+        ...sdkArgs(sdkServers(input.host)).slice(input.screen === undefined ? 0 : 1),
       ]
     },
     screen(server, hiddenTools, more = {}) {
