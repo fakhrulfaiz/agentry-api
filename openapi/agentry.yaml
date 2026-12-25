@@ -12230,6 +12230,9 @@ components:
               known:
                 description: "Registry MCP server groups only: false when no test or chat start has listed the server's tools yet."
                 type: boolean
+              on_demand:
+                description: "Registry MCP server groups only: true for a big server (over 30 tools or 3,000 tokens). A chat then gets a list of its tools, one line each, and loads the ones it needs; `tokens` is the size of that list."
+                type: boolean
             required: [id, mode, source, tokens]
         tools:
           type: array

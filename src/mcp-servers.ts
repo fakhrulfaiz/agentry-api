@@ -79,6 +79,27 @@ export function serverWire(record: McpServerRecord, users: readonly McpUser[]): 
   return { ...record, transport, used_by: [...users] }
 }
 
+/** Above either of these a server's tools are loaded when the model asks for them, instead of all at every chat start. */
+const EAGER_TOOLS_MAX = 30
+const EAGER_TOKENS_MAX = 3_000
+
+/** The tools of a registry server that a chat may use, as last seen; `undefined` before any test or chat start. */
+export function usableTools(record: McpServerRecord): McpServerTool[] | undefined {
+  const allowed = record.allowed_tools === null ? undefined : new Set(record.allowed_tools)
+  return record.tools?.filter(tool => allowed === undefined || allowed.has(tool.name))
+}
+
+/** Whether a chat gets a list of this server's tools, one line each, and loads the ones it needs (DSH's on-demand loading). */
+export function loadsOnDemand(record: McpServerRecord): boolean {
+  const tools = usableTools(record) ?? []
+  return tools.length > EAGER_TOOLS_MAX || tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0) > EAGER_TOKENS_MAX
+}
+
+/** About what the list of an on-demand server costs: DSH shows a name and up to 160 characters for each tool. */
+export function catalogTokens(tools: readonly McpServerTool[]): number {
+  return Math.ceil(tools.reduce((sum, tool) => sum + tool.name.length + 4 + Math.min((tool.description ?? '').trim().split('\n', 1)[0]!.length, 160), 400) / 4)
+}
+
 /** The inline-tool form of a registry server, for the one mount path. */
 export function serverTool(record: McpServerRecord): OAIMcpTool {
   return {
@@ -291,11 +312,12 @@ export async function testServer(store: Store, vault: Vault, owner: OwnerId, rec
 }
 
 /**
- * Remember the tools a chat start saw on a registry server (when the list is complete: no `allowed_tools` cut it).
+ * Remember the tools a chat start saw on a registry server (when the list is complete: no `allowed_tools` cut it, and it
+ * was not loaded on demand).
  * @param seen - the server's tools as the chat registered them (raw names).
  */
 export async function recordMountedTools(store: Store, owner: OwnerId, record: McpServerRecord, seen: McpServerTool[]): Promise<void> {
-  if (seen.length === 0 || record.allowed_tools !== null && record.tools !== null) return
+  if (seen.length === 0 || record.allowed_tools !== null || loadsOnDemand(record)) return
   if (JSON.stringify(record.tools) === JSON.stringify(seen)) return
   const current = await store.mcpServers.get(owner, record.id)
   if (current === undefined) return

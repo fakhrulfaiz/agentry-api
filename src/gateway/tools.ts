@@ -21,7 +21,7 @@ import { planTools, withChatTools } from '../tool-plan.ts'
 import { runsOutside } from '../self-contained.ts'
 import { SANDBOX_TOOL_GROUPS } from '../sandbox-tool-cache.ts'
 import { BUILTIN_TEMPLATES } from '../environment/builtin-templates.ts'
-import { serversForMount, validateMcpServerIds } from '../mcp-servers.ts'
+import { catalogTokens, loadsOnDemand, serversForMount, usableTools, validateMcpServerIds } from '../mcp-servers.ts'
 import { normalizeServerName } from '../mount-mcp-tools.ts'
 import { PresetInputError, createOwnerPreset, findPreset, presetModesFor, updateOwnerPreset, validateToolFields } from '../tool-presets.ts'
 import type { AgentryPreset, OAIAgent } from '../types.ts'
@@ -136,14 +136,15 @@ export class ToolRoutes {
     const servers = outside ? [] : (await serversForMount(this.host.store, owner, overrides.mcp_servers ?? agent.mcp_servers)).records
     const serverGroups = servers.map((record) => {
       const group = `mcp:${record.server_label}`
-      const allowed = record.allowed_tools === null ? undefined : new Set(record.allowed_tools)
-      const tools = (record.tools ?? []).filter(tool => allowed === undefined || allowed.has(tool.name)).map(tool => ({
+      const usable = usableTools(record) ?? []
+      const onDemand = loadsOnDemand(record)
+      const tools = usable.map(tool => ({
         name: `mcp__${normalizeServerName(record.server_label)}__${tool.name}`,
         group,
         description: tool.description,
         tokens: tool.tokens,
       }))
-      return { id: group, server_id: record.id, known: record.tools !== null, tools, tokens: tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0) }
+      return { id: group, server_id: record.id, known: record.tools !== null, on_demand: onDemand, tools, tokens: onDemand ? catalogTokens(usable) : tools.reduce((sum, tool) => sum + (tool.tokens ?? 0), 0) }
     })
     const allTools = [...sized.tools, ...serverGroups.flatMap(group => group.tools)]
     json(res, 200, {
@@ -156,7 +157,7 @@ export class ToolRoutes {
         mode: outside ? 'off' : plan.modes[group.id],
         source: plan.sources[group.id],
         tokens: sized.tools.filter(tool => tool.group === group.id).reduce((sum, tool) => sum + (tool.tokens ?? 0), 0),
-      })).concat(serverGroups.map(group => ({ id: group.id, mode: 'loaded' as const, source: 'agent' as const, tokens: group.tokens, server_id: group.server_id, known: group.known } as never))),
+      })).concat(serverGroups.map(group => ({ id: group.id, mode: 'loaded' as const, source: 'agent' as const, tokens: group.tokens, server_id: group.server_id, known: group.known, on_demand: group.on_demand } as never))),
       tools: allTools,
       tokens: sized.tokens + serverGroups.reduce((sum, group) => sum + group.tokens, 0),
       estimator: ESTIMATOR,

@@ -101,8 +101,9 @@ export function flushRegistrations(agentCtx: Context, sink: RegistrationSink, co
  * @param agentCtx - agent-scoped Cordis context.
  * @param keep - whether a scope tool stays.
  * @param seen - collects the scope tool names.
+ * @param change - a last change to a tool that stays.
  */
-export function withToolFilter(agentCtx: Context, keep: (name: string) => boolean, seen: Set<string>, sink?: RegistrationSink): Context {
+export function withToolFilter(agentCtx: Context, keep: (name: string) => boolean, seen: Set<string>, sink?: RegistrationSink, change: (definition: { name: string }) => { name: string } = definition => definition): Context {
   const tools = agentCtx.tools
   const filtered = new Proxy(tools, {
     get(target, prop) {
@@ -112,7 +113,7 @@ export function withToolFilter(agentCtx: Context, keep: (name: string) => boolea
           if (!keep(definition.name)) return () => {}
           // With a sink the registration waits so the tools are registered in one fixed order (`flushRegistrations`).
           if (sink !== undefined) { sink.push({ definition, rest }); return () => {} }
-          return (target.register as (...args: unknown[]) => unknown)(definition, ...rest)
+          return (target.register as (...args: unknown[]) => unknown).call(target, change(definition), ...rest)
         }
       }
       const value: unknown = Reflect.get(target, prop, target)

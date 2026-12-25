@@ -51,7 +51,7 @@ import { effectiveGrants } from './composio-grants.ts'
 import { DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
 import type { ComposioRelay } from './composio-relay.ts'
 import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools, normalizeServerName, parseMcpPublicName } from './mount-mcp-tools.ts'
-import { addonServerIds, recordMountedTools, serverTool, serversForMount } from './mcp-servers.ts'
+import { addonServerIds, loadsOnDemand, recordMountedTools, serverTool, serversForMount } from './mcp-servers.ts'
 import { schemaTokens } from './tool-tokens.ts'
 import { resolveMcpVaultRefs, usesVaultRefs } from './mcp-vault-refs.ts'
 import { mountFunctionTools } from './mount-function-tools.ts'
@@ -405,7 +405,7 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     applyHostToolsRestrict(agentCtx, maskTools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden, inheritedDelegate)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
-    await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd)
+    await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd, new Set(registryUsed.filter(loadsOnDemand).map(record => record.server_label)))
     // What each registry server really offered this time is kept on its entry (the Plugins page shows it before any test).
     if (registryUsed.length > 0) {
       try {

@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-25: **Big MCP servers no longer fill the prompt.** A registry server or add-on with over 30 tools or 3,000 tokens is mounted with DSH's on-demand loading: the chat gets one line per tool and a `load_tools` tool, and the tools it loads keep their own names, so approvals and "Always allow" stay as they were. `GET /agents/{id}/tools` says so (`on_demand`) and counts the list. Inline servers, whose tools are not known before the start, load as before.
+- 2026-12-25: Tools that `allowed_tools` leaves out are not registered. They were only refused when called, and still cost their tokens in every chat.
 - 2026-12-25: **Claude Code, Codex and other agents do not start in a sandbox that holds Vault secrets**, unless the owner allows it (`with_secrets` on `/agents/coding-tools`, off by default). They run there as the same user and could read them. The refusal names the secrets. Agents on This computer never got them. Reading what a chat may use now has `Vault.grantedNames`, which opens no value.
 - 2026-12-25: A chat whose sandbox service is off names that service, as new sandboxes and bots do, instead of "Agentry Sandbox is not reachable for sandbox sbx_...".
 - 2026-12-25: Screen on Linux: a step that needs a window in front waits until the person has not used mouse and keyboard for a second, and gives up after ten (GNOME). cua-driver starts without its drawn cursor (`--no-overlay`).

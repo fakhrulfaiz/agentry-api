@@ -11,6 +11,7 @@ import type { OAIMcpTool } from '../src/types.ts'
 vi.mock('@deepseek-ai/dsh-mcp-client', () => ({
   Config: (input: Record<string, unknown>) => ({ ...input }),
   name: 'mcp-client',
+  apply: () => undefined,
 }))
 
 const httpTool: OAIMcpTool = {
