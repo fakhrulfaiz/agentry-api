@@ -1,9 +1,13 @@
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { matchRoute } from '../src/http.ts'
 import { voiceRoutes } from '../src/gateway/voice.ts'
+import { leashSpeech, onLeash } from '../src/voice/leash.ts'
 import { plainWave, Voice, type SpeechLike } from '../src/voice/voice.ts'
 
 function wave(seconds: number): Buffer {
@@ -118,4 +122,31 @@ describe('voice', () => {
     const profile = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
     expect(profile).toMatch(/id: speech-to-text\n.*\n\s+config:\n\s+defaultProvider: sensevoice-local\n/)
   })
+
+  it('ends the speech program when the host is gone, and leaves other programs alone', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'leash-'))
+    const lib = join(dir, 'dsh-experimental-speech-to-text-sensevoice', 'lib')
+    mkdirSync(lib, { recursive: true })
+    writeFileSync(join(lib, 'worker.js'), 'setInterval(() => {}, 1000)')
+    const host = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'])
+    const argv = [process.execPath, join(lib, 'worker.js'), '{}']
+    const seen: (readonly string[])[] = []
+    const service = { spawn(spec: { argv: readonly string[] }) { seen.push(spec.argv) } }
+    const undo = leashSpeech(service)
+    service.spawn({ argv: ['git', 'status'] })
+    service.spawn({ argv })
+    undo()
+    service.spawn({ argv })
+    expect(seen[0]).toEqual(['git', 'status'])
+    expect(seen[1]!.slice(1, 2)).toEqual(['--import'])
+    expect(seen[2]).toEqual(argv)
+    const leashed = onLeash(argv, host.pid)
+    const program = spawn(leashed[0]!, leashed.slice(1))
+    const ended = new Promise(done => program.once('exit', done))
+    await new Promise(done => setTimeout(done, 2500))
+    expect(program.exitCode).toBeNull()
+    host.kill('SIGKILL')
+    expect(await ended).toBe(0)
+    rmSync(dir, { recursive: true })
+  }, 15_000)
 })

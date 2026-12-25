@@ -78,6 +78,7 @@ import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
 import { packageVersion, resolveServerIdentity } from './server-identity.ts'
 import type { ProviderRegistry } from './computers/models.ts'
+import { leashSpeech } from './voice/leash.ts'
 import type { SpeechLike } from './voice/voice.ts'
 import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
@@ -793,6 +794,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   )
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
+  ctx.inject(['subprocess'], (child) => {
+    child.effect(() => leashSpeech(child.subprocess as never), 'agents-api: speech program ends with the host')
+  })
   ctx.inject(['jobs'], (jobsCtx) => {
     jobsCtx.effect(() => watchJobs(jobsCtx.get('jobs') as JobRegistryLike, (sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, event) }, mintEventId), 'agents-api: job events')
   })
