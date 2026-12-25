@@ -7,6 +7,7 @@
 import { installComputerUseGate } from '../screen/computer-use.ts'
 import { Computers } from '../computers/computers.ts'
 import { mountComputersGate, mountComputersGuidance } from '../computers/gate.ts'
+import { typedComputer } from '../computers/link.ts'
 import { runsOnHost } from '../environment/local.ts'
 import { browserProfileDir } from '../browser/host-browser.ts'
 import { NoBrowserError } from '../browser/provider.ts'
@@ -288,7 +289,7 @@ export class SessionSetup {
       const tools = await computers.tools(owner, mode)
       if (tools.length === 0) return
       mountComputersGate(agentCtx, { sessionId, unattended, approve: (id, request) => this.host.approvals.ask(id, request), computers: async () => (await computers.list(owner)).data })
-      mountComputersGuidance(agentCtx)
+      mountComputersGuidance(agentCtx, () => typedComputer(sessionId))
       await mountMcpTools(agentCtx, tools, BRIDGE_HOST_CWD)
     } catch (error: unknown) {
       this.host.ctx.logger.warn(`agents-api: the tools for the person's own computers did not start: ${errorMessage(error)}`)

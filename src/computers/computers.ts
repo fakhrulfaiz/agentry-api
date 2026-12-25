@@ -23,11 +23,30 @@ export interface ComputerCode { code: string; expires_at: number; service_id: st
 const LOOK_TOOLS = ['computer_list', 'computer_read']
 /** The server names the tools come under: `computer`, and `computer_2` and so on for more services. */
 const label = (index: number): string => (index === 0 ? 'computer' : `computer_${String(index + 1)}`)
+/** The address for Agentry Link, which keeps only the origin and takes https alone, except on the same computer. */
+export function linkAddress(publicUrl: string | undefined): string | undefined {
+  try {
+    const url = new URL(publicUrl ?? '')
+    return url.pathname === '/' && (url.protocol === 'https:' || ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)) ? url.origin : undefined
+  } catch { return undefined }
+}
 /** The part after `mcp__computer__computer_` of a tool of ours. */
 export const computerTool = (name: string): string | undefined => /^mcp__computer(?:_\d+)?__computer_(\w+)$/u.exec(name)?.[1]
 
 export class Computers {
-  constructor(private readonly services: SandboxServices | undefined, private readonly doFetch: typeof fetch = fetch) {}
+  /** The service of each code given out, while the code works. */
+  readonly #codes = new Map<string, { serviceId: string; until: number }>()
+
+  /** @param address - this API's own address, when another computer can use it: Agentry Link then connects here, and the service can stay private. */
+  constructor(private readonly services: SandboxServices | undefined, private readonly doFetch: typeof fetch = fetch, private readonly address?: string) {}
+
+  /** The service that made a code of ours, once. */
+  serviceOfCode(given: unknown): string | undefined {
+    const code = typeof given === 'string' ? given.toUpperCase().replace(/[\s-]/gu, '') : ''
+    const found = this.#codes.get(code)
+    this.#codes.delete(code)
+    return found !== undefined && found.until > Date.now() ? found.serviceId : undefined
+  }
 
   async #call<T>(serviceId: string, owner: string, method: string, path = ''): Promise<T> {
     const service = this.services?.get(serviceId)
@@ -64,7 +83,10 @@ export class Computers {
     const id = serviceId ?? this.services?.forNew(owner)
     if (id === undefined) throw new SandboxApiError(404, 'not_found', 'No sandbox service is connected')
     const made = await this.#call<{ code: string; expires_at: number; address?: string | null }>(id, owner, 'POST', '/codes')
-    return { code: made.code, expires_at: made.expires_at, service_id: id, address: made.address ?? this.services!.get(id)!.url, tools: made.address !== undefined }
+    const now = Date.now()
+    for (const [code, { until }] of this.#codes) if (until <= now) this.#codes.delete(code)
+    this.#codes.set(made.code, { serviceId: id, until: made.expires_at * 1000 })
+    return { code: made.code, expires_at: made.expires_at, service_id: id, address: this.address ?? made.address ?? this.services!.get(id)!.url, tools: made.address !== undefined }
   }
 
   async #serviceOf(owner: string, computerId: string): Promise<string> {

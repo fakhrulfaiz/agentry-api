@@ -1016,12 +1016,43 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     post:
       summary: Make a code that connects a computer
-      description: "Extension. The person types it into Agentry Link, with the address. It works once, for 10 minutes. `tools: false`: the sandbox service is older, so agents get no tools for its computers."
+      description: "Extension. The person types it into Agentry Link, with the address: this API's own (`AGENTRY_PUBLIC_URL`, when it is https and has no path), else the sandbox service's. It works once, for 10 minutes. `tools: false`: the sandbox service is older, so agents get no tools for its computers."
       tags: [Environments]
       requestBody: { content: { application/json: { schema: { type: object, properties: { service_id: { type: string, description: The default service when absent. } } } } } }
       responses:
         "201": { description: The code., content: { application/json: { schema: { type: object, required: [object, code, expires_at, service_id, address, tools], properties: { object: { const: agent.computer.code }, code: { type: string }, expires_at: { type: integer }, service_id: { type: string }, address: { type: string }, tools: { type: boolean } } } } } }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/computers/socket:
+    get:
+      summary: Share this computer's windows (WebSocket)
+      description: "Extension. Opened by the desktop app with the person's Agentry key, `x-agentry-device` (an id of its own, 8 to 64 characters) and `x-agentry-device-name`. The computer is registered at the person's sandbox service at the first connection, and the messages are the service's (`/v1/computers/socket`). `401 computer_removed`: the person removed this computer. The connection ends within 15 seconds of the key being taken back."
+      tags: [Environments]
+      responses:
+        "101": { description: Connected. }
+        "401": { description: The key is not good or the computer was removed. }
+        "409": { description: There is no sandbox service or it did not take the computer. }
+        "502": { description: The sandbox service is not reachable. }
+  /v1/computers/link:
+    post:
+      summary: Trade a code for the key of a computer
+      description: "Extension, for Agentry Link: the same as on a sandbox service, so the service can stay private. No key: the code is the proof."
+      tags: [Environments]
+      security: []
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [code], properties: { code: { type: string }, name: { type: string } } } } } }
+      responses:
+        "201": { description: The computer and its key. The key is shown only in this answer., content: { application/json: { schema: { type: object, properties: { id: { type: string }, name: { type: string }, key: { type: string } } } } } }
+        "400": { description: The code is wrong or used or too old. }
+        "429": { description: Too many wrong codes. }
+  /v1/computers/socket:
+    get:
+      summary: Agentry Link's connection (WebSocket)
+      description: "Extension. With the key from `/v1/computers/link`; passed on to the sandbox service that made the code."
+      tags: [Environments]
+      security: []
+      responses:
+        "101": { description: Connected. }
+        "401": { description: This computer was removed. }
+        "502": { description: The sandbox service is not reachable. }
   /v1/agents/computers/{computer_id}/stop:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

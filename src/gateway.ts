@@ -114,6 +114,7 @@ import { CONTINUE_AFTER_RESTART } from './recovery.ts'
 import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConfig, OAIInputEvent, OAIProject, OAIRequiredAction, OAITurn, SessionStatus, UpdateSessionParams } from './types.ts'
 import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
+import { refuseUpgrade } from './gateway/upgrade.ts'
 import { ScreenRoutes } from './gateway/screen.ts'
 import { watchAgents } from './screen/host-switch.ts'
 import { agentryTools, type AgentryCall } from './coding/agentry-tools.ts'
@@ -159,7 +160,8 @@ import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { addonRoutes } from './gateway/addons.ts'
 import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
 import { computerRoutes } from './gateway/computers.ts'
-import { Computers } from './computers/computers.ts'
+import { Computers, linkAddress } from './computers/computers.ts'
+import { ComputerLink, fromDevice } from './computers/link.ts'
 import { Addons } from './addons/addons.ts'
 import { runAddonStep, runToolStep } from './workflows/addon.ts'
 import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
@@ -264,6 +266,8 @@ export class AgentsGateway {
   private readonly toolsConfig: ToolsConfig
   private readonly composio: { serverLabel: string; approvalVerbs: readonly string[]; approvalSlugs: readonly string[]; mcpUrl?: string }
   private readonly ownerSecrets: OwnerSecrets
+  private readonly computers: Computers
+  private readonly computerLink: ComputerLink
   private readonly vault: Vault
   private readonly vaultRoutes: VaultRoutes
   private readonly vaultSourceRoutes: VaultSourceRoutes
@@ -616,6 +620,8 @@ export class AgentsGateway {
       }),
     })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
+    this.computers = new Computers(this.sandboxServices, fetch, linkAddress(options.publicUrl))
+    this.computerLink = new ComputerLink({ authenticator, services: this.sandboxServices, computers: this.computers, secrets: this.ownerSecrets, known: async (owner) => { await this.store.ensureOwner(owner) }, warn: message => this.ctx.logger.warn(message) })
     const bitwarden = new Bitwarden({ secrets: this.ownerSecrets, dir: join(options.workspacesRoot, '.bitwarden') })
     this.vault = new Vault(this.ownerSecrets, async (owner, id) => builtinAgent(id, '') !== undefined || (await this.store.agents.get(owner, id)) !== undefined, bitwarden)
     this.vaultSourceRoutes = new VaultSourceRoutes(bitwarden)
@@ -1190,7 +1196,7 @@ export class AgentsGateway {
       ...filesApi.routes(),
       ...learningApi.routes(),
       ...addonRoutes(this.addons),
-      ...computerRoutes({ computers: new Computers(this.sandboxServices), services: owner => this.sandboxServices?.list(owner).length ?? 0 }),
+      ...computerRoutes({ computers: this.computers, services: owner => this.sandboxServices?.list(owner).length ?? 0 }),
       ...sandboxServiceRoutes({
         services: this.sandboxServices,
         isAdmin,
@@ -1430,6 +1436,13 @@ export class AgentsGateway {
       await this.deviceRoutes.redeem(req, res)
       return
     }
+    // The same for Agentry Link on a person's computer, at the path it knows from a sandbox service.
+    if (req.method === 'POST' && this.#store !== undefined && new URL(req.url ?? '/', 'http://localhost').pathname.replace(/\/+$/, '') === `${this.prefix}/computers/link`) {
+      const { code, name } = await readBody(req)
+      const { status, body } = await this.computerLink.link(code, name)
+      json(res, status, body)
+      return
+    }
     // The other route without a key: the server descriptor, so a client can check an address before sending a key.
     if (req.method === 'GET' && new URL(req.url ?? '/', 'http://localhost').pathname.replace(/\/+$/, '') === `${this.prefix}/agents/server`) {
       this.serverRoutes.show(res)
@@ -1446,7 +1459,7 @@ export class AgentsGateway {
       return
     }
     try {
-      await this.dispatch(req, res, principal, matched)
+      await fromDevice(req, principal.owner, () => this.dispatch(req, res, principal, matched))
     } catch (error: unknown) {
       if (error instanceof StoreUnavailableError) {
         if (res.headersSent) res.end()
@@ -1974,6 +1987,13 @@ export class AgentsGateway {
   private snapshotProvider(): AgentrySandboxProvider | undefined { return this.snapshotRoutes.snapshotProvider() }
 
   private async snapshotTarget(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<{ record: EnvironmentRecord; provider: AgentrySandboxProvider; sandboxId: string } | undefined> { return this.snapshotRoutes.snapshotTarget(res, params, owner) }
+
+  /** The WebSocket of a person's computer: the desktop app's (`/agents/computers/socket`) or Agentry Link's (`/computers/socket`); registered by `index.ts`. */
+  async computerSocket(kind: 'app' | 'link', req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    if (this.#store === undefined) { refuseUpgrade(socket, 502, 'starting', 'Agentry is starting.'); return }
+    if (kind === 'app') await this.computerLink.app(req, socket, head)
+    else this.computerLink.linked(req, socket, head)
+  }
 
   /** The `/agents/screen-socket` WebSocket upgrade (a desktop's VNC); registered by `index.ts`. */
   screenSocket(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {

@@ -1039,6 +1039,14 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'agents-api: screen socket',
   )
 
+  // A person's own computer: from the desktop app, and from Agentry Link.
+  for (const [kind, path] of [['app', `${prefix}/agents/computers/socket`], ['link', `${prefix}/computers/socket`]] as const) {
+    ctx.effect(
+      () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({ path, auth: 'anonymous', handler: (req, socket, head) => gateway.computerSocket(kind, req, socket, head) }) ?? (() => {}),
+      `agents-api: computer socket (${kind})`,
+    )
+  }
+
   // Sites published to an Agentry link: public, static files only.
   ctx.effect(
     () => ctx.webServer.register({
