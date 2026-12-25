@@ -283,7 +283,7 @@ export class AgentsGateway {
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   private readonly outside: SelfContained
   private readonly featureRoutes: FeatureRoutes
-  private readonly screenRoutes: ScreenRoutes
+  readonly screenRoutes: ScreenRoutes
   private readonly serverRoutes: ServerDescriptorRoutes
   private readonly deviceRoutes: DeviceRoutes | undefined
   private readonly machineRoutes: MachineRoutes
@@ -384,7 +384,7 @@ export class AgentsGateway {
     const g = this
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
-    this.screenRoutes = new ScreenRoutes(this.ctx)
+    this.screenRoutes = new ScreenRoutes(this.ctx, undefined, () => this.store.opsSettings)
     this.deviceRoutes = options.devices === undefined ? undefined : new DeviceRoutes(options.devices)
     this.serverRoutes = new ServerDescriptorRoutes(options.server, this.features, () => ({ hostFolders: this.sandboxes.get('host') !== undefined, devices: this.deviceRoutes !== undefined }))
     this.outside = new SelfContained(options.selfContainedProviders ?? [], () => { try { return this.ctx.get('llm') as never } catch { return undefined } }, (name) => { try { return this.ctx.get(name) as unknown } catch { return undefined } })
@@ -996,6 +996,8 @@ export class AgentsGateway {
       { method: 'DELETE', pattern: '/agents/screen/apps/:id', handler: (_req, res, _url, params) => this.screenRoutes.revoke(res, routeParam(params, 'id')) },
       { method: 'GET', pattern: '/agents/screen/system-input', handler: (_req, res) => Promise.resolve(this.screenRoutes.systemInput(res)) },
       { method: 'POST', pattern: '/agents/screen/system-input', handler: (req, res) => this.screenRoutes.setSystemInput(req, res) },
+      { method: 'GET', pattern: '/agents/screen/own-display', handler: (_req, res) => this.screenRoutes.ownDisplay(res) },
+      { method: 'POST', pattern: '/agents/screen/own-display', handler: (req, res) => this.screenRoutes.setOwnDisplay(req, res) },
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
       { method: 'POST', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },

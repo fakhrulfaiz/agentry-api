@@ -4,9 +4,37 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
 import { badRequest, json, notFound, readBody } from '../http.ts'
 import { screenActivity, type ScreenActivity } from '../screen/computer-use.ts'
+import { ownDisplay, type OwnDisplay } from '../screen/own-display.ts'
+import type { OpsSettingsStore } from '../ops/store.ts'
+
+const OWN_DISPLAY = 'own-display'
 
 export class ScreenRoutes {
-  constructor(private readonly ctx: Context, private readonly activity: ScreenActivity = screenActivity) {}
+  constructor(
+    private readonly ctx: Context,
+    private readonly activity: ScreenActivity = screenActivity,
+    private readonly settings?: () => OpsSettingsStore,
+    private readonly display: OwnDisplay = ownDisplay,
+  ) {}
+
+  /** Reads the saved switch, once the store is open. */
+  async load(): Promise<void> {
+    this.display.turn((await this.settings?.().get(OWN_DISPLAY))?.body['on'] === true)
+  }
+
+  /** `GET /agents/screen/own-display`. */
+  async ownDisplay(res: ServerResponse): Promise<void> {
+    json(res, 200, { on: this.display.enabled, available: await this.display.available() })
+  }
+
+  /** `POST /agents/screen/own-display`: whether windows that bots open go to a display of their own. */
+  async setOwnDisplay(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    const { on } = await readBody(req)
+    if (typeof on !== 'boolean') return badRequest(res, 'on must be a boolean')
+    await this.settings?.().put(OWN_DISPLAY, { body: { on }, sealed: null })
+    this.display.turn(on)
+    await this.ownDisplay(res)
+  }
 
   private state(): Record<string, unknown> {
     return { object: 'agent.screen', available: this.activity.available(this.ctx), busy: this.activity.busy(), stopped: this.activity.stopped, session_id: this.activity.sessionId(), activity: this.activity.steps() }

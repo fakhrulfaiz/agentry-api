@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 import { askToUseScreen, screenActivity, SCREEN_STOPPED_REASON, stepLabel, type ScreenActivity } from './computer-use.ts'
+import { ownDisplay } from './own-display.ts'
 import { personQuiet } from './person-quiet.ts'
 
 /** The server name every brain sees (`mcp__screen__...`). */
@@ -213,7 +214,8 @@ export function gatedScreen(input: GatedScreenInput): GatedScreen {
     const name = String(params?.['name'] ?? '')
     // Reading the reference or resetting does nothing on the screen.
     const ended = params === undefined || NOT_STEPS.has(name) ? undefined : activity.step(stepLabel(name, params['arguments']))
-    const reply = await server.send(message, input.signal, timeoutMs)
+    const send = (): Promise<Message | undefined> => server.send(message, input.signal, timeoutMs)
+    const reply = await (params === undefined || NOT_STEPS.has(name) ? send() : ownDisplay.during(name, send))
     personQuiet.after(params?.['arguments'])
     ended?.(reply === undefined || reply['error'] !== undefined || (reply['result'] as Message | undefined)?.['isError'] === true)
     if (reply === undefined && message['id'] !== undefined) return { jsonrpc: '2.0', id: message['id'], error: { code: -32000, message: 'The screen did not answer.' } }

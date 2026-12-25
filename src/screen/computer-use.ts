@@ -8,6 +8,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
+import { ownDisplay } from './own-display.ts'
 import { personQuiet } from './person-quiet.ts'
 
 /** DSH's computer-use tools: the program tool, and the raw one of a `cua` preset. */
@@ -82,6 +83,7 @@ export class ScreenActivity {
     if (!stopped) return
     this.#busyUntil = 0
     for (const close of [...this.#closers]) close()
+    ownDisplay.stop()
     const release = this.#release
     if (release === undefined) return
     await Promise.allSettled([...this.#running].map(agent => release(agent)))
@@ -188,7 +190,7 @@ export function installComputerUseGate(agentCtx: Context, gate: ComputerUseGate)
     const ended = activity.step(stepLabel(exec.name, exec.arguments))
     let failed = true
     try {
-      const result = await next()
+      const result = await ownDisplay.during(exec.name, next)
       failed = (result as { isError?: boolean } | undefined)?.isError === true
       return result
     } finally {

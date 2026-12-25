@@ -197,6 +197,48 @@ paths:
                 required: [id, object, deleted]
         "404":
           description: Computer use is not available here.
+  /v1/agents/screen/own-display:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Whether the windows that bots open go to a display of their own
+      tags: [Agents]
+      description: "Extension (desktop app, Linux with GNOME on Wayland). One setting for the whole computer; off by default. `available` is false on other desktops, or while the GNOME helper is missing or too old. Mouse and keyboard stay shared with the person."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  on: { type: boolean }
+                  available: { type: boolean }
+                required: [on, available]
+    post:
+      summary: Give bots a display of their own, or not
+      tags: [Agents]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                on: { type: boolean }
+              required: [on]
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  on: { type: boolean }
+                  available: { type: boolean }
+                required: [on, available]
+        "400": { $ref: "#/components/responses/BadRequest" }
   /v1/agents/screen/system-input:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

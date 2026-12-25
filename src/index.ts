@@ -787,6 +787,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     sessionStore = attached
     await sandboxServices.load()
     await gateway.ops.load()
+    await gateway.screenRoutes.load()
     // DSH's computer use stays off while no agent or bot has the screen switch on (src/screen/host-switch.ts).
     const stopWatching = hostComputerUse.attach(ctx, attached, [LOCAL_OWNER as OwnerId])
     let stopChannels: () => Promise<void> = async () => undefined
