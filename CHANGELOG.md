@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-26: A run of Claude Code, Codex or another agent in a chat without a sandbox is refused with "needs a sandbox. Pick one for this chat."; the message no longer names This computer.
 - 2026-12-26: `AGENTRY_LINK_URL`: the address Agentry Link gets, when it is not `AGENTRY_PUBLIC_URL`. The web app and people's computers can then share one address, and the sandbox service needs none (`docker/README.md`).
 - 2026-12-26: An approval that Claude Code asks for names the step it belongs to: its `call_id` is the step's `call_id` in the run's items, no longer Claude Code's own id.
 - 2026-12-26: Fix: `turn.item.done` of an agent's message carries its `timing` and `step`, as the saved item does. A client that follows a chat live had times for tools only.

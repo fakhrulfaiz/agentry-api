@@ -111,10 +111,10 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   const sandboxId = await deps.sandboxIdOf(input.owner, input.sessionId)
   if (sandboxId === undefined) {
     const chat = await deps.host?.chatOf(input.owner, row)
-    if (chat === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs in a sandbox or in a folder on This computer. This chat has neither.`)
+    if (chat === undefined) throw new DirectError(409, 'needs_sandbox', `${name} needs a sandbox. Pick one for this chat.`)
     return startOnHost(deps, input, row, chat, name)
   }
-  if (adapter === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs on This computer only.`)
+  if (adapter === undefined) throw new DirectError(409, 'needs_sandbox', `${name} does not run in a sandbox.`)
   if (!(await host.signedIn(input.owner)).includes(input.to)) throw new DirectError(409, 'not_signed_in', `${name} is not signed in. Sign in under Plugins, then Connect agents.`)
   const root = host.rootSession(input.sessionId)
   const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)
