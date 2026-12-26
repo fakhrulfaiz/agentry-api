@@ -19,6 +19,21 @@ describe('ClaudeCodeStdoutParser', () => {
     expect(steps[2]).toMatchObject({ id: 'item_run-1_step_3', call_id: steps[1]!.id, output: 'a.txt\nb.txt', failed: false })
   })
 
+  it('marks the steps of a helper it started with the call that started it, and leaves out the helper\'s task', () => {
+    const inner = (row: string) => JSON.stringify({ ...JSON.parse(row) as object, parent_tool_use_id: 'toolu_a' })
+    const steps = new ClaudeCodeStdoutParser('r').write([
+      assistant([{ type: 'tool_use', id: 'toolu_a', name: 'Agent', input: { description: 'Read a.txt' } }]),
+      inner(JSON.stringify({ type: 'user', message: { content: 'Read a.txt' } })),
+      inner(assistant([{ type: 'tool_use', id: 'toolu_b', name: 'Read', input: {} }])),
+      inner(user([{ type: 'tool_result', tool_use_id: 'toolu_b', content: '3' }])),
+      user([{ type: 'tool_result', tool_use_id: 'toolu_a', content: '3' }]),
+      assistant([{ type: 'text', text: 'It is 3' }]),
+    ].join('\n') + '\n')
+    expect(steps.map(step => [step.kind, step.parent])).toEqual([
+      ['tool_call', undefined], ['tool_call', steps[0]!.id], ['tool_output', steps[0]!.id], ['tool_output', undefined], ['message', undefined],
+    ])
+  })
+
   it('buffers a partial line and flushes a final unterminated line', () => {
     const line = assistant([{ type: 'text', text: 'done' }])
     const parser = new ClaudeCodeStdoutParser('run-1')

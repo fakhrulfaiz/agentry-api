@@ -14111,6 +14111,9 @@ components:
           $ref: "#/components/schemas/ItemTiming"
         subagent_id:
           type: string
+        parent_call_id:
+          type: string
+          description: "Agentry extension, runs of coding agents only: the call (`call_id`) that started the agent's own helper this item belongs to."
       required:
         - id
         - type
@@ -14146,6 +14149,9 @@ components:
           $ref: "#/components/schemas/ItemTiming"
         subagent_id:
           type: string
+        parent_call_id:
+          type: string
+          description: "Agentry extension, runs of coding agents only: the call (`call_id`) that started the agent's own helper this item belongs to."
       required:
         - id
         - type
@@ -14177,6 +14183,9 @@ components:
           $ref: "#/components/schemas/ItemTiming"
         subagent_id:
           type: string
+        parent_call_id:
+          type: string
+          description: "Agentry extension, runs of coding agents only: the call (`call_id`) that started the agent's own helper this item belongs to."
         images:
           description: "Agentry extension: images the tool returned (screenshots, `read_image`), in order; absent when there are none."
           type: array

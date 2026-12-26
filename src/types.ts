@@ -799,6 +799,8 @@ export interface OAIMessageItem {
   usage?: OAITokenUsage
   /** Agentry extension: see `OAIItemTiming`. */
   timing?: OAIItemTiming
+  /** Agentry extension: a coding run's items only: the call (`call_id`) that started the agent's own helper this belongs to. */
+  parent_call_id?: string
 }
 
 /**
@@ -828,6 +830,8 @@ export interface OAIFunctionCallItem {
   step?: number
   /** Agentry extension: see `OAIItemTiming`. */
   timing?: OAIItemTiming
+  /** Agentry extension: a coding run's items only: the call (`call_id`) that started the agent's own helper this belongs to. */
+  parent_call_id?: string
 }
 
 /** Saved function-call result. */
@@ -845,6 +849,8 @@ export interface OAIFunctionCallOutputItem {
   images?: OAIOutputImagePart[]
   /** Agentry extension: see `OAIItemTiming`. */
   timing?: OAIItemTiming
+  /** Agentry extension: a coding run's items only: the call (`call_id`) that started the agent's own helper this belongs to. */
+  parent_call_id?: string
 }
 
 /** Agentry extension: one image a tool returned, served by `GET /agents/files/{file_id}/content`. */

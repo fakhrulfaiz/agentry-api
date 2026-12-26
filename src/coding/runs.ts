@@ -4,7 +4,7 @@
  * and shown as a synthetic subagent: one turn, the task as its user message, the final answer (or the failure reason)
  * as its assistant message. Live changes reach the parent's stream as `agent.session.subagent.*` events.
  */
-import type { OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
+import type { OAIItemTiming, OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
 import type { CodingToolId, PlanWindow, RunUsage } from './adapter.ts'
 import { settleWindows } from './usage.ts'
 
@@ -12,10 +12,14 @@ import { settleWindows } from './usage.ts'
 export const LEGACY_CODING_TOOL = 'subagent_claude_code'
 
 /** A bounded step parsed from a coding tool's output. */
-export type CodingStep =
+export type CodingStep = (
   | { id: string; kind: 'tool_call'; call_id: string; name: string; arguments: string; at: number }
   | { id: string; kind: 'tool_output'; call_id: string; output: string; failed?: boolean; at: number }
   | { kind: 'message'; id: string; text: string; at: number }
+) & {
+  /** The call that started the tool's own helper this step belongs to; absent for the tool's own steps. */
+  parent?: string
+}
 
 /** A file a run changed, with the lines it added and removed. */
 export interface ChangedFile { path: string; added: number; removed: number }
@@ -136,7 +140,7 @@ const boundNote = (text: string): string => {
  * needs its own message, because DSH did not see it before the result.
  */
 export function finalizeRun(run: ExternalRun, answer: string, installNote?: string): ExternalRun {
-  const lastMessage = [...(run.steps ?? [])].reverse().find(step => step.kind === 'message')
+  const lastMessage = [...(run.steps ?? [])].reverse().find((step): step is Extract<CodingStep, { kind: 'message' }> => step.kind === 'message' && step.parent === undefined)
   if (lastMessage?.text !== answer) {
     return { ...run, answer: installNote === undefined ? answer : `${installNote}\n\n${answer}` }
   }
@@ -148,6 +152,34 @@ export function finalizeRun(run: ExternalRun, answer: string, installNote?: stri
   return { ...base, ...(steps === undefined ? {} : { steps }) }
 }
 
+/**
+ * When each step began and ended, by step id, from the times the steps arrived. The tool worked on a message since the step
+ * before it (of the same helper), so that is where the message begins.
+ */
+function stepTimes(run: ExternalRun): Map<string, OAIItemTiming> {
+  const times = new Map<string, OAIItemTiming>()
+  const calls = new Map<string, OAIItemTiming>()
+  const last = new Map<string | undefined, number>([[undefined, run.created_at]])
+  for (const step of run.steps ?? []) {
+    const at = step.at * 1000
+    if (step.kind === 'tool_call') {
+      const timing: OAIItemTiming = { started_at_ms: at }
+      times.set(step.id, timing)
+      calls.set(step.call_id, timing)
+    } else if (step.kind === 'tool_output') {
+      times.set(step.id, { completed_at_ms: at })
+      const call = calls.get(step.call_id)
+      if (call !== undefined) call.completed_at_ms = at
+    } else {
+      times.set(step.id, { started_at_ms: (last.get(step.parent) ?? step.at) * 1000, completed_at_ms: at })
+    }
+    last.set(step.parent, step.at)
+    // A helper starts with its call.
+    if (step.kind === 'tool_call' && !last.has(step.call_id)) last.set(step.call_id, step.at)
+  }
+  return times
+}
+
 /** The run's items: the task, its bounded steps, then the answer or failure reason once it ended. */
 export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id: string }> {
   const turn = turnId(run)
@@ -157,10 +189,12 @@ export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id
     role: 'user',
     content: [{ type: 'input_text', text: run.prompt }],
     status: 'completed',
+    timing: { completed_at_ms: run.created_at * 1000 },
     turn_id: turn,
     subagent_id: run.id,
   } as OAISessionItem & { subagent_id: string }]
   const steps = run.steps ?? []
+  const times = stepTimes(run)
   const answered = new Set(steps.flatMap(step => step.kind === 'tool_output' ? [step.call_id] : []))
   for (const step of steps) {
     const item = step.kind === 'tool_call'
@@ -194,7 +228,7 @@ export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id
             turn_id: turn,
             subagent_id: run.id,
           }
-    items.push(item as OAISessionItem & { subagent_id: string })
+    items.push({ ...item, timing: times.get(step.id), ...(step.parent === undefined ? {} : { parent_call_id: step.parent }) } as OAISessionItem & { subagent_id: string })
   }
   const text = run.status === 'completed' ? run.answer : run.status === 'running' ? undefined : run.error
   if (text !== undefined && text !== '') {
@@ -204,6 +238,7 @@ export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id
       role: 'assistant',
       content: [{ type: 'output_text', text }],
       status: 'completed',
+      ...(run.closed_at === undefined ? {} : { timing: { started_at_ms: Math.min(steps.at(-1)?.at ?? run.created_at, run.closed_at) * 1000, completed_at_ms: run.closed_at * 1000 } }),
       turn_id: turn,
       subagent_id: run.id,
     } as OAISessionItem & { subagent_id: string })
