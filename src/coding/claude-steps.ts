@@ -45,6 +45,11 @@ export class ClaudeCodeStdoutParser {
     private readonly onError?: (error: unknown) => void,
   ) {}
 
+  /** The step that holds a tool use, by Claude Code's own id for it. */
+  stepOf(useId: string): string {
+    return this.calls.get(useId) ?? useId
+  }
+
   /** The steps emitted so far. */
   get steps(): readonly CodingStep[] {
     return this.collected

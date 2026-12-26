@@ -21,7 +21,8 @@ describe('ClaudeCodeStdoutParser', () => {
 
   it('marks the steps of a helper it started with the call that started it, and leaves out the helper\'s task', () => {
     const inner = (row: string) => JSON.stringify({ ...JSON.parse(row) as object, parent_tool_use_id: 'toolu_a' })
-    const steps = new ClaudeCodeStdoutParser('r').write([
+    const parser = new ClaudeCodeStdoutParser('r')
+    const steps = parser.write([
       assistant([{ type: 'tool_use', id: 'toolu_a', name: 'Agent', input: { description: 'Read a.txt' } }]),
       inner(JSON.stringify({ type: 'user', message: { content: 'Read a.txt' } })),
       inner(assistant([{ type: 'tool_use', id: 'toolu_b', name: 'Read', input: {} }])),
@@ -32,6 +33,8 @@ describe('ClaudeCodeStdoutParser', () => {
     expect(steps.map(step => [step.kind, step.parent])).toEqual([
       ['tool_call', undefined], ['tool_call', steps[0]!.id], ['tool_output', steps[0]!.id], ['tool_output', undefined], ['message', undefined],
     ])
+    // What an approval names.
+    expect([parser.stepOf('toolu_b'), parser.stepOf('unknown')]).toEqual([steps[1]!.id, 'unknown'])
   })
 
   it('buffers a partial line and flushes a final unterminated line', () => {

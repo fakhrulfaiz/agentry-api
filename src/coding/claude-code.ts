@@ -106,12 +106,12 @@ export function claudeCodeAdapter(): CodingAdapter {
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       io.session(input.resume ?? input.sessionId)
       // With a host the input stays open for its answers until the run reports its result.
-      const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) })
+      const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
+      const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) }, id => parser.stepOf(id))
       if (control === undefined) {
         io.write(input.task)
         io.endInput()
       } else io.write(openingLines(input.task, sdkServers(input.host)))
-      const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
       let result: Record<string, unknown> | undefined
       let rejected: { resetsAt: number | null } | undefined
       for await (const line of io.lines) {
