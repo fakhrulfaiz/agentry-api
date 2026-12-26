@@ -25,6 +25,7 @@ import type {
   OAITokenUsage,
   OAITurn,
   SessionStatus,
+  OAIMessageItem,
 } from '../types.ts'
 
 /**
@@ -279,7 +280,7 @@ export class WireProjector {
     this.#itemFrames(event, projected, turnId, frames)
 
     if (event.type === 'assistant/message') {
-      this.#assistantFrames(event, turnId, frames)
+      this.#assistantFrames(event, turnId, frames, projected.find((item): item is OAIMessageItem => item.type === 'message'))
       return { frames }
     }
 
@@ -443,6 +444,8 @@ export class WireProjector {
     event: SessionEvent,
     turnId: string,
     frames: ReplayFrame[],
+    /** The message as it was saved: its step and times. */
+    saved: OAIMessageItem | undefined,
   ): void {
     const data = event.data as {
       message?: { content?: unknown }
@@ -503,6 +506,8 @@ export class WireProjector {
         status: 'completed',
         turn_id: turnId,
         ...(usage === null ? {} : { usage }),
+        ...(saved?.step === undefined ? {} : { step: saved.step }),
+        ...(saved?.timing === undefined ? {} : { timing: { ...saved.timing } }),
       },
     })
   }
