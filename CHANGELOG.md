@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Claude Code can be the brain of a chat itself**, through the plugin `@agentry/brains` (without the plugin nothing changes). A new chat in a sandbox with `agent.brain: { tool: "claude-code" }` reads back `in_chat: true`: messages are sent the normal way, and its steps, its answer and Stop are the chat's own. `POST /agents/sessions/{id}` takes `agent.brain` to change it midway (null: Agentry's own loop); 400 `model_switch_unsupported` where it cannot answer in that chat. Spending limits do not count it: it runs on the person's subscription.
 - 2026-12-26: **`brain: true` on `POST /agents/sessions/{id}/delegations`** marks a run as the chat's own reply, as bots' chats already do, and gives the agent the chat's tools. The note that an agent was installed first comes before its answer, not after it.
 - 2026-12-26: **A chat that Claude Code or another coding agent answers starts in a sandbox of its own also when you have Vault secrets.** Those secrets are kept out of that sandbox, so the agent cannot read them; before, it refused to start. Other sandboxes and bots are as they were, and "Run beside Vault secrets" still gives them.
 - 2026-12-26: `agent.brain` of `POST /agents/sessions` counts for a chat with a saved agent too (it was ignored there), and is checked.

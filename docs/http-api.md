@@ -100,6 +100,12 @@ The agent always receives a complete selection built from the stored session set
 
 It uses the program and sign-in a run would use: this computer's, or on a server the CLI there with the owner's stored sign-in in a folder that is removed after. `default_model` is what runs when no model is chosen, in words. A failed look answers `ok: false` with `error` and `models_state` (`signedOut`, `timedOut`, `failed`) and is not kept; Codex still returns its built-in list when it is signed out. A list that was read also appears on the agent's entry in `GET /agents/harnesses` (`models`, `models_state`, `default_model`).
 
+## Claude Code as the brain of a chat (`agent.brain`)
+
+`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `@agentry/brains` in the profile and a chat in a sandbox, the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
+
+Change it midway with `POST /agents/sessions/{id}` and `{ "agent": { "brain": ... } }`; null is Agentry's own loop. What was said stays known to the next brain. 400 `model_switch_unsupported`: that agent cannot answer in this chat.
+
 ## Agents that run outside Agentry (`runs_on`)
 
 A DSH plugin can offer whole agents as the models of a provider (`selfContainedProviders` in the plugin config names those providers; the shipped profiles name `dock`). With such a plugin loaded, `GET /agents/harnesses` lists them after the others:

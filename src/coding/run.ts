@@ -158,7 +158,7 @@ export async function answerInSandbox(
     tool: input.tool, brain: true, resume: input.resume, ...(input.model === undefined ? {} : { model: input.model }),
     into: { ...out, end: (end) => { ended = end } },
   })
-  const run = await provider.start({ cwd: input.cwd, signal: input.signal, prompt: [{ type: 'text', text: input.task }], parent: { session: { id: input.chat } } } as unknown as ResolvedSubagentStartRequest)
+  const run = await provider.start!({ cwd: input.cwd, signal: input.signal, prompt: [{ type: 'text', text: input.task }], parent: { session: { id: input.chat } } } as unknown as ResolvedSubagentStartRequest)
   await run.result
   return ended ?? { ok: false, reason: 'It ended without an answer.', lost: false, plan: [] }
 }
