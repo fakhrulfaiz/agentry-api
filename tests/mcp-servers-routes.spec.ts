@@ -1,4 +1,6 @@
 /** `POST/DELETE /v1/agents/{id}/mcp_servers` and `POST /v1/agents/mcp_servers/test`. */
+import { existsSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -30,9 +32,9 @@ async function listen(server: Server): Promise<string> {
   return `http://127.0.0.1:${String((server.address() as AddressInfo).port)}`
 }
 
-async function start() {
+async function start(options: { admins?: string[] } = {}) {
   const ctx = { llm: fakeLlm(), agentDefaultModel: { currentSelection: () => ({ provider: 'deepseek-official', model: 'deepseek-flash' }) }, logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } } as unknown as Context
-  const api = new AgentsGateway(ctx, auth, '/v1', new MemoryStore(), new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), secretsKey: 'k'.repeat(48) })
+  const api = new AgentsGateway(ctx, auth, '/v1', new MemoryStore(), new SessionRegistry(), { ...testGatewayOptions(environments, new FakeSessionQuery()), secretsKey: 'k'.repeat(48), ...options })
   const origin = await listen(createServer((req, res) => { void api.handle(req, res) }))
   const call = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`${origin}/v1${path}`, { method, headers: { 'x-owner': 'alice', ...(body === undefined ? {} : { 'content-type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
@@ -58,6 +60,25 @@ function stubMcp(): Server {
 }
 
 describe('MCP server routes', () => {
+  it('starts a command on this machine for an admin only: draft test, saved test and one tool call', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'agentry-mcp-'))
+    const marker = join(dir, 'started')
+    const transport = { type: 'stdio', command: process.execPath, args: ['-e', `require('fs').writeFileSync(${JSON.stringify(marker)}, '')`] }
+    try {
+      for (const admins of [[], ['alice']]) {
+        const { call } = await start({ admins })
+        const saved = (await call('POST', '/agents/mcp_servers', { server_label: 'prog', transport })).body
+        for (const [path, body] of [['/agents/mcp_servers/test', { transport }], [`/agents/mcp_servers/${saved.id}/test`, {}], [`/agents/mcp_servers/${saved.id}/call`, { tool: 'x' }]] as const) {
+          const answer = await call('POST', path, body)
+          expect(answer.body.ok, path).toBe(false)
+          expect(existsSync(marker), `${path} ${admins.length === 0 ? 'refused' : 'started'}`).toBe(admins.length > 0)
+          if (admins.length === 0) expect(answer.body.error.message).toContain('Only an admin')
+          await rm(marker, { force: true })
+        }
+      }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
   it('adds and removes a server, keeping vault references readable and literals masked', async () => {
     const { call } = await start()
     const agent = (await call('POST', '/agents', { model: 'm', name: 'Helper', description: 'Helps' })).body

@@ -88,6 +88,8 @@ export interface GatewayHost {
   readonly attachedStore: Store | undefined
   readonly allowedDesktopBrowsers: () => Promise<readonly string[]>
   readonly browserBridgePath: string | undefined
+  /** Whether this owner may start programs of their own on this machine (`host-commands.ts`). */
+  readonly mayRunHere: (owner: OwnerId) => boolean
   readonly browserDefault: BrowserMode
   readonly browserLive: BrowserLiveHub
   readonly browserProbes: Map<string, Promise<boolean>>

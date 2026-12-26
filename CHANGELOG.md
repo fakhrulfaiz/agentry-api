@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-26: **Security: an MCP server that is a command no longer runs on the server for everybody.** In a chat with a sandbox it runs inside that sandbox, also for an admin; it needs its program there (Node for `npx`, uv for `uvx`). Everywhere else (a chat on this server, Test, one tool call, a workflow's Tool step) only an admin can start one (`AGENTRY_ADMIN_OWNERS`), or anybody where the API offers This computer. When it may not run, a server that is not required is left out with a line in the log, and with a required one the chat does not start and shows the reason. **With `auth.mode` `production` or `apiKeys` and no `AGENTRY_ADMIN_OWNERS`, nobody can start one outside a sandbox: set it before you update.** With the dev key its owner is the admin, as before. The desktop app changes only for chats in a sandbox.
+- 2026-12-26: Security: Check for an agent of your own (`POST /agents/coding-agents/check` and `/{id}/check`) starts its program only for the same people. Before, anyone who was signed in could start a program on the server with it.
 - 2026-12-25: **Speech to text** (`POST /audio/transcriptions`, in OpenAI's shape). A model on this machine does it (DSH's SenseVoice, a 239 MB download an admin starts with `POST /agents/voice/setup`); an admin can choose DeepSeek's paid cloud instead. Recordings are not stored.
 - 2026-12-26: The speech program ends when the API is gone; after a crash it stayed and kept about 400 MB of memory.
 - 2026-12-25: Agents that may look at a person's own computer can also look closer at a part of a window (`computer_zoom`, from the next Agentry Sandbox).

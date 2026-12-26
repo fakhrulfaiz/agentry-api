@@ -45,6 +45,7 @@ async function harness(store: Store, options: { key?: string | undefined; checkO
   const customAgents = new CustomAgents(secrets)
   const api = new HarnessApi({
     customAgents,
+    mayRunHere: owner => owner !== 'other',
     tools: async () => options.tools ?? tools,
     ...(options.check === undefined ? {} : { check: options.check }),
     ...(options.cli === undefined ? {} : { cli: options.cli }),
@@ -175,6 +176,10 @@ describe('check', () => {
 
   it('says the program was not found, needs a sign-in, failed, or timed out', async () => {
     const h = await harness(new MemoryStore(), { checkOptions: { timeoutMs: 600 } })
+    // Someone who may not start programs on this machine: nothing is started, saved or not.
+    const refused = await h.call('POST', '/agents/coding-agents/check', { command: process.execPath, args: [FAKE] }, 'other')
+    expect(refused).toMatchObject({ status: 200, body: { ok: false, error: 'Only an admin can start a program on this server.' } })
+    matches('POST', '/v1/agents/coding-agents/check', refused)
     const missing = await h.call('POST', '/agents/coding-agents/check', { command: '/no/such/program-xyz' })
     expect(missing).toMatchObject({ status: 200, body: { ok: false, error: expect.stringContaining('not found') } })
     matches('POST', '/v1/agents/coding-agents/check', missing)

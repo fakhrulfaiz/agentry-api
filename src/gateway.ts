@@ -242,6 +242,7 @@ export class AgentsGateway {
   /** Sessions whose background setup failed in this process, with the text shown for it. */
   private readonly setupFailures = new Map<string, string>()
   private readonly sandboxes: SandboxRegistry
+  private readonly mayRunHere: (owner: OwnerId) => boolean
   private readonly sandboxPresets: SandboxPresets | undefined
   private readonly sandboxServices: import('./sandbox/services.ts').SandboxServices | undefined
   private readonly delegatePresets: DelegatePresets | undefined
@@ -544,7 +545,7 @@ export class AgentsGateway {
       executeAddonStep: step => runAddonStep({ addon: (owner, id) => g.store.addons.get(owner, id), file: (owner, file) => g.workflowFiles.read(owner, file) }, step),
       executeToolStep: step => runToolStep({
         server: (owner, id) => g.store.mcpServers.get(owner, id),
-        call: (owner, server, tool, args) => callServer(g.vault, owner, server, tool, args, undefined, WORKFLOW_TOOL_TIMEOUT_MS),
+        call: (owner, server, tool, args) => callServer(g.vault, owner, server, tool, args, g.mayRunHere(owner), undefined, WORKFLOW_TOOL_TIMEOUT_MS),
       }, step),
       executeHttpStep: step => runHttpStep({ secret: async (owner, name) => (await g.vault.all(owner)).find(secret => secret.name === name)?.value }, step),
       notify: (owner, item) => g.notifier.notify(owner, { kind: 'workflow', buttons: [], ...item }),
@@ -787,6 +788,8 @@ export class AgentsGateway {
     })
     // The local edition has one person, and it is theirs.
     const isAdmin = (owner: OwnerId): boolean => options.devices !== undefined || (options.admins ?? []).includes(owner)
+    // Offering This computer already lets its people work on this machine.
+    this.mayRunHere = owner => isAdmin(owner) || this.sandboxes.get('host') !== undefined
     this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch, canMonitor: isAdmin })
     const coding = options.coding
     const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
@@ -874,6 +877,7 @@ export class AgentsGateway {
     })
     this.codingToolsApi = codingToolsApi
     this.harnessApi = new HarnessApi({
+      mayRunHere: owner => this.mayRunHere(owner),
       customAgents,
       confine: () => { try { return this.ctx.get('sandbox') as AcpConfiner | undefined } catch { return undefined } },
       tools: async (owner, refresh) => {
@@ -1290,6 +1294,7 @@ export class AgentsGateway {
       get attachedStore() { return g.#store },
       allowedDesktopBrowsers: () => g.machineRoutes.allowedBrowsers(),
       get browserBridgePath() { return g.browserBridgePath },
+      mayRunHere: owner => g.mayRunHere(owner),
       get browserDefault() { return g.browserDefault },
       get browserLive() { return g.browserLive },
       get browserProbes() { return g.browserProbes },

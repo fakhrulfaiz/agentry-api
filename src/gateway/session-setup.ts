@@ -95,7 +95,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'approvals' | 'sandboxPresets' | 'sandboxServices' | 'directComputers' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'approvals' | 'sandboxPresets' | 'sandboxServices' | 'directComputers' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -571,6 +571,8 @@ export class SessionSetup {
       ctx: this.host.ctx,
       store: this.host.store,
       vault: this.host.vault,
+      mayRunHere: person => this.host.mayRunHere(person),
+      browserBridgePath: this.host.browserBridgePath,
       sandboxes: this.host.sandboxes,
       ...(this.host.composioRelay === undefined ? {} : { composioRelay: this.host.composioRelay }),
       composio: this.host.composio,

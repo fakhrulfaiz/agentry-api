@@ -316,7 +316,7 @@ Harness profile tools remain available and stack with wire functions. A same-nam
 
 Non-empty `agent.instructions` is mounted as Host system-prompt section `agents-api:instructions`. Blank instructions are ignored. The profile must already provide `systemPrompt` (`dsh-base` does).
 
-`type: "mcp"` tools mount on that session only. HTTP needs an absolute `server_url` and may set `headers`. Stdio needs `command` and may set `args` and `env`. `credential_id` and `connection_origin: "service"` are rejected. The MCP client package loads only when the session declares MCP tools.
+`type: "mcp"` tools mount on that session only. HTTP needs an absolute `server_url` and may set `headers`. Stdio needs `command` and may set `args` and `env`; in a chat with a sandbox it runs inside the sandbox, elsewhere on the API's machine and only for an admin (`auth.admins`, `AGENTRY_ADMIN_OWNERS`) or where the API offers This computer. `credential_id` and `connection_origin: "service"` are rejected. The MCP client package loads only when the session declares MCP tools.
 
 ### Host tool catalog and masks
 

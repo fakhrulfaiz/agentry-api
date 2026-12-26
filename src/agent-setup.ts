@@ -50,6 +50,7 @@ import { mountComposio } from './mount-composio.ts'
 import { effectiveGrants } from './composio-grants.ts'
 import { DEFAULT_COMPOSIO_MCP_URL, grantsAllowNoApps, ownerComposioTool } from './mount-owner-composio.ts'
 import type { ComposioRelay } from './composio-relay.ts'
+import { placeMcpCommands } from './host-commands.ts'
 import { AgentsApiMcpConfigError, mcpToolsFrom, mountMcpTools, normalizeServerName, parseMcpPublicName } from './mount-mcp-tools.ts'
 import { addonServerIds, loadsOnDemand, recordMountedTools, serverTool, serversForMount } from './mcp-servers.ts'
 import { schemaTokens } from './tool-tokens.ts'
@@ -72,7 +73,8 @@ import type { PendingFunctionCalls } from './pending-function-calls.ts'
 import type { OwnerId } from './auth/authenticator.ts'
 import type { EnvironmentRecord, EnvironmentTemplateConfig } from './environment-types.ts'
 import type { SdkEnvironment } from './environment/environment-compat.ts'
-import type { BrowserSandbox } from './mount-browser.ts'
+import { BRIDGE_HOST_CWD, type BrowserSandbox } from './mount-browser.ts'
+import { sandboxCredentials } from './sandbox/presets.ts'
 import type {
   OAIAgent,
   OAIEnvironmentConfig,
@@ -102,6 +104,10 @@ export interface AgentSetupHost {
   /** The owner's Vault; absent in hosts that do not offer it (tests, standalone). */
   vault?: Vault | undefined
   sandboxes: SandboxRegistry
+  /** Whether this owner may start programs on this machine (`host-commands.ts`); absent: nobody. */
+  mayRunHere?: ((owner: OwnerId) => boolean) | undefined
+  /** The program that connects to one inside a sandbox (default: the built one). */
+  browserBridgePath?: string | undefined
   composioRelay?: ComposioRelay | undefined
   composio: {
     mcpUrl?: string
@@ -405,7 +411,15 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     applyHostToolsRestrict(agentCtx, maskTools, scopeNames, agent.built_in === true || sessionId === undefined, groupHidden, inheritedDelegate)
     mountScheduleGuidance(agentCtx)
     mountFunctionTools(agentCtx, functionTools, pending)
-    await mountMcpTools(agentCtx, host.composioRelay === undefined ? mcpTools : host.composioRelay.rewriteAll(mcpTools, composioHide), cwd, new Set(registryUsed.filter(loadsOnDemand).map(record => record.server_label)))
+    // A server given as a command runs in the chat's sandbox, never beside the API because the chat has one.
+    const placed = placeMcpCommands(mcpTools, {
+      sandbox,
+      credentials: sandbox === undefined ? undefined : sandboxCredentials(sandbox.sandboxId),
+      mayRunHere: host.mayRunHere?.(owner) === true,
+      bridgePath: host.browserBridgePath,
+      warn: (message) => { host.ctx.logger.warn(message) },
+    })
+    await mountMcpTools(agentCtx, host.composioRelay === undefined ? placed : host.composioRelay.rewriteAll(placed, composioHide), sandbox === undefined ? cwd : BRIDGE_HOST_CWD, new Set(registryUsed.filter(loadsOnDemand).map(record => record.server_label)))
     // What each registry server really offered this time is kept on its entry (the Plugins page shows it before any test).
     if (registryUsed.length > 0) {
       try {

@@ -60,7 +60,7 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'outside' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'outside' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await this.#settled(res, await readBody(req) as unknown as CreateAgentParams, undefined)
@@ -350,7 +350,7 @@ export class AgentRoutes {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
-    json(res, 200, await testTransport(this.host.vault, owner, typeof agentId === 'string' ? agentId : undefined, body['transport']))
+    json(res, 200, await testTransport(this.host.vault, owner, typeof agentId === 'string' ? agentId : undefined, body['transport'], this.host.mayRunHere(owner)))
   }
 
   async deleteAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {

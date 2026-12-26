@@ -29,6 +29,8 @@ import type { OutsideInside } from '../outside-inside.ts'
 import type { OutsideAgent } from '../self-contained.ts'
 import type { CodingTool } from './routes.ts'
 
+const AGENT_REFUSED = 'Only an admin can start a program on this server.'
+
 export interface HarnessDeps {
   customAgents: CustomAgents
   /** The deployment's coding tools for the owner (the `GET /agents/coding-tools` data). */
@@ -39,6 +41,8 @@ export interface HarnessDeps {
   outside?(): Promise<OutsideAgent[]>
   /** What one of them is made of; throws the refusal to answer with. */
   inside?(id: string, refresh: boolean): Promise<OutsideInside>
+  /** Whether this owner may start a program of their own on this machine (`host-commands.ts`). */
+  mayRunHere(owner: OwnerId): boolean
   /** Starts the check (default: really start the program); tests pass a fake spawn. */
   check?(input: AcpCheckInput): Promise<AcpCheckResult>
   /** DSH's write-fence sandbox, if the host has one: the Check runs the agent under it, and says so when it is absent instead of running unconfined. */
@@ -204,7 +208,7 @@ export class HarnessApi {
   async checkSaved(res: ServerResponse, id: string, owner: OwnerId): Promise<void> {
     const agent = await this.deps.customAgents.get(owner, id)
     if (agent === undefined) { notFound(res, `Agent "${id}" not found`); return }
-    const result = await this.#run(agent.command, agent.args, await this.deps.customAgents.env(owner, id))
+    const result = this.deps.mayRunHere(owner) ? await this.#run(agent.command, agent.args, await this.deps.customAgents.env(owner, id)) : { ok: false, error: AGENT_REFUSED }
     await this.deps.customAgents.recordCheck(owner, id, result)
     json(res, 200, result)
   }
@@ -213,6 +217,7 @@ export class HarnessApi {
     const body = await readBody(req)
     const checked = validateCustomAgent({ ...body, name: typeof body['name'] === 'string' && body['name'] !== '' ? body['name'] : 'agent' }, false)
     if (!checked.ok) { badRequest(res, checked.message); return }
+    if (!this.deps.mayRunHere(owner)) { json(res, 200, { ok: false, error: AGENT_REFUSED }); return }
     const stored = typeof body['id'] === 'string' ? await this.deps.customAgents.env(owner, body['id']) : {}
     const env: Record<string, string> = {}
     for (const [key, value] of Object.entries(checked.input.env)) {

@@ -1725,7 +1725,7 @@ paths:
   /v1/agents/mcp_servers/test:
     post:
       summary: Try an MCP server before saving it
-      description: "Extension. Connects (15 s limit), lists the tools and disconnects; always `200` with `ok`. `{{vault.NAME}}` references resolve from the secrets granted to `agent_id`, or all of the owner's when it is absent. Plain values are allowed and never logged. A command (`stdio`) runs on the Agentry server."
+      description: "Extension. Connects (15 s limit), lists the tools and disconnects; always `200` with `ok`. `{{vault.NAME}}` references resolve from the secrets granted to `agent_id`, or all of the owner's when it is absent. Plain values are allowed and never logged. A command (`stdio`) runs on the Agentry server and is started only for an admin, or where the API offers This computer; for others the answer is `ok: false` with `command_failed`."
       requestBody:
         content:
           application/json:
@@ -9717,7 +9717,7 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     post:
       summary: Try an ACP agent that is not saved yet
-      description: "Agentry extension. Starts the program on This computer with the host allow-list environment plus `env`, runs `initialize` and one promptless `session/new` in an empty temporary folder, then ends it. `id` lets a `null` env value take the stored value of that agent. Always 200; the answer says whether it worked."
+      description: "Agentry extension. Starts the program on This computer with the host allow-list environment plus `env`, runs `initialize` and one promptless `session/new` in an empty temporary folder, then ends it. `id` lets a `null` env value take the stored value of that agent. Only for an admin, or where the API offers This computer. Always 200; the answer says whether it worked."
       tags:
         - Agents
       requestBody:
