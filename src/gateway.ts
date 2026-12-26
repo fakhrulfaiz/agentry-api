@@ -639,7 +639,7 @@ export class AgentsGateway {
       }),
     })
     this.ownerSecrets = new OwnerSecrets({ key: options.secretsKey, store: () => this.store, warn: message => this.ctx.logger.warn(message) })
-    this.computers = new Computers(this.sandboxServices, fetch, linkAddress(options.publicUrl))
+    this.computers = new Computers(this.sandboxServices, fetch, linkAddress(options.linkUrl ?? options.publicUrl))
     this.directComputers = new DirectComputers({
       file: options.computersFile, changed: () => { this.ownModels.refresh() },
       who: async (req) => { const auth = requireAnyRole(await authenticator.authenticate(req), ['agentry-user', 'agentry-admin']); return auth.ok ? auth.principal.owner : undefined },

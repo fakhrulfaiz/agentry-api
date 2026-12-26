@@ -725,6 +725,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     publicWebhooks,
     workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
+    ...(process.env['AGENTRY_LINK_URL'] === undefined || process.env['AGENTRY_LINK_URL'].trim() === '' ? {} : { linkUrl: process.env['AGENTRY_LINK_URL'].trim() }),
     ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
     ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
     ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),

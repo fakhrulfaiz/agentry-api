@@ -29,6 +29,7 @@ pinned to that version) and live in this folder. Compose reads `.env` for both s
 | `COMPOSIO_API_KEY` | optional; without it the Composio entry does not start (a startup warning) |
 | `AGENTRY_SANDBOX_URL` / `AGENTRY_SANDBOX_KEY` | optional, both or neither: Agentry Sandbox |
 | `AGENTRY_PUBLIC_URL` | optional: the public address behind a proxy |
+| `AGENTRY_LINK_URL` | optional: the https address Agentry Link connects to, when it is not `AGENTRY_PUBLIC_URL`. With it the web app and people's computers can share one address: the proxy leads `/v1/computers` to this API and the rest to the web app. The name must be in `AGENTRY_TRUSTED_HOSTS`. Do not lead all of `/v1` there: published sites would share the web app's origin |
 | `AGENTRY_TRUSTED_HOSTS` | optional, comma-separated names the API is reached by: the reverse proxy's name, `host.docker.internal`, Agentry Web's service name for the API. DSH answers 403 to any other `Host` (the entrypoint already trusts the container's hostname and address and the host of `AGENTRY_PUBLIC_URL`; an entry without a port matches any port) |
 | `AGENTRY_FEATURES_DISABLE` | optional, comma-separated feature ids to switch off; today only `bots` (no bot, room, department or replay routes: they answer 404; no bot tools in chats; `GET /v1/agents/features` tells clients). The same switch in the plugin config is `features: { bots: false }`; the variable wins. An unknown id stops the server at start. Unset keeps everything on. |
 | `AGENTRY_API_TAG`, `AGENTRY_API_PORT` | image tag (default `latest`), host port (default 3080) |
