@@ -116,6 +116,8 @@ export interface GatewayHost {
   readonly defaultModelName: () => string
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   readonly outside: SelfContained
+  /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `@agentry/brains`. */
+  readonly chatBrains: ReadonlySet<string>
   /** The outside agent the owner's default names, if it names one. */
   readonly defaultRunsOn: (owner: OwnerId) => Promise<OutsideDefault | undefined>
   /** The agent, on the owner's default when it is one that follows it and has not chosen where it runs. */

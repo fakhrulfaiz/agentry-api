@@ -33,7 +33,7 @@ function optionalAgentFields(params: CreateAgentParams | UpdateAgentParams): Pic
     ...(params.approval_mode !== undefined ? { approval_mode: params.approval_mode } : {}),
     ...(params.always_allow !== undefined ? { always_allow: cleanAlwaysAllow(params.always_allow) } : {}),
     ...(params.hand_over_coding !== undefined ? { hand_over_coding: params.hand_over_coding } : {}),
-    ...(params.brain !== undefined && params.brain !== 'default' ? { brain: params.brain } : {}),
+    ...(params.brain !== undefined && params.brain !== 'default' ? { brain: params.brain === null ? null : { tool: params.brain.tool, ...(params.brain.model === undefined ? {} : { model: params.brain.model }) } } : {}),
     ...(params.runs_on !== undefined && params.runs_on !== 'default' ? { runs_on: params.runs_on } : {}),
     ...(params.browser !== undefined ? { browser: params.browser } : {}),
     ...(params.screen !== undefined ? { screen: params.screen } : {}),

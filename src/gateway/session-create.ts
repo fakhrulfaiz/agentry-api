@@ -38,6 +38,8 @@ import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { type AttachedFiles } from '../files/ingest.ts'
 import { frameSseId, WireProjector, type ProjectionBase } from '../history/projector.ts'
 import { runsOutside } from '../self-contained.ts'
+import { isBotAgent } from '../agent-kind.ts'
+import { settleChatBrain } from '../coding/chat-brain.ts'
 import { NO_STORED_CONFIG } from '../recovery.ts'
 import { baseOf, configOf } from '../session-resource.ts'
 import { resolveProjectDefaults } from '../session-project.ts'
@@ -104,7 +106,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'chatBrains' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -114,7 +116,9 @@ export class SessionCreate {
     try {
       fileIds = fileIdsFromInput(body.input)
       await this.host.ingest.validate(owner, fileIds)
-      if ((userText !== undefined && userText !== '') || fileIds.length > 0) {
+      // A brain in a sandbox answers on the person's own plan.
+      const onOwnPlan = body.environment?.type === 'sandbox' && body.agent?.brain != null && this.host.chatBrains.has(body.agent.brain.tool)
+      if (!onOwnPlan && ((userText !== undefined && userText !== '') || fileIds.length > 0)) {
         // A new chat is refused up front when a limit is reached, before anything is created.
         const saved = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
         await this.host.usage.assertCanStart({ owner, agentId: saved, botId: body.metadata?.['bot_id'] ?? null })
@@ -231,7 +235,7 @@ export class SessionCreate {
     if (serversError !== undefined) throw new AgentsApiRequestError(serversError, 400, 'bad_request')
     const withTools = withChatTools(await this.resolveSessionAgent(body, owner), body)
     // The chat's own server list replaces the agent's for this chat (stored in the session's config, so a resume mounts the same).
-    const resolved = body.mcp_servers == null ? withTools : { ...withTools, mcp_servers: [...body.mcp_servers] }
+    let resolved = body.mcp_servers == null ? withTools : { ...withTools, mcp_servers: [...body.mcp_servers] }
     const refusal = background?.files === true ? this.host.outside.refusal(resolved, 'files') : undefined
     if (refusal !== undefined) throw refusal
     const toolError = validateMountableTools(resolved.tools)
@@ -257,6 +261,7 @@ export class SessionCreate {
       if (error instanceof AgentsApiRequestError) throw error
       throw new AgentsApiRequestError(errorMessage(error), 400, 'bad_request')
     }
+    resolved = settleChatBrain(resolved, { mounted: this.host.chatBrains, inSandbox: await this.host.sandboxEnvironmentOf(owner, environment), isBotChat: isBotAgent(resolved) || body.metadata?.['bot_id'] !== undefined })
     assertChatModel(await this.host.store.modelKinds.all(), this.host.outside.modelId(resolved))
     const agentOptions = await this.agentOptionsFor(resolved)
     if (resolved.reasoning?.effort != null) {

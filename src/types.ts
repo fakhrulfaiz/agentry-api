@@ -256,7 +256,7 @@ export interface OAIAgent {
   /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
   hand_over_coding?: boolean
   /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
-  brain?: { tool: string; model?: string | null } | null
+  brain?: { tool: string; model?: string | null; in_chat?: boolean } | null
   /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. Absent: not chosen. Not together with `brain`. */
   runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
@@ -735,6 +735,8 @@ export interface UpdateSessionParams {
     model?: string | null
     /** Only the value the chat already has: a chat stays where it runs. */
     runs_on?: string | null
+    /** Another brain for a chat whose brain answers in the chat itself (`brain.in_chat`); null is Agentry's own loop. */
+    brain?: { tool: string; model?: string | null } | null
     reasoning?: { effort?: ReasoningEffort | null }
     service_tier?: ServiceTier | null
   }

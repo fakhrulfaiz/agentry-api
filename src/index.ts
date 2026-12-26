@@ -100,6 +100,7 @@ import { openSqliteStore } from './store/sqlite/open.ts'
 import { StoreStartError, type Store } from './store/store.ts'
 import { channelStartError, resolveChannels, type ChannelHealth, type ResolvedChannelsConfig } from './channels/config.ts'
 import { startChannelRuntime } from './channels/runtime.ts'
+import type { Brains } from './coding/chat-brain.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 
 export * from './types.ts'
@@ -793,6 +794,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   ;(ctx.on as (event: string, listener: (call: { provider: string; sessionId?: unknown }, headers: Headers, next: () => Headers) => Headers) => unknown)(
     'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
   )
+
+  // The plugin `@agentry/brains`, where it is installed: Claude Code then answers inside its chats.
+  ctx.inject(['brains'], (child) => {
+    child.effect(() => gateway.attachBrains((child as unknown as { brains: Brains }).brains), 'agents-api: agents that answer chats')
+  })
 
   ctx.inject(['subprocess'], (child) => {
     child.effect(() => leashSpeech(child.subprocess as never), 'agents-api: speech program ends with the host')

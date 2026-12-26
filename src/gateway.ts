@@ -57,6 +57,7 @@ import { isBotAgent } from './agent-kind.ts'
 import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-target.ts'
 import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
+import { CHAT_BRAINS, chatBrain, type Brains } from './coding/chat-brain.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
 import { pausedBotName } from './bot-records.ts'
 import { RoomDirect } from './room-direct.ts'
@@ -312,6 +313,9 @@ export class AgentsGateway {
   private readonly features: Features
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   private readonly outside: SelfContained
+  private readonly chatBrains = new Set<string>()
+  /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
+  readonly attachBrains: (brains: Brains) => () => void
   private readonly featureRoutes: FeatureRoutes
   readonly screenRoutes: ScreenRoutes
   private readonly serverRoutes: ServerDescriptorRoutes
@@ -833,6 +837,24 @@ export class AgentsGateway {
         tools: owner => this.sessionSetup.hostCodingTools(owner),
       },
     }
+    this.attachBrains = (brains) => {
+      const remove = CHAT_BRAINS.filter(tool => coding?.tools.includes(tool) === true).map((tool) => {
+        const off = brains.register(chatBrain(tool, {
+          chatOf: async (chat) => {
+            const row = await this.store.sessions.get(chat, 'any')
+            const cwd = row === undefined ? undefined : this.sessionRegistry.get(chat)?.workspace ?? await this.history.workspace(chat)
+            if (row === undefined || cwd === undefined) return undefined
+            const { agent } = configOf(row)
+            return { owner: row.ownerId, cwd, agent, sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), notes: await agentNotesText(this.store, row.ownerId, agent) }
+          },
+          keepPlan: (owner, id, plan) => codingSettings.recordPlan(owner as OwnerId, id, plan, Math.floor(Date.now() / 1000)),
+          warn: message => this.ctx.logger.warn(message),
+        }))
+        this.chatBrains.add(tool)
+        return () => { this.chatBrains.delete(tool); off() }
+      })
+      return () => { for (const off of remove) off() }
+    }
     // Kanban cards given to a coding tool run in a chat of their own in the card's sandbox.
     this.kanbanCoding = coding === undefined ? undefined : kanbanCodingDeps({
       store: () => this.store,
@@ -1324,6 +1346,7 @@ export class AgentsGateway {
       thisComputer: owner => g.environmentRoutes.ensureDefaultComputer(owner),
       standInModel: () => g.modelProviders.standIn(),
       get outside() { return g.outside },
+      get chatBrains() { return g.chatBrains },
       defaultRunsOn: owner => g.defaultRunsOn(owner),
       withDefault: (owner, agent) => g.withDefault(owner, agent),
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],

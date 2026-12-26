@@ -63,7 +63,24 @@ export interface CodingRunOptions {
    * the tool no longer has it): the whole task. The run's own task may be only a follow-up to the earlier session.
    */
   freshTask?: string | undefined
+  /** Set when the run is one answer inside the chat itself (`chat-brain.ts`): what happens goes here, and no run is stored. */
+  into?: RunListener
+  /** The tool's own session to go on with, for a run with {@link into}, which has no stored run to continue. */
+  resume?: string | undefined
 }
+
+export interface RunListener {
+  step(step: CodingStep): void
+  session(id: string): void
+  /** Once, when nothing of the run is left. */
+  end(end: RunEnd): void
+}
+
+export type RunEnd = (
+  | { ok: true; answer: string }
+  /** `lost`: the session to go on with is gone, and nothing was done. */
+  | { ok: false; reason: string; lost: boolean }
+) & { usage?: RunUsage | undefined; plan: PlanWindow[] }
 
 interface Reservation { options: CodingRunOptions; taken: boolean; /** Ends the run that took the reservation and waits for its end. */ halt?: () => Promise<void> }
 
@@ -110,6 +127,40 @@ export function reservationOf(sandboxId: string): CodingRunOptions | undefined {
 export function activeRun(sandboxId: string): { tool: CodingToolId; name: string } | undefined {
   const tool = reservations().get(sandboxId)?.options.tool
   return tool === undefined ? undefined : { tool, name: sandboxAdapter(tool)?.name ?? tool }
+}
+
+const MOUNTED = Symbol.for('agentry.coding.mounted')
+function mounted(): Map<string, SubagentProvider> {
+  const holder = globalThis as Record<symbol, unknown>
+  return (holder[MOUNTED] ??= new Map<string, SubagentProvider>()) as Map<string, SubagentProvider>
+}
+
+/** Make a sandbox's provider known to who answers a chat from it. @returns takes it out again. */
+export function mountRunner(sandboxId: string, provider: SubagentProvider): () => void {
+  mounted().set(sandboxId, provider)
+  return () => { if (mounted().get(sandboxId) === provider) mounted().delete(sandboxId) }
+}
+
+/**
+ * One answer of a tool inside the chat `chat`: it runs like any other run of the sandbox, but nothing is stored of it here.
+ * @returns how it ended, once nothing of it runs any more.
+ * @throws SandboxBusyError, CodingError: it could not start; the message is safe to show.
+ */
+export async function answerInSandbox(
+  sandboxId: string,
+  input: { chat: string; cwd: string; tool: CodingToolId; model?: string | undefined; task: string; resume?: string | undefined; signal: AbortSignal },
+  out: Pick<RunListener, 'step' | 'session'>,
+): Promise<RunEnd> {
+  const provider = mounted().get(sandboxId)
+  if (provider === undefined) throw new CodingError('The sandbox of this chat is not running.')
+  let ended: RunEnd | undefined
+  reserve(sandboxId, {
+    tool: input.tool, brain: true, resume: input.resume, ...(input.model === undefined ? {} : { model: input.model }),
+    into: { ...out, end: (end) => { ended = end } },
+  })
+  const run = await provider.start({ cwd: input.cwd, signal: input.signal, prompt: [{ type: 'text', text: input.task }], parent: { session: { id: input.chat } } } as unknown as ResolvedSubagentStartRequest)
+  await run.result
+  return ended ?? { ok: false, reason: 'It ended without an answer.', lost: false, plan: [] }
 }
 
 /** The provider takes the options; from now on the run itself frees the sandbox. */
@@ -454,6 +505,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   let chain: Promise<void> = Promise.resolve()
   const record = (next: ExternalRun): Promise<void> => {
     run = next
+    if (options.into !== undefined) return chain
     chain = chain.then(async () => {
       try { await host.record(owner, next) } catch (error: unknown) { deps.logger.warn(`coding: could not record run ${id}: ${error instanceof Error ? error.name : 'error'}`) }
     })
@@ -488,7 +540,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         const tools = agentry === undefined ? {} : adapter.id === 'claude-code'
           ? { host: { approve: async () => 'allowed' as const, agentry } }
           : relay === undefined ? {} : { agentryServer: { url: relay.url, tokenEnv: TOOLS_TOKEN_ENV } }
-        let resume = options.continueRun?.transcript_id
+        let resume = options.resume ?? options.continueRun?.transcript_id
         let sent = task
         // A new session starts with the whole task, not with a follow-up to a session it does not have.
         const startOver = (): void => {
@@ -505,8 +557,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           const attemptRun = await (acp === undefined
             ? (sink: RunSink) => runOnce(deps, adapter, input, credential, relay === undefined ? {} : { [TOOLS_TOKEN_ENV]: relay.token }, abort.signal, sink)
             : (sink: RunSink) => runAcpOnce(deps, acp, { ...input, runId: id }, credential, relay, abort.signal, sink))({
-            step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
-            session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
+            step: (step) => { options.into?.step(step); steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
+            session: (session) => { options.into?.session(session); if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
             usage: (value) => { usage = value },
             plan: (window) => {
               windows.set(windowKey(window), window)
@@ -515,7 +567,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           })
           outcome = attemptRun.outcome
           exitCode = attemptRun.exitCode
-          if (outcome.failure === 'lost_session' && resume !== undefined && !abort.signal.aborted) {
+          if (outcome.failure === 'lost_session' && resume !== undefined && options.into === undefined && !abort.signal.aborted) {
             note = joinNotes(note, 'The earlier session was gone (the sandbox may have been reset), so this started a new session.')
             resume = undefined
             steps = []
@@ -572,6 +624,10 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           ...(windows.size === 0 ? {} : { plan: [...windows.values()] }),
         }
         await chain
+        options.into?.end({
+          ...(outcome.ok ? { ok: true, answer: outcome.answer } : { ok: false, reason: reason!, lost: outcome.failure === 'lost_session' }),
+          usage, plan: [...windows.values()],
+        })
         await record(outcome.ok ? finalizeRun(closed, outcome.answer, note) : closed)
         await chain
         const forParent: RunOutcome = outcome.ok

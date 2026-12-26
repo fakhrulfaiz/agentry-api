@@ -5,7 +5,7 @@
  */
 
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { ItemContext } from '../items.ts'
+import { BRAIN_STEP, type ItemContext } from '../items.ts'
 import type { OAISessionItem } from '../types.ts'
 
 export class ItemTimer {
@@ -29,6 +29,12 @@ export class ItemTimer {
 
   /** Remembers a new call, or ends the call a result answers. */
   settle(event: SessionEvent, items: readonly OAISessionItem[]): void {
+    if ((event.type as string) === BRAIN_STEP) {
+      const [item] = items
+      if (item?.type === 'function_call') this.#calls.set(item.call_id, item)
+      else if (item?.type === 'function_call_output') this.#answered(item.call_id, event.time)
+      return
+    }
     if (event.type === 'tool/call') {
       const callId = (event.data as { callId?: unknown }).callId
       if (typeof callId === 'string' && items[0] !== undefined) this.#calls.set(callId, items[0])
@@ -36,9 +42,13 @@ export class ItemTimer {
     }
     if (event.type !== 'tool/result') return
     const output = items.find(item => item.type === 'function_call_output')
-    const call = output === undefined ? undefined : this.#calls.get(output.call_id)
-    if (output === undefined || call === undefined || !('timing' in call)) return
-    call.timing = { ...call.timing, completed_at_ms: event.time }
-    this.#calls.delete(output.call_id)
+    if (output !== undefined) this.#answered(output.call_id, event.time)
+  }
+
+  #answered(callId: string, at: number): void {
+    const call = this.#calls.get(callId)
+    if (call === undefined || !('timing' in call)) return
+    call.timing = { ...call.timing, completed_at_ms: at }
+    this.#calls.delete(callId)
   }
 }

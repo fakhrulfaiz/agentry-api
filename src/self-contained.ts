@@ -4,6 +4,7 @@
  * `model` stays free for the agent's own model. Inside DSH the pair is one model id, `<provider>/<id>` or
  * `<provider>/<id>@<model>`. The provider ids come from the plugin's config (`selfContainedProviders`, default none).
  */
+import { brainRoute } from './coding/chat-brain.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import { describerName, readInside, visible, type OutsideDescriber, type OutsideInside } from './outside-inside.ts'
 import type { OAIAgent } from './types.ts'
@@ -15,6 +16,7 @@ const INSIDE_MS = 45_000
 export interface RunsOnChoice {
   runs_on?: string | null | undefined
   model?: string | null | undefined
+  brain?: unknown
 }
 
 /** The owner's default when it is an outside agent; a null model is the agent's own default. */
@@ -121,10 +123,12 @@ export class SelfContained {
   }
 
   /**
-   * The route of an agent that runs outside, or `undefined` for one on Agentry's own loop. It never names another
+   * The route of an agent that runs outside or of a chat whose brain answers in it, or `undefined` for one on Agentry's own loop. It never names another
    * provider: with the provider gone, the call fails there and no other model answers.
    */
   route(agent: RunsOnChoice): { provider: string; model: string } | undefined {
+    const brain = brainRoute(agent as Pick<OAIAgent, 'brain'>)
+    if (brain !== undefined) return brain
     const choice = this.split(agent)
     if (!runsOutside(choice)) return undefined
     return { provider: this.providerOf(choice.runs_on) ?? choice.runs_on.split('/')[0]!, model: routeId(choice) }
@@ -231,7 +235,7 @@ export class SelfContained {
 
   /** The refusal for what outside agents cannot do yet; `undefined` for an agent on Agentry's own loop. */
   refusal(agent: RunsOnChoice & { name?: string | null | undefined }, what: 'files' | 'card' | 'workflow'): AgentsApiRequestError | undefined {
-    if (this.route(agent) === undefined) return undefined
+    if (this.route(agent) === undefined || brainRoute(agent as Pick<OAIAgent, 'brain'>) !== undefined) return undefined
     const name = agent.name?.trim() || 'This agent'
     if (what === 'files') return refuse(`${name} takes text only: send the message without files or images.`, 'model_takes_no_files')
     return refuse(`${name} runs outside Agentry and cannot ${what === 'card' ? 'take Kanban cards' : 'be a workflow step'} yet.`, 'runs_on_unsupported')

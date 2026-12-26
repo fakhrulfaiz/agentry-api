@@ -1,0 +1,131 @@
+/** Claude Code answering inside a chat: the real runner with a fake CLI, and its steps as the chat's items. */
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { brainRoute, chatBrain, settleChatBrain, type BrainStep } from '../src/coding/chat-brain.ts'
+import { setCodingHost } from '../src/coding/host.ts'
+import { answerInSandbox, codingProvider, mountRunner, reservationOf } from '../src/coding/run.ts'
+import type { ExternalRun } from '../src/coding/runs.ts'
+import { ItemTimer } from '../src/history/item-timer.ts'
+import { itemsFromEvent } from '../src/items.ts'
+import type { OAIAgent } from '../src/types.ts'
+import { hostWith } from './support/coding-host.ts'
+import { localSubprocess as subprocess } from './support/local-subprocess.ts'
+
+const FAKE = `
+const fs = require('fs')
+const argv = process.argv.slice(2)
+const out = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n')
+let stdin = ''
+process.stdin.on('data', (chunk) => { stdin += chunk })
+process.stdin.on('end', () => {
+  fs.appendFileSync(process.env.FAKE_OUT, JSON.stringify({ argv, stdin }) + '\\n')
+  if (argv.includes('gone')) { process.stderr.write('No conversation found with session ID: gone\\n'); process.exit(1) }
+  out({ type: 'system', subtype: 'init', session_id: 'own-1' })
+  if (stdin.includes('wait')) { setInterval(() => undefined, 1000); return }
+  out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } }] } })
+  out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a.txt' }] } })
+  out({ type: 'assistant', message: { content: [{ type: 'text', text: 'One file.' }] } })
+  out({ type: 'result', subtype: 'success', is_error: false, result: 'One file.', usage: { input_tokens: 5, output_tokens: 2, cache_read_input_tokens: 9 } })
+})
+`
+
+let recorded: ExternalRun[]
+let outFile: string
+let off: () => void
+let cwd: string
+
+beforeEach(() => {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-brain-'))
+  cwd = mkdtempSync(join(tmpdir(), 'chat-brain-work-'))
+  outFile = join(dir, 'out.jsonl')
+  const script = join(dir, 'claude')
+  writeFileSync(script, `#!${process.execPath}\n${FAKE}`)
+  chmodSync(script, 0o755)
+  process.env['AGENTRY_CLAUDE_CODE_COMMAND'] = script
+  process.env['FAKE_OUT'] = outFile
+  recorded = []
+  setCodingHost(hostWith({ credential: async () => 'token', record: async (_owner, run) => { recorded.push(run) } }))
+  off = mountRunner('sbx_b', codingProvider({ name: 'coding-sbx_b', owner: 'o1', sandboxId: 'sbx_b', subprocess, logger: { warn: () => undefined } }))
+})
+
+afterEach(() => {
+  off()
+  setCodingHost(undefined)
+  delete process.env['AGENTRY_CLAUDE_CODE_COMMAND']
+  delete process.env['FAKE_OUT']
+})
+
+const brain = (sandboxId: string | undefined = 'sbx_b') => chatBrain('claude-code', {
+  chatOf: async () => ({ owner: 'o1', cwd, sandboxId, agent: { instructions: 'Be short.' }, notes: undefined }),
+  keepPlan: async () => undefined, warn: () => undefined,
+})
+async function ask(question: { text: string; resume?: string; earlier?: string; signal?: AbortSignal }, from = brain()) {
+  const steps: BrainStep[] = []
+  const sessions: string[] = []
+  const end = await from.answer({ chat: 'sess_1', signal: new AbortController().signal, ...question }, { step: step => { steps.push(step) }, session: id => { sessions.push(id) } })
+  return { end, steps, sessions }
+}
+const sent = (): { argv: string[]; stdin: string } => JSON.parse(readFileSync(outFile, 'utf8').trim().split('\n').at(-1)!) as { argv: string[]; stdin: string }
+
+describe('Claude Code answers in the chat', () => {
+  it('gives its steps, its session and the answer to the chat, and stores no run beside it', async () => {
+    const { end, steps, sessions } = await ask({ text: 'What is here?', earlier: 'You: hi' })
+    expect(end).toEqual({ ok: true, answer: 'One file.', usage: { input: 5, output: 2, cached: 9 } })
+    expect(steps.map(step => step.kind)).toEqual(['call', 'result', 'said'])
+    expect(steps[0]).toMatchObject({ name: 'Bash' })
+    expect(steps[1]).toMatchObject({ call: (steps[0] as { call: string }).call, output: 'a.txt' })
+    expect(sessions.at(-1)).toBe('own-1')
+    expect(sent().stdin).toBe('Instructions for this chat:\nBe short.\n\nSaid in this chat before, without you:\nYou: hi\n\nThe new message:\nWhat is here?')
+    expect(recorded).toEqual([])
+    expect(reservationOf('sbx_b')).toBeUndefined()
+  })
+
+  it('goes on in its own session with the new message only, and says when that session is gone', async () => {
+    await ask({ text: 'And now?', resume: 'own-1' })
+    expect(sent()).toMatchObject({ stdin: 'And now?', argv: expect.arrayContaining(['--resume', 'own-1']) as string[] })
+    const { end, steps } = await ask({ text: 'And now?', resume: 'gone' })
+    expect(end).toMatchObject({ ok: false, lost: true })
+    expect(steps).toEqual([])
+  })
+
+  it('stops with the turn and frees the sandbox', async () => {
+    const stop = new AbortController()
+    const answer = ask({ text: 'wait', signal: stop.signal })
+    setTimeout(() => { stop.abort() }, 1500)
+    expect((await answer).end).toMatchObject({ ok: false })
+    expect(reservationOf('sbx_b')).toBeUndefined()
+  })
+
+  it('says in words why it cannot answer', async () => {
+    expect((await ask({ text: 'x' }, chatBrain('claude-code', { chatOf: async () => ({ owner: 'o1', cwd, sandboxId: undefined, agent: { instructions: null }, notes: undefined }), keepPlan: async () => undefined, warn: () => undefined }))).end).toMatchObject({ ok: false, problem: expect.stringContaining('needs a sandbox') as string })
+    await expect(answerInSandbox('sbx_none', { chat: 'c', cwd, tool: 'claude-code', task: 'x', signal: new AbortController().signal }, { step: () => undefined, session: () => undefined })).rejects.toThrow('not running')
+  })
+})
+
+describe('which chats have it', () => {
+  const agent = (value: unknown): OAIAgent => ({ model: 'm', brain: value }) as unknown as OAIAgent
+  const here = { mounted: new Set(['claude-code']), inSandbox: true, isBotChat: false }
+  it('only sandbox chats of people whose agent is mounted, whatever the request says', () => {
+    expect(brainRoute(settleChatBrain(agent({ tool: 'claude-code', model: 'sonnet' }), here))).toEqual({ provider: 'brain', model: 'brain/claude-code@sonnet' })
+    for (const other of [{ inSandbox: false }, { isBotChat: true }, { mounted: new Set<string>() }]) {
+      expect(brainRoute(settleChatBrain(agent({ tool: 'claude-code', in_chat: true }), { ...here, ...other }))).toBeUndefined()
+    }
+    expect(brainRoute(settleChatBrain(agent(null), here))).toBeUndefined()
+  })
+})
+
+describe('its steps as items', () => {
+  it('are the items of Agentry\'s own steps, with the time a call took', () => {
+    const timer = new ItemTimer()
+    const event = (seq: number, step: unknown) => ({ type: 'plugin:brains/step', ignorable: true, seq, time: seq * 1000, data: { brain: 'claude-code', step } }) as never
+    const read = (value: never) => { const items = itemsFromEvent(value, 'turn_1'); timer.settle(value, items); return items[0]! }
+    const call = read(event(1, { kind: 'call', id: 'a', call: 'toolu_1', name: 'Bash', input: '{"command":"ls"}', at: 1 }))
+    const result = read(event(3, { kind: 'result', id: 'b', call: 'toolu_1', output: 'no', failed: true, at: 3, parent: 'toolu_0' }))
+    expect(call).toMatchObject({ type: 'function_call', name: 'Bash', arguments: { command: 'ls' }, call_id: 'toolu_1', turn_id: 'turn_1', timing: { started_at_ms: 1000, completed_at_ms: 3000 } })
+    expect(result).toMatchObject({ type: 'function_call_output', call_id: 'toolu_1', output: 'no', status: 'failed', parent_call_id: 'toolu_0' })
+    expect(read(event(4, { kind: 'said', id: 'c', text: 'Looking.', at: 4 }))).toMatchObject({ type: 'message', role: 'assistant', content: [{ text: 'Looking.' }] })
+    expect(itemsFromEvent(event(5, null), 'turn_1')).toEqual([])
+  })
+})
