@@ -1058,6 +1058,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'agents-api: screen socket',
   )
 
+  // A window a person shares from their own computer, live or controlled by hand.
+  ctx.effect(
+    () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({ path: `${prefix}/agents/computers/view-socket`, auth: 'anonymous', handler: (req, socket, head) => gateway.viewSocket(req, socket, head) }) ?? (() => {}),
+    'agents-api: shared window socket',
+  )
+
   // A person's own computer: from the desktop app, and from Agentry Link.
   for (const [kind, path] of [['app', `${prefix}/agents/computers/socket`], ['link', `${prefix}/computers/socket`]] as const) {
     ctx.effect(

@@ -95,6 +95,12 @@ export class Computers {
     return found.service_id
   }
 
+  /** Where the service serves one shared window of the owner's computer: its video, or control of it by hand. */
+  async windowTarget(owner: string, id: string, window: string, kind: 'live' | 'control'): Promise<{ url: string; headers: Record<string, string> }> {
+    const service = this.services!.get(await this.#serviceOf(owner, id))!
+    return { url: `${service.url}/v1/computers/${encodeURIComponent(id)}/windows/${encodeURIComponent(window)}/${kind}`, headers: { authorization: `Bearer ${service.key}`, 'x-agentry-owner': owner } }
+  }
+
   /** Unticks every window of it. */
   async stop(owner: string, id: string): Promise<void> { await this.#call(await this.#serviceOf(owner, id), owner, 'POST', `/${encodeURIComponent(id)}/stop`) }
   async remove(owner: string, id: string): Promise<void> { await this.#call(await this.#serviceOf(owner, id), owner, 'DELETE', `/${encodeURIComponent(id)}`) }

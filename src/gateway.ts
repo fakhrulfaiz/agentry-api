@@ -116,6 +116,7 @@ import type { CreateSessionParams, OAIAgent, OAIAgentSession, OAIEnvironmentConf
 import { requireAnyRole } from './auth/authenticator.ts'
 import { screenSocketHandler } from './gateway/screen-socket.ts'
 import { refuseUpgrade } from './gateway/upgrade.ts'
+import { viewSocketHandler } from './computers/view-socket.ts'
 import { ScreenRoutes } from './gateway/screen.ts'
 import { watchAgents } from './screen/host-switch.ts'
 import { agentryTools, type AgentryCall } from './coding/agentry-tools.ts'
@@ -2061,6 +2062,14 @@ export class AgentsGateway {
     if (kind === 'app') await this.computerLink.app(req, socket, head)
     else this.computerLink.linked(req, socket, head)
   }
+
+  /** The `/agents/computers/view-socket` WebSocket upgrade (a shared window: live, or control by hand); registered by `index.ts`. */
+  async viewSocket(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    if (this.#store === undefined) { refuseUpgrade(socket, 502, 'starting', 'Agentry is starting.'); return }
+    await (this.#viewSocket ??= viewSocketHandler({ authenticator: this.authenticator, computers: this.computers }))(req, socket, head)
+  }
+
+  #viewSocket: ReturnType<typeof viewSocketHandler> | undefined
 
   /** The `/agents/screen-socket` WebSocket upgrade (a desktop's VNC); registered by `index.ts`. */
   screenSocket(req: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {

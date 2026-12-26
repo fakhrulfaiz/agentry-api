@@ -7683,6 +7683,49 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/computers/view-socket:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: computer_id
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: window
+        in: query
+        required: true
+        schema:
+          type: string
+      - name: kind
+        in: query
+        description: "`live` is the video of the window. `control` carries the person's mouse and keyboard."
+        schema:
+          type: string
+          enum: [live, control]
+          default: live
+    get:
+      summary: Open a shared window of a person's own computer
+      description: >-
+        Extension. A WebSocket upgrade (Bearer auth like any request) piped to the sandbox service. The computer must be
+        the caller's and share the window. `control` is sealed between the browser and Agentry Link, which asks the person
+        at that computer once for each browser; this API cannot read it.
+      tags:
+        - Environments
+      responses:
+        "101":
+          description: Switching protocols; see the sandbox service for the messages.
+        "400":
+          description: A parameter is missing or wrong.
+        "401":
+          description: Not authenticated.
+        "403":
+          description: The sandbox service does not allow control from here.
+        "404":
+          description: The computer is not yours, or the window is not shared.
+        "409":
+          description: Agentry Link on that computer is too old.
+        "502":
+          description: The sandbox service is not reachable.
   /v1/agents/screen-socket:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
