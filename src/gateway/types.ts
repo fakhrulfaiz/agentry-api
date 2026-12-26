@@ -71,6 +71,8 @@ export interface GatewayOptions {
   webUrl?: string
   /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */
   publicUrl?: string
+  /** The address Agentry Link gets when it is not `publicUrl` (`AGENTRY_LINK_URL`): one that leads only `/v1/computers` here, such as the web app's. */
+  linkUrl?: string
   /** Where Agentry-link sites are stored (`AGENTRY_PUBLISH_DIR`; default `<workspaces>/.published`). */
   publishDir?: string
   /** Netlify client (tests inject a fake). */
