@@ -403,6 +403,10 @@ export class CodingToolsApi {
       badRequest(res, 'Field "new_session" must be true or false')
       return
     }
+    if (body['brain'] !== undefined && typeof body['brain'] !== 'boolean') {
+      badRequest(res, 'Field "brain" must be true or false')
+      return
+    }
     const model = body['model']
     if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL_NAME.test(model))) {
       badRequest(res, 'Field "model" must be a model id or null')
@@ -432,7 +436,7 @@ export class CodingToolsApi {
     const brain = typeof model === 'string' ? undefined : own ?? toolBrain((await this.deps.settings.read(owner).catch(() => undefined))?.default_brain)
     const runModel = typeof model === 'string' ? model : brain?.tool === to && typeof brain.model === 'string' ? brain.model : undefined
     try {
-      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(body['brain'] === true ? { brain: true } : {}), ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))
     } catch (error: unknown) {
       if (error instanceof DirectError) fail(res, error.status, error.code, error.message)

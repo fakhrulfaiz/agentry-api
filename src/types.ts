@@ -439,6 +439,12 @@ export interface RoomPage {
   title?: string
 }
 
+/**
+ * The screen the person has open beside the chat, chosen for the bot to work on: the bot's own desktop, or a window that
+ * they share from their own computer.
+ */
+export type RoomScreen = { kind: 'desktop' } | { kind: 'window'; window: string; title?: string; computer?: string }
+
 /** One durable line in a room transcript. */
 export interface RoomMessage {
   id: string
@@ -463,6 +469,8 @@ export interface RoomMessage {
   files?: RoomFile[]
   /** On a user line: the page it was sent from. */
   page?: RoomPage
+  /** On a user line: the screen that was chosen when it was sent. */
+  screen?: RoomScreen
   /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
   queued?: boolean
   created_at: string

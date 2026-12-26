@@ -5,6 +5,10 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-26: **`brain: true` on `POST /agents/sessions/{id}/delegations`** marks a run as the chat's own reply, as bots' chats already do, and gives the agent the chat's tools. The note that an agent was installed first comes before its answer, not after it.
+- 2026-12-26: **A chat that Claude Code or another coding agent answers starts in a sandbox of its own also when you have Vault secrets.** Those secrets are kept out of that sandbox, so the agent cannot read them; before, it refused to start. Other sandboxes and bots are as they were, and "Run beside Vault secrets" still gives them.
+- 2026-12-26: `agent.brain` of `POST /agents/sessions` counts for a chat with a saved agent too (it was ignored there), and is checked.
+- 2026-12-26: **A message to a bot can name the screen to work on** (`screen` of `POST /rooms/{id}/messages`): its own desktop, or one window of the person's own computer. The bot goes there without looking for it first. It gives no permission.
 - 2026-12-26: **`GET /agents/computers/view-socket`: a window that a person shares from their own computer, live, and control of it by hand.** Only for the owner of that computer. Control needs a sandbox service from today or newer, connected with its service key.
 - 2026-12-26: A run of Claude Code, Codex or another agent in a chat without a sandbox is refused with "needs a sandbox. Pick one for this chat."; the message no longer names This computer.
 - 2026-12-26: `AGENTRY_LINK_URL`: the address Agentry Link gets, when it is not `AGENTRY_PUBLIC_URL`. The web app and people's computers can then share one address, and the sandbox service needs none (`docker/README.md`).

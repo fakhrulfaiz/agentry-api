@@ -9386,6 +9386,9 @@ paths:
                   maxLength: 100000
                 new_session:
                   type: boolean
+                brain:
+                  type: boolean
+                  description: The tool is the chat's brain and the task is the person's plain message, so the run is the chat's own reply (`brain` on the run) and it gets the chat's own tools.
                 model:
                   type: [string, "null"]
                   description: The model to run with instead of the tool's saved default (an agent used as a brain picks one).
@@ -12397,6 +12400,8 @@ components:
             $ref: "#/components/schemas/RoomFile"
         page:
           $ref: "#/components/schemas/RoomPage"
+        screen:
+          $ref: "#/components/schemas/RoomScreen"
         created_at:
           type: string
           format: date-time
@@ -12448,6 +12453,8 @@ components:
           description: Ids of uploaded files (`POST /v1/agents/files`) that go with this line; the same limits as a chat message.
         page:
           $ref: "#/components/schemas/RoomPage"
+        screen:
+          $ref: "#/components/schemas/RoomScreen"
       required:
         - text
     RoomFile:
@@ -12477,6 +12484,25 @@ components:
           type: string
       required:
         - path
+    RoomScreen:
+      type: object
+      description: |
+        The screen the person chose for the bot to work on: its own desktop, or a window they share from their own computer.
+        It gives no permission: the bot still needs `computers` set, and the person is asked before a computer is first used in a chat.
+      properties:
+        kind:
+          type: string
+          enum: [desktop, window]
+        window:
+          type: string
+          description: The id of the shared window; with `kind` `window` only.
+        title:
+          type: string
+        computer:
+          type: string
+          description: The name of the computer.
+      required:
+        - kind
     RoomMessageResponse:
       type: object
       properties:

@@ -70,6 +70,8 @@ describe('overlayAgent', () => {
     expect(overlaid.host_tools).toEqual({ deny: ['bash'] })
     expect(overlaid.id).toBe(base.id)
     expect(overlayAgent(base, { metadata: null, tools: null }).tools).toEqual([])
+    expect(overlayAgent({ ...base, brain: { tool: 'codex' } }, { brain: null }).brain).toBeNull()
+    expect(overlayAgent(base, { brain: { tool: 'claude-code' } }).brain).toEqual({ tool: 'claude-code' })
     expect(overlayAgent(base, {}).instructions).toBe('base')
     expect(overlayAgent(base, { host_tools: null }).host_tools).toBeNull()
   })

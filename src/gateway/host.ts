@@ -2,6 +2,7 @@
 
 import type { Call } from '../on-demand-tools.ts'
 import type { ApprovalLevels } from './approval-levels.ts'
+import type { AgentSetupHost } from '../agent-setup.ts'
 import type { Vault } from '../secrets/vault.ts'
 import type { ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
@@ -148,6 +149,7 @@ export interface GatewayHost {
   readonly ownerSecrets: OwnerSecrets
   /** The owner's Vault of keys and tokens for agents. */
   readonly vault: Vault
+  readonly isWithoutSecrets: NonNullable<AgentSetupHost['isWithoutSecrets']>
   readonly pendingBySession: Map<string, PendingFunctionCalls>
   readonly providerOr400: (res: ServerResponse, record: EnvironmentRecord) => SandboxProvider | undefined
   readonly provisionEnvironment: (owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts?: { background?: boolean; metadata?: Record<string, string>; }) => Promise<SdkEnvironment>

@@ -46,7 +46,7 @@ describe('runItems', () => {
     const final = finalizeRun(run({ status: 'completed', closed_at: 110, answer: 'Final answer', steps }), 'Final answer', 'Claude Code was installed first.')
     const items = runItems(final)
     const assistant = items.filter(item => item.type === 'message' && item.role === 'assistant')
-    expect(assistant.map(item => text(item as { content: Array<{ text?: string }> }))).toEqual(['Final answer', 'Claude Code was installed first.'])
+    expect(assistant.map(item => text(item as { content: Array<{ text?: string }> }))).toEqual(['Claude Code was installed first.', 'Final answer'])
     expect(items.some(item => item.id === 'item_run-1_answer')).toBe(false)
   })
 

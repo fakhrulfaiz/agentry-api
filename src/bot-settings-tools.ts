@@ -44,7 +44,7 @@ export const BOT_SETTINGS: OnDemandTool = {
         return {
           tool_groups: groups.data.map((group: { id: string; label: string; summary: string }) => ({ id: group.id, label: group.label, summary: group.summary })),
           mcp_servers: servers.data.map((one: { id: string; server_label: string; addon_id?: string; off?: boolean }) => ({ id: one.id, name: one.server_label, ...(one.addon_id === undefined ? {} : { is_addon: true }), ...(one.off === true ? { off: true } : {}) })),
-          computers: { shared: 'the bots\' computer, a folder each', own: 'a sandbox of its own', desktop: 'a sandbox with a screen', sandbox: 'one of these sandboxes, with environment_id', server: 'where Agentry itself runs' },
+          computers: { shared: 'the bots\' shared sandbox, a folder each', own: 'a sandbox of its own, no screen', desktop: 'a desktop of its own: a sandbox with a screen', sandbox: 'one of these sandboxes, with environment_id', server: 'where Agentry itself runs' },
           sandboxes: sandboxes.data.map((one: { id: string; name?: string }) => ({ environment_id: one.id, name: one.name })),
         }
       },

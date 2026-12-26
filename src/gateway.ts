@@ -151,6 +151,8 @@ import { UsageLimitError, UsageService } from './usage/service.ts'
 import { loadCatalogPrice } from './usage/catalog-price.ts'
 import { MachineRoutes } from './gateway/machines.ts'
 import { secretsInSandbox } from './secrets/vault-session.ts'
+import { isKeptWithoutSecrets } from './coding/own-sandbox.ts'
+import type { AgentSetupHost } from './agent-setup.ts'
 import { Vault } from './secrets/vault.ts'
 import { builtinAgent, builtinAgents } from './builtin-agents.ts'
 import { isRoomChatSession, RoomTurns, type RoomTurnsLike } from './room-turns.ts'
@@ -289,6 +291,8 @@ export class AgentsGateway {
   private readonly moveOut: MoveOut | undefined
   private readonly moveIn: MoveIn | undefined
   private readonly vault: Vault
+  /** Whether a chat's own sandbox gets no Vault secrets, so that a coding agent may run there (`coding/own-sandbox.ts`). */
+  private readonly isWithoutSecrets: NonNullable<AgentSetupHost['isWithoutSecrets']>
   private readonly vaultRoutes: VaultRoutes
   private readonly vaultSourceRoutes: VaultSourceRoutes
   private readonly usage: UsageService
@@ -797,6 +801,7 @@ export class AgentsGateway {
     const signIns = signInRegistry(claudeSignIn, new CodexSignIn({ cli: coding?.codexLoginCli ?? 'codex', log: message => this.ctx.logger.warn(message) }))
     for (const [tool, flow] of options.codingSignIns ?? []) signIns.set(tool, flow)
     const codingSettings = new CodingSettings(this.ownerSecrets)
+    this.isWithoutSecrets = async (owner, chat) => !(await codingSettings.read(owner)).with_secrets && isKeptWithoutSecrets(this.store, owner, chat)
     const signedInTools = async (owner: string): Promise<CodingToolId[]> => {
       const signed: CodingToolId[] = []
       for (const tool of coding?.tools ?? []) if (await this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)) !== undefined) signed.push(tool)
@@ -928,7 +933,10 @@ export class AgentsGateway {
         desktop: (owner, sandboxId) => this.sandboxIsDesktop(owner as OwnerId, sandboxId),
         secretsInReach: async (owner, sandboxId, rootSessionId, callerSessionId) => {
           if (!this.vault.enabled || (await codingSettings.read(owner as OwnerId)).with_secrets) return []
-          const agents = [this.sessionRegistry.get(rootSessionId)?.projector.base.agent.id, callerAgents.get(callerSessionId)]
+          const own = this.sessionRegistry.get(rootSessionId)?.projector.base.agent
+          const environment = own === undefined ? undefined : (await this.store.sessions.get(rootSessionId, owner as OwnerId))?.body?.environment
+          const isOut = own !== undefined && await this.isWithoutSecrets(owner as OwnerId, { agent: own, sessionId: rootSessionId, environmentId: environment?.type === 'sandbox' ? environment.environment_id : undefined })
+          const agents = [isOut ? undefined : own?.id, callerAgents.get(callerSessionId)]
           const names = await Promise.all(agents.flatMap(id => id === undefined ? [] : [this.vault.grantedNames(owner as OwnerId, id, rootSessionId)]))
           return [...new Set([...names.flat(), ...secretsInSandbox(sandboxId)])]
         },
@@ -1341,6 +1349,7 @@ export class AgentsGateway {
       get libraryApi() { return g.libraryApi },
       get ownerSecrets() { return g.ownerSecrets },
       get vault() { return g.vault },
+      isWithoutSecrets: (owner, chat) => g.isWithoutSecrets(owner, chat),
       get toolsConfig() { return g.toolsConfig },
       get toolRoutes() { return g.toolRoutes },
       get usage() { return g.usage },

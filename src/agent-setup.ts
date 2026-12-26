@@ -103,6 +103,8 @@ export interface AgentSetupHost {
   store: Store
   /** The owner's Vault; absent in hosts that do not offer it (tests, standalone). */
   vault?: Vault | undefined
+  /** Whether this chat's sandbox gets no Vault secrets (`coding/own-sandbox.ts`). */
+  isWithoutSecrets?: ((owner: OwnerId, chat: { agent: OAIAgent; sessionId: string | undefined; environmentId: string | undefined }) => Promise<boolean>) | undefined
   sandboxes: SandboxRegistry
   /** Whether this owner may start programs on this machine (`host-commands.ts`); absent: nobody. */
   mayRunHere?: ((owner: OwnerId) => boolean) | undefined
@@ -196,7 +198,8 @@ export function buildAgentSetup(host: AgentSetupHost, options: AgentSetupOptions
     // An outside agent has its own instructions, tools and memory: nothing Agentry would mount reaches it.
     if (runsOutside(agent)) return
     host.mountAgentrySkills(agentCtx, agent.id, owner, { sessionId, ...(environment?.type === 'sandbox' && environment.environment_id !== undefined ? { environmentId: environment.environment_id } : {}) })
-    if (host.vault !== undefined) {
+    const ownPlace = environment?.type === 'sandbox' ? environment.environment_id : undefined
+    if (host.vault !== undefined && await host.isWithoutSecrets?.(owner, { agent, sessionId, environmentId: ownPlace }) !== true) {
       await mountVaultSession(agentCtx, {
         vault: host.vault, owner, agentId: agent.id, sessionId,
         sandbox: sandbox === undefined ? undefined : { sandboxId: sandbox.sandboxId, user: 'agent' },

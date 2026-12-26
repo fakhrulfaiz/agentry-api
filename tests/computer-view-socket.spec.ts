@@ -22,7 +22,7 @@ beforeEach(async () => {
     return owner === undefined ? { ok: false, status: 401, code: 'unauthorized', message: 'no' } : { ok: true, principal: { owner: ownerId(owner), roles: new Set(['agentry-user'] as const) } }
   } } as unknown as Authenticator
   const store = new MemoryStore()
-  const services = new SandboxServices({ env: { url: service.url, key: service.key }, store: () => store.sandboxServices, secretsKey: 'x'.repeat(32), workspacesRoot: '/tmp', warn: () => undefined })
+  const services = new SandboxServices({ env: { url: service.url, key: service.key }, store: () => store.sandboxServices, secretsKey: 'x'.repeat(32), workspacesRoot: '/tmp', here: false, warn: () => undefined })
   computers = new Computers(services)
   const view = viewSocketHandler({ authenticator, computers })
   server = createServer()

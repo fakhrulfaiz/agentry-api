@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { textFromContent } from './input.ts'
 import { runShowApp, ShowAppError, SHOW_APP_TOOL, type ShowAppKind } from './mount-show-app.ts'
-import { pageNote } from './room-page.ts'
+import { messageNotes } from './room-page.ts'
 import { drainRoomQueue, queueRoomLine, takeQueuedLine } from './room-queue.ts'
 import {
   appendRoomMessage,
@@ -544,9 +544,9 @@ export class RoomTurns implements RoomTurnsLike {
       .map(id => byId.get(id))
       .filter((message): message is RoomMessage => message !== undefined && message.role === 'user')
     const lines = sent.map(message => message.text)
-    // Only the newest page counts: the notes go before all the lines, so the prompt still ends with what was typed.
+    // Only the newest page and screen count: the notes go before all the lines, so the prompt still ends with what was typed.
     // A slash command must stay first in its message.
-    const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : pageNote(sent.at(-1)?.page)}${lines.join('\n')}`
+    const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : messageNotes(sent.at(-1))}${lines.join('\n')}`
     const files = sent.flatMap(message => (message.files ?? []).map(file => file.id))
     const botId = (await getRoom(this.#deps.store, owner, roomId))?.member_bot_ids[0]
     return { text: botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`, files }

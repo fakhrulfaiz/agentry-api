@@ -137,16 +137,16 @@ const boundNote = (text: string): string => {
 
 /**
  * Absorb the CLI's final answer into the live steps when it was already shown as a message. An install note still
- * needs its own message, because DSH did not see it before the result.
+ * needs its own message, before the answer, so that the answer stays the last thing said.
  */
 export function finalizeRun(run: ExternalRun, answer: string, installNote?: string): ExternalRun {
   const lastMessage = [...(run.steps ?? [])].reverse().find((step): step is Extract<CodingStep, { kind: 'message' }> => step.kind === 'message' && step.parent === undefined)
   if (lastMessage?.text !== answer) {
-    return { ...run, answer: installNote === undefined ? answer : `${installNote}\n\n${answer}` }
+    return { ...run, answer: installNote === undefined || run.brain === true ? answer : `${installNote}\n\n${answer}` }
   }
   const steps = installNote === undefined
     ? run.steps
-    : [...(run.steps ?? []), { id: `item_${run.id}_install_note`, kind: 'message' as const, text: boundNote(installNote), at: lastMessage.at }]
+    : (run.steps ?? []).flatMap(step => step === lastMessage ? [{ id: `item_${run.id}_install_note`, kind: 'message' as const, text: boundNote(installNote), at: lastMessage.at }, step] : [step])
   const base: ExternalRun = { ...run }
   delete base.answer
   return { ...base, ...(steps === undefined ? {} : { steps }) }

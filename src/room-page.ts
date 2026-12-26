@@ -1,9 +1,10 @@
 /**
- * The Agentry page a bot chat message was sent from (the Ask Agentry drawer sends it), as one line for the model.
+ * What the person had open when they sent a bot a message, as lines for the model: the Agentry page (the Ask Agentry drawer
+ * sends it) and the screen beside the chat.
  * A title can hold text somebody else wrote, so it is cut to one short line that cannot close the note.
  */
 import { RoomInputError } from './room-routing.ts'
-import type { RoomPage } from './types.ts'
+import type { RoomMessage, RoomPage, RoomScreen } from './types.ts'
 
 const PATH_MAX = 300
 const TITLE_MAX = 120
@@ -31,4 +32,33 @@ export function parsePage(value: unknown): RoomPage | undefined {
 export function pageNote(page: RoomPage | undefined): string {
   if (page === undefined) return ''
   return `[Sent from the Agentry page ${page.path}${page.title === undefined ? '' : ` "${page.title}"`}. Background only: "this" or "here" may mean it.]\n`
+}
+
+const WINDOW = /^win_[\w-]{1,40}$/u
+
+/**
+ * @param value - `screen` of a request body.
+ * @throws RoomInputError when it is neither `{ kind: "desktop" }` nor `{ kind: "window", window, title?, computer? }`.
+ */
+export function parseScreen(value: unknown): RoomScreen | undefined {
+  if (value === undefined || value === null) return undefined
+  const { kind, window, title, computer } = (typeof value === 'object' ? value : {}) as Record<string, unknown>
+  if (kind === 'desktop') return { kind }
+  if (kind !== 'window' || typeof window !== 'string' || !WINDOW.test(window)) {
+    throw new RoomInputError('Field "screen" must be { kind: "desktop" } or { kind: "window", window, title, computer }')
+  }
+  const [name, place] = [title, computer].map(text => (typeof text === 'string' ? clean(text, TITLE_MAX) : ''))
+  return { kind, window, ...(name ? { title: name } : {}), ...(place ? { computer: place } : {}) }
+}
+
+/** Whether the bot may use that window is not decided here: the computer tools ask the person first (`computers/gate.ts`). */
+export function screenNote(screen: RoomScreen | undefined): string {
+  if (screen === undefined) return ''
+  if (screen.kind === 'desktop') return '[They chose your own desktop as the screen for this chat. Work there, unless the message names another place.]\n'
+  return `[They chose a window of their own computer as the screen for this chat: ${screen.window}${screen.title === undefined ? '' : ` "${screen.title}"`}${screen.computer === undefined ? '' : ` on "${screen.computer}"`}. Work there with the mcp__computer__* tools, unless the message names another place; no need to look for it first.]\n`
+}
+
+/** Both notes for one message. */
+export function messageNotes(message: Pick<RoomMessage, 'page' | 'screen'> | undefined): string {
+  return `${pageNote(message?.page)}${screenNote(message?.screen)}`
 }

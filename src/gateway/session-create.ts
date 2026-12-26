@@ -32,6 +32,7 @@ import { validateMountableTools } from '../mount-function-tools.ts'
 import { AgentsApiMcpConfigError } from '../mount-mcp-tools.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { validateBrainField } from '../coding/hand-over.ts'
 import { validateComputersField } from '../computers/computers.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { type AttachedFiles } from '../files/ingest.ts'
@@ -242,6 +243,8 @@ export class SessionCreate {
     if (resolved.screen !== undefined && resolved.screen !== null && typeof resolved.screen !== 'boolean') throw new AgentsApiRequestError('screen must be a boolean or null', 400, 'bad_request')
     const computersError = validateComputersField(resolved.computers)
     if (computersError) throw new AgentsApiRequestError(computersError, 400, 'bad_request')
+    const brainError = (resolved.brain as unknown) === 'default' ? 'Leave "agent.brain" out to follow the default' : validateBrainField(resolved.brain)
+    if (brainError) throw new AgentsApiRequestError(brainError, 400, 'bad_request')
 
     const sessionId = SessionId(`sess_${randomUUID().replaceAll('-', '')}`)
     let cwd: string
