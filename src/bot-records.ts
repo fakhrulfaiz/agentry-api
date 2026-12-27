@@ -12,7 +12,7 @@ import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { AGENTRY_BOT_HANDLE, AGENTRY_BOT_ID, BOT_KIND, isBotAgent } from './agent-kind.ts'
 import { createSavedAgent } from './agent-service.ts'
 import type { Store } from './store/store.ts'
-import type { BotComputer, BotComputerKind, BotMascotBody, BotMascotFace, BotPresence, BotProfile, BotUpdate } from './types.ts'
+import type { BotComputer, BotComputerKind, BotMascotBody, BotMascotFace, BotMascotTexture, BotPresence, BotProfile, BotUpdate } from './types.ts'
 
 export { BOT_KIND, isBotAgent } from './agent-kind.ts'
 
@@ -26,8 +26,12 @@ const GREETING_MAX_BYTES = 500
 const BOT_LIMIT = 100
 export const BOT_COMPUTER_KINDS: readonly BotComputerKind[] = ['own', 'desktop', 'shared', 'sandbox', 'server']
 const PRESENCES: ReadonlySet<string> = new Set<BotPresence>(['available', 'working', 'needs_you', 'paused'])
-export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet']
-export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful']
+export const BOT_MASCOT_BODIES: readonly BotMascotBody[] = ['pointer', 'orb', 'tile', 'capsule', 'drop', 'prism', 'comet',
+  'ghost', 'cat', 'bunny', 'bear', 'cloud', 'star', 'flower', 'cookie', 'heart', 'droid', 'egg', 'hexagon', 'sprout', 'mushroom', 'gem', 'pebble']
+export const BOT_MASCOT_FACES: readonly BotMascotFace[] = ['friendly', 'curious', 'focused', 'sleepy', 'playful', 'calm', 'wink', 'surprised', 'thoughtful',
+  'happy', 'laughing', 'cool', 'cheeky', 'smirk', 'shy', 'determined', 'grumpy', 'dreamy', 'starry', 'smitten', 'pixel', 'cyclops']
+
+export const BOT_MASCOT_TEXTURES: readonly BotMascotTexture[] = ['glossy', 'plush', 'clay', 'metal', 'spots', 'stripes']
 
 /** What the owner may change on the crowned Agentry bot; the rest of it is ours. */
 const CROWN_OPEN: ReadonlySet<string> = new Set(['presence', 'computer', 'environment_id', 'approval_mode', 'always_allow', 'record_screen'])
@@ -249,11 +253,14 @@ function validateAvatarPatch(patch: BotUpdate): void {
   if (patch.mascot_face !== undefined && !BOT_MASCOT_FACES.includes(patch.mascot_face)) {
     throw new BotInputError(`mascot_face must be one of: ${BOT_MASCOT_FACES.join(', ')}`)
   }
+  if (patch.mascot_texture !== undefined && !BOT_MASCOT_TEXTURES.includes(patch.mascot_texture)) {
+    throw new BotInputError(`mascot_texture must be one of: ${BOT_MASCOT_TEXTURES.join(', ')}`)
+  }
 }
 
 /** Validates every writable field again for callers that bypass the HTTP body parser. */
 function validateBotPatch(patch: BotUpdate): void {
-  for (const field of ['name', 'handle', 'icon', 'color', 'mascot_body', 'mascot_face'] as const) {
+  for (const field of ['name', 'handle', 'icon', 'color', 'mascot_body', 'mascot_face', 'mascot_texture'] as const) {
     const value: unknown = patch[field]
     if (value !== undefined && typeof value !== 'string') throw new BotInputError(`${field} must be a string`)
   }
@@ -376,6 +383,7 @@ export async function updateBotProfile(store: Store, owner: OwnerId, id: string,
   if (patch.color !== undefined) next.color = patch.color
   if (patch.mascot_body !== undefined) next.mascot_body = patch.mascot_body
   if (patch.mascot_face !== undefined) next.mascot_face = patch.mascot_face
+  if (patch.mascot_texture !== undefined) next.mascot_texture = patch.mascot_texture
   if (patch.icon !== undefined || patch.color !== undefined) {
     const agent = await store.agents.get(owner, id)
     if (agent === undefined) return undefined
