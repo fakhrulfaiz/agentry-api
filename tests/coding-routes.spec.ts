@@ -443,7 +443,8 @@ describe('sign-in and settings', () => {
 
 const run = (over: Partial<ExternalRun> = {}): ExternalRun => ({ id: 'run-1', object: 'external_run', session_id: 'sess_a', name: 'Claude Code', provider: 'claude-code', prompt: 'fix login', status: 'completed', created_at: 100, closed_at: 110, answer: 'Fixed it', unreported: true, ...over })
 
-describe('direct runs', () => {
+// A run takes about 1.5 s on GitHub's machines, and some tests make three.
+describe('direct runs', { timeout: 20_000 }, () => {
   it('does not start a model turn, announces the run, and records it for the next message', async () => {
     const h = await harness()
     await signInClaude(h)
