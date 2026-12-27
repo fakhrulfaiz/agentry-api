@@ -34,7 +34,8 @@ const numbered = (name: string, n: number): string => (n === 0 ? name : `${basen
 export function localWorkspace(cwd: string): Workspace {
   const reader = localReader(cwd)
   return {
-    read: path => reader.read('.', path),
+    // An agent often names a file by its full path; one outside the folder is refused by the reader.
+    read: path => reader.read('.', isAbsolute(path) ? relative(cwd, path) : path),
     async writeBeside(beside, name, bytes) {
       const root = await realpath(cwd)
       const dir = await realpath(dirname(resolve(root, beside)))
@@ -100,7 +101,10 @@ export function workspaceOf(provider: Pick<AgentrySandboxProvider, 'api'> | unde
 
 export function sandboxWorkspace(envd: EnvdClient, reader: FolderReader, workspace: string): Workspace {
   return {
-    read: path => reader.read(posix.dirname(path), posix.basename(path)),
+    read: (path) => {
+      const inside = posix.isAbsolute(path) ? posix.relative(workspace, path) : path
+      return reader.read(posix.dirname(inside), posix.basename(inside))
+    },
     async writeBeside(beside, name, bytes) {
       const dir = posix.resolve(workspace, posix.dirname(beside))
       for (let n = 0; n < 100; n++) {

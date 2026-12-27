@@ -42,7 +42,7 @@ export function mountProjectFile(agentCtx: Context, deps: ProjectFileDeps): void
   agentCtx.on('tools/pre-execute', (async (exec: { name: string; arguments: unknown }, next: () => Promise<unknown>): Promise<unknown> => {
     if (exec.name !== PROJECT_FILE_TOOL) return next()
     const args = (exec.arguments ?? {}) as { path?: unknown; name?: unknown; replace?: unknown }
-    const text = `${args.replace === true ? 'Replace' : 'Add'} "${nameOf(args)}" in the files of project "${deps.project}"`
+    const text = args.replace === true ? `Replace "${nameOf(args)}" in the files of project "${deps.project}"` : `Add "${nameOf(args)}" to the files of project "${deps.project}"`
     return { kind: 'ask' as const, reason: text, displayReason: { en: text } }
   }) as never)
 }

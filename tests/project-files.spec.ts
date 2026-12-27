@@ -1,8 +1,9 @@
 /** A project's instructions and files: who may read them, what a chat is told, and the copy in a sandbox. */
+import { localWorkspace } from '../src/mount-convert-file.ts'
 import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { SandboxApi } from '@agentry/sandbox/client'
 import type { Context } from '@deepseek-ai/cordis'
 import { ownerId } from '../src/auth/authenticator.ts'
@@ -106,4 +107,17 @@ it('asks before a chat replaces a file, also when it may edit by itself', () => 
 it('lets Claude Code in its locked room read the project and not change it', () => {
   const args = roomArguments({ state: '/s', workspace: '/w', readable: '/p', programs: {} }, '/w')
   expect(args.join(' ')).toContain('--ro-bind-try /p /p')
+})
+
+describe('the file an agent names', () => {
+  it('is read by its full path too, but only inside the chat\'s folder', async () => {
+    const cwd = await mkdtemp(join(tmpdir(), 'chat-'))
+    await writeFile(join(cwd, 'summary.md'), 'teal')
+    const { read } = localWorkspace(cwd)
+    expect(Buffer.from(await read(join(cwd, 'summary.md'))).toString()).toBe('teal')
+    expect(Buffer.from(await read('summary.md')).toString()).toBe('teal')
+    await expect(read('/etc/hostname')).rejects.toThrow()
+    await expect(read(`${cwd}-other/summary.md`)).rejects.toThrow()
+    await rm(cwd, { recursive: true })
+  })
 })
