@@ -57,12 +57,6 @@
   config:
     enabled: false
 
-# Search in all chats (`GET /agents/search`): DSH's own index, off by default. It is made with the first search and kept.
-- id: session-query-sqlite
-  config:
-    path: !!js dshHomePath('agentry', 'search.db')
-    openAt: first-search
-
 # Composio Connect, profile-wide fallback for single-user setups: one MCP server,
 # tools appear as mcp__composio__*. The consumer key stays in the harness
 # environment (COMPOSIO_API_KEY), never in agent records or session config.

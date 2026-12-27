@@ -1,6 +1,6 @@
 /**
  * Search in the messages of all chats of one owner: `GET /agents/search`. The index is DSH's own
- * (`dsh-session-query-sqlite`, switched on in `cordis.patch.yml`): it opens with the first search and reads only chats that
+ * (`dsh-session-query-sqlite`, through `search-index.ts`): it opens with the first search and reads only chats that
  * changed since. DSH matches whole words written together, so several words are also looked up one by one here.
  */
 import type { SessionQueryEngine, SessionSearchHit } from '@deepseek-ai/dsh-session-query'
@@ -38,7 +38,7 @@ export function wordsOf(query: string): string[] {
 }
 
 export interface ChatSearchDeps {
-  query: () => Pick<SessionQueryEngine, 'searchSessions'>
+  query: () => Promise<Pick<SessionQueryEngine, 'searchSessions'>>
   store: () => Pick<Store, 'sessions'>
   /** Titles of bot chats, by room id. */
   roomTitles: (owner: OwnerId) => Promise<ReadonlyMap<string, string>>
@@ -82,7 +82,7 @@ export class ChatSearch {
 
   /** The words together as typed first, then chats that have each of them somewhere. */
   async #hits(ids: string[], text: string, words: string[]): Promise<SessionSearchHit[]> {
-    const search = async (query: string): Promise<readonly SessionSearchHit[]> => (await this.#deps.query().searchSessions({
+    const search = async (query: string): Promise<readonly SessionSearchHit[]> => (await (await this.#deps.query()).searchSessions({
       query, limit: PAGE, sessionFilters: [{ kind: 'id', values: ids as never }], eventFilters: [{ kind: 'type', values: MESSAGES }],
     })).items
     const together = await search(text)
@@ -109,14 +109,21 @@ export class ChatSearch {
 }
 
 /** `GET /agents/search?q=&limit=`. */
-export function searchRoute(search: () => ChatSearch): Route {
+export function searchRoute(search: () => ChatSearch, logger: () => { warn(message: string): void }): Route {
   return {
     method: 'GET', pattern: '/agents/search',
     handler: async (_req, res, url, _params, p) => {
       const q = (url.searchParams.get('q') ?? '').trim()
       if (q === '' || q.length > SEARCH_LIMITS.query) return writeRequestError(res, new AgentsApiRequestError(`"q" must have 1 to ${String(SEARCH_LIMITS.query)} characters`, 400, 'invalid_value'))
       const limit = Number(url.searchParams.get('limit') ?? 20)
-      json(res, 200, { object: 'list', data: await search().find(p.owner, q, Number.isInteger(limit) ? Math.min(Math.max(limit, 1), SEARCH_LIMITS.results) : 20) })
+      let data: FoundChat[]
+      try {
+        data = await search().find(p.owner, q, Number.isInteger(limit) ? Math.min(Math.max(limit, 1), SEARCH_LIMITS.results) : 20)
+      } catch (error) {
+        logger().warn(`search: ${error instanceof Error ? error.message : String(error)}`)
+        return writeRequestError(res, new AgentsApiRequestError('Search does not work right now; the reason is in the API\'s log', 503, 'search_unavailable'))
+      }
+      json(res, 200, { object: 'list', data })
     },
   }
 }

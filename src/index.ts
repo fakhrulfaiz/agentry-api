@@ -85,6 +85,7 @@ import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
+import { searchIndex } from './history/search-index.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { ToolCallStreamer } from './history/tool-stream.ts'
@@ -781,7 +782,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
-    sessionSearch: () => ctx.sessionQuery,
+    sessionSearch: searchIndex(ctx, (ctx.get('dshHomePath') as unknown as (...parts: string[]) => string)('agentry', 'search.db')),
   })
 
   ctx.effect(() => () => {

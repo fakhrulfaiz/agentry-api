@@ -1,6 +1,7 @@
 /** `GET /agents/search`: titles first, then messages; only the caller's own chats. */
 import { describe, expect, it } from 'vitest'
 import { ChatSearch, wordsOf } from '../src/history/search.ts'
+import { readableChats } from '../src/history/search-index.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
 
 const ME = ownerId('me')
@@ -18,7 +19,7 @@ const query = {
   },
 }
 const search = new ChatSearch({
-  query: () => query as never, roomTitles: async () => new Map([['r1', 'Dreams with Wren']]),
+  query: async () => query as never, roomTitles: async () => new Map([['r1', 'Dreams with Wren']]),
   store: () => ({ sessions: { list: async ({ owner }: { owner: string }) => ({ data: ROWS.filter(row => row.ownerId === owner), nextCursor: null }) } }) as never,
 })
 
@@ -37,5 +38,23 @@ describe('search in all chats', () => {
     expect(await search.find(ME, 'papaya', 2)).toHaveLength(2)
     expect(await search.find(ME, '"*" -', 5)).toEqual([])
     expect(wordsOf('Café  "OR" café')).toEqual(['cafe', 'or'])
+  })
+})
+
+describe('a stored chat that cannot be read', () => {
+  it('counts as one without messages, and the others are still read', async () => {
+    const warned: string[] = []
+    const good = { header: { id: 'good' }, inheritedEventCount: 0, read: async () => ({ events: ['hello'] }), close: async () => undefined }
+    const chats = readableChats({
+      list: async () => ['good', 'old', 'torn'].map(id => ({ header: { id }, revision: '1' })),
+      open: async (id: string) => {
+        if (id === 'old') throw new Error('migration refused')
+        return id === 'good' ? good : { ...good, read: async () => { throw new Error('torn') } }
+      },
+    } as never, message => warned.push(message))
+    await chats.list()
+    const read = async (id: string): Promise<unknown> => (await (await chats.open(id as never, 'read')).read(0)).events
+    expect([await read('good'), await read('old'), await read('torn'), await read('old')]).toEqual([['hello'], [], [], []])
+    expect(warned).toHaveLength(2)
   })
 })
