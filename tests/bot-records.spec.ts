@@ -68,6 +68,8 @@ describe('bot records', () => {
 
     const changed = await updateBotProfile(store, owner, bot.id, { icon: 'mail', color: 'teal' })
     expect(changed).toMatchObject({ icon: 'mail', color: 'teal' })
+    expect(await updateBotProfile(store, owner, bot.id, { mascot_body: 'ghost', mascot_face: 'cool', mascot_texture: 'plush' })).toMatchObject({ mascot_body: 'ghost', mascot_face: 'cool', mascot_texture: 'plush' })
+    await expect(updateBotProfile(store, owner, bot.id, { mascot_texture: 'gold' as never })).rejects.toThrow('mascot_texture must be one of')
     expect((await store.agents.get(owner, bot.id))?.metadata).toMatchObject({
       icon: 'mail', color: 'teal', kind: 'bot',
     })

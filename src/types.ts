@@ -295,7 +295,10 @@ export interface OAIAgent {
 /** Presence shown on a bot's contact card. */
 export type BotPresence = 'available' | 'working' | 'needs_you' | 'paused'
 export type BotMascotBody = 'pointer' | 'orb' | 'tile' | 'capsule' | 'drop' | 'prism' | 'comet'
+  | 'ghost' | 'cat' | 'bunny' | 'bear' | 'cloud' | 'star' | 'flower' | 'cookie' | 'heart' | 'droid' | 'egg' | 'hexagon' | 'sprout' | 'mushroom' | 'gem' | 'pebble'
+export type BotMascotTexture = 'glossy' | 'plush' | 'clay' | 'metal' | 'spots' | 'stripes'
 export type BotMascotFace = 'friendly' | 'curious' | 'focused' | 'sleepy' | 'playful' | 'calm' | 'wink' | 'surprised' | 'thoughtful'
+  | 'happy' | 'laughing' | 'cool' | 'cheeky' | 'smirk' | 'shy' | 'determined' | 'grumpy' | 'dreamy' | 'starry' | 'smitten' | 'pixel' | 'cyclops'
 
 /**
  * A bot's social layer. The bot itself is an agent row marked `metadata.kind =
@@ -321,6 +324,8 @@ export interface BotProfile {
   mascot_body?: BotMascotBody
   /** Agentry mascot face design. */
   mascot_face?: BotMascotFace
+  /** What the mascot's body is made of; without it, glossy. */
+  mascot_texture?: BotMascotTexture
   presence: BotPresence
   /** The server this bot was moved to; it is paused here. */
   moved_to?: string
@@ -394,6 +399,8 @@ export interface BotUpdate {
   color?: string
   mascot_body?: BotMascotBody
   mascot_face?: BotMascotFace
+  /** What the mascot's body is made of; without it, glossy. */
+  mascot_texture?: BotMascotTexture
   presence?: BotPresence
   contact_scope?: string[] | null
 }

@@ -12418,11 +12418,15 @@ components:
         mascot_body:
           description: Agentry mascot body silhouette selected by the bot owner.
           type: string
-          enum: [pointer, orb, tile, capsule, drop, prism, comet]
+          enum: [pointer, orb, tile, capsule, drop, prism, comet, ghost, cat, bunny, bear, cloud, star, flower, cookie, heart, droid, egg, hexagon, sprout, mushroom, gem, pebble]
         mascot_face:
           description: Agentry mascot face style selected by the bot owner.
           type: string
-          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful]
+          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful, happy, laughing, cool, cheeky, smirk, shy, determined, grumpy, dreamy, starry, smitten, pixel, cyclops]
+        mascot_texture:
+          description: What the mascot's body is made of. Without it, glossy.
+          type: string
+          enum: [glossy, plush, clay, metal, spots, stripes]
         presence:
           type: string
           enum: [available, working, needs_you, paused]
@@ -12608,10 +12612,14 @@ components:
           type: string
         mascot_body:
           type: string
-          enum: [pointer, orb, tile, capsule, drop, prism, comet]
+          enum: [pointer, orb, tile, capsule, drop, prism, comet, ghost, cat, bunny, bear, cloud, star, flower, cookie, heart, droid, egg, hexagon, sprout, mushroom, gem, pebble]
         mascot_face:
           type: string
-          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful]
+          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful, happy, laughing, cool, cheeky, smirk, shy, determined, grumpy, dreamy, starry, smitten, pixel, cyclops]
+        mascot_texture:
+          description: What the mascot's body is made of. Without it, glossy.
+          type: string
+          enum: [glossy, plush, clay, metal, spots, stripes]
         presence:
           type: string
           enum: [available, working, needs_you, paused]
