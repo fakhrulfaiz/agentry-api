@@ -61,7 +61,7 @@ import { createBotMounters } from '../bots-mounters.ts'
 import { resolveBotContacts } from '../bot-contacts.ts'
 import { botTargets } from '../mount-bot-relay.ts'
 import { delegateActivation, type DelegateStart } from '../mount-delegate-tools.ts'
-import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool } from '../types.ts'
+import type { OAIAgent, OAIEnvironmentConfig, OAIFunctionTool, SessionConfig } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { mintEventId } from '../bridge.ts'
 import { BOT_SETTINGS } from '../bot-settings-tools.ts'
@@ -343,6 +343,15 @@ export class SessionSetup {
       workspace,
       start: () => this.host.startBrowserRelay(api(owner as OwnerId).envd(sandboxId), browserPorts.portOf(sandboxId, sessionId), this.host.browserLive.intervalMs, recordingsDirOf(workspace)),
     })
+  }
+
+  /** What a bot's chat is told, for an agent that answers as the bot; `undefined` for every other chat. */
+  async botBrief(owner: OwnerId, { agent, environment, metadata }: Pick<SessionConfig, 'agent' | 'environment' | 'metadata'>): Promise<{ about: string[]; said: string | undefined } | undefined> {
+    const { room_id: roomId, bot_id: botId } = metadata
+    return isBotAgent(agent) ? this.setupHost(agent, owner).bots?.brief({
+      owner, agent, environmentId: environment.type === 'sandbox' ? environment.environment_id : undefined,
+      ...(roomId !== undefined && botId !== undefined ? { roomContext: { roomId, botId } } : {}),
+    }) : undefined
   }
 
   /**

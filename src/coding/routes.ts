@@ -64,6 +64,8 @@ export interface CodingTool {
   signed_in_here?: boolean
   /** As a chat's brain it needs no sandbox on this server (`room.ts`). */
   without_sandbox?: true
+  /** As a chat's or bot's brain it answers in the chat itself, with the tools, apps and skills of that agent or bot. */
+  in_chat?: true
   /** Epoch seconds of the stored sign-in; `null` when signed out. */
   updated_at: number | null
   /** The default model; `null` for the tool's own. */
@@ -90,6 +92,7 @@ export interface CodingToolsDeps {
   secrets: OwnerSecrets
   /** Whether a tool answers in a chat that has no sandbox. Absent: none does. */
   withoutSandbox?: (tool: CodingToolId) => Promise<boolean>
+  answersInChat?: (tool: CodingToolId) => boolean
   /** The owner's own ACP agents, listed after the tools above and run on This computer. Absent: none. */
   customAgents?: CustomAgents
   settings: CodingSettings
@@ -178,6 +181,7 @@ export class CodingToolsApi {
       name: sandboxAdapter(tool)?.name ?? tool,
       signed_in: status.configured,
       ...(await this.deps.withoutSandbox?.(tool) === true ? { without_sandbox: true as const } : {}),
+      ...(this.deps.answersInChat?.(tool) === true ? { in_chat: true as const } : {}),
       ...(here === undefined ? {} : { installed: here.path !== undefined, signed_in_here: here.signedIn }),
       sign_in: keyed === undefined ? this.deps.signIns.get(tool)?.kind ?? 'terminal' : 'key',
       ...(keys === undefined ? {} : { keys }),

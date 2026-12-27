@@ -63,6 +63,10 @@ export interface RunHost {
 
 export interface RunInput {
   task: string
+  /** What the chat it answers in is about, beside the task: instructions, notes. Never set on Windows. */
+  about?: string
+  /** The program in this sandbox is too old for what was asked of it first ({@link RunOutcome} `old_program`). */
+  isOldProgram?: boolean
   cwd: string
   model?: string
   /** The tool's own session id to continue; absent for a fresh run. */
@@ -104,7 +108,7 @@ export interface RunIo {
 export interface RunOutcome {
   ok: boolean
   answer: string
-  failure?: 'limit' | 'signed_out' | 'lost_session' | 'other'
+  failure?: 'limit' | 'signed_out' | 'lost_session' | 'old_program' | 'other'
   /** A sentence for the user, safe to show (never output of the tool beyond its own error text). */
   detail?: string
 }

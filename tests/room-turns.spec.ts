@@ -604,6 +604,22 @@ describe('room turns', () => {
     expect(retarget).toHaveBeenCalledWith(h.owner, 'sess_1', 'other/model')
   })
 
+  it('gives the chat the bot\'s brain before the turn, and says why when that brain has no place', async () => {
+    const settle = vi.fn(async () => true)
+    const h = await harness({ settleBrain: settle })
+    const { profile } = await h.bot('Ada', 'ada')
+    const room = await createRoom(h.store, h.owner, { kind: 'dm', member_bot_ids: [profile.id] })
+    h.setDuringTurn(() => { h.emit({ type: 'agent.session.item.done', item: { id: 'item_helper', type: 'message', role: 'assistant', parent_call_id: 'call_1', content: [{ type: 'output_text', text: 'to my boss only' }] } }) })
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'first')).id)
+    expect(settle).toHaveBeenCalledWith(h.owner, 'sess_1')
+    expect((await listRoomMessages(h.store, h.owner, room.id)).map(message => message.text)).not.toContain('to my boss only')
+
+    settle.mockRejectedValueOnce(new Error('Claude Code has no place to work here.'))
+    await h.turns.run(h.owner, room.id, profile.id, (await line(h.store, h.owner, room.id, 'second')).id)
+    expect(h.sent).toHaveLength(1)
+    expect((await listRoomMessages(h.store, h.owner, room.id)).at(-1)).toMatchObject({ role: 'activity', text: 'Ada could not finish this turn: Claude Code has no place to work here.' })
+  })
+
   it('reads a social-prompt edit on the next turn without rewriting an earlier reply', async () => {
     const h = await harness()
     const { profile } = await h.bot('Ada', 'ada', 'old social text')

@@ -183,7 +183,7 @@ export class SessionRoutes {
     const error = validateBrainField(brain)
     if (error !== undefined) throw new AgentsApiRequestError(error, 400, 'bad_request')
     const agent = settleChatBrain({ ...config.agent, brain }, {
-      mounted: this.host.chatBrains, hasPlace: brain !== null && await this.host.brainPlace(owner, config.environment), isBotChat: isBotAgent(config.agent) || config.metadata['bot_id'] !== undefined,
+      mounted: this.host.chatBrains, hasPlace: brain !== null && await this.host.brainPlace(owner, config.environment, isBotAgent(config.agent) || config.metadata['bot_id'] !== undefined),
     })
     if (brain !== null && brainRoute(agent) === undefined) throw new AgentsApiRequestError('This chat cannot move to that agent. Start a new chat with it.', 400, 'model_switch_unsupported')
     return agent
@@ -328,7 +328,7 @@ export class SessionRoutes {
     const settling = (): boolean => false
     if (await hasOpenWork({ open: this.host.openDelegations, settling, store: this.host.store }, row.ownerId as OwnerId, row.id)) return
     await this.stopLiveAgent(row.id)
-    this.host.sessionRegistry.delete(row.id)
+    this.host.sessionRegistry.unload(row.id)
   }
 
   /**

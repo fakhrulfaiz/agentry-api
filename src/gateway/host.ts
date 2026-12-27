@@ -119,7 +119,7 @@ export interface GatewayHost {
   /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `@agentry/brains`. */
   readonly chatBrains: ReadonlySet<string>
   /** Whether such an agent has a place to work in this environment: a sandbox, or a room on the server for a chat without one. */
-  readonly brainPlace: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined) => Promise<boolean>
+  readonly brainPlace: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, isBotChat?: boolean) => Promise<boolean>
   /** The outside agent the owner's default names, if it names one. */
   readonly defaultRunsOn: (owner: OwnerId) => Promise<OutsideDefault | undefined>
   /** The agent, on the owner's default when it is one that follows it and has not chosen where it runs. */

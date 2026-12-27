@@ -83,7 +83,9 @@ export function claudeCodeAdapter(): CodingAdapter {
         ...(input.model === undefined ? [] : ['--model', input.model]),
         ...(input.host === undefined ? [] : CONTROL_ARGS),
         // One note for what the host lends (the flag is given once), on one line: a `claude.cmd` cannot carry a line break.
-        ...(sdkServers(input.host).length === 0 && input.screen === undefined ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE, input.screen?.note].filter(note => note !== undefined).join(' ')]),
+        ...(sdkServers(input.host).length === 0 && input.screen === undefined && input.about === undefined ? [] : ['--append-system-prompt', [[input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE, input.screen?.note].filter(note => note !== undefined).join(' '), input.about].filter(Boolean).join('\n\n')]),
+        // Else Claude Code keeps to what it was told when the session began, whatever is passed later.
+        ...(input.about === undefined || input.isOldProgram === true ? [] : ['--system-prompt-snapshot', 'off']),
         // The variadic flags last, so they cannot take a later argument; `screen.args` ends with `--mcp-config` and takes ours after it.
         ...(input.screen?.args ?? []),
         ...sdkArgs(sdkServers(input.host)).slice(input.screen === undefined ? 0 : 1),
@@ -147,6 +149,7 @@ export function claudeCodeAdapter(): CodingAdapter {
       // A window the tool rejected is the reason only when the run did not finish.
       if (result !== undefined) return outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)
       if (rejected !== undefined) return { ok: false, answer: '', failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${rejected.resetsAt === null ? '' : `, ${resetWords(rejected.resetsAt)}`}.` }
+      if (input.isOldProgram !== true && /unknown option '--system-prompt-snapshot'/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'old_program' }
       if (/No conversation found with session ID/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'lost_session' }
       return { ok: false, answer: '', failure: 'other' }
     },

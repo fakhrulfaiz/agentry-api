@@ -261,7 +261,7 @@ export class SessionCreate {
       if (error instanceof AgentsApiRequestError) throw error
       throw new AgentsApiRequestError(errorMessage(error), 400, 'bad_request')
     }
-    resolved = settleChatBrain(resolved, { mounted: this.host.chatBrains, hasPlace: resolved.brain != null && await this.host.brainPlace(owner, environment), isBotChat: isBotAgent(resolved) || body.metadata?.['bot_id'] !== undefined })
+    resolved = settleChatBrain(resolved, { mounted: this.host.chatBrains, hasPlace: resolved.brain != null && await this.host.brainPlace(owner, environment, isBotAgent(resolved) || body.metadata?.['bot_id'] !== undefined) })
     assertChatModel(await this.host.store.modelKinds.all(), this.host.outside.modelId(resolved))
     const agentOptions = await this.agentOptionsFor(resolved)
     if (resolved.reasoning?.effort != null) {
@@ -506,7 +506,7 @@ export class SessionCreate {
       this.host.handles.set(row.id, handle)
       this.host.pendingBySession.set(row.id, pending)
     } catch (error: unknown) {
-      this.host.sessionRegistry.delete(row.id)
+      this.host.sessionRegistry.unload(row.id)
       throw error
     }
     this.host.recordStatus(row.id, projector.status, projector.error)

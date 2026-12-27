@@ -57,7 +57,7 @@ import { isBotAgent } from './agent-kind.ts'
 import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-target.ts'
 import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
-import { CHAT_BRAINS, chatBrain, type Brains } from './coding/chat-brain.ts'
+import { brainRoute, CHAT_BRAINS, chatBrain, type Brains } from './coding/chat-brain.ts'
 import { Rooms } from './coding/room.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
 import { pausedBotName } from './bot-records.ts'
@@ -87,7 +87,7 @@ import { SessionFiles } from './ops/session-files.ts'
 import { ScheduleApi } from './schedules.ts'
 import { CommandsApi, type CommandService, type CommandTarget } from './commands.ts'
 import { toolImageSource } from './files/tool-images.ts'
-import { openAttached } from './files/attached.ts'
+import { openAttached, type AttachmentsPort } from './files/attached.ts'
 import { AttachmentIngest, type AttachedFiles } from './files/ingest.ts'
 import { FilesApi, uploadedFileSource } from './files/api.ts'
 import type { FileSource } from './files/content.ts'
@@ -455,9 +455,10 @@ export class AgentsGateway {
       direct: (owner, room, message) => g.roomDirect?.handle(owner, room, message) ?? Promise.resolve(undefined),
       refreshSession: async (owner, sessionId) => {
         await g.sessionRoutes.stopLiveAgent(sessionId)
-        g.sessionRegistry.delete(sessionId)
+        g.sessionRegistry.unload(sessionId)
         await refreshSessionAgent(g.store, owner, sessionId)
       },
+      settleBrain: (owner, sessionId) => g.settleBotBrain(owner, sessionId),
       subscribe: (sessionId, listener) => g.sessionRegistry.subscribe(sessionId, listener as never),
       openDelegations: g.openDelegations,
       stopCodingRun: async (owner, sessionId, runId) => { await g.kanbanCoding?.stop(owner, sessionId, runId) },
@@ -850,7 +851,8 @@ export class AgentsGateway {
             const cwd = row === undefined ? undefined : this.sessionRegistry.get(chat)?.workspace ?? await this.history.workspace(chat)
             if (row === undefined || cwd === undefined) return undefined
             const { agent } = configOf(row)
-            return { owner: row.ownerId, cwd, agent, sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), notes: await agentNotesText(this.store, row.ownerId, agent) }
+            const [bot, notes] = await Promise.all([this.sessionSetup.botBrief(row.ownerId, configOf(row)), agentNotesText(this.store, row.ownerId, agent)])
+            return { owner: row.ownerId, cwd, agent, sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), about: [...bot?.about ?? [], ...(notes === undefined ? [] : [notes])], said: bot?.said }
           },
           rooms: this.hasRooms ? this.rooms : undefined,
           keepPlan: (owner, id, plan) => codingSettings.recordPlan(owner as OwnerId, id, plan, Math.floor(Date.now() / 1000)),
@@ -871,12 +873,11 @@ export class AgentsGateway {
     this.roomDirect = new RoomDirect({
       store: () => this.store,
       signedIn: owner => signedInTools(owner),
-      // A bot's own brain wins (null: Agentry's loop on purpose); a bot with none follows the owner's default.
       // A chat that already runs on an outside agent stays there, and so does a bot that chose one.
       brainOf: async (owner, botId, roomId) => {
-        const agent = await this.store.agents.get(owner, botId)
-        const brain = agent !== undefined && hasChosen(agent) ? agent.brain ?? undefined : toolBrain((await codingSettings.read(owner as OwnerId).catch(() => undefined))?.default_brain)
-        if (brain === undefined) return undefined
+        const brain = await this.botBrain(owner, botId)
+        // One that answers in the chat takes the bot's own turn.
+        if (brain === undefined || this.botAsksInChat(brain.tool)) return undefined
         const chats = await this.store.sessions.list({ owner, metadata: { room_id: roomId, bot_id: botId }, limit: 50 })
         const chat = chats.data.find(isRoomChatSession)
         return chat?.body != null && runsOutside(chat.body.agent) ? undefined : brain
@@ -899,6 +900,7 @@ export class AgentsGateway {
     const customAgents = new CustomAgents(this.ownerSecrets)
     const codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
+      answersInChat: tool => this.botAsksInChat(tool),
       withoutSandbox: async tool => this.chatBrains.has(tool) && this.hasRooms && this.rooms.has(tool) && this.rooms.works(),
       ...(this.hasRooms && process.platform === 'linux' ? { programs: { state: (tool: CodingToolId) => this.rooms.state(tool), install: (tool: CodingToolId) => { this.rooms.install(tool) }, remove: (tool: CodingToolId) => this.rooms.remove(tool), mayChange: isAdmin } } : {}),
       ...(coding === undefined ? {} : { customAgents }),
@@ -1044,6 +1046,7 @@ export class AgentsGateway {
       warn: message => this.ctx.logger.warn(message),
     })
     const attachments = options.attachments ?? (() => undefined)
+    this.attachments = attachments
     this.sandboxChanges = new SandboxChanges({
       target: sessionId => this.sandboxTarget(sessionId),
       warn: message => this.ctx.logger.warn(message),
@@ -1362,7 +1365,7 @@ export class AgentsGateway {
       standInModel: () => g.modelProviders.standIn(),
       get outside() { return g.outside },
       get chatBrains() { return g.chatBrains },
-      brainPlace: (owner, environment) => g.brainPlace(owner, environment),
+      brainPlace: (owner, environment, isBotChat) => g.brainPlace(owner, environment, isBotChat),
       defaultRunsOn: owner => g.defaultRunsOn(owner),
       withDefault: (owner, agent) => g.withDefault(owner, agent),
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
@@ -1499,10 +1502,21 @@ export class AgentsGateway {
     if (id === undefined || services.get(id) === undefined) throw new AgentsApiRequestError(`${services.notConnected(id).message}. This chat cannot run until it is connected again.`, 409, 'sandbox_service_not_connected')
   }
 
+  private attachments: () => AttachmentsPort | undefined = () => undefined
+
   /** A live chat's own tools for one run of an agent brain. */
   private chatTools(sessionId: string, runId: string, signal: AbortSignal): AgentryCall | undefined {
     const running = this.ctx.agents.get(SessionId(sessionId))
-    return running === undefined ? undefined : agentryTools({ ctx: this.ctx, agent: running, sessionId, runId, signal, ask: (id, request) => this.approvals.ask(id, request) })
+    return running === undefined ? undefined : agentryTools({
+      ctx: this.ctx, agent: running, sessionId, runId, signal, ask: (id, request) => this.approvals.ask(id, request),
+      // A bot hands work to other bots; a helper of the agent's own cannot be one of them.
+      ...(isBotAgent(this.sessionRegistry.get(sessionId)?.projector.base.agent ?? {}) ? { also: ['delegate'] } : {}),
+      picture: async (attachment) => {
+        const stored = await this.attachments()?.readImage(attachment)
+        if (stored === undefined) throw new Error('no attachment store')
+        return { data: stored.data, mediaType: stored.ref.mediaType }
+      },
+    })
   }
 
   /** What bots ask of the sandbox services. Without a list of them there is the one provider, or none. */
@@ -2021,7 +2035,9 @@ export class AgentsGateway {
   private async withDefault(owner: OwnerId, agent: OAIAgent): Promise<OAIAgent> {
     if (!isBotAgent(agent) || hasChosen(agent)) return agent
     const standard = await this.defaultRunsOn(owner)
-    return standard === undefined ? agent : { ...agent, ...standard }
+    if (standard !== undefined) return { ...agent, ...standard }
+    const brain = await this.botBrain(owner, agent.id)
+    return brain === undefined ? agent : { ...agent, brain }
   }
 
   /** Brings a session's agent to life for a message; a live one that mounted an older view of the coding tools is first replaced when nothing is running in it. */
@@ -2050,7 +2066,8 @@ export class AgentsGateway {
       const row = await this.store.sessions.get(sessionId, 'any')
       // Inside the `try`: the refusal is raised as a `schedule_failed` problem, so a skipped run is seen.
       if (row !== undefined) await this.assertNotPaused(row.ownerId, row.body?.metadata['bot_id'] ?? row.agentId)
-      await this.usage.checkSession(sessionId, { problem: true })
+      // A brain answers on the person's own plan.
+      if (row?.body == null || brainRoute(configOf(row).agent) === undefined) await this.usage.checkSession(sessionId, { problem: true })
       if (row !== undefined) await this.sessionRoutes.refreshIfStale(row)
       // A scheduled delivery counts as a message of a person for the coding-run limit.
       codingHost()?.budget.reset(sessionId)
@@ -2215,14 +2232,50 @@ export class AgentsGateway {
     return this.hasRooms && this.rooms.has(tool) ? await this.rooms.program(tool).catch(() => undefined) : undefined
   }
 
-  private async brainPlace(owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<boolean> {
-    if (environment === undefined || environment.type === 'none' || environment.type === 'local') {
-      // Only a folder Agentry made for the person: the agent may change all of it.
-      const folder = environment?.type === 'local' ? environment.workspace_directory : undefined
-      const home = join(resolve(this.workspacesRoot), directorySegment(owner, 'owner')) + sep
-      return this.hasRooms && (folder === undefined || resolve(folder).startsWith(home)) && this.rooms.has('claude-code') && await this.rooms.works()
+  /** What a bot answers with: its own choice (null: Agentry's loop on purpose), else the owner's default. */
+  private async botBrain(owner: OwnerId, botId: string): Promise<{ tool: string; model?: string | null } | undefined> {
+    const agent = await this.store.agents.get(owner, botId)
+    if (agent !== undefined && hasChosen(agent)) return agent.brain ?? undefined
+    return toolBrain((await new CodingSettings(this.ownerSecrets).read(owner).catch(() => undefined))?.default_brain)
+  }
+
+  /** Not in the desktop app: there a bot's brain works beside the chat (`room-direct.ts`), on this computer too. */
+  private botAsksInChat(tool: string): boolean { return this.hasRooms && this.chatBrains.has(tool) }
+
+  private async settleBotBrain(owner: OwnerId, sessionId: string): Promise<boolean> {
+    const row = await this.store.sessions.get(sessionId, owner)
+    if (row?.body == null) return false
+    const { agent, environment } = configOf(row)
+    if (runsOutside(agent)) return false
+    const wanted = await this.botBrain(owner, agent.id)
+    const brain = wanted !== undefined && this.botAsksInChat(wanted.tool) ? wanted : undefined
+    const now = brainRoute(agent) === undefined ? undefined : agent.brain
+    if (now?.tool === brain?.tool && (now?.model ?? null) === (brain?.model ?? null)) return brain !== undefined
+    if (brain !== undefined && !await this.brainPlace(owner, environment, true)) {
+      const name = ADAPTERS.get(brain.tool as CodingToolId)?.name ?? brain.tool
+      throw new AgentsApiRequestError(`${name} has no place to work here. Install it under Plugins, then Connect agents, or give this bot a sandbox.`, 409, 'brain_needs_place')
     }
-    return this.sandboxEnvironmentOf(owner, environment)
+    const next: OAIAgent = { ...agent, brain: brain === undefined ? null : { tool: brain.tool, model: brain.model ?? null, in_chat: true } }
+    // Set up anew: with a brain the chat has no Vault secrets (`own-sandbox.ts`). Not while something it handed over still runs, whose result would be lost.
+    if (!this.openDelegations.isOpen(sessionId)) {
+      await this.sessionRoutes.stopLiveAgent(sessionId)
+      this.sessionRegistry.unload(sessionId)
+    }
+    const updated = await this.store.sessions.update(sessionId, owner, { model: this.outside.modelId(next), body: { ...configOf(row), agent: next } })
+    if (!updated) return false
+    await this.sessionRoutes.applyLiveModel(updated, next, null)
+    this.sessionRegistry.applyConfig(sessionId, configOf(updated))
+    return brain !== undefined
+  }
+
+  private async brainPlace(owner: OwnerId, environment: OAIEnvironmentConfig | undefined, isBotChat = false): Promise<boolean> {
+    if (isBotChat && !this.hasRooms) return false
+    const record = environment?.type === 'sandbox' && environment.environment_id !== undefined ? await this.store.environments.get(owner, environment.environment_id) : undefined
+    if (environment?.type === 'sandbox' && record?.provider !== 'host') return this.sandboxEnvironmentOf(owner, environment)
+    // Only a folder Agentry made for the person: the agent may change all of it.
+    const folder = record?.provider_metadata['workspace_directory'] ?? (environment?.type === 'local' ? environment.workspace_directory : undefined)
+    const home = join(resolve(this.workspacesRoot), directorySegment(owner, 'owner')) + sep
+    return this.hasRooms && (folder === undefined || resolve(folder).startsWith(home)) && this.rooms.has('claude-code') && await this.rooms.works()
   }
 
   /** Whether a session environment is an Agentry Sandbox environment. */

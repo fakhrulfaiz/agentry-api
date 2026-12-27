@@ -68,6 +68,8 @@ export interface CodingRunOptions {
   into?: RunListener
   /** The tool's own session to go on with, for a run with {@link into}, which has no stored run to continue. */
   resume?: string | undefined
+  /** What the chat's agent is told, for a run with {@link into}. */
+  about?: string | undefined
 }
 
 export interface RunListener {
@@ -149,14 +151,14 @@ export function mountRunner(sandboxId: string, provider: SubagentProvider): () =
  */
 export async function answerInSandbox(
   sandboxId: string,
-  input: { chat: string; cwd: string; tool: CodingToolId; model?: string | undefined; task: string; resume?: string | undefined; signal: AbortSignal },
+  input: { chat: string; cwd: string; tool: CodingToolId; model?: string | undefined; task: string; resume?: string | undefined; about?: string | undefined; signal: AbortSignal },
   out: Pick<RunListener, 'step' | 'session'>,
 ): Promise<RunEnd> {
   const provider = mounted().get(sandboxId)
   if (provider === undefined) throw new CodingError('The sandbox of this chat is not running.')
   let ended: RunEnd | undefined
   reserve(sandboxId, {
-    tool: input.tool, brain: true, resume: input.resume, ...(input.model === undefined ? {} : { model: input.model }),
+    tool: input.tool, brain: true, resume: input.resume, about: input.about, ...(input.model === undefined ? {} : { model: input.model }),
     into: { ...out, end: (end) => { ended = end } },
   })
   const run = await provider.start!({ cwd: input.cwd, signal: input.signal, prompt: [{ type: 'text', text: input.task }], parent: { session: { id: input.chat } } } as unknown as ResolvedSubagentStartRequest)
@@ -561,8 +563,9 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
           startOver()
         }
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          const input = { task: sent, cwd: request.cwd, ...tools, ...(screen === undefined ? {} : { screen }), ...(acp === undefined ? {} : { browser: browserServers }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+        let isOldProgram = false
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const input = { task: sent, cwd: request.cwd, ...(options.about === undefined ? {} : { about: options.about, isOldProgram }), ...tools, ...(screen === undefined ? {} : { screen }), ...(acp === undefined ? {} : { browser: browserServers }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
           const attemptRun = await (acp === undefined
             ? (sink: RunSink) => runOnce(deps, adapter, input, credential, relay === undefined ? {} : { [TOOLS_TOKEN_ENV]: relay.token }, abort.signal, sink)
             : (sink: RunSink) => runAcpOnce(deps, acp, { ...input, runId: id }, credential, relay, abort.signal, sink))({
@@ -576,6 +579,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           })
           outcome = attemptRun.outcome
           exitCode = attemptRun.exitCode
+          if (outcome.failure === 'old_program' && !abort.signal.aborted) { isOldProgram = true; continue }
           if (outcome.failure === 'lost_session' && resume !== undefined && options.into === undefined && !abort.signal.aborted) {
             note = joinNotes(note, 'The earlier session was gone (the sandbox may have been reset), so this started a new session.')
             resume = undefined
@@ -628,7 +632,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           steps: [...steps],
           ...(changed.length === 0 ? {} : { changes: changed }),
           ...(reason === undefined ? {} : { error: reason }),
-          ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure ?? 'other' as const } : {}),
+          ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure === undefined || outcome.failure === 'old_program' ? 'other' as const : outcome.failure } : {}),
           ...(usage === undefined ? {} : { usage }),
           ...(windows.size === 0 ? {} : { plan: [...windows.values()] }),
         }

@@ -5,6 +5,12 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Claude Code answers in a bot's chat itself**, like in other chats (with the plugin `@agentry/brains`; not in the desktop app yet). Its steps, answer, approvals and Stop are the chat's own; it knows who the bot is and gets the bot's tools, apps, skills, notes, desktop and the other bots it may ask. Changing the bot's brain counts from the next message, and what was said stays known. A bot without a sandbox needs Claude Code installed on the server; without it the message is refused with `brain_needs_place`.
+- 2026-12-27: Changed instructions of an agent or bot count in its open chats with Claude Code too; Claude Code kept those of the first message.
+- 2026-12-27: `GET /agents/coding-tools` says `in_chat: true` for an agent that answers in the chat itself.
+- 2026-12-27: A bot's own computer, and the one bots share, get no Vault secrets while Claude Code is the bot's brain, as with a chat's own sandbox. Before, such a bot could not start when you had secrets.
+- 2026-12-27: Fix: a bot could stay "working" for ever, with its answer lost, when its settings had just changed and somebody closed the page while it answered.
+- 2026-12-27: Fix: asking the same bot or saved agent again within a short time failed with "is already registered in this scope".
 - 2026-12-27: **Claude Code is something you install, not something that comes along.** An admin installs and removes it on the server (`POST` and `DELETE /agents/coding-tools/claude-code/install`); nothing is downloaded before. A server that has it already keeps it.
 - 2026-12-27: Claude Code takes an Anthropic API key in the place of a Claude plan (`POST /agents/coding-tools/claude-code/key`).
 - 2026-12-27: **The agents to connect are on by default** (`AGENTRY_CODING_TOOLS=off` switches them off). Before, a server needed `AGENTRY_CLAUDE_CODE=1`.

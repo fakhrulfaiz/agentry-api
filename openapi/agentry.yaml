@@ -10755,6 +10755,10 @@ components:
           type: boolean
           enum: [true]
           description: "As a chat's brain it needs no sandbox on this server."
+        in_chat:
+          type: boolean
+          enum: [true]
+          description: "As a chat's or bot's brain it answers in the chat itself, with the tools, apps and skills of that agent or bot."
         server_program:
           type: object
           description: "Claude Code on a Linux server: its program there, which signs people in and answers in chats without a sandbox. It is downloaded only when an admin asks for it."

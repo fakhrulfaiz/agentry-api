@@ -8,7 +8,7 @@ import { BotInputError, getBot } from './bot-records.ts'
 import type { BotContextInput, BotMakerInput, BotMounters } from './bots-seam.ts'
 import { learningOf } from './learning-settings.ts'
 import { BOT_TOOL_NAMES, mountBotTools, type RoomScheduleInput } from './mount-bot-tools.ts'
-import { mountBotContacts, mountBotSelfInstructions, mountRoomInstructions } from './mount-bot-social.ts'
+import { botSelfText, mountBotContacts, mountBotSelfInstructions, mountRoomInstructions, ROOM_TRANSCRIPT_LIMIT } from './mount-bot-social.ts'
 import { getRoom, listRoomMessages } from './room-routing.ts'
 import type { LearningBackend } from './self-learning/contract.ts'
 import type { Store } from './store/store.ts'
@@ -88,28 +88,49 @@ async function seedBotMemory(host: BotMountersHost, owner: OwnerId, sourceAgentI
   return { notes: active.length }
 }
 
+const SAID_LIMIT = 20_000
+
+async function contactsFor(host: BotMountersHost, { owner, agent }: BotContextInput): Promise<string> {
+  const profile = await getBot(host.store, owner, agent.id)
+  const departments = await listDepartments(host.store, owner)
+  const contacts = await resolveBotContacts(host.store, owner, agent.id, agent.model ?? undefined)
+  return botContactsText({
+    callerName: agent.name ?? 'a bot',
+    callerDepartment: departments.find(row => row.id === profile?.department_id)?.name ?? null,
+    contacts,
+  })
+}
+
+async function computerNoteFor(host: BotMountersHost, input: BotContextInput): Promise<string | undefined> {
+  if (input.roomContext === undefined || input.environmentId === undefined) return undefined
+  return host.botComputerNote?.(input.owner, input.agent.id, input.roomContext.roomId, input.environmentId)
+}
+
 /** Build the bot mounters session assembly uses while the `bots` feature is on. */
 export function createBotMounters(host: BotMountersHost): BotMounters {
   return {
     toolNames: BOT_TOOL_NAMES,
     async mountContext(agentCtx: Context, input: BotContextInput): Promise<void> {
-      const { owner, agent } = input
+      const { agent, roomContext } = input
       mountBotSelfInstructions(agentCtx, agent.id, agent.name)
-      const profile = await getBot(host.store, owner, agent.id)
-      const departments = await listDepartments(host.store, owner)
-      const contacts = await resolveBotContacts(host.store, owner, agent.id, agent.model ?? undefined)
-      mountBotContacts(agentCtx, botContactsText({
-        callerName: agent.name ?? 'a bot',
-        callerDepartment: departments.find(row => row.id === profile?.department_id)?.name ?? null,
-        contacts,
-      }))
-      if (input.roomContext !== undefined) {
-        const context = await roomContextFor(host, owner, input.roomContext.roomId)
-        if (context !== undefined) mountRoomInstructions(agentCtx, context)
-        if (input.environmentId !== undefined && host.botComputerNote !== undefined) {
-          const note = await host.botComputerNote(owner, agent.id, input.roomContext.roomId, input.environmentId)
-          if (note !== undefined) mountBotComputerNote(agentCtx, note)
-        }
+      mountBotContacts(agentCtx, await contactsFor(host, input))
+      if (roomContext === undefined) return
+      const context = await roomContextFor(host, input.owner, roomContext.roomId)
+      if (context !== undefined) mountRoomInstructions(agentCtx, context)
+      const note = await computerNoteFor(host, input)
+      if (note !== undefined) mountBotComputerNote(agentCtx, note)
+    },
+    async brief(input: BotContextInput) {
+      const [contacts, note, room] = await Promise.all([
+        contactsFor(host, input),
+        computerNoteFor(host, input),
+        input.roomContext === undefined ? undefined : roomContextFor(host, input.owner, input.roomContext.roomId),
+      ])
+      const lines = room?.transcript ?? []
+      const answered = lines.slice(0, lines.findLastIndex(line => line.startsWith('Bot: ')) + 1).slice(-ROOM_TRANSCRIPT_LIMIT)
+      return {
+        about: [botSelfText(input.agent.id, input.agent.name), contacts, ...(note === undefined ? [] : [note])],
+        said: answered.length === 0 ? undefined : answered.join('\n').slice(-SAID_LIMIT),
       }
     },
     mountMakerTools(scopeCtx: Context, input: BotMakerInput): void {

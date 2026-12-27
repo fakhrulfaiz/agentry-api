@@ -81,7 +81,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
     setCodingHost(hostWith({ credential: async () => 'token', secretsInReach: async () => ['KEY'] }))
     const answer = '{"type":"result","subtype":"success","is_error":false,"result":"Hello."}'
     const brain = chatBrain('claude-code', {
-      chatOf: async () => ({ owner: 'o1', cwd: workspacesRoot, sandboxId: undefined, agent: { instructions: null }, notes: undefined }),
+      chatOf: async () => ({ owner: 'o1', cwd: workspacesRoot, sandboxId: undefined, agent: { instructions: null }, about: [] }),
       rooms: await ready({ workspacesRoot, download: pretend(`#!/bin/sh\ncat > asked.txt\necho "$CLAUDE_CODE_OAUTH_TOKEN" > token.txt\necho '${answer}'\n`) }),
       keepPlan: async () => undefined, warn: () => undefined,
     })

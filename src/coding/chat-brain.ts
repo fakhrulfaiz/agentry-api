@@ -29,8 +29,11 @@ export interface Brain { id: string; name: string; answer(question: Question, ou
 export interface Brains { register(brain: Brain): () => void }
 
 export interface ChatBrainDeps {
-  /** Where a chat works and what its agent was told; `undefined` for a chat that is gone. */
-  chatOf(chat: string): Promise<{ owner: string; cwd: string; sandboxId: string | undefined; agent: Pick<OAIAgent, 'instructions'>; notes: string | undefined } | undefined>
+  /**
+   * Where a chat works and what its agent is told: `about` is more of that, `said` the conversation where the chat's own history is
+   * not all of it. `undefined` for a chat that is gone.
+   */
+  chatOf(chat: string): Promise<{ owner: string; cwd: string; sandboxId: string | undefined; agent: Pick<OAIAgent, 'instructions'>; about: readonly string[]; said?: string | undefined } | undefined>
   /** The server's rooms, for a chat without a sandbox. Absent: such a chat cannot have this brain. */
   rooms?: Pick<Rooms, 'works' | 'enter'> | undefined
   keepPlan(owner: string, tool: CodingToolId, plan: PlanWindow[]): Promise<void>
@@ -50,15 +53,20 @@ export function stepOf(step: CodingStep): BrainStep {
   return { kind: 'said', id: step.id, text: step.text, at: step.at, ...parent }
 }
 
-/** What the agent reads. A new session first gets what the chat's agent was told and what was said before. */
-export function taskOf(question: Pick<Question, 'text' | 'earlier' | 'resume'>, about: { instructions?: string | null | undefined; notes: string | undefined }): string {
-  const parts = question.resume !== undefined ? [] : [
-    about.instructions?.trim() ? `Instructions for this chat:\n${about.instructions.trim()}` : undefined,
-    about.notes,
-  ]
-  if (question.earlier !== undefined) parts.push(`Said in this chat before, without you:\n${question.earlier}`)
-  const before = parts.filter(part => part !== undefined)
-  return before.length === 0 ? question.text : [...before, `The new message:\n${question.text}`].join('\n\n')
+/** What the agent reads: the new message, after what was said without it. */
+export function taskOf(question: Pick<Question, 'text' | 'earlier' | 'resume'>, said?: string): string {
+  const earlier = question.resume === undefined ? said ?? question.earlier : question.earlier
+  return earlier === undefined ? question.text : `Said in this chat before, without you:\n${earlier}\n\nThe new message:\n${question.text}`
+}
+
+/** One argument of a program can be 128 KB on Linux. */
+const ABOUT_LIMIT = 100_000
+
+/** What the chat's agent is told, given anew with every message: a change counts from the next one. */
+export function aboutOf(chat: { agent: Pick<OAIAgent, 'instructions'>; about: readonly string[] }): string | undefined {
+  const instructions = chat.agent.instructions?.trim()
+  const text = [...(instructions ? [`Instructions for this chat:\n${instructions}`] : []), ...chat.about].join('\n\n')
+  return text === '' ? undefined : new TextDecoder().decode(Buffer.from(text).subarray(0, ABOUT_LIMIT)).replace(/\uFFFD$/u, '')
 }
 
 export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
@@ -76,7 +84,7 @@ export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
       try {
         const answer = (place: string) => answerInSandbox(place, {
           chat: question.chat, cwd: chat.cwd, tool, model, resume: question.resume, signal: question.signal,
-          task: taskOf(question, { instructions: chat.agent.instructions, notes: chat.notes }),
+          task: taskOf(question, chat.said), about: aboutOf(chat),
         }, { step: (step) => { out.step(stepOf(step)) }, session: (id) => { out.session(id) } })
         const end = chat.sandboxId !== undefined ? await answer(chat.sandboxId) : await rooms!.enter(question.chat, tool, chat.cwd, question.signal, async (subprocess) => {
           const place = `room:${question.chat}`
@@ -97,13 +105,10 @@ export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
   }
 }
 
-/**
- * A chat's agent with its brain marked as answering in the chat, where it can: a place it works in, an agent of `mounted`, and not a
- * bot's chat (bots still ask their brain themselves, `room-direct.ts`).
- */
-export function settleChatBrain(agent: OAIAgent, chat: { mounted: ReadonlySet<string>; hasPlace: boolean; isBotChat: boolean }): OAIAgent {
+/** A chat's agent with its brain marked as answering in the chat, where it can: a place it works in and an agent of `mounted`. */
+export function settleChatBrain(agent: OAIAgent, chat: { mounted: ReadonlySet<string>; hasPlace: boolean }): OAIAgent {
   if (agent.brain == null) return agent
   const { in_chat: _asked, ...brain } = agent.brain
-  const answers = chat.hasPlace && !chat.isBotChat && chat.mounted.has(brain.tool)
+  const answers = chat.hasPlace && chat.mounted.has(brain.tool)
   return { ...agent, brain: answers ? { ...brain, in_chat: true } : brain }
 }

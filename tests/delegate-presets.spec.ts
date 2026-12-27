@@ -16,6 +16,9 @@ function harness() {
   return { presets, definitions, unregistered }
 }
 
+import runtime from '../src/delegate/runtime.ts'
+import { setDelegateRuntimeHost } from '../src/delegate/host.ts'
+
 describe('delegate presets', () => {
   it('keys a preset by owner, agent and sandbox', () => {
     expect(delegatePresetId('alice', 'agent_1', undefined)).toBe('agentry-delegate-alice-agent_1-local')
@@ -80,5 +83,18 @@ describe('delegate preset rows', () => {
     const { withoutRow } = await import('../src/delegate/presets.ts')
     const rows = [{ id: 'a', name: 'x' }, { id: 'g', name: 'cordis:group', config: [{ id: 'tool-schedule', name: 's' }, { id: 'b', name: 'y' }] }]
     expect(withoutRow(rows, 'tool-schedule')).toEqual([{ id: 'a', name: 'x' }, { id: 'g', name: 'cordis:group', config: [{ id: 'b', name: 'y' }] }])
+  })
+})
+
+describe('the setup a delegated agent shares', () => {
+  it('tells it how approvals work once, however many children it serves', async () => {
+    let created!: (event: unknown) => void
+    const context = vi.fn()
+    setDelegateRuntimeHost({ applySetup: async () => undefined } as never)
+    try {
+      await runtime.apply({ on: (_name: string, fn: typeof created) => { created = fn }, get: () => ({}), systemPrompt: { context, getContextOrder: () => 1 } } as never, { owner: 'alice', agentId: 'agent_1' } as never)
+      for (const id of ['c1', 'c2']) created({ agent: { session: { id, append: vi.fn() } } })
+      expect(context).toHaveBeenCalledTimes(1)
+    } finally { setDelegateRuntimeHost(undefined) }
   })
 })

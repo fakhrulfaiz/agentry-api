@@ -25,6 +25,9 @@ export const BRAIN_STEP = 'plugin:brains/step'
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'terminal'])
 
+/** Agentry's own tools have their own names, whoever calls them. */
+const OWN_TOOL = /^mcp__agentry__/u
+
 /** A step of the chat's brain, as the items a step of Agentry's own loop has. */
 function brainItems(event: SessionEvent, turnId: string): OAISessionItem[] {
   const step = (event.data as { step?: Partial<Record<'kind' | 'call' | 'name' | 'input' | 'output' | 'text' | 'parent', unknown>> & { failed?: unknown } } | null)?.step
@@ -32,7 +35,7 @@ function brainItems(event: SessionEvent, turnId: string): OAISessionItem[] {
   const common = { turn_id: turnId, ...(typeof step?.parent === 'string' ? { parent_call_id: step.parent } : {}) }
   const seq = String(event.seq)
   if (step?.kind === 'call') {
-    return [{ id: `item_fn_${seq}`, type: 'function_call', name: text(step.name), call_id: text(step.call), arguments: parseToolArguments(step.input), status: 'in_progress', ...common, timing: { started_at_ms: event.time } }]
+    return [{ id: `item_fn_${seq}`, type: 'function_call', name: text(step.name).replace(OWN_TOOL, ''), call_id: text(step.call), arguments: parseToolArguments(step.input), status: 'in_progress', ...common, timing: { started_at_ms: event.time } }]
   }
   if (step?.kind === 'result') {
     const output = text(step.output)

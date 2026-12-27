@@ -28,7 +28,7 @@ async function world(over: { current?: string; status?: string; agent?: string }
     setups: new Map(), setupFailures: new Map(), connectWatcher: { stop: vi.fn() }, browserRecorder: { forget: vi.fn() }, sandboxChanges: { forget: vi.fn() },
     approvals: { cancelAll: vi.fn() }, pendingBySession: new Map(),
     handles: new Map([['sess_1', { dispose, agent: { status: over.agent ?? 'idle' } }]]),
-    sessionRegistry: { get: (id: string) => registry.get(id), delete: (id: string) => { registry.delete(id) } },
+    sessionRegistry: { get: (id: string) => registry.get(id), unload: (id: string) => { registry.delete(id) } },
     openDelegations: open, store,
   } as never)
   return { routes, open, store, dispose, registry, setCurrent: (value: string) => { current = value } }

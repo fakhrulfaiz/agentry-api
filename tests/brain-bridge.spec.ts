@@ -54,6 +54,19 @@ describe('a chat\'s tools for an agent brain', () => {
     expect(tools.find(tool => tool.name === 'read_thing')).toMatchObject({ description: 'does read_thing', inputSchema: { type: 'object' } })
   })
 
+  it('gives pictures as pictures, and lends a tool the agent has a kind of itself when told to', async () => {
+    const { ctx, agent, abort, ask, toolset } = await composed()
+    ctx.tools.register({
+      name: 'look_thing', description: 'look', parameters: { type: 'object', properties: {} },
+      output: { schema: { type: 'string' }, render: () => [{ type: 'image', attachment: { attachmentId: 'a1', mediaType: 'image/png' } }] },
+      execute: async () => 'x',
+    } as never)
+    const lent = agentryTools({ ctx, agent, sessionId: 's1', runId: 'run2', signal: abort.signal, ask, also: ['bash'], picture: async () => ({ data: new Uint8Array([1, 2]), mediaType: 'image/png' }) })
+    expect((await run(lent, 'look_thing')).content).toEqual([{ type: 'image', data: 'AQI=', mimeType: 'image/png' }])
+    expect((await run(toolset('run3'), 'look_thing')).content).toEqual([{ type: 'text', text: '[image]' }])
+    expect((await list(lent)).map(tool => tool.name)).toContain('bash')
+  })
+
   it('runs a tool that does not ask', async () => {
     const { toolset, ask } = await composed()
     const result = await toolset()({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'echo_thing', arguments: { q: 'hello' } } }) as unknown as Reply

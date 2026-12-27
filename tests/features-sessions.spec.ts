@@ -56,7 +56,7 @@ const BOT_TOOLS = ['bot_list', 'bot_new', 'bot_move', 'bot_set_presence', 'bot_d
 describe('a chat set up with bots off', () => {
   it('exposes no bot tools', async () => {
     const mounted: string[] = []
-    const stub: BotMounters = { toolNames: [], mountContext: () => { mounted.push('context'); return Promise.resolve() }, mountMakerTools: () => { mounted.push('maker') } }
+    const stub: BotMounters = { toolNames: [], mountContext: () => { mounted.push('context'); return Promise.resolve() }, brief: async () => ({ about: [], said: undefined }), mountMakerTools: () => { mounted.push('maker') } }
     const bot = { metadata: { kind: 'bot' } }
     const withBots = await setUp(bot, stub)
     for (const name of ['bot_list', 'bot_new']) expect(withBots.registered).toContain(name)
