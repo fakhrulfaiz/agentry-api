@@ -18,13 +18,13 @@ const nameOf = (args: { path?: unknown; name?: unknown }): string => typeof args
 export function mountProjectFile(agentCtx: Context, deps: ProjectFileDeps): void {
   agentCtx.tools.register({
     name: PROJECT_FILE_TOOL,
-    description: 'Save a file of this chat in the project\'s files, where every other chat of the project can read it. Use it when the user asks for it, or for a result the project\'s next chats need. A name that is taken is refused unless replace is true.',
+    description: 'Save a file for all chats of this project.',
     parameters: {
       type: 'object',
       properties: {
-        path: { type: 'string', description: 'The file, relative to the workspace.' },
-        name: { type: 'string', description: 'The name in the project; the file\'s own when left out.' },
-        replace: { type: 'boolean', description: 'Replace the project\'s file with that name.' },
+        path: { type: 'string' },
+        name: { type: 'string' },
+        replace: { type: 'boolean' },
       },
       required: ['path'],
       additionalProperties: false,

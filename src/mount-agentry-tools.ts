@@ -199,7 +199,6 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
     environment_id: { type: ['string', 'null'], description: 'Environment new chats in the project run in: an id from environment_list or sandbox_create. null clears it (this server).' },
     directory: { type: ['string', 'null'], description: 'The project\'s own folder inside the sandbox\'s workspace, a relative path such as "recipe-site"; one sandbox holds many projects, each in its folder. Created when the first chat starts. Needs a sandbox environment_id.' },
     pinned: { type: 'boolean', description: 'Pin the project at the top of the sidebar.' },
-    instructions: { type: ['string', 'null'], maxLength: 20000, description: 'What every chat in the project is told, in the user\'s words. Replaces what is there (project_list shows it); null clears it.' },
   }
 
   /**
@@ -239,8 +238,8 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         return projectSummary(await createProject(store, owner, parsed.value))
       }),
 
-    tool('project_update', 'Change a project\'s name, instructions, agent, environment, folder or pin. The user is asked to approve it. Send only the fields that change.',
-      object({ id: { type: 'string', description: 'A project id from project_list.' }, name: { type: 'string', minLength: 1, maxLength: 80 }, ...projectFields }, ['id']),
+    tool('project_update', 'Change a project: its name, instructions (told to its chats), agent, environment, folder or pin. The user is asked to approve it. Send only the fields that change.',
+      object({ id: { type: 'string', description: 'A project id from project_list.' }, name: { type: 'string', minLength: 1, maxLength: 80 }, instructions: { type: ['string', 'null'] }, ...projectFields }, ['id']),
       async (args) => {
         const existing = await project(args.id)
         const parsed = parseProjectInput(await projectBody(args, existing), true)
