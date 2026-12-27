@@ -4,12 +4,13 @@
  */
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
+import { PROJECT_INSTRUCTIONS_LIMIT } from './project-context.ts'
 import { normalizeWorkspaceSubdir } from './sandbox/workspace-subdir.ts'
 import type { Store } from './store/store.ts'
 import type { OAIEnvironmentConfig, OAIProject } from './types.ts'
 
 /** Project fields a caller may set. Omitted fields keep their stored value. */
-export type ProjectInput = Partial<Pick<OAIProject, 'name' | 'agent_id' | 'environment' | 'pinned'>>
+export type ProjectInput = Partial<Pick<OAIProject, 'name' | 'agent_id' | 'environment' | 'pinned' | 'instructions'>>
 
 /**
  * Validate a project create or update body.
@@ -36,6 +37,11 @@ export function parseProjectInput(raw: Record<string, unknown>, partial: boolean
       if (typeof folder === 'object') return { error: folder.error }
     }
   }
+  if (raw.instructions !== undefined) {
+    if (raw.instructions !== null && typeof raw.instructions !== 'string') return { error: 'Field "instructions" must be a string or null' }
+    if ((raw.instructions?.length ?? 0) > PROJECT_INSTRUCTIONS_LIMIT) return { error: `Field "instructions" can have at most ${PROJECT_INSTRUCTIONS_LIMIT} characters` }
+    value.instructions = raw.instructions?.trim() || null
+  }
   if (raw.pinned !== undefined) {
     if (typeof raw.pinned !== 'boolean') return { error: 'Field "pinned" must be a boolean' }
     value.pinned = raw.pinned
@@ -57,6 +63,7 @@ export async function createProject(store: Store, owner: OwnerId, value: Project
     pinned: value.pinned ?? false,
     agent_id: value.agent_id ?? null,
     environment: value.environment ?? null,
+    instructions: value.instructions ?? null,
     archived_at: null,
     created_at: now,
     updated_at: now,

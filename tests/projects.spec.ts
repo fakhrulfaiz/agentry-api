@@ -384,4 +384,18 @@ describe('/agents/sessions on projects', () => {
     const foreign = await call('bob', 'GET', `/agents/sessions?project_id=${project.id}`)
     expect(foreign.body.data).toEqual([])
   })
+
+  it('keeps instructions and files to their owner, and removes the files with the project', async () => {
+    const { call } = await start()
+    const project = await createProject(call, { instructions: '  Be brief.  ' })
+    expect(project.instructions).toBe('Be brief.')
+    expect((await call('alice', 'POST', `/agents/projects/${project.id}`, { instructions: 'x'.repeat(20_001) })).status).toBe(400)
+    const path = `/agents/projects/${project.id}/files`
+    expect((await call('alice', 'GET', path)).body).toEqual({ object: 'list', data: [] })
+    expect((await call('alice', 'POST', path, {})).status).toBe(400)
+    expect((await call('alice', 'POST', path, { file_id: 'file_x' })).status).toBe(404)
+    for (const [method, at] of [['GET', path], ['POST', path], ['GET', `${path}/a.txt`], ['DELETE', `${path}/a.txt`]] as const) {
+      expect((await call('bob', method, at, method === 'POST' ? { file_id: 'file_x' } : undefined)).status).toBe(404)
+    }
+  })
 })

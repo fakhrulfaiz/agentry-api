@@ -73,7 +73,7 @@ export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = [
     summary: 'Create and change agents, projects, bots, environments, the Library, saved app tools and skills.',
     tools: [
       'agent_tools', 'agent_list', 'agent_get', 'agent_create', 'agent_update',
-      'project_list', 'project_create', 'project_update', 'chat_move_to_project',
+      'project_list', 'project_create', 'project_update', 'chat_move_to_project', 'project_file_save',
       'library_search', 'library_add', 'environment_list',
       'apps_tools_search', 'app_tool_create', 'app_tool_list', 'app_tool_delete',
       'skill_create', 'skill_install',

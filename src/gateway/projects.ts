@@ -8,7 +8,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-llm'
+import { basename } from 'node:path'
+import { artifactContentType, sanitizeRelativePath } from '../artifacts.ts'
+import { directorySegment } from '../environment/local.ts'
 import { AgentsApiRequestError } from '../errors.ts'
+import { serveFile } from '../files/content.ts'
+import { stagingKey } from '../files/file-store.ts'
+import { PROJECT_FILE_BYTES } from '../project-files.ts'
+import { WorkspaceUnavailableError } from '../render/office-api.ts'
 import { badRequest, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { createProject, parseProjectInput, updateProject } from '../projects.ts'
 import type { OAIProject } from '../types.ts'
@@ -17,7 +24,7 @@ import type { GatewayHost } from './host.ts'
 
 /** Projects CRUD routes. */
 export class ProjectRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'skillInvalidations' | 'changeSettings'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'store' | 'skillInvalidations' | 'changeSettings' | 'projectFiles' | 'sessionFile' | 'stagedFiles'>) {}
 
   /**
    * Archive (or restore) a project's skills with the project, so they stop (or start again) applying to its chats.
@@ -145,7 +152,74 @@ export class ProjectRoutes {
       return
     }
     await this.host.store.projects.delete(owner, project.id)
+    await this.host.projectFiles.removeAll(owner, project.id)
     await this.setSkillsArchived(owner, project.id, true)
     json(res, 200, { id: project.id, object: 'project.deleted', deleted: true, ...(unfiled === undefined ? {} : { unfiled }) })
+  }
+
+  async listFiles(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const project = await this.projectFor(res, owner, params)
+    if (project !== undefined) json(res, 200, { object: 'list', data: await this.host.projectFiles.list(owner, project.id) })
+  }
+
+  /**
+   * `POST /agents/projects/:project_id/files`: add an upload (`file_id`, from `POST /agents/files`; it is used up) or a file of
+   * one of the person's chats (`session_id` and `path`). A name that is taken answers 409 `file_exists` unless `replace` is true.
+   */
+  async addFile(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const body = await readBody(req)
+    const { file_id: fileId, session_id: sessionId, path, name } = body
+    if (name !== undefined && typeof name !== 'string') { badRequest(res, 'Field "name" must be a string'); return }
+    if (typeof fileId !== 'string' && (typeof sessionId !== 'string' || typeof path !== 'string')) { badRequest(res, 'Send "file_id", or "session_id" and "path"'); return }
+    const replace = body.replace === true
+    const { projectFiles, stagedFiles, store } = this.host
+    try {
+      const project = await this.activeProject(owner, routeParam(params, 'project_id'))
+      if (typeof fileId === 'string') {
+        const row = await store.files.get(fileId, owner)
+        if (row === undefined || row.status !== 'staged' || stagedFiles === undefined) { notFound(res, `File "${fileId}" not found`); return }
+        const key = stagingKey(directorySegment(owner, 'owner'), row.id)
+        const saved = await projectFiles.put(owner, project.id, name ?? row.name, await stagedFiles.get(key), replace)
+        await store.files.deleteStaged(row.id, owner)
+        await stagedFiles.delete(key)
+        json(res, 201, saved)
+        return
+      }
+      const clean = sanitizeRelativePath(path as string)
+      const file = clean === undefined || await store.sessions.get(sessionId as string, owner) === undefined ? undefined : await this.host.sessionFile(owner, sessionId as string, clean)
+      if (file === undefined) { notFound(res, 'The chat has no such file'); return }
+      if (file.size > PROJECT_FILE_BYTES) throw new AgentsApiRequestError('A project\'s file can be at most 25 MB', 413, 'file_too_large')
+      json(res, 201, await projectFiles.put(owner, project.id, name ?? basename(clean!), await file.read(), replace))
+    } catch (error: unknown) {
+      if (error instanceof WorkspaceUnavailableError) { json(res, 503, { error: { type: 'server_error', code: 'sandbox_unavailable', message: error.message } }); return }
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+    }
+  }
+
+  async readFile(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const project = await this.projectFor(res, owner, params)
+    if (project === undefined) return
+    const name = routeParam(params, 'name')
+    try {
+      const file = await this.host.projectFiles.open(owner, project.id, name)
+      await serveFile(req, res, { name, mediaType: artifactContentType(name), ...file })
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+    }
+  }
+
+  async removeFile(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const project = await this.projectFor(res, owner, params)
+    if (project === undefined) return
+    const name = routeParam(params, 'name')
+    try {
+      await this.host.projectFiles.remove(owner, project.id, name)
+      json(res, 200, { name, object: 'project.file.deleted', deleted: true })
+    } catch (error: unknown) {
+      if (!(error instanceof AgentsApiRequestError)) throw error
+      writeRequestError(res, error)
+    }
   }
 }

@@ -17,7 +17,7 @@ import type { ListQuery } from '../http.ts'
 import { candidateSessionIds, ownerOf, toWireTiming } from '../schedules.ts'
 import { skillDir } from '../skills/disk.ts'
 import type { SessionIndexRow, Store } from '../store/store.ts'
-import type { BotPresence, OAIListResponse } from '../types.ts'
+import type { BotPresence, OAIListResponse, OAIProject } from '../types.ts'
 import { MOVE_FORMAT, type Line, type LogStore, type Manifest, type MovedFile } from './records.ts'
 
 const PIECE = 256 * 1024
@@ -150,7 +150,7 @@ export class MoveOut {
       store.secrets.list(owner, ''), everything(q => store.mcpServers.list(owner, q)), everything(q => store.addons.list(owner, q)), everything(q => store.environments.list(owner, q)),
     ])
     const logs = await this.#logs(rows)
-    const folders = this.#folders(owner, [...logs.values()].map(header => header.cwd))
+    const folders = this.#folders(owner, [...[...logs.values()].map(header => header.cwd), ...projects.map(project => join(this.#home(owner), project.id))])
     let bytes = 0
     for (const top of folders.mine) for await (const file of this.#files(join(this.#home(owner), top))) bytes += file.bytes
     const own = bots.filter(bot => bot.id !== AGENTRY_BOT_ID)
@@ -210,7 +210,8 @@ export class MoveOut {
     const logs = await this.#logs(rows)
 
     for (const v of await everything(q => store.botDepartments.list(owner, q))) yield { k: 'department', v }
-    for (const v of await everything(q => store.projects.list({ owner, status: 'all', ...q } as never))) yield { k: 'project', v }
+    const projects = await everything(q => store.projects.list({ owner, status: 'all', ...q } as never)) as OAIProject[]
+    for (const v of projects) yield { k: 'project', v }
     const agents = await everything(q => store.agents.list(owner, q))
     for (const v of agents) yield { k: 'agent', v }
     for (const v of await everything(q => store.bots.list(owner, q))) yield { k: 'bot', v: { ...v, presence: state.bots.some(bot => bot.id === v.id) ? 'available' : 'paused' } }
@@ -229,7 +230,8 @@ export class MoveOut {
     }
 
     const home = this.#home(owner)
-    for (const top of this.#folders(owner, [...logs.values()].map(header => header.cwd)).mine) {
+    // A project's files lie in a folder with its id, beside the chats'.
+    for (const top of this.#folders(owner, [...[...logs.values()].map(header => header.cwd), ...projects.map(project => join(home, project.id))]).mine) {
       for await (const file of this.#files(join(home, top))) {
         const path = relative(home, file.path)
         const handle = await open(file.path, 'r').catch(() => undefined)

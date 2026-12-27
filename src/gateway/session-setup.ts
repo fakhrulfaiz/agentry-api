@@ -7,6 +7,7 @@
 import { installComputerUseGate } from '../screen/computer-use.ts'
 import { Computers } from '../computers/computers.ts'
 import { mountFolders } from '../computers/folders.ts'
+import { mountProjectFile } from '../mount-project-file.ts'
 import { workspaceOf } from '../mount-convert-file.ts'
 import { mountComputersGate, mountComputersGuidance } from '../computers/gate.ts'
 import { typedComputer } from '../computers/link.ts'
@@ -95,7 +96,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'isWithoutSecrets' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'approvals' | 'sandboxPresets' | 'sandboxServices' | 'directComputers' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'isWithoutSecrets' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'approvals' | 'sandboxPresets' | 'sandboxServices' | 'directComputers' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'projectContext' | 'projectFiles' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -390,6 +391,20 @@ export class SessionSetup {
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
         const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd, sessionId) : undefined
+        const row = await this.host.store.sessions.get(sessionId, owner)
+        const projectId = row === undefined ? this.host.sessionRegistry.get(sessionId)?.projector.base.projectId : row.projectId
+        await this.host.projectContext.mount(agentCtx, { owner, sessionId, projectId, sandboxId: sandbox?.sandboxId })
+        const project = projectId == null ? undefined : await this.host.store.projects.get(owner, projectId)
+        const files = workspaceOf(this.host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined, owner, sandboxOf, cwd)
+        if (project !== undefined && files !== undefined) {
+          mountProjectFile(scopeCtx, {
+            workspace: files, project: project.name,
+            save: async (name, bytes, replace) => {
+              if (await this.host.store.projects.get(owner, project.id) === undefined) throw new Error('The project is gone.')
+              return this.host.projectFiles.put(owner, project.id, name, bytes, replace)
+            },
+          })
+        }
         await this.mountComputers(agentCtx, resolved, owner, sessionId, cardId !== undefined || metadata?.source === 'schedule' || metadata?.source === 'workflow')
         const folders = resolved.computers ?? 'off'
         if (folders !== 'off') {

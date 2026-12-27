@@ -118,6 +118,7 @@ const projectSummary = (p: OAIProject) => {
     agent_id: p.agent_id,
     environment_id: typeof env?.environment_id === 'string' ? env.environment_id : null,
     directory: typeof env?.directory === 'string' ? env.directory : null,
+    ...(p.instructions ? { instructions: p.instructions } : {}),
     link: `/?project=${p.id}`,
   }
 }
@@ -158,6 +159,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
     const body: Record<string, unknown> = {}
     if (args.name !== undefined) body.name = args.name
     if (args.pinned !== undefined) body.pinned = args.pinned
+    if (args.instructions !== undefined) body.instructions = args.instructions
     if (args.agent_id === null) body.agent_id = null
     else if (str(args.agent_id)) {
       await checkAgent(str(args.agent_id)!)
@@ -197,6 +199,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
     environment_id: { type: ['string', 'null'], description: 'Environment new chats in the project run in: an id from environment_list or sandbox_create. null clears it (this server).' },
     directory: { type: ['string', 'null'], description: 'The project\'s own folder inside the sandbox\'s workspace, a relative path such as "recipe-site"; one sandbox holds many projects, each in its folder. Created when the first chat starts. Needs a sandbox environment_id.' },
     pinned: { type: 'boolean', description: 'Pin the project at the top of the sidebar.' },
+    instructions: { type: ['string', 'null'], maxLength: 20000, description: 'What every chat in the project is told, in the user\'s words. Replaces what is there (project_list shows it); null clears it.' },
   }
 
   /**
@@ -225,7 +228,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
       async (args) => {
         const status = args.status === 'archived' || args.status === 'all' ? args.status : 'active'
         const page = await store.projects.list({ owner, status, limit: 100 })
-        return { projects: page.data.map(projectSummary), has_more: page.has_more }
+        return { projects: page.data.map(p => projectSummary({ ...p, instructions: p.instructions && p.instructions.length > 2000 ? `${p.instructions.slice(0, 2000)}… (cut here; the project's page has the rest)` : p.instructions ?? null })), has_more: page.has_more }
       }),
 
     tool('project_create', 'Create a project: a named group of chats with a default agent, environment and starting folder. The user is asked to approve it. Propose it and get the user\'s yes before calling this.',
@@ -236,7 +239,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         return projectSummary(await createProject(store, owner, parsed.value))
       }),
 
-    tool('project_update', 'Change a project\'s name, agent, environment, folder or pin. The user is asked to approve it. Send only the fields that change.',
+    tool('project_update', 'Change a project\'s name, instructions, agent, environment, folder or pin. The user is asked to approve it. Send only the fields that change.',
       object({ id: { type: 'string', description: 'A project id from project_list.' }, name: { type: 'string', minLength: 1, maxLength: 80 }, ...projectFields }, ['id']),
       async (args) => {
         const existing = await project(args.id)
@@ -426,6 +429,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         typeof args.environment_id === 'string' ? `environment "${String(await envName(args.environment_id))}"` : args.environment_id === null ? 'no environment' : undefined,
         str(args.directory) ? `folder ${String(str(args.directory))}` : undefined,
         args.pinned === true ? 'pinned' : undefined,
+        args.instructions === null ? 'no instructions' : str(args.instructions) ? `instructions "${str(args.instructions)!.replace(/\s+/gu, ' ').slice(0, 400)}${str(args.instructions)!.length > 400 ? '…' : ''}"` : undefined,
       ].filter(Boolean)
       const label = name === 'project_create' ? `Create project "${str(args.name) ?? ''}"` : `Update project "${String(await projectName(args.id))}"${str(args.name) ? ` (rename to "${String(str(args.name))}")` : ''}`
       return parts.length > 0 ? `${label}: ${parts.join(', ')}` : label

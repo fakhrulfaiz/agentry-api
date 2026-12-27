@@ -51,7 +51,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
     writeFileSync(join(other, 'theirs.txt'), 'x')
     process.env['ROOM_SECRET'] = 'server-key'
     const rooms = await ready({ workspacesRoot, download: pretend('#!/bin/sh\necho program') })
-    await rooms.enter('sess_1', 'claude-code', workspace, signal(), async (room) => {
+    await rooms.enter('sess_1', 'claude-code', workspace, signal(), undefined, async (room) => {
       expect(await read(room, workspace, 'claude; pwd; echo hi > made.txt; echo kept > ~/kept; echo note > /tmp/note; env')).toMatch(new RegExp(`^program\\n${workspace}\\n(?![\\s\\S]*server-key)`, 'u'))
       expect(readFileSync(join(workspace, 'made.txt'), 'utf8')).toBe('hi\n')
       for (const path of [homedir(), join(other, 'theirs.txt'), join(workspacesRoot, '.brains'), process.cwd()]) expect(await read(room, workspace, `test -e '${path}' && echo seen || echo hidden`)).toBe('hidden')
@@ -60,14 +60,14 @@ describe.skipIf(!canLock)('a room on the server', () => {
     })
     // A link left in its home cannot move what the server writes for the next message.
     symlinkSync(join(other, 'theirs.txt'), join(roomState(workspacesRoot, 'sess_1'), 'home', 'passwd'))
-    await rooms.enter('sess_1', 'claude-code', workspace, signal(), async (room) => { expect(await read(room, workspace, 'cat ~/kept /tmp/note; whoami')).toBe('kept\nnote\nagent') })
+    await rooms.enter('sess_1', 'claude-code', workspace, signal(), undefined, async (room) => { expect(await read(room, workspace, 'cat ~/kept /tmp/note; whoami')).toBe('kept\nnote\nagent') })
     expect(readFileSync(join(other, 'theirs.txt'), 'utf8')).toBe('x')
   })
 
   it('ends with everything started in it', async () => {
     const workspacesRoot = root()
     const stop = new AbortController()
-    await (await ready({ workspacesRoot, download: pretend('') })).enter('sess_1', 'claude-code', workspacesRoot, signal(), async (room) => {
+    await (await ready({ workspacesRoot, download: pretend('') })).enter('sess_1', 'claude-code', workspacesRoot, signal(), undefined, async (room) => {
       const child = room.spawn({ argv: ['bash', '-c', '(sleep 2; touch late) & sleep 30'], cwd: workspacesRoot, signal: stop.signal, stdio: {} }) as { done: Promise<unknown> }
       setTimeout(() => { stop.abort() }, 300)
       await child.done
@@ -97,7 +97,7 @@ describe('the program', () => {
     let online = false
     const rooms = new Rooms({ workspacesRoot: root(), download: async (spec, dir) => { if (!online) throw new Error('no network'); await pretend('')(spec, dir) } })
     expect(rooms.state('claude-code')).toEqual({ state: 'absent' })
-    await expect(rooms.enter('sess_1', 'claude-code', '/tmp', signal(), async () => undefined)).rejects.toThrow('not installed on this server')
+    await expect(rooms.enter('sess_1', 'claude-code', '/tmp', signal(), undefined, async () => undefined)).rejects.toThrow('not installed on this server')
     rooms.install('claude-code')
     expect(rooms.state('claude-code')).toEqual({ state: 'installing' })
     await expect.poll(() => rooms.state('claude-code')).toEqual({ state: 'absent', error: expect.stringContaining('no network') as string })

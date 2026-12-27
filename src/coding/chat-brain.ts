@@ -33,7 +33,7 @@ export interface ChatBrainDeps {
    * Where a chat works and what its agent is told: `about` is more of that, `said` the conversation where the chat's own history is
    * not all of it. `undefined` for a chat that is gone.
    */
-  chatOf(chat: string): Promise<{ owner: string; cwd: string; sandboxId: string | undefined; agent: Pick<OAIAgent, 'instructions'>; about: readonly string[]; said?: string | undefined } | undefined>
+  chatOf(chat: string): Promise<{ owner: string; cwd: string; sandboxId: string | undefined; agent: Pick<OAIAgent, 'instructions'>; about: readonly string[]; said?: string | undefined; /** A folder it may also read. */ readable?: string | undefined } | undefined>
   /** The server's rooms, for a chat without a sandbox. Absent: such a chat cannot have this brain. */
   rooms?: Pick<Rooms, 'works' | 'enter'> | undefined
   keepPlan(owner: string, tool: CodingToolId, plan: PlanWindow[]): Promise<void>
@@ -86,7 +86,7 @@ export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
           chat: question.chat, cwd: chat.cwd, tool, model, resume: question.resume, signal: question.signal,
           task: taskOf(question, chat.said), about: aboutOf(chat),
         }, { step: (step) => { out.step(stepOf(step)) }, session: (id) => { out.session(id) } })
-        const end = chat.sandboxId !== undefined ? await answer(chat.sandboxId) : await rooms!.enter(question.chat, tool, chat.cwd, question.signal, async (subprocess) => {
+        const end = chat.sandboxId !== undefined ? await answer(chat.sandboxId) : await rooms!.enter(question.chat, tool, chat.cwd, question.signal, chat.readable, async (subprocess) => {
           const place = `room:${question.chat}`
           const leave = mountRunner(place, codingProvider({ name: place, owner: chat.owner, sandboxId: place, isRoom: true, subprocess, logger: { warn: deps.warn } }))
           try { return await answer(place) } finally { leave() }

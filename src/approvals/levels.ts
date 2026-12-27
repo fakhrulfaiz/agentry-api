@@ -8,6 +8,7 @@
  */
 
 import { slugsInCall } from '../composio-grants.ts'
+import { PROJECT_FILE_TOOL } from '../mount-project-file.ts'
 import { innerTool } from '../on-demand-tools.ts'
 import type { ApprovalMode } from '../types.ts'
 
@@ -92,6 +93,8 @@ export function describeRequest(req: { toolName: string; reason?: string | undef
   const file = FILE_TOOLS.has(req.toolName) && target === 'workspace-write'
   if (ALWAYS_ASK_TOOLS.has(req.toolName)) return { alwaysAsk: true, file: false }
   const args = (call?.arguments ?? {}) as Record<string, unknown>
+  // Adding is an edit; replacing what other chats read is asked about.
+  if (req.toolName === PROJECT_FILE_TOOL) return call === undefined || args['replace'] === true ? { alwaysAsk: false, file: false } : { alwaysAsk: false, file: true, keys: [`tool:${PROJECT_FILE_TOOL}`] }
   // One computer, never all of them. The name is for the person who reads the list.
   if (req.toolName === USE_COMPUTER) return { alwaysAsk: false, needsYes: true, file: false, keys: [`computer:${String(args['id'])}:${String(args['name'])}`] }
   // On Windows the shell is `pwsh`: there too only this command is remembered, never the whole tool.
