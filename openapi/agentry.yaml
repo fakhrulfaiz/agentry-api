@@ -4538,7 +4538,7 @@ paths:
           enum: [claude-code, codex, opencode, gemini, hermes, pi]
     post:
       summary: Give a coding tool an API key
-      description: "Agentry extension. For the tools with `sign_in` `key` (Gemini CLI, OpenCode, Hermes and Pi on a server, where they run in the chat's sandbox). The key is the caller's own and billed by its maker; it is stored encrypted, given only to the process that runs, and never returned. `DELETE /agents/coding-tools/{tool}` removes it."
+      description: "Agentry extension. For the tools with `sign_in` `key` (Gemini CLI, OpenCode, Hermes and Pi on a server, where they run in the chat's sandbox), and for Claude Code in the place of its sign-in. The key is the caller's own and billed by its maker; it is stored encrypted, given only to the process that runs, and never returned. `DELETE /agents/coding-tools/{tool}` removes it."
       tags:
         - Agents
       requestBody:
@@ -4586,6 +4586,79 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/coding-tools/{tool}/install:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+          enum: [claude-code, codex, opencode, gemini, hermes, pi]
+    post:
+      summary: Install a coding tool on this server
+      description: "Agentry extension, for an admin. Downloads the tool's program from its maker and answers at once; `server_program` of the tool says when it is there. Claude Code only."
+      tags:
+        - Agents
+      responses:
+        "202":
+          description: The download has begun
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: "`admin_only`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`not_installable`: this server does not keep this tool's program."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: Remove a coding tool from this server
+      description: "Agentry extension, for an admin. Sign-ins stay; chats without a sandbox can no longer use the tool."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The tool, removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CodingTool"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          description: "`admin_only`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "404":
+          description: "`coding_tool_unavailable`."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "409":
+          description: "`not_installable`: this server does not keep this tool's program."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/agents/coding-tools/{tool}/sign-in:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -10662,7 +10735,7 @@ components:
           description: "How the person signs in: `code` (paste a code back), `device` (enter a code on the tool's page; the API waits), `terminal` (in the sandbox's own terminal; no flow here)."
         keys:
           type: array
-          description: "With `sign_in` `key`: whose API keys the agent takes. `env` is the `name` that `POST /agents/coding-tools/{tool}/key` wants."
+          description: "Whose API keys the agent takes: with `sign_in` `key` the only way in, else instead of the sign-in (Claude Code). `env` is the `name` that `POST /agents/coding-tools/{tool}/key` wants."
           items:
             type: object
             properties:
@@ -10674,6 +10747,28 @@ components:
         needs_model:
           type: boolean
           description: "With `sign_in` `key`: a model has to be named together with the key."
+        has_key:
+          type: boolean
+          enum: [true]
+          description: "What is stored is an API key and not a sign-in (Claude Code)."
+        without_sandbox:
+          type: boolean
+          enum: [true]
+          description: "As a chat's brain it needs no sandbox on this server."
+        server_program:
+          type: object
+          description: "Claude Code on a Linux server: its program there, which signs people in and answers in chats without a sandbox. It is downloaded only when an admin asks for it."
+          properties:
+            state:
+              type: string
+              enum: [absent, installing, installed]
+            error:
+              type: string
+              description: Why the last download failed.
+            can_install:
+              type: boolean
+              description: Whether the caller may install and remove it.
+          required: [state, can_install]
         updated_at:
           type: [integer, "null"]
           description: Unix seconds of the stored sign-in; null when signed out.

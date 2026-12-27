@@ -6,7 +6,7 @@
  */
 import { execFile, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, readlinkSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readlinkSync } from 'node:fs'
 import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
@@ -117,6 +117,9 @@ export class Turns {
 /** The folder of a chat's room under the workspaces root; removed with the chat. */
 export const roomState = (workspacesRoot: string, chat: string): string => join(resolve(workspacesRoot), '.brains', 'rooms', chat)
 
+/** Whether an agent's program is on this server; `error` is why the last download failed. */
+export interface ServerProgram { state: 'absent' | 'installing' | 'installed'; error?: string }
+
 export interface RoomsOptions {
   workspacesRoot: string
   /** Runs at the same time, each a program of its own (`AGENTRY_BRAINS_AT_ONCE`). */
@@ -132,6 +135,7 @@ export class Rooms {
   readonly #download: (spec: string, dir: string) => Promise<void>
   readonly #turns: Turns
   readonly #getting = new Map<string, Promise<string>>()
+  readonly #failed = new Map<string, string>()
   #works: Promise<boolean> | undefined
 
   constructor(options: RoomsOptions) {
@@ -156,6 +160,34 @@ export class Rooms {
         await rm(state, { recursive: true, force: true }).catch(() => undefined)
       }
     })()
+  }
+
+  /** The agent's program on this server: never downloaded before the person asked for it (`install`). An older version counts, the next use replaces it. */
+  state(tool: CodingToolId): ServerProgram {
+    if (this.has(tool)) return { state: 'installed' }
+    if ([...this.#getting.keys()].some(dir => dirname(dir) === join(this.#root, tool))) return { state: 'installing' }
+    const error = this.#failed.get(tool)
+    return error === undefined ? { state: 'absent' } : { state: 'absent', error }
+  }
+
+  has(tool: CodingToolId): boolean {
+    try {
+      return readdirSync(join(this.#root, tool)).some(name => !name.startsWith('.'))
+    } catch {
+      return false
+    }
+  }
+
+  /** Begins the download and does not wait for it; `state` says how it went. */
+  install(tool: CodingToolId): void {
+    this.#failed.delete(tool)
+    void this.program(tool).catch((error: unknown) => { this.#failed.set(tool, error instanceof Error ? error.message : 'It could not be downloaded.') })
+  }
+
+  /** A run that still has the program open keeps it. */
+  async remove(tool: CodingToolId): Promise<void> {
+    this.#failed.delete(tool)
+    await rm(join(this.#root, tool), { recursive: true, force: true })
   }
 
   /**
@@ -197,6 +229,7 @@ export class Rooms {
   async enter<T>(chat: string, tool: CodingToolId, workspace: string, signal: AbortSignal, work: (subprocess: SubprocessService) => Promise<T>): Promise<T> {
     const done = await this.#turns.take(signal)
     try {
+      if (!this.has(tool)) throw new CodingError(`${ADAPTERS.get(tool)?.name ?? tool} is not installed on this server. Install it under Plugins, then Connect agents.`)
       const state = roomState(this.#workspaces, chat)
       const [program] = await Promise.all([this.program(tool), furnish(state)])
       return await work(roomSubprocess({ state, workspace, programs: { [ADAPTERS.get(tool)!.command]: program, node: process.execPath } }))

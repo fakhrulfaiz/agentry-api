@@ -3,6 +3,7 @@
  * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
+import { readKey, type KeyName } from './keys.ts'
 import { BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines, sdkArgs, sdkServers } from './claude-control.ts'
 import { SCREEN_NOTE } from '../screen/brain-screen.ts'
 import { BRIDGE_NOTE } from './agentry-tools.ts'
@@ -12,6 +13,9 @@ import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
 
 /** Version installed in a sandbox that has no Claude Code (override with `AGENTRY_CLAUDE_CODE_VERSION`). */
 export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.358'
+
+/** Instead of the person's Claude plan. */
+const CLAUDE_KEYS: readonly KeyName[] = [{ env: 'ANTHROPIC_API_KEY', label: 'Anthropic' }]
 
 const NO_ATTRIBUTION = JSON.stringify({ attribution: { commit: '', pr: '' } })
 
@@ -48,11 +52,12 @@ function outcomeOfResult(frame: Record<string, unknown>, rejected?: { resetsAt: 
     const when = rejected.resetsAt === null ? resetNote(said) : `, ${resetWords(rejected.resetsAt)}`
     return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${when}.` }
   }
+  if (/credit balance is too low/iu.test(said)) return { ok: false, answer: text, failure: 'limit', detail: 'Claude Code stopped: the API key has no credit left.' }
   if (/usage limit|rate limit|limit reached|credit balance|out of (extra )?usage|5-hour limit|weekly limit/iu.test(said)) {
     return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${resetNote(said)}.` }
   }
   if (/not logged in|\/login|invalid api key|oauth token has expired|authentication_error|failed to authenticate/iu.test(said)) {
-    return { ok: false, answer: text, failure: 'signed_out', detail: 'Claude Code is not signed in. Sign in to Claude under Plugins, then Connect agents, then try again.' }
+    return { ok: false, answer: text, failure: 'signed_out', detail: /api key/iu.test(said) ? 'Anthropic did not accept the API key. Change it under Plugins, then Connect agents.' : 'Claude Code is not signed in. Sign in to Claude under Plugins, then Connect agents, then try again.' }
   }
   if (/error_max_turns|error_max_budget/u.test(String(frame['subtype']))) {
     return { ok: false, answer: text, failure: 'other', detail: 'Claude Code stopped at its own turn or budget limit before it finished.' }
@@ -94,9 +99,14 @@ export function claudeCodeAdapter(): CodingAdapter {
         '--mcp-config', JSON.stringify({ mcpServers: servers }),
       ]
     },
-    env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
-    // In -p mode Claude Code prefers these over the subscription token.
-    unset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+    keys: CLAUDE_KEYS,
+    env(credential) {
+      if (credential === undefined) return {}
+      const key = readKey(CLAUDE_KEYS, credential)
+      return key === undefined ? { CLAUDE_CODE_OAUTH_TOKEN: credential } : { [key.env]: key.value }
+    },
+    // One that the sandbox has is never used beside the person's: in -p mode Claude Code prefers a key over the plan.
+    unset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
     skills: {
       dir: '~/.agentry/coding/claude-code/skills-plugin',
       subdir: 'skills',

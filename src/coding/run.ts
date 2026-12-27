@@ -12,7 +12,8 @@ import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
 import { runAcp, type AcpMcpSpec } from './acp.ts'
 import { acpAgent } from './acp-agents.ts'
-import { readKey, SANDBOX_ACP, sandboxAdapter, sandboxSpawn, type SandboxAcpAdapter } from './acp-sandbox.ts'
+import { SANDBOX_ACP, sandboxAdapter, sandboxSpawn, type SandboxAcpAdapter } from './acp-sandbox.ts'
+import { readKey } from './keys.ts'
 import { type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { BRIDGE_NAME, type AgentryCall } from './agentry-tools.ts'
 import { TOOLS_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
@@ -457,7 +458,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   }
   const credential = await host.credential(owner, options.tool)
   const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, install: adapter.install, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined, ...(deps.isRoom === true ? {} : { shared: async () => host.sharedProgram?.(owner, deps.sandboxId, options.tool, adapter.version) }) })
-  if (acp !== undefined && readKey(acp.acp, credential) === undefined) throw new CodingError(`${adapter.name} has no key. Add one under Plugins, then Connect agents.`)
+  if (acp !== undefined && readKey(acp.acp.keys, credential) === undefined) throw new CodingError(`${adapter.name} has no key. Add one under Plugins, then Connect agents.`)
   const task = textOf(request.prompt)
   const parentId = callerId
   const rootId = host.rootSession(parentId)
@@ -731,15 +732,17 @@ async function runOnce(
   signal: AbortSignal,
   sink: RunSink,
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
+  const own = adapter.env(credential)
+  const unset = credential === undefined ? [] : (adapter.unset ?? []).filter(name => own[name] === undefined)
   const child = deps.subprocess.spawn({
     // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
-    argv: ['bash', '-lc', `${credential === undefined || adapter.unset === undefined ? '' : `unset ${adapter.unset.join(' ')}; `}${adapter.setup ?? ''}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
+    argv: ['bash', '-lc', `${unset.length === 0 ? '' : `unset ${unset.join(' ')}; `}${adapter.setup ?? ''}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
     cwd: input.cwd,
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
     graceMs: 3000,
     // The credential reaches this one process only: not the sandbox's persistent environment.
     // The owner's git name and email reach this one process too: they win over a repository's own user.name.
-    env: { ...adapter.env(credential), ...relayEnv, ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
+    env: { ...own, ...relayEnv, ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
   }) as Handle
   let exited = false
   const exit = Promise.resolve(child.done).then(

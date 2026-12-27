@@ -7,10 +7,8 @@
 import { EventEmitter } from 'node:events'
 import type { AcpSpawn } from './acp.ts'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type RunInput } from './adapter.ts'
+import { readKey, type KeyName } from './keys.ts'
 import type { SubprocessService } from './run.ts'
-
-/** A key an agent takes: the variable it reads, and whose key it is. */
-export interface KeyName { env: string; label: string }
 
 export interface SandboxAcp {
   args: readonly string[]
@@ -34,16 +32,6 @@ const OPENCODE_MAKERS: Record<string, string> = { [OPENROUTER.env]: 'openrouter'
 /** Every key variable: one that the sandbox itself has must not be used beside the person's. */
 const ALL_KEYS = [OPENROUTER, ANTHROPIC, OPENAI, GEMINI, DEEPSEEK].map(key => key.env)
 
-/** @returns the variable and the key in a stored credential; nothing when it is not one of the agent's. */
-export function readKey(agent: SandboxAcp, credential: string | undefined): { env: string; value: string } | undefined {
-  try {
-    const { env, value } = JSON.parse(credential ?? '') as { env?: unknown; value?: unknown }
-    return typeof env === 'string' && typeof value === 'string' && agent.keys.some(key => key.env === env) ? { env, value } : undefined
-  } catch {
-    return undefined
-  }
-}
-
 const never = (): never => { throw new Error('This agent is driven over ACP') }
 
 function agent(id: CodingToolId, name: string, command: string, install: string, acp: SandboxAcp, more: { env?(key: { env: string; value: string }): Record<string, string>; setup?: string; skills: NonNullable<CodingAdapter['skills']> }): SandboxAcpAdapter {
@@ -51,7 +39,7 @@ function agent(id: CodingToolId, name: string, command: string, install: string,
     id, name, command, npmPackage: '', version: '', install, acp,
     argv: (_input: RunInput) => [...acp.args],
     env(credential) {
-      const key = readKey(acp, credential)
+      const key = readKey(acp.keys, credential)
       return key === undefined ? {} : { [key.env]: key.value, ...(more.env?.(key) ?? {}) }
     },
     unset: ALL_KEYS,

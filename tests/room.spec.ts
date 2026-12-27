@@ -6,7 +6,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { chatBrain } from '../src/coding/chat-brain.ts'
 import { setCodingHost } from '../src/coding/host.ts'
-import { roomState, Rooms, Turns } from '../src/coding/room.ts'
+import { roomState, Rooms, Turns, type RoomsOptions } from '../src/coding/room.ts'
 import type { SubprocessService } from '../src/coding/run.ts'
 import { hostWith } from './support/coding-host.ts'
 
@@ -19,6 +19,13 @@ const pretend = (script: string) => async (_spec: string, dir: string): Promise<
   await mkdir(dirname(file), { recursive: true })
   writeFileSync(file, script)
   await chmod(file, 0o755)
+}
+
+/** Rooms of a server where the program is installed. */
+async function ready(options: RoomsOptions): Promise<Rooms> {
+  const rooms = new Rooms(options)
+  await rooms.program('claude-code')
+  return rooms
 }
 
 async function read(subprocess: SubprocessService, cwd: string, script: string): Promise<string> {
@@ -43,7 +50,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
     await mkdir(other, { recursive: true })
     writeFileSync(join(other, 'theirs.txt'), 'x')
     process.env['ROOM_SECRET'] = 'server-key'
-    const rooms = new Rooms({ workspacesRoot, download: pretend('#!/bin/sh\necho program') })
+    const rooms = await ready({ workspacesRoot, download: pretend('#!/bin/sh\necho program') })
     await rooms.enter('sess_1', 'claude-code', workspace, signal(), async (room) => {
       expect(await read(room, workspace, 'claude; pwd; echo hi > made.txt; echo kept > ~/kept; echo note > /tmp/note; env')).toMatch(new RegExp(`^program\\n${workspace}\\n(?![\\s\\S]*server-key)`, 'u'))
       expect(readFileSync(join(workspace, 'made.txt'), 'utf8')).toBe('hi\n')
@@ -60,7 +67,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
   it('ends with everything started in it', async () => {
     const workspacesRoot = root()
     const stop = new AbortController()
-    await new Rooms({ workspacesRoot, download: pretend('') }).enter('sess_1', 'claude-code', workspacesRoot, signal(), async (room) => {
+    await (await ready({ workspacesRoot, download: pretend('') })).enter('sess_1', 'claude-code', workspacesRoot, signal(), async (room) => {
       const child = room.spawn({ argv: ['bash', '-c', '(sleep 2; touch late) & sleep 30'], cwd: workspacesRoot, signal: stop.signal, stdio: {} }) as { done: Promise<unknown> }
       setTimeout(() => { stop.abort() }, 300)
       await child.done
@@ -75,7 +82,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
     const answer = '{"type":"result","subtype":"success","is_error":false,"result":"Hello."}'
     const brain = chatBrain('claude-code', {
       chatOf: async () => ({ owner: 'o1', cwd: workspacesRoot, sandboxId: undefined, agent: { instructions: null }, notes: undefined }),
-      rooms: new Rooms({ workspacesRoot, download: pretend(`#!/bin/sh\ncat > asked.txt\necho "$CLAUDE_CODE_OAUTH_TOKEN" > token.txt\necho '${answer}'\n`) }),
+      rooms: await ready({ workspacesRoot, download: pretend(`#!/bin/sh\ncat > asked.txt\necho "$CLAUDE_CODE_OAUTH_TOKEN" > token.txt\necho '${answer}'\n`) }),
       keepPlan: async () => undefined, warn: () => undefined,
     })
     const end = await brain.answer({ chat: 'sess_1', text: 'Hi', signal: signal() }, { step: () => undefined, session: () => undefined })
@@ -86,6 +93,21 @@ describe.skipIf(!canLock)('a room on the server', () => {
 })
 
 describe('the program', () => {
+  it('is only there after someone installed it, says why it failed, and is gone when removed', async () => {
+    let online = false
+    const rooms = new Rooms({ workspacesRoot: root(), download: async (spec, dir) => { if (!online) throw new Error('no network'); await pretend('')(spec, dir) } })
+    expect(rooms.state('claude-code')).toEqual({ state: 'absent' })
+    await expect(rooms.enter('sess_1', 'claude-code', '/tmp', signal(), async () => undefined)).rejects.toThrow('not installed on this server')
+    rooms.install('claude-code')
+    expect(rooms.state('claude-code')).toEqual({ state: 'installing' })
+    await expect.poll(() => rooms.state('claude-code')).toEqual({ state: 'absent', error: expect.stringContaining('no network') as string })
+    online = true
+    rooms.install('claude-code')
+    await expect.poll(() => rooms.state('claude-code')).toEqual({ state: 'installed' })
+    await rooms.remove('claude-code')
+    expect(rooms.state('claude-code')).toEqual({ state: 'absent' })
+  })
+
   it('is downloaded once, also when two chats ask at the same time, and again after a failure', async () => {
     let times = 0
     const rooms = new Rooms({ workspacesRoot: root(), download: async (spec, dir) => {

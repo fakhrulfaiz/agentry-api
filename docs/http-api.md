@@ -111,9 +111,11 @@ Where it works:
 - **The chat has a sandbox:** in it. Claude Code is downloaded once for the machine and shared by its sandboxes (sandbox service of 2026-12-27 or newer), else installed in the sandbox at the first message.
 - **No sandbox:** in a locked room on the server, one for each chat. It keeps all its own tools and is not asked about each step, but it sees only system programs (read-only), the chat's folder, its own home and its own `/tmp` (all three stay until the chat is deleted); not the server's files, environment or processes, nor other chats. Its network is the server's, as for a chat's own shell: services on the server that need no password are in its reach. `GET /agents/coding-tools` says `without_sandbox: true` when this server can do it.
 
-The room needs Linux with bubblewrap (`bwrap`) that may make user namespaces. Docker's defaults do not allow that, so in our image such a chat needs a sandbox, as before. The desktop app does not use rooms: there Claude Code works in the folder the person chose, and asks.
+The room needs Linux with bubblewrap (`bwrap`) that may make user namespaces; `docker/README.md` says what that takes in Docker. Elsewhere such a chat needs a sandbox. The desktop app does not use rooms: there Claude Code works in the folder the person chose, and asks.
 
-Claude Code (about 400 MB) is downloaded once, at the first message, into `.brains` under the workspaces folder; a chat's room is removed with the chat. At most `AGENTRY_BRAINS_AT_ONCE` (default 4) answer on the server at the same time; the next one waits its turn.
+Claude Code (about 400 MB) is on the server only after an admin installed it: `POST /agents/coding-tools/claude-code/install` answers at once, `server_program.state` of the tool goes from `installing` to `installed` (or back to `absent`, with `error`), and `DELETE` removes it. It is kept in `.brains` under the workspaces folder and brought to a newer version by itself. A chat's room is removed with the chat.
+
+A person signs in with their Claude plan, or gives an Anthropic API key: `POST /agents/coding-tools/claude-code/key` with `{ "name": "ANTHROPIC_API_KEY", "key": "..." }`; the tool then has `has_key: true`. The last one given counts. At most `AGENTRY_BRAINS_AT_ONCE` (default 4) answer on the server at the same time; the next one waits its turn.
 
 ## Agents that run outside Agentry (`runs_on`)
 

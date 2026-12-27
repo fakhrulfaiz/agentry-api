@@ -1,16 +1,17 @@
 /** The ACP agents in a sandbox: what the process is given, and nothing of the sandbox's own beside it. */
 import { describe, expect, it } from 'vitest'
-import { SANDBOX_ACP, readKey, sandboxSpawn } from '../src/coding/acp-sandbox.ts'
+import { SANDBOX_ACP, sandboxSpawn } from '../src/coding/acp-sandbox.ts'
+import { readKey } from '../src/coding/keys.ts'
 
 const stored = (env: string) => JSON.stringify({ env, value: 'k-1' })
 
 describe('the ACP agents in a sandbox', () => {
   it('takes only a key that the agent has a name for', () => {
     const { acp } = SANDBOX_ACP.get('gemini')!
-    expect(readKey(acp, stored('GEMINI_API_KEY'))).toEqual({ env: 'GEMINI_API_KEY', value: 'k-1' })
-    expect(readKey(acp, stored('LD_PRELOAD'))).toBeUndefined()
-    expect(readKey(acp, 'not json')).toBeUndefined()
-    expect(readKey(acp, undefined)).toBeUndefined()
+    expect(readKey(acp.keys, stored('GEMINI_API_KEY'))).toEqual({ env: 'GEMINI_API_KEY', value: 'k-1' })
+    expect(readKey(acp.keys, stored('LD_PRELOAD'))).toBeUndefined()
+    expect(readKey(acp.keys, 'not json')).toBeUndefined()
+    expect(readKey(acp.keys, undefined)).toBeUndefined()
   })
 
   it('keeps OpenCode on the maker whose key was given, never its own free models', () => {

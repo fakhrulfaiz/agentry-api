@@ -3,6 +3,7 @@
  * line, the environment, how to read the tool's output into steps and an answer, and how it signs in. Adding a tool
  * means adding one adapter here, not another model-facing tool.
  */
+import type { KeyName } from './keys.ts'
 import { ACP_AGENTS, type AcpToolId, type CustomToolId } from './acp-agents.ts'
 import { claudeCodeAdapter } from './claude-code.ts'
 import { codexAdapter } from './codex.ts'
@@ -127,6 +128,8 @@ export interface CodingAdapter {
   env(credential: string | undefined): Record<string, string>
   /** Variables of the sandbox removed for a run that has a stored credential, because the tool would use them instead (an API key is billed). */
   unset?: readonly string[]
+  /** API keys it takes in the place of a sign-in; stored like one, `env` tells them apart. */
+  keys?: readonly KeyName[]
   /** Shell run in the login shell before the command (and before `authCheck`): where the tool keeps its own state (`CODEX_HOME`). No secrets, no user text. */
   setup?: string
   /** Files to place before a run and read back after it; undefined when the sign-in is an env value. */

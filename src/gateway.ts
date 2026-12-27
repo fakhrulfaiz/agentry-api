@@ -806,7 +806,7 @@ export class AgentsGateway {
     this.mayRunHere = owner => isAdmin(owner) || this.sandboxes.get('host') !== undefined
     this.machineRoutes = new MachineRoutes({ admins: options.admins ?? [], sandboxService: options.sandboxService, fetch: options.adminFetch ?? fetch, canMonitor: isAdmin })
     const coding = options.coding
-    const claudeSignIn = new ClaudeSignIn({ cli: coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
+    const claudeSignIn = new ClaudeSignIn({ cli: async () => await this.ownProgram('claude-code') ?? coding?.loginCli ?? 'claude', log: message => this.ctx.logger.warn(message) })
     const signIns = signInRegistry(claudeSignIn, new CodexSignIn({ cli: coding?.codexLoginCli ?? 'codex', log: message => this.ctx.logger.warn(message) }))
     for (const [tool, flow] of options.codingSignIns ?? []) signIns.set(tool, flow)
     const codingSettings = new CodingSettings(this.ownerSecrets)
@@ -899,7 +899,8 @@ export class AgentsGateway {
     const customAgents = new CustomAgents(this.ownerSecrets)
     const codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
-      withoutSandbox: async tool => this.chatBrains.has(tool) && this.hasRooms && this.rooms.works(),
+      withoutSandbox: async tool => this.chatBrains.has(tool) && this.hasRooms && this.rooms.has(tool) && this.rooms.works(),
+      ...(this.hasRooms && process.platform === 'linux' ? { programs: { state: (tool: CodingToolId) => this.rooms.state(tool), install: (tool: CodingToolId) => { this.rooms.install(tool) }, remove: (tool: CodingToolId) => this.rooms.remove(tool), mayChange: isAdmin } } : {}),
       ...(coding === undefined ? {} : { customAgents }),
       ...(this.sandboxes.get('host') === undefined ? {} : { hostTools: () => this.sessionSetup.hostCodingTools() }),
       secrets: this.ownerSecrets,
@@ -925,7 +926,7 @@ export class AgentsGateway {
       cli: async (owner, tool, here) => {
         if (here) return { path: (await this.sessionSetup.hostCodingTools(owner)).find(found => found.tool === tool)?.path }
         // On a server the program that runs in chats answers, so that a name means the same model there; where it is not at hand, the one that signs people in.
-        const own = this.chatBrains.has(tool) && this.hasRooms ? await this.rooms.program(tool).catch(() => undefined) : undefined
+        const own = await this.ownProgram(tool)
         const program = (tool === 'codex' ? coding?.codexLoginCli : coding?.loginCli) ?? ADAPTERS.get(tool)!.command
         return { path: own ?? resolveProgram(program, systemDetectDeps()), credential: await this.ownerSecrets.get(owner, codingSecret(tool)) }
       },
@@ -2209,12 +2210,17 @@ export class AgentsGateway {
   /** Not in the desktop app: there an agent works in the folder the person chose, and asks. */
   private readonly hasRooms: boolean
 
+  /** The agent's program that this server keeps, brought to the version in use; nothing when it is not installed here. */
+  private async ownProgram(tool: CodingToolId): Promise<string | undefined> {
+    return this.hasRooms && this.rooms.has(tool) ? await this.rooms.program(tool).catch(() => undefined) : undefined
+  }
+
   private async brainPlace(owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<boolean> {
     if (environment === undefined || environment.type === 'none' || environment.type === 'local') {
       // Only a folder Agentry made for the person: the agent may change all of it.
       const folder = environment?.type === 'local' ? environment.workspace_directory : undefined
       const home = join(resolve(this.workspacesRoot), directorySegment(owner, 'owner')) + sep
-      return this.hasRooms && (folder === undefined || resolve(folder).startsWith(home)) && await this.rooms.works()
+      return this.hasRooms && (folder === undefined || resolve(folder).startsWith(home)) && this.rooms.has('claude-code') && await this.rooms.works()
     }
     return this.sandboxEnvironmentOf(owner, environment)
   }

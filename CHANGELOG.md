@@ -5,6 +5,10 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Claude Code is something you install, not something that comes along.** An admin installs and removes it on the server (`POST` and `DELETE /agents/coding-tools/claude-code/install`); nothing is downloaded before. A server that has it already keeps it.
+- 2026-12-27: Claude Code takes an Anthropic API key in the place of a Claude plan (`POST /agents/coding-tools/claude-code/key`).
+- 2026-12-27: **The agents to connect are on by default** (`AGENTRY_CODING_TOOLS=off` switches them off). Before, a server needed `AGENTRY_CLAUDE_CODE=1`.
+- 2026-12-27: Docker: Claude Code can answer without a sandbox in our image too. `compose.yaml` has a new file beside it, `seccomp.json`; take both. `docker/README.md` says what it allows.
 - 2026-12-27: **Claude Code answers in chats without a sandbox too**, in a locked room on the server that holds only that chat's files, and Claude Code's own home and `/tmp`; they stay until the chat is deleted. It keeps all its own tools. Needs Linux with bubblewrap; elsewhere, and in Docker with its defaults, such a chat needs a sandbox as before. `GET /agents/coding-tools` says `without_sandbox: true`; `AGENTRY_BRAINS_AT_ONCE` (default 4) limits how many answer at once. See `docs/http-api.md`.
 - 2026-12-27: Fix: the model menu of Claude Code said Sonnet 5.6 while the chat ran Sonnet 5.5. Chats and sandboxes run Claude Code 2.1.358 now, and the menu asks the same program that answers in chats.
 - 2026-12-27: New sandboxes use the copy of Claude Code that their machine shares, instead of downloading one each.

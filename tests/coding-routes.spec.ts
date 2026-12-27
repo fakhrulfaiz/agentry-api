@@ -18,13 +18,13 @@ import { codingHost, setCodingHost } from '../src/coding/host.ts'
 import { escapeNoteText, noteFor, takeNote } from '../src/coding/notes.ts'
 import { NOTE_FLAG } from '../src/coding/note-block.ts'
 import { codingProvider, release, reserve, type SubprocessService } from '../src/coding/run.ts'
-import { CodingToolsApi } from '../src/coding/routes.ts'
+import { CodingToolsApi, type CodingToolsDeps } from '../src/coding/routes.ts'
 import type { ExternalRun } from '../src/coding/runs.ts'
 import { ExternalRunRecorder } from '../src/coding/service.ts'
 import { CodingSettings, effectivePreferred } from '../src/coding/settings.ts'
 import type { SignInFlow } from '../src/coding/sign-in.ts'
 import { startDirect, untilDirectEnds } from '../src/coding/direct.ts'
-import type { CodingToolId } from '../src/coding/adapter.ts'
+import { ADAPTERS, type CodingToolId } from '../src/coding/adapter.ts'
 import { SessionEvents } from '../src/gateway/session-events.ts'
 import { matchRoute } from '../src/http.ts'
 import { itemsFromEvent } from '../src/items.ts'
@@ -51,7 +51,7 @@ process.stdin.setEncoding('utf8')
 process.stdin.on('data', (chunk) => { stdin += chunk })
 process.stdin.on('end', () => {
   const argv = process.argv.slice(2)
-  fs.appendFileSync(process.env.FAKE_OUT, JSON.stringify({ argv, stdin }) + '\\n')
+  fs.appendFileSync(process.env.FAKE_OUT, JSON.stringify({ argv, stdin, env: [process.env.ANTHROPIC_API_KEY ?? null, process.env.CLAUDE_CODE_OAUTH_TOKEN ?? null] }) + '\\n')
   const out = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n')
   out({ type: 'system', subtype: 'init', session_id: 'sess-fake' })
   if (process.env.FAKE_MODE === 'hang') { setInterval(() => undefined, 1000); return }
@@ -135,6 +135,7 @@ interface Options {
   secretsKey?: string | undefined
   sandboxId?: string | undefined
   ensureLive?: () => Promise<void>
+  programs?: CodingToolsDeps['programs']
 }
 
 /** The routes over a real HTTP server, the real provider behind `subagents`, and a store. */
@@ -203,6 +204,7 @@ async function harness(options: Options = {}) {
       return { resource: runResource(run), turns: [runTurn(run, 'agent_x')], items: runItems(run) as never }
     },
     stopWaitMs: 5000,
+    ...(options.programs === undefined ? {} : { programs: options.programs }),
   })
   const routes = api.routes()
   const server = createServer((req, res) => {
@@ -235,6 +237,40 @@ const signInClaude = async (h: Awaited<ReturnType<typeof harness>>): Promise<voi
   const started = await h.call('POST', '/agents/coding-tools/claude-code/sign-in')
   expect((await h.call('POST', '/agents/coding-tools/claude-code/sign-in/complete', { id: started.body.id, code: 'GOODCODE#abc' })).status).toBe(200)
 }
+
+describe('Claude Code on a server', () => {
+  const KEY = 'sk-ant-api03-a-key-of-their-own'
+
+  it('takes an API key in the place of the plan, gives it to the run alone, and never shows it', async () => {
+    const h = await harness()
+    await h.settings.write(owner, { model: { tool: 'claude-code', model: 'opus' } })
+    const saved = await h.call('POST', '/agents/coding-tools/claude-code/key', { name: 'ANTHROPIC_API_KEY', key: KEY })
+    matches('post', '/v1/agents/coding-tools/{tool}/key', saved)
+    expect(saved.body).toMatchObject({ signed_in: true, has_key: true, sign_in: 'code', model: 'opus', keys: [{ env: 'ANTHROPIC_API_KEY', label: 'Anthropic' }] })
+    expect(h.seen.join('\n')).not.toContain(KEY)
+    const stored = await h.secrets.get(owner, 'claude-code')
+    expect(ADAPTERS.get('claude-code')!.env(stored)).toEqual({ ANTHROPIC_API_KEY: KEY })
+    expect(ADAPTERS.get('claude-code')!.env(SECRET)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: SECRET })
+    await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'Try' })
+    await expect.poll(() => { try { return (JSON.parse(readFileSync(outFile, 'utf8').trim().split('\n')[0]!) as { env: unknown }).env } catch { return undefined } }).toEqual([KEY, null])
+    await h.call('POST', '/agents/coding-tools/claude-code/sign-in')
+    const plan = await h.call('POST', '/agents/coding-tools/claude-code/sign-in/complete', { id: 'flow_1', code: 'GOODCODE#abc' })
+    expect(plan.body).not.toHaveProperty('has_key')
+  })
+
+  it('is installed and removed by an admin only', async () => {
+    let state: 'absent' | 'installed' = 'absent'
+    const programs = { state: () => ({ state }), install: () => { state = 'installed' }, remove: async () => { state = 'absent' }, mayChange: (who: OwnerId) => who === owner }
+    const h = await harness({ programs, tools: ['claude-code', 'codex'] })
+    const path = '/agents/coding-tools/claude-code/install'
+    expect((await h.call('POST', path, undefined, 'other')).status).toBe(403)
+    const installed = await h.call('POST', path)
+    matches('post', '/v1/agents/coding-tools/{tool}/install', installed)
+    expect(installed).toMatchObject({ status: 202, body: { server_program: { state: 'installed', can_install: true } } })
+    expect((await h.call('DELETE', path)).body).toMatchObject({ server_program: { state: 'absent' } })
+    expect((await h.call('POST', '/agents/coding-tools/codex/install')).status).toBe(409)
+  })
+})
 
 describe('default brain setting', () => {
   it('is null at first, set to an agent and a model, kept by other changes, and cleared with null', async () => {
@@ -331,7 +367,7 @@ describe('sign-in and settings', () => {
   })
 
   it('an agent that takes a key: whose keys, a model where it needs one, and the key itself is never returned', async () => {
-    const h = await harness({ tools: ['claude-code', 'gemini', 'opencode'] })
+    const h = await harness({ tools: ['claude-code', 'gemini', 'opencode', 'codex'] })
     const listed = await h.call('GET', '/agents/coding-tools')
     expect(listed.body.data[2]).toMatchObject({ id: 'opencode', sign_in: 'key', signed_in: false, needs_model: true })
     expect(listed.body.data[2].protocol).toBeUndefined()
@@ -341,7 +377,7 @@ describe('sign-in and settings', () => {
     expect(await set('opencode', { name: 'PATH', key: KEY, model: 'a/b' })).toMatchObject({ status: 400 })
     expect(await set('opencode', { name: 'OPENROUTER_API_KEY', key: 'has a space', model: 'a/b' })).toMatchObject({ status: 400 })
     expect(await set('opencode', { name: 'OPENROUTER_API_KEY', key: KEY })).toMatchObject({ status: 400 })
-    expect(await set('claude-code', { name: 'ANTHROPIC_API_KEY', key: KEY })).toMatchObject({ status: 409, body: { error: { code: 'no_key' } } })
+    expect(await set('codex', { name: 'OPENAI_API_KEY', key: KEY })).toMatchObject({ status: 409, body: { error: { code: 'no_key' } } })
     const saved = await set('opencode', { name: 'OPENROUTER_API_KEY', key: KEY, model: 'a/b' })
     expect(saved).toMatchObject({ status: 200, body: { id: 'opencode', signed_in: true, model: 'a/b' } })
     matches('POST', '/v1/agents/coding-tools/{tool}/key', saved)
