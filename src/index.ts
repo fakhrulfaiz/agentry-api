@@ -23,6 +23,7 @@ import { screenActivity } from './screen/computer-use.ts'
 import { hostComputerUse } from './screen/host-switch.ts'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createHostBrowserProvider, resolvePlaywrightMcp } from './browser/host-browser.ts'
@@ -47,6 +48,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type {} from '@deepseek-ai/dsh-session-query'
+import type { SessionSearchService } from '@deepseek-ai/dsh-session-search'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { firstThen, type Authenticator, type OwnerId } from './auth/authenticator.ts'
@@ -85,7 +87,6 @@ import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
-import { searchIndex } from './history/search-index.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { ToolCallStreamer } from './history/tool-stream.ts'
@@ -782,7 +783,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
-    sessionSearch: searchIndex(ctx),
+    sessionSearch: () => {
+      const index = ctx.get('sessionSearch') as unknown as SessionSearchService | undefined
+      if (index === undefined) throw new Error('this host has no index of its chats (dsh-session-search-sqlite)')
+      return index
+    },
   })
 
   ctx.effect(() => () => {
@@ -799,6 +804,11 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
   )
 
   // The plugin `dsh-brains`, where it is installed: Claude Code then answers inside its chats.
+  // Before DSH 0.4 had an index that skips broken chats, Agentry kept its own.
+  ctx.inject(['sessionSearch'], (child) => {
+    const old = (child.get('dshHomePath') as unknown as (...parts: string[]) => string)('agentry', 'search.db')
+    for (const end of ['', '-wal', '-shm']) void rm(old + end, { force: true }).catch(() => undefined)
+  })
   ctx.inject(['brains'], (child) => {
     child.effect(() => gateway.attachBrains((child as unknown as { brains: Brains }).brains), 'agents-api: agents that answer chats')
   })

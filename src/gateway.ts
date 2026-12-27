@@ -615,7 +615,7 @@ export class AgentsGateway {
     this.keptFiles = options.artifacts === undefined ? folderKeptFiles(join(options.workspacesRoot, '.kept')) : s3KeptFiles(options.artifacts)
     const { sessionSearch } = options
     this.chatSearch = sessionSearch === undefined ? undefined : new ChatSearch({
-      query: sessionSearch, store: () => this.store,
+      index: sessionSearch, store: () => this.store,
       roomTitles: async owner => new Map((await listRooms(this.store, owner)).flatMap(room => room.name == null ? [] : [[room.id, room.name] as const])),
     })
     this.ops = new Operations({

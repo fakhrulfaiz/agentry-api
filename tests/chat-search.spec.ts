@@ -1,7 +1,6 @@
 /** `GET /agents/search`: titles first, then messages; only the caller's own chats. */
 import { describe, expect, it } from 'vitest'
 import { ChatSearch, wordsOf } from '../src/history/search.ts'
-import { readableChats } from '../src/history/search-index.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
 
 const ME = ownerId('me')
@@ -9,17 +8,25 @@ const chat = (id: string, ownerId: string, title: string, metadata = {}) => ({ i
 const ROWS = [chat('a', 'me', 'Papaya plans'), chat('b', 'me', 'Trip'), chat('c', 'me', 'bot', { bot_id: 'b1', room_id: 'r1' }), chat('d', 'you', 'Papaya secrets')]
 const SAID: Record<string, string> = { a: 'buy a papaya', b: 'the papaya was ripe and very sweet', c: 'sweet dreams, papaya', d: 'my papaya' }
 
-/** DSH's rule: the words together, whole, in one of the chats named. */
-const query = {
-  asked: [] as string[],
-  async searchSessions(request: { query: string; sessionFilters?: readonly { kind: string; values?: readonly unknown[] }[] }) {
-    this.asked.push(request.query)
-    const ids = request.sessionFilters!.find(filter => filter.kind === 'id')!.values as string[]
-    return { items: ids.filter(id => new RegExp(`\\b${request.query}\\b`, 'iu').test(SAID[id] ?? '')).map(id => ({ header: { id }, bestMatch: { type: 'user/message', time: 9000, snippet: SAID[id] } })) }
+const DID: Record<string, string> = { b: 'bash {"command":"python3 papaya.py\\n"}' }
+
+/** DSH's rule: every term, as a part of a word too, in one text of one of the chats named. */
+const index = {
+  asked: [] as { query: string; fields: readonly string[] }[],
+  making: 0,
+  async *stream(request: { query: string; includeSessionIds: readonly string[]; fields: readonly string[] }) {
+    this.asked.push(request)
+    if (this.making > 0) { this.making--; yield { type: 'done', hasMore: false, complete: false, progress: { state: 'indexing' } }; return }
+    const terms = [...request.query.matchAll(/"([^"]+)"/gu)].map(match => match[1]!)
+    const has = (text: string | undefined) => text !== undefined && terms.every(term => text.toLowerCase().includes(term))
+    const items = request.includeSessionIds.flatMap(id => has(SAID[id]) ? [{ sessionId: id, match: { field: 'prompt', time: 9000, snippet: SAID[id] } }]
+      : request.fields.includes('tool-call') && has(DID[id]) ? [{ sessionId: id, match: { field: 'tool-call', time: 9000, snippet: DID[id] } }] : [])
+    yield { type: 'matches', items }
+    yield { type: 'done', hasMore: false, complete: true }
   },
 }
 const search = new ChatSearch({
-  query: async () => query as never, roomTitles: async () => new Map([['r1', 'Dreams with Wren']]),
+  index: () => index as never, roomTitles: async () => new Map([['r1', 'Dreams with Wren']]),
   store: () => ({ sessions: { list: async ({ owner }: { owner: string }) => ({ data: ROWS.filter(row => row.ownerId === owner), nextCursor: null }) } }) as never,
 })
 
@@ -37,24 +44,23 @@ describe('search in all chats', () => {
   it('stops at the limit, and takes signs for no words', async () => {
     expect(await search.find(ME, 'papaya', 2)).toHaveLength(2)
     expect(await search.find(ME, '"*" -', 5)).toEqual([])
-    expect(wordsOf('Café  "OR" café')).toEqual(['cafe', 'or'])
+    expect(wordsOf('Café,  "OR else" (café) search.ts')).toEqual(['café', 'or else', 'search.ts'])
   })
-})
 
-describe('a stored chat that cannot be read', () => {
-  it('counts as one without messages, and the others are still read', async () => {
-    const warned: string[] = []
-    const good = { header: { id: 'good' }, inheritedEventCount: 0, read: async () => ({ events: ['hello'] }), close: async () => undefined }
-    const chats = readableChats({
-      list: async () => ['good', 'old', 'torn'].map(id => ({ header: { id }, revision: '1' })),
-      open: async (id: string) => {
-        if (id === 'old') throw new Error('migration refused')
-        return id === 'good' ? good : { ...good, read: async () => { throw new Error('torn') } }
-      },
-    } as never, message => warned.push(message))
-    await chats.list()
-    const read = async (id: string): Promise<unknown> => (await (await chats.open(id as never, 'read')).read(0)).events
-    expect([await read('good'), await read('old'), await read('torn'), await read('old')]).toEqual([['hello'], [], [], []])
-    expect(warned).toHaveLength(2)
+  it('finds parts of words, and words in quotes only together', async () => {
+    expect((await search.find(ME, 'apay swe', 20)).map(hit => hit.session_id)).toEqual(['b', 'c'])
+    expect((await search.find(ME, '"sweet dreams"', 20)).map(hit => hit.session_id)).toEqual(['c'])
+    expect(await search.find(ME, '"dreams sweet"', 20)).toEqual([])
+  })
+
+  it('looks in what the agent did only when asked', async () => {
+    expect(await search.find(ME, 'papaya.py', 20)).toEqual([])
+    expect(await search.find(ME, 'papaya.py', 20, true)).toMatchObject([{ session_id: 'b', in: 'step', snippet: 'bash command: python3 papaya.py' }])
+  })
+
+  it('waits for an index that is being made', async () => {
+    const fresh = new ChatSearch({ index: () => index as never, roomTitles: async () => new Map(), store: () => ({ sessions: { list: async () => ({ data: ROWS.slice(1, 2), nextCursor: null }) } }) as never })
+    index.making = 2
+    expect(await fresh.find(ME, 'ripe', 20)).toHaveLength(1)
   })
 })
