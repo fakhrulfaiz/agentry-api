@@ -1,12 +1,14 @@
 # Checks for the Agentry API.
-#   push to develop          the image builds (DeepSeek Harness at dsh.pin + this plugin, its tsc included)
+#   push to develop          the types and every test, with bots and without, and the image builds (DeepSeek Harness at
+#                            dsh.pin + this plugin)
+#   push to a ci/ branch     the types and tests only, to try a change of this file
 #   pull request to main     the same, and a check that package.json names a version not yet released
 # The image is published to GHCR only after the merge (see publish.yml).
 name: CI
 
 on:
   push:
-    branches: [develop]
+    branches: [develop, 'ci/**']
   pull_request:
     branches: [main]
 
@@ -36,8 +38,100 @@ jobs:
             echo "::warning file=CHANGELOG.md::No \"## $version\" section in CHANGELOG.md; the release notes will be generated from the commits."
           fi
 
+  # DeepSeek Harness at dsh.pin, installed and built once per pin: the tests run against its sources and built packages.
+  harness:
+    name: DeepSeek Harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      key: ${{ steps.key.outputs.key }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: key
+        run: echo "key=harness-$(cat dsh.pin)-node24-1" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        id: cache
+        with:
+          path: dsh
+          key: ${{ steps.key.outputs.key }}
+          lookup-only: true
+      - if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          corepack enable && corepack prepare pnpm@11.28.5 --activate
+          git clone --depth 1 --branch "$(cat dsh.pin)" https://github.com/deepseek-ai/deepseek-harness.git dsh
+          cd dsh && pnpm install --frozen-lockfile && pnpm run build:artifacts
+
+  test:
+    name: Tests (${{ matrix.bots }}, ${{ matrix.part }} of 3)
+    needs: harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        bots: [with bots, without bots]
+        part: [1, 2, 3]
+    env:
+      DSH_ROOT: ${{ github.workspace }}/dsh
+      AGENTRY_FEATURES_DISABLE: ${{ matrix.bots == 'without bots' && 'bots' || '' }}
+    steps:
+      - &checkout
+        uses: actions/checkout@v4
+        with:
+          path: agentry-api
+      - &sandbox
+        uses: actions/checkout@v4
+        with:
+          repository: fakhrulfaiz/agentry-sandbox
+          ref: ${{ github.event_name == 'push' && 'develop' || 'main' }}
+          path: agentry-sandbox
+      - &dsh
+        uses: actions/cache/restore@v4
+        with:
+          path: dsh
+          key: ${{ needs.harness.outputs.key }}
+          fail-on-cache-miss: true
+      - &node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - &install
+        name: Install
+        run: |
+          corepack enable && corepack prepare pnpm@11.28.5 --activate
+          (cd agentry-sandbox && pnpm install --frozen-lockfile)
+          cd agentry-api && pnpm install --frozen-lockfile && pnpm check:dsh-pin && pnpm dsh:link
+      # The fence of commands on a person's computer is tested with the real bubblewrap; Ubuntu stops it by default.
+      - name: bubblewrap
+        run: |
+          sudo apt-get install -y --no-install-recommends bubblewrap ripgrep
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - working-directory: agentry-api
+        run: npx vitest run --shard=${{ matrix.part }}/3
+
+  types:
+    name: Types
+    needs: harness
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DSH_ROOT: ${{ github.workspace }}/dsh
+    steps:
+      - *checkout
+      - *sandbox
+      - *dsh
+      - *node
+      - *install
+      - working-directory: agentry-api
+        run: pnpm typecheck
+
   image:
     name: Docker image builds
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
