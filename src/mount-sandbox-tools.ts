@@ -9,13 +9,14 @@
  */
 import type { WireLimits } from '@agentry/sandbox/client'
 import { softLimits } from './sandbox-limits.ts'
-import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, relative, resolve } from 'node:path'
+import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { dirname, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { runInEnvd, SandboxApiError } from '@agentry/sandbox/client'
 import type { OwnerId } from './auth/authenticator.ts'
+import { insideFolder } from './files/inside.ts'
 import type { SdkEnvironment } from './environment/environment-compat.ts'
 import type { EnvironmentRecord, EnvironmentTemplateConfig } from './environment-types.ts'
 import { BUILTIN_TEMPLATES } from './environment/builtin-templates.ts'
@@ -75,18 +76,9 @@ export function mountSandboxGuidance(agentCtx: Context): void {
 
 /** `path` inside `root`, or a refusal when it escapes it. */
 async function inside(root: string, path: string): Promise<string> {
-  const full = resolve(root, path)
-  const refuse = (): never => { throw new ToolRefusal(`"${path}" is outside this chat's workspace`) }
-  const leaves = (from: string, to: string): boolean => { const rel = relative(from, to); return rel.startsWith('..') || isAbsolute(rel) }
-  if (full === resolve(root) || leaves(root, full)) refuse()
-  // A link in the folder must not lead out of it either: what is there already is followed.
-  let there = full
-  for (;;) {
-    const real = await realpath(there).catch(() => undefined)
-    if (real !== undefined) return leaves(await realpath(root).catch(() => resolve(root)), real) ? refuse() : full
-    if (await lstat(there).then(() => true, () => false) || dirname(there) === there) refuse()
-    there = dirname(there)
-  }
+  const full = resolve(root, path) === resolve(root) ? undefined : await insideFolder(root, path)
+  if (full === undefined) throw new ToolRefusal(`"${path}" is outside this chat's workspace`)
+  return full
 }
 
 type Args = Record<string, unknown>

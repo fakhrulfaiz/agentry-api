@@ -8,6 +8,7 @@ import type { EnvdClient } from '@agentry/sandbox/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
+import { insideFolder } from './files/inside.ts'
 import { localReader, sandboxReader, type FolderReader } from './publish/reader.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { RunError, type Runner } from './throwaway.ts'
@@ -60,16 +61,8 @@ export function localWorkspace(cwd: string): Workspace {
       await writeFile(target, bytes)
     },
     async put(path, bytes) {
-      const root = await realpath(cwd)
-      const out = new RunError('The file must be inside this chat\'s workspace.')
-      let there = resolve(root, path)
-      const inside = async (at: string): Promise<boolean> => { const way = relative(root, await realpath(at)); return !way.startsWith('..') && !isAbsolute(way) }
-      const target = there
-      // The nearest folder that is there must be inside before any is made, and a link at the file's own place counts too.
-      while (!await inside(there).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error })) {
-        if (await realpath(there).then(() => true, () => false) || dirname(there) === there) throw out
-        there = dirname(there)
-      }
+      const target = await insideFolder(cwd, path)
+      if (target === undefined) throw new RunError('The file must be inside this chat\'s workspace.')
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, bytes)
     },
