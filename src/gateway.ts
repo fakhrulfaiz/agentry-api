@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import type { ActionOutcome } from './approvals/approval-bridge.ts'
-import { recordRoomActionOutcome } from './room-routing.ts'
+import { listRooms, recordRoomActionOutcome } from './room-routing.ts'
 import { hostname } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -33,6 +33,7 @@ import { DeliverablesCache } from './history/deliverables-cache.ts'
 import { folderKeptFiles, s3KeptFiles, type KeptFiles } from './files/kept-files.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
 import type { ShownApp } from './history/apps.ts'
+import { ChatSearch, searchRoute } from './history/search.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
@@ -147,7 +148,8 @@ import { ApprovalLevels } from './gateway/approval-levels.ts'
 import { textFromContent, toOAIUsage } from './input.ts'
 import { PublishService } from './publish/service.ts'
 import { PublishedRoutes } from './gateway/published.ts'
-import { Notifier, brief } from './notify/service.ts'
+import { LONG_ANSWER_S, Notifier, brief } from './notify/service.ts'
+import { PushSender } from './notify/push.ts'
 import { NotificationRoutes } from './gateway/notifications.ts'
 import { UsageLimitError, UsageService } from './usage/service.ts'
 import { loadCatalogPrice } from './usage/catalog-price.ts'
@@ -161,6 +163,8 @@ import { isRoomChatSession, RoomTurns, type RoomTurnsLike } from './room-turns.t
 import { LearningApi } from './gateway/learning.ts'
 import { armLearnSession } from './mount-learn-tool.ts'
 import { ProjectRoutes } from './gateway/projects.ts'
+import { ProjectContext, type ProjectChat } from './project-context.ts'
+import { ProjectFiles } from './project-files.ts'
 import { AppToolRoutes } from './gateway/app-tools.ts'
 import { McpServerRoutes } from './gateway/mcp-servers.ts'
 import { addonRoutes } from './gateway/addons.ts'
@@ -316,6 +320,7 @@ export class AgentsGateway {
   private readonly outside: SelfContained
   private readonly chatBrains = new Set<string>()
   private readonly rooms: Rooms
+  private readonly chatSearch: ChatSearch | undefined
   /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
   readonly attachBrains: (brains: Brains) => () => void
   private readonly featureRoutes: FeatureRoutes
@@ -334,6 +339,8 @@ export class AgentsGateway {
   private readonly sandboxTools: SandboxToolCache
   /** Refresh hooks of live sessions' Agentry skill providers, by owner. */
   readonly skillInvalidations = new SkillInvalidations()
+  readonly projectFiles: ProjectFiles
+  readonly projectContext: ProjectContext
   /** Commands Agentry exposes; `undefined` exposes all. */
   private readonly commandsAllow: ReadonlySet<string> | undefined
   private readonly commandsApi: CommandsApi
@@ -589,12 +596,22 @@ export class AgentsGateway {
     this.workspacesRoot = options.workspacesRoot
     this.hasRooms = options.devices === undefined
     const atOnce = Number(process.env['AGENTRY_BRAINS_AT_ONCE'])
+    this.projectFiles = new ProjectFiles(options.workspacesRoot)
+    this.projectContext = new ProjectContext({
+      store: () => this.store, files: this.projectFiles, warn: message => { this.ctx.logger.warn(message) },
+      sandbox: owner => (this.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined)?.api?.(owner),
+    })
     this.rooms = options.brainRooms ?? new Rooms({ workspacesRoot: options.workspacesRoot, ...(Number.isInteger(atOnce) && atOnce > 0 ? { atOnce } : {}) })
     this.history = options.history
     this.approvals = options.approvals
     this.schedule = options.schedule
     this.artifacts = options.artifacts
     this.keptFiles = options.artifacts === undefined ? folderKeptFiles(join(options.workspacesRoot, '.kept')) : s3KeptFiles(options.artifacts)
+    const { sessionSearch } = options
+    this.chatSearch = sessionSearch === undefined ? undefined : new ChatSearch({
+      query: sessionSearch, store: () => this.store,
+      roomTitles: async owner => new Map((await listRooms(this.store, owner)).flatMap(room => room.name == null ? [] : [[room.id, room.name] as const])),
+    })
     this.ops = new Operations({
       store: () => this.store,
       attached: () => this.#store,
@@ -705,6 +722,7 @@ export class AgentsGateway {
         await this.usageRoutes.retryProblem(owner, id)
         return verb === 'run_now' ? 'Started the task.' : 'Trying again.'
       },
+      push: options.push ?? new PushSender(join(options.workspacesRoot, '.push'), options.webUrl?.startsWith('https://') === true ? options.webUrl : 'mailto:admin@example.com'),
       ...(options.webUrl === undefined ? {} : { webUrl: options.webUrl }),
       ...(options.clock === undefined ? {} : { now: options.clock }),
       warn: message => this.ctx.logger.warn(message),
@@ -753,6 +771,15 @@ export class AgentsGateway {
     this.replayRoutes = !this.features.enabled('bots') ? undefined : new ReplayRoutes({ store: () => this.store, recorder: this.replays, envdFor, ...(options.clock === undefined ? {} : { now: options.clock }) })
     this.problems = new ProblemsService({
       raised: (row, actions) => { this.notifier.background(row.owner, this.notifier.problemItem(row, actions)) },
+      answered: (info, done) => {
+        // Not the chats nobody opened by hand, nor those that answer in Telegram or Slack.
+        const { channel, kanban_card: card, source, learn, schedule } = info.metadata
+        if (done.seconds < LONG_ANSWER_S || channel !== undefined || card !== undefined || source === 'workflow' || learn !== undefined || schedule !== undefined) return
+        this.notifier.background(info.owner, {
+          kind: 'finished', key: `finished:${done.turnId}`, title: info.botId === null ? info.metadata['title'] ?? `${info.name} has answered` : `${info.name} has answered`,
+          ...(done.result === '' ? {} : { detail: brief(done.result, 200) }), buttons: [], link: info.botId === null ? `/c/${done.sessionId}` : `/bots/${info.botId}`,
+        })
+      },
       scheduleDone: (info, done) => {
         void this.notifier.taskFlags(info.owner).then((flags) => {
           if (!flags.has(done.taskId)) return
@@ -851,8 +878,8 @@ export class AgentsGateway {
             const cwd = row === undefined ? undefined : this.sessionRegistry.get(chat)?.workspace ?? await this.history.workspace(chat)
             if (row === undefined || cwd === undefined) return undefined
             const { agent } = configOf(row)
-            const [bot, notes] = await Promise.all([this.sessionSetup.botBrief(row.ownerId, configOf(row)), agentNotesText(this.store, row.ownerId, agent)])
-            return { owner: row.ownerId, cwd, agent, sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), about: [...bot?.about ?? [], ...(notes === undefined ? [] : [notes])], said: bot?.said }
+            const [bot, notes, project] = await Promise.all([this.sessionSetup.botBrief(row.ownerId, configOf(row)), agentNotesText(this.store, row.ownerId, agent), this.projectChat(row).then(one => this.projectContext.refresh(one))])
+            return { owner: row.ownerId, cwd, agent, ...(row.projectId === null ? {} : { readable: this.projectFiles.dir(row.ownerId as OwnerId, row.projectId) }), sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), about: [...(project === undefined ? [] : [project]), ...bot?.about ?? [], ...(notes === undefined ? [] : [notes])], said: bot?.said }
           },
           rooms: this.hasRooms ? this.rooms : undefined,
           keepPlan: (owner, id, plan) => codingSettings.recordPlan(owner as OwnerId, id, plan, Math.floor(Date.now() / 1000)),
@@ -1109,6 +1136,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/screen/system-input', handler: (req, res) => this.screenRoutes.setSystemInput(req, res) },
       { method: 'GET', pattern: '/agents/screen/own-display', handler: (_req, res) => this.screenRoutes.ownDisplay(res) },
       { method: 'POST', pattern: '/agents/screen/own-display', handler: (req, res) => this.screenRoutes.setOwnDisplay(req, res) },
+      ...(this.chatSearch === undefined ? [] : [searchRoute(() => this.chatSearch!)]),
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
       { method: 'POST', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
@@ -1138,6 +1166,8 @@ export class AgentsGateway {
       { method: 'PUT', pattern: '/agents/usage/limits', handler: (req, res, _url, _params, p) => this.usageRoutes.putLimits(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/notifications', handler: (_req, res, _url, _params, p) => this.notificationRoutes.get(res, p.owner) },
       { method: 'PUT', pattern: '/agents/notifications', handler: (req, res, _url, _params, p) => this.notificationRoutes.put(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/notifications/devices', handler: (req, res, _url, _params, p) => this.notificationRoutes.addDevice(req, res, p.owner) },
+      { method: 'DELETE', pattern: '/agents/notifications/devices/:id', handler: (_req, res, _url, params, p) => this.notificationRoutes.removeDevice(res, p.owner, routeParam(params, 'id')) },
       { method: 'POST', pattern: '/agents/notifications/test', handler: (_req, res, _url, _params, p) => this.notificationRoutes.test(res, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => need(this.replayRoutes).list(res, p.owner, params) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => need(this.replayRoutes).video(req, res, p.owner, params) },
@@ -1194,6 +1224,10 @@ export class AgentsGateway {
       { method: 'GET', pattern: '/agents/projects', handler: (_req, res, url, _params, p) => this.projectRoutes.listProjects(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/projects/:project_id/archive', handler: (_req, res, _url, params, p) => this.projectRoutes.setProjectStatus(res, params, p.owner, true) },
       { method: 'POST', pattern: '/agents/projects/:project_id/unarchive', handler: (_req, res, _url, params, p) => this.projectRoutes.setProjectStatus(res, params, p.owner, false) },
+      { method: 'GET', pattern: '/agents/projects/:project_id/files', handler: (_req, res, _url, params, p) => this.projectRoutes.listFiles(res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/projects/:project_id/files', handler: (req, res, _url, params, p) => this.projectRoutes.addFile(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/projects/:project_id/files/:name', handler: (req, res, _url, params, p) => this.projectRoutes.readFile(req, res, params, p.owner) },
+      { method: 'DELETE', pattern: '/agents/projects/:project_id/files/:name', handler: (_req, res, _url, params, p) => this.projectRoutes.removeFile(res, params, p.owner) },
       { method: 'GET', pattern: '/agents/projects/:project_id', handler: (_req, res, _url, params, p) => this.projectRoutes.getProject(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/projects/:project_id', handler: (req, res, _url, params, p) => this.projectRoutes.updateProject(req, res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/projects/:project_id', handler: (_req, res, url, params, p) => this.projectRoutes.deleteProject(res, url, params, p.owner) },
@@ -1427,6 +1461,11 @@ export class AgentsGateway {
       get setupFailures() { return g.setupFailures },
       get setups() { return g.setups },
       get skillInvalidations() { return g.skillInvalidations },
+      get projectContext() { return g.projectContext },
+      get projectFiles() { return g.projectFiles },
+      projectChat: row => g.projectChat(row),
+      sessionFile: (owner, sessionId, path) => g.artifactRoutes.sessionFile(owner, sessionId, path),
+      get stagedFiles() { return g.staging },
       get skillsGithub() { return g.skillsGithub },
       get skillsRoot() { return g.skillsRoot },
       snapshotProvider: ((...args: unknown[]) => Reflect.apply(g.snapshotProvider, g, args)) as GatewayHost['snapshotProvider'],
@@ -2040,10 +2079,18 @@ export class AgentsGateway {
     return brain === undefined ? agent : { ...agent, brain }
   }
 
+  /** A stored chat as its project sees it. */
+  private async projectChat(row: Pick<SessionIndexRow, 'id' | 'ownerId' | 'projectId'>): Promise<ProjectChat> {
+    const owner = row.ownerId as OwnerId
+    const id = row.projectId === null ? undefined : (await this.sandboxOfSession(owner, row.id))?.record.provider_metadata['sandbox_id']
+    return { owner, sessionId: row.id, projectId: row.projectId, sandboxId: typeof id === 'string' ? id : undefined }
+  }
+
   /** Brings a session's agent to life for a message; a live one that mounted an older view of the coding tools is first replaced when nothing is running in it. */
   private async ensureLive(row: SessionIndexRow): Promise<void> {
     if (row.body !== null) this.outside.requireMounted(row.body.agent)
     await this.sessionRoutes.refreshIfStale(row)
+    await this.projectContext.refresh(await this.projectChat(row))
     return this.sessionCreate.ensureLive(row)
   }
 
@@ -2068,7 +2115,10 @@ export class AgentsGateway {
       if (row !== undefined) await this.assertNotPaused(row.ownerId, row.body?.metadata['bot_id'] ?? row.agentId)
       // A brain answers on the person's own plan.
       if (row?.body == null || brainRoute(configOf(row).agent) === undefined) await this.usage.checkSession(sessionId, { problem: true })
-      if (row !== undefined) await this.sessionRoutes.refreshIfStale(row)
+      if (row !== undefined) {
+        await this.sessionRoutes.refreshIfStale(row)
+        await this.projectContext.refresh(await this.projectChat(row))
+      }
       // A scheduled delivery counts as a message of a person for the coding-run limit.
       codingHost()?.budget.reset(sessionId)
       return await this.agentFor(sessionId)

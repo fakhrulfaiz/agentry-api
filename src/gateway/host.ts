@@ -1,5 +1,8 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { FileStore } from '../files/file-store.ts'
+import type { ProjectChat, ProjectContext } from '../project-context.ts'
+import type { ProjectFiles } from '../project-files.ts'
 import type { Call } from '../on-demand-tools.ts'
 import type { ApprovalLevels } from './approval-levels.ts'
 import type { AgentSetupHost } from '../agent-setup.ts'
@@ -182,6 +185,15 @@ export interface GatewayHost {
   readonly setupFailures: Map<string, string>
   readonly setups: Map<string, SetupJob>
   readonly skillInvalidations: SkillInvalidations
+  /** What each chat's project tells it. */
+  readonly projectContext: ProjectContext
+  readonly projectFiles: ProjectFiles
+  /** A stored chat as its project sees it. */
+  readonly projectChat: (row: Pick<SessionIndexRow, 'id' | 'ownerId' | 'projectId'>) => Promise<ProjectChat>
+  /** A file in a chat's folder or sandbox (`ArtifactRoutes.sessionFile`). */
+  readonly sessionFile: (owner: OwnerId, sessionId: string, path: string) => Promise<{ size: number; read(): Promise<Uint8Array> } | undefined>
+  /** Uploads that no message carries yet; undefined when uploads are off. */
+  readonly stagedFiles: FileStore | undefined
   readonly skillsGithub: GithubDeps | undefined
   readonly skillsRoot: string
   readonly snapshotProvider: () => AgentrySandboxProvider | undefined

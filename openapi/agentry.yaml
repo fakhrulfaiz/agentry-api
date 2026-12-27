@@ -1915,6 +1915,38 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UsageLimits" }
         "400": { description: "`invalid_value`." }
+  /v1/agents/search:
+    get:
+      summary: Search the caller's chats
+      description: "Extension. Chats with the words in the title (any part of a word) first, then in a message (whole words). Bots' chats count too."
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 } }
+      responses:
+        "200":
+          description: The chats found.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, session_id, title, in, snippet, at, bot_id, room_id, project_id]
+                      properties:
+                        object: { const: search.result }
+                        session_id: { type: string }
+                        title: { type: string }
+                        in: { enum: [title, user, assistant] }
+                        snippet: { type: [string, "null"] }
+                        at: { type: integer }
+                        bot_id: { type: [string, "null"] }
+                        room_id: { type: [string, "null"] }
+                        project_id: { type: [string, "null"] }
   /v1/agents/notifications:
     get:
       summary: Notification settings
@@ -1942,6 +1974,7 @@ paths:
                     schedule_done: { type: boolean }
                     usage: { type: boolean }
                     workflow: { type: boolean }
+                    finished: { type: boolean }
                 quiet_hours:
                   oneOf:
                     - $ref: "#/components/schemas/QuietHours"
@@ -1961,6 +1994,44 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/NotificationSettings" }
         "400": { description: "`invalid_request` for a malformed field, an unknown kind or destination, or an unknown time zone." }
+  /v1/agents/notifications/devices:
+    post:
+      summary: Notify a browser
+      description: "Extension. Adds the browser of a Web Push subscription (made with `push_key`), or renews the one with the same endpoint. Only the push services of the browsers' makers are accepted."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, keys]
+              properties:
+                name: { type: string }
+                endpoint: { type: string }
+                keys:
+                  type: object
+                  required: [p256dh, auth]
+                  properties:
+                    p256dh: { type: string }
+                    auth: { type: string }
+      responses:
+        "200":
+          description: The settings now in force.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationSettings" }
+        "400": { description: "`invalid_request` for a malformed subscription or an unknown push service." }
+  /v1/agents/notifications/devices/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Stop notifying a browser
+      responses:
+        "200":
+          description: The settings now in force.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationSettings" }
   /v1/agents/notifications/test:
     post:
       summary: Send a test notification
@@ -3477,6 +3548,127 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/ProjectConflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/projects/{project_id}/files:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/ProjectId"
+    get:
+      summary: List a project's files
+      description: The files every chat of the project can read, by name.
+      tags:
+        - Projects
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectFileListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Add a file to a project
+      description: >-
+        Adds an upload (`file_id` of a staged file, used up by it) or a file of one of the caller's chats (`session_id` and `path`).
+        A name that is taken answers `409 file_exists` unless `replace` is true. A file can be 25 MB, a project 200 files and 500 MB (`409 project_full`).
+      tags:
+        - Projects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddProjectFileRequest"
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: The file is larger than 25 MB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/projects/{project_id}/files/{name}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/ProjectId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Download a project's file
+      tags:
+        - Projects
+      responses:
+        "200":
+          description: The file bytes.
+          content:
+            "*/*":
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    delete:
+      summary: Delete a project's file
+      tags:
+        - Projects
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  object:
+                    const: project.file.deleted
+                  deleted:
+                    const: true
+                required:
+                  - name
+                  - object
+                  - deleted
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/projects/{project_id}/archive:
@@ -10672,6 +10864,7 @@ components:
             schedule_done: { type: boolean }
             usage: { type: boolean }
             workflow: { type: boolean }
+            finished: { type: boolean, description: "An answer that took over a minute; browsers only." }
         quiet_hours:
           oneOf:
             - $ref: "#/components/schemas/QuietHours"
@@ -10686,6 +10879,16 @@ components:
               provider: { type: string }
               label: { type: string }
               enabled: { type: boolean }
+        devices:
+          type: array
+          items:
+            type: object
+            required: [id, name, added_at]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              added_at: { type: integer }
+        push_key: { type: string, description: "The public key a browser subscribes with." }
     Problem:
       type: object
       properties:
@@ -11860,6 +12063,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        instructions:
+          description: What every chat in the project is told, at most 20,000 characters.
+          oneOf:
+            - type: string
+              maxLength: 20000
+            - type: "null"
         environment:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentConfig"
@@ -11894,6 +12103,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        instructions:
+          description: What every chat in the project is told, at most 20,000 characters.
+          oneOf:
+            - type: string
+              maxLength: 20000
+            - type: "null"
         environment:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentConfig"
@@ -11915,12 +12130,60 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        instructions:
+          description: What every chat in the project is told, at most 20,000 characters.
+          oneOf:
+            - type: string
+              maxLength: 20000
+            - type: "null"
         environment:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentConfig"
             - type: "null"
         pinned:
           type: boolean
+    ProjectFile:
+      type: object
+      properties:
+        name:
+          type: string
+        bytes:
+          type: integer
+        modified_at:
+          type: integer
+      required:
+        - name
+        - bytes
+        - modified_at
+    ProjectFileListResponse:
+      type: object
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectFile"
+      required:
+        - object
+        - data
+    AddProjectFileRequest:
+      description: Send `file_id`, or `session_id` and `path`.
+      type: object
+      properties:
+        file_id:
+          type: string
+        session_id:
+          type: string
+        path:
+          type: string
+          description: A file in the chat's folder or sandbox.
+        name:
+          type: string
+          description: The name in the project; the file's own when left out.
+        replace:
+          type: boolean
+          default: false
     ProjectListResponse:
       type: object
       properties:

@@ -100,7 +100,7 @@ describe('deleting a chat', () => {
       deleteEnvironmentsForSession: vi.fn(async () => { order.push('environments') }),
       store: { files: { deleteForSession: async () => undefined }, learningData: { deleteSession: async () => undefined }, sessions: { delete: async () => undefined } },
       keptFiles: { remove: async () => undefined },
-      sessionRegistry: { delete: () => undefined }, statusWrites: new Map(), vault: { clearTemp: () => undefined },
+      sessionRegistry: { delete: () => undefined }, projectContext: { forget: () => undefined }, statusWrites: new Map(), vault: { clearTemp: () => undefined },
       deliverablesCache: new Map(), appsCache: new Map(), ops: { files: { forget: () => { order.push('files') } } },
     })
     await routes.discardSession('alice' as never, 'sess_a')

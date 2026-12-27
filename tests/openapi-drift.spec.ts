@@ -44,7 +44,7 @@ function routeSets(features: Features): Array<{ prefix: string; routes: Readonly
     '/v1',
     new MemoryStore(),
     new SessionRegistry(),
-    { ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-openapi-drift')), new FakeSessionQuery()), features },
+    { ...testGatewayOptions(createLocalProvider(join(tmpdir(), 'agentry-openapi-drift')), new FakeSessionQuery()), sessionSearch: () => undefined as never, features },
   )
   return [{ prefix: '/v1', routes: agents.routeTable() }]
 }

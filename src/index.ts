@@ -686,6 +686,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     invalidateSandbox(sandboxId)
     const copied = await copySkillsInto(routedSandbox.api(owner), sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
     ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
+    await gateway.projectContext.sandboxStarted(sandboxId)
     // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
     await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
   })
@@ -780,6 +781,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
+    sessionSearch: () => ctx.sessionQuery,
   })
 
   ctx.effect(() => () => {

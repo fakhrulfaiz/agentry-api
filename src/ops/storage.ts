@@ -2,7 +2,10 @@
 import { statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { directorySegment } from '../environment/local.ts'
 import { AgentsApiRequestError } from '../errors.ts'
+import { everything } from '../move/out.ts'
+import type { ProjectListQuery } from '../types.ts'
 import type { Store } from '../store/store.ts'
 import { sizeOf, type SessionFiles } from './session-files.ts'
 
@@ -14,7 +17,7 @@ const KEEP_MS = 600_000
 /** Chats deleted per owner in one sweep; the next one goes on. */
 const AT_ONCE = 200
 
-export interface StoragePart { id: 'folders' | 'history' | 'files'; bytes: number; count: number }
+export interface StoragePart { id: 'folders' | 'history' | 'files' | 'projects'; bytes: number; count: number }
 
 export interface StorageUse {
   measured_at: number | null
@@ -102,7 +105,12 @@ export class StorageService {
     const owners = await this.#owners([...folders, ...logs.map(entry => entry.root)])
     const perChat = new Map<string, number>()
     const add = (id: string, bytes: number): void => { perChat.set(id, (perChat.get(id) ?? 0) + bytes) }
-    const total = { folders: { bytes: 0, count: 0 }, history: { bytes: 0, count: 0 }, files: { bytes: 0, count: 0 } }
+    const total = { folders: { bytes: 0, count: 0 }, history: { bytes: 0, count: 0 }, files: { bytes: 0, count: 0 }, projects: { bytes: 0, count: 0 } }
+    for (const project of await everything(q => this.#deps.store().projects.list({ owner, status: 'all', ...q } as ProjectListQuery))) {
+      const { bytes, files: count } = await sizeOf(join(this.#deps.workspacesRoot, directorySegment(owner, 'owner'), project.id))
+      total.projects.bytes += bytes
+      total.projects.count += count
+    }
     for (const id of folders) {
       if (owners.get(id) !== owner) continue
       const { bytes } = await sizeOf(files.folderOf(owner, id))
@@ -130,7 +138,7 @@ export class StorageService {
     const left = await this.#leftovers(owner, folders, logs, owners)
     return {
       measured_at: Math.floor(this.#now() / 1000),
-      parts: (['folders', 'history', 'files'] as const).map(id => ({ id, ...total[id] })),
+      parts: (['folders', 'history', 'files', 'projects'] as const).map(id => ({ id, ...total[id] })),
       largest_chats: await Promise.all(largest.map(async ([id, bytes]) => ({
         session_id: id, title: (await this.#deps.store().sessions.get(id, owner))?.body?.metadata?.['title'] ?? '', bytes,
       }))),

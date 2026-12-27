@@ -1,8 +1,9 @@
 /** Types of the Notifier: what is sent, the owner's settings, and the document stored for them. */
 
 import type { OwnerId } from '../auth/authenticator.ts'
+import type { PushDevice } from './push.ts'
 
-export type NotifyKind = 'needs_you' | 'problem' | 'schedule_done' | 'usage' | 'workflow'
+export type NotifyKind = 'needs_you' | 'problem' | 'schedule_done' | 'usage' | 'workflow' | 'finished'
 
 /** What a button does. `answer` picks a choice of a question; `value` of a button is the id it acts on. */
 export type NotifyVerb = 'approve' | 'always' | 'deny' | 'retry' | 'dismiss' | 'run_now' | 'answer'
@@ -41,9 +42,12 @@ export interface NotifyMessage {
 export const NOTIFY_ACTION_ID = 'agentry_notify'
 
 export interface NotificationSettings {
-  kinds: { needs_you: boolean; problems: boolean; schedule_done: boolean; usage: boolean; workflow: boolean }
+  kinds: { needs_you: boolean; problems: boolean; schedule_done: boolean; usage: boolean; workflow: boolean; finished: boolean }
   quiet_hours: { start: string; end: string; tz: string } | null
   destinations: Array<{ binding_id: string; provider: string; label: string; enabled: boolean }>
+  /** Browsers that show notifications, and the key to subscribe one with. */
+  devices: Array<{ id: string; name: string; added_at: number }>
+  push_key: string
 }
 
 /** Stored per owner. Absent fields take their defaults. */
@@ -54,6 +58,7 @@ export interface NotificationData {
   destinations?: Record<string, boolean>
   /** Task ids marked "tell me when done". */
   tasks?: Record<string, true>
+  devices?: PushDevice[]
 }
 
 export interface NotificationCollection {

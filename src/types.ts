@@ -66,6 +66,8 @@ export interface OAIProject {
   pinned: boolean
   agent_id: string | null
   environment: OAIEnvironmentConfig | null
+  /** What every chat in the project is told; absent or empty: nothing. */
+  instructions?: string | null
   archived_at: number | null
   created_at: number
   updated_at: number
