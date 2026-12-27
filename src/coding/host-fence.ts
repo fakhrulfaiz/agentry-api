@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { hostProcessEnv } from '../local/host-env.ts'
-import { privatePaths, type PrivatePath } from '../local/private-paths.ts'
+import { isUnder, privatePaths, type PrivatePath } from '../local/private-paths.ts'
 import type { CodingToolId } from './adapter.ts'
 import { tomlString } from './screen.ts'
 
@@ -67,7 +67,8 @@ const read = (path: string): string => { try { return readFileSync(path, 'utf8')
 
 /** The fence for one run of `tool`, from what is on this machine now. */
 export async function hostFence(input: { tool: CodingToolId; path: string; workspace: string; platform: NodeJS.Platform; source: Record<string, string | undefined> }): Promise<HostFence | undefined> {
-  const hidden = privatePaths({ source: input.source })
+  // A chat whose folder the person chose inside one of them still works there.
+  const hidden = privatePaths({ source: input.source }).filter(entry => !isUnder(input.workspace, entry.path, input.platform))
   if (input.tool === 'claude-code') return claudeFence(hidden, input.platform)
   if (input.tool !== 'codex' || input.platform === 'win32') return undefined
   const env = hostProcessEnv(input.platform, input.source)
