@@ -7,7 +7,7 @@ import { SideModelApi } from '../src/model-providers/side-model.ts'
 function setup(roles: string[] = ['agentry-admin']) {
   const row = { ns: 'auxiliary-model', value: { model: 'automatic', candidates: [] } as Record<string, unknown> }
   const api = new SideModelApi({
-    settings: () => ({ describe: () => [row], update: (_ns, patch) => { row.value = { ...row.value, ...patch }; return Promise.resolve() } }),
+    settings: () => ({ describe: () => [row], update: (_ns, patch) => { if ('candidates' in patch) throw new Error('not a live field'); row.value = { ...row.value, ...patch }; return Promise.resolve() } }),
     providerOf: model => Promise.resolve(model === 'cheap/one' ? 'openrouter' : undefined),
   })
   const call = async (method: string, body?: unknown) => {
@@ -20,7 +20,7 @@ function setup(roles: string[] = ['agentry-admin']) {
   return { api, call, row }
 }
 
-it('keeps the picked model with its provider, and never DSH\'s own candidates', async () => {
+it('keeps the picked model with its provider', async () => {
   const { call, row } = setup()
   expect((await call('GET')).body).toMatchObject({ model: null, can_configure: true })
   expect((await call('POST', { model: 'cheap/one' })).body).toMatchObject({ model: 'cheap/one', provider: 'openrouter' })

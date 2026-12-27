@@ -49,8 +49,8 @@ export class SideModelApi {
   }
 
   private async write(route: { provider: string; model: string } | null): Promise<void> {
-    // Without candidates "automatic" is the chat's own model; DSH's list would send it to DeepSeek.
-    await this.deps.settings()?.update(ROW, { model: route ?? 'automatic', candidates: [] })
+    // "automatic" is the chat's own model here: our profile empties DSH's list of candidates.
+    await this.deps.settings()?.update(ROW, { model: route ?? 'automatic' })
   }
 
   private answer(res: ServerResponse, principal: Principal): void {
@@ -67,11 +67,12 @@ export class SideModelApi {
     if (!this.isThere()) return fail(res, 501, 'side_model_unavailable', 'This server cannot choose a model for side jobs.')
     const { model } = await readBody(req) as { model?: unknown }
     if (model !== null && (typeof model !== 'string' || model === '')) return fail(res, 400, 'bad_request', 'Field "model" must be a model id or null')
-    if (model === null) await this.write(null)
-    else {
-      const provider = await this.deps.providerOf(model)
-      if (provider === undefined) return fail(res, 400, 'unknown_model', `No provider of this server has the chat model ${model}.`)
-      await this.write({ provider, model })
+    const provider = model === null ? undefined : await this.deps.providerOf(model)
+    if (model !== null && provider === undefined) return fail(res, 400, 'unknown_model', `No provider of this server has the chat model ${model}.`)
+    try {
+      await this.write(model === null ? null : { provider: provider!, model })
+    } catch (error: unknown) {
+      return fail(res, 400, 'side_model_rejected', error instanceof Error ? error.message : String(error))
     }
     this.answer(res, principal)
   }
