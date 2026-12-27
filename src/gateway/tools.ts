@@ -23,6 +23,7 @@ import { SANDBOX_TOOL_GROUPS } from '../sandbox-tool-cache.ts'
 import { BUILTIN_TEMPLATES } from '../environment/builtin-templates.ts'
 import { catalogTokens, loadsOnDemand, serversForMount, usableTools, validateMcpServerIds } from '../mcp-servers.ts'
 import { normalizeServerName } from '../mount-mcp-tools.ts'
+import { agentryAt } from '../agentry-bot.ts'
 import { PresetInputError, createOwnerPreset, findPreset, presetModesFor, updateOwnerPreset, validateToolFields } from '../tool-presets.ts'
 import type { AgentryPreset, OAIAgent } from '../types.ts'
 import type { GatewayHost } from './host.ts'
@@ -99,14 +100,16 @@ export class ToolRoutes {
     json(res, 200, { object: 'list', data, estimator: ESTIMATOR, default_preset: this.host.toolsConfig.defaultPreset })
   }
 
-  /** `GET /agents/{agent_id}/tools?session_overrides=<json>`. */
+  /** `GET /agents/{agent_id}/tools?session_overrides=<json>&place=app`. */
   async agentTools(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const agentId = routeParam(params, 'agent_id')
-    const agent = builtinAgent(agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, agentId)
-    if (agent === undefined) {
+    const saved = builtinAgent(agentId, this.host.defaultModelName(), this.host.features) ?? await this.host.store.agents.get(owner, agentId)
+    if (saved === undefined) {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
+    // Agentry has other tools behind the Ask Agentry button than in Bot mode.
+    const agent = agentryAt(saved, url.searchParams.get('place') ?? undefined)
     let overrides: { preset?: string | null; tool_groups?: ToolGroupModes | null; mcp_servers?: string[] | null } = {}
     const raw = url.searchParams.get('session_overrides')
     if (raw !== null && raw !== '') {

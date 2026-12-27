@@ -274,6 +274,8 @@ export interface OAIAgent {
   host_tools?: OAIHostToolsConfig | null
   /** Agentry extension: tool groups this agent changes from its preset or the server default (`src/tool-groups.ts`); absent or `{}` changes nothing. */
   tool_groups?: ToolGroupModes | null
+  /** Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one; `null` follows `tool_groups` again. */
+  app_tool_groups?: ToolGroupModes | null
   /** Agentry extension: the Agentry preset (not a DSH agent preset) this agent starts from; absent or `null` follows the server default for its kind. */
   preset?: string | null
   /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
@@ -572,6 +574,8 @@ export interface UpdateAgentParams {
   host_tools?: OAIHostToolsConfig | null
   /** Agentry extension: tool groups to change from the preset or server default; on update, supplied groups merge into the stored ones and `null` clears them all. */
   tool_groups?: ToolGroupModes | null
+  /** Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one; `null` follows `tool_groups` again. */
+  app_tool_groups?: ToolGroupModes | null
   /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
   preset?: string | null
   /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
