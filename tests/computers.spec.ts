@@ -47,7 +47,7 @@ describe('the question before a computer is used', () => {
     const asked: ExternalApproval[] = []
     let hook: (exec: object, next: () => Promise<unknown>) => Promise<unknown>
     mountComputersGate({ on: (_event: string, fn: typeof hook) => { hook = fn } } as unknown as Context, {
-      sessionId: 'sess_1', unattended, computers: async () => computers, apps: async () => [{ name: 'Excel', app: 'EXCEL.EXE', each: false }, { name: 'Google Chrome', app: 'chrome.exe', each: true }],
+      sessionId: 'sess_1', unattended, computers: async () => computers, apps: async () => [{ name: 'Excel', app: 'EXCEL.EXE', each: false }, { name: 'Google Chrome', app: 'chrome.exe', each: true }, { name: 'Grid', app: 'grid.exe', each: false, by: 'Launcher', open: false }, { name: 'Deck', app: 'deck.exe', each: false, by: 'Launcher', open: true }],
       approve: async (_id, request) => { asked.push(request); return (answers.shift() ?? 'rejected') as 'rejected' },
     })
     return { asked, call: (name: string, args: unknown = {}) => hook({ name, arguments: args }, async () => 'ran') }
@@ -83,6 +83,14 @@ describe('the question before a computer is used', () => {
     expect(info(asked[0]!)).toMatchObject({ needsYes: true, keys: ['computer-app:a:excel.exe:Excel on Laptop a'] })
     // A browser is signed in to everything: there is no "always" for it.
     expect(info(asked[2]!)).toEqual({ alwaysAsk: true, file: false })
+  })
+
+  it('names what opened a program, and does not ask about one that only its launcher can open', async () => {
+    const { asked, call } = gate(['allowed-once'], false, [{ ...laptop('a', 'win_1'), apps: true }])
+    expect(await call('mcp__computer__computer_app', { app: 'grid' })).toMatchObject({ kind: 'deny', reason: expect.stringMatching(/opened from Launcher/) })
+    expect(asked).toEqual([])
+    expect(await call('mcp__computer__computer_app', { app: 'deck' })).toBe('ran')
+    expect(asked.map(a => a.prompt)).toEqual(['Use Deck (opened by Launcher) on Laptop a in this chat, with all its windows'])
   })
 
   it('is not waited for when nobody is there', async () => {

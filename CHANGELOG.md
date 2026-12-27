@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: A program that another one opened on a person's computer (a game from its launcher) is a question of its own, which names both. Not open? The agent hears which program opens it, and nobody is asked for nothing.
 - 2026-12-28: **Learning never saves a key or a password.** A lesson, skill or note that holds one is not written anywhere, and the agent is told to write it again without the value. Keys are found by their published formats (DSH's `dsh-util-text-secrets`) and passwords by their label; the model that reviews a chat gets them covered.
 - 2026-12-28: **One model for side jobs** (chat titles, learning): `GET` and `POST /agents/side-model` `{ model }`, admin only. Nothing picked: each chat's own model, as before. `AGENTRY_SELF_LEARNING_MODEL` still counts first for learning.
 - 2026-12-28: `screen` of a room message can be `{ kind: "computer", computer }`: the person means that computer of theirs and has no window chosen. The bot then works there, or says what is missing, and not on its own desktop. An agent also looks on the person's computer for a program that it does not have itself.

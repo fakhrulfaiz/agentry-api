@@ -57,7 +57,7 @@ export function screenNote(screen: RoomScreen | undefined): string {
   if (screen === undefined) return ''
   if (screen.kind === 'desktop') return '[The screen they have for this chat is your own desktop. Work there, unless the message names another place.]\n'
   if (screen.kind === 'computer') {
-    return `[The screen they have for this chat is their own computer "${screen.computer}", no window of it yet. Work there with the mcp__computer__* tools, not on your own desktop or browser, unless the message names another place: a shared window from computer_list, or ask for the program with computer_app. Cannot get one? Say what they can do; do not do it somewhere else instead.]\n`
+    return `[The screen they have for this chat is their own computer "${screen.computer}", all of it. Work there with the mcp__computer__* tools, not on your own desktop or browser, unless the message names another place: a shared window from computer_list, or ask for the program with computer_app. Cannot get one? Say what they can do; do not do it somewhere else instead.]\n`
   }
   return `[The screen they have for this chat is a window of their own computer: ${screen.window}${screen.title === undefined ? '' : ` "${screen.title}"`}${screen.computer === undefined ? '' : ` on "${screen.computer}"`}. Work there with the mcp__computer__* tools, unless the message names another place; no need to look for it first.]\n`
 }

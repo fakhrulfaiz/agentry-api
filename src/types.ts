@@ -452,7 +452,7 @@ export interface RoomPage {
 
 /**
  * The screen the person has open beside the chat, chosen for the bot to work on: the bot's own desktop, or a window that
- * they share from their own computer. `computer`: that computer itself, no window of it yet.
+ * they share from their own computer. `computer`: that computer itself, all of it.
  */
 export type RoomScreen = { kind: 'desktop' } | { kind: 'computer'; computer: string } | { kind: 'window'; window: string; title?: string; computer?: string }
 
