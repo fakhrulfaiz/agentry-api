@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises'
 import type { ActionOutcome } from './approvals/approval-bridge.ts'
-import { recordRoomActionOutcome } from './room-routing.ts'
+import { listRooms, recordRoomActionOutcome } from './room-routing.ts'
 import { hostname } from 'node:os'
 import { join, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -33,6 +33,7 @@ import { DeliverablesCache } from './history/deliverables-cache.ts'
 import { folderKeptFiles, s3KeptFiles, type KeptFiles } from './files/kept-files.ts'
 import type { DeliverableEntry } from './history/deliverables.ts'
 import type { ShownApp } from './history/apps.ts'
+import { ChatSearch, searchRoute } from './history/search.ts'
 import { DEFAULT_APPROVAL_VERBS } from './mount-composio.ts'
 import { DEFAULT_GITHUB, type GithubDeps } from './skills/github.ts'
 import { resolveAgentSkills, type BuiltinSkill } from './skills/resolve.ts'
@@ -316,6 +317,7 @@ export class AgentsGateway {
   private readonly outside: SelfContained
   private readonly chatBrains = new Set<string>()
   private readonly rooms: Rooms
+  private readonly chatSearch: ChatSearch | undefined
   /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
   readonly attachBrains: (brains: Brains) => () => void
   private readonly featureRoutes: FeatureRoutes
@@ -595,6 +597,11 @@ export class AgentsGateway {
     this.schedule = options.schedule
     this.artifacts = options.artifacts
     this.keptFiles = options.artifacts === undefined ? folderKeptFiles(join(options.workspacesRoot, '.kept')) : s3KeptFiles(options.artifacts)
+    const { sessionSearch } = options
+    this.chatSearch = sessionSearch === undefined ? undefined : new ChatSearch({
+      query: sessionSearch, store: () => this.store,
+      roomTitles: async owner => new Map((await listRooms(this.store, owner)).flatMap(room => room.name == null ? [] : [[room.id, room.name] as const])),
+    })
     this.ops = new Operations({
       store: () => this.store,
       attached: () => this.#store,
@@ -1109,6 +1116,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/screen/system-input', handler: (req, res) => this.screenRoutes.setSystemInput(req, res) },
       { method: 'GET', pattern: '/agents/screen/own-display', handler: (_req, res) => this.screenRoutes.ownDisplay(res) },
       { method: 'POST', pattern: '/agents/screen/own-display', handler: (req, res) => this.screenRoutes.setOwnDisplay(req, res) },
+      ...(this.chatSearch === undefined ? [] : [searchRoute(() => this.chatSearch!)]),
       { method: 'GET', pattern: '/agents/me', handler: (_req, res, _url, _params, p) => Promise.resolve(this.machineRoutes.me(res, p.owner)) },
       { method: 'GET', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },
       { method: 'POST', pattern: '/agents/admin/machines', handler: (req, res, _url, _params, p) => this.machineRoutes.forward(req, res, p.owner, '/v1/admin/places') },

@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Search in the messages of all chats**: `GET /agents/search?q=` gives the chats with the words in their title, then those with them in a message, with the piece of text around them. It covers bots' chats too, and only the caller's own. It uses DSH's own index (`agentry/search.db` in the DSH home, made with the first search and brought up to date with each one).
+
 - 2026-12-27: **Chats are no longer sent to DeepSeek beyond what the model needs.** DSH attached the whole log of a chat (messages, tool calls and results) to each request to DeepSeek's own API, on by default. The switch `session-log-deepseek` is now off in Agentry, on a server and in the desktop app.
 - 2026-12-27: The plugin `@agentry/brains` now has a Claude Code of its own for a DSH without Agentry. Agentry loads only its core: put a row `{ id: brains, name: '@agentry/brains' }` in the profile's `cordis.patch.yml`, and do not list it under `bundles` (the Docker image does this by itself).
 - 2026-12-27: **Claude Code answers in a bot's chat itself**, like in other chats (with the plugin `@agentry/brains`; not in the desktop app yet). Its steps, answer, approvals and Stop are the chat's own; it knows who the bot is and gets the bot's tools, apps, skills, notes, desktop and the other bots it may ask. Changing the bot's brain counts from the next message, and what was said stays known. A bot without a sandbox needs Claude Code installed on the server; without it the message is refused with `brain_needs_place`.

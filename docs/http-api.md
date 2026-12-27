@@ -12,6 +12,7 @@ Requests should send `OpenAI-Beta: agents=v1`. Paths below are relative to the c
 | `GET` | `/agents/tools` | List Host profile tools. `?session_id=` keeps only that session's `host_tools` mask; omit it for the full catalog |
 | `GET` | `/agents/skills` | List skills (`name`, `description`, `source`), sorted by name; optional `session_id` query. See [Skill catalog](#skill-catalog) |
 | `GET` | `/agents/commands` | List Host slash commands (`name`, `description`, `input_hint`, `accepts_attachments`), sorted by name; optional `session_id` query. See [Slash commands](#slash-commands) |
+| `GET` | `/agents/search?q=&limit=` | Your chats with these words: titles first (any part of a word), then messages (whole words). Each `search.result` has `session_id`, `title`, `in` (`title`, `user` or `assistant`), `snippet`, `at`, `bot_id`, `room_id`, `project_id`. At most 50; the first search after a start takes longer, the index is brought up to date then |
 | `POST` | `/agents/sessions/{id}/commands/{name}` | Run one Host slash command in a session and answer its outcome. See [Slash commands](#slash-commands) |
 | `POST` `GET` | `/agents/environments/templates` | Create or list environment templates |
 | `GET` `POST` `DELETE` | `/agents/environments/templates/{id}` | Retrieve, update, or delete one template |

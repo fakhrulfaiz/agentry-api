@@ -110,6 +110,8 @@ export interface GatewayOptions {
   logs?: import('../ops/logs.ts').LogBook
   /** DSH's stored sessions, read at call time, so a deleted chat's log goes too; absent leaves them. */
   sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
+  /** DSH's index of what was said in chats, for `GET /agents/search`. */
+  sessionSearch?: () => Pick<import('@deepseek-ai/dsh-session-query').SessionQueryEngine, 'searchSessions'>
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** Where a chat's brain works without a sandbox (tests). */

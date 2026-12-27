@@ -780,6 +780,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
+    sessionSearch: () => ctx.sessionQuery,
   })
 
   ctx.effect(() => () => {
