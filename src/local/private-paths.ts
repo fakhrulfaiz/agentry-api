@@ -52,6 +52,8 @@ export function privateCandidates(source: Source = process.env, platform: NodeJS
       ...under(home, platform === 'win32' ? WINDOWS : platform === 'darwin' ? MAC : LINUX),
       ...under(text('AGENTRY_APP_DATA_DIR'), APP),
       ...under(dshHome, DSH),
+      // DSH reads its own names from this file, so the server's keys may be in it.
+      ...under(text('DSH_ROOT'), ['.env']),
       ...(file === undefined ? [] : [file, `${file}-wal`, `${file}-shm`, ...under(api.dirname(file), ['local-key', 'secrets-key', 'session-secret'])]),
       ...(text('AGENTRY_PRIVATE_PATHS')?.split(platform === 'win32' ? ';' : ':').map(path => path.trim()).filter(path => api.isAbsolute(path)) ?? []),
     ])],
