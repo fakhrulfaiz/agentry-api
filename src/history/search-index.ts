@@ -48,10 +48,13 @@ export function readableChats(stored: Stored, warn: (message: string) => void): 
   }
 }
 
-/** @returns the index, made with the first search and kept in the file at `path`. */
+/** How long after the start the index is brought up to date, so that nobody waits for it: the first time reads every chat. */
+const PREPARE_AFTER_MS = 30_000
+
+/** @returns the index, kept in the file at `path`. */
 export function searchIndex(ctx: Context, path: string): () => Promise<Search> {
   let index: Promise<Search> | undefined
-  return () => index ??= (async () => {
+  const open = (): Promise<Search> => index ??= (async () => {
     const own = ctx.isolate('sessionPersistence').isolate('sessionQuery')
     own.provide('sessionPersistence', readableChats(ctx.sessionPersistence, message => ctx.logger.warn(message)) as SessionPersistence)
     // The class DSH's own profile runs, so there is nothing to import and no second version of it.
@@ -59,4 +62,12 @@ export function searchIndex(ctx: Context, path: string): () => Promise<Search> {
     await own.plugin(engine, { path, openAt: 'first-search' })
     return own.get('sessionQuery') as Search
   })().catch((error: unknown) => { index = undefined; throw error })
+  ctx.effect(() => {
+    const timer = setTimeout(() => {
+      open().then(search => search.searchSessions({ query: 'agentry', limit: 1 })).catch((error: unknown) => ctx.logger.warn(`search index: ${error instanceof Error ? error.message : String(error)}`))
+    }, PREPARE_AFTER_MS)
+    timer.unref()
+    return () => clearTimeout(timer)
+  }, 'agents-api: search index')
+  return open
 }
