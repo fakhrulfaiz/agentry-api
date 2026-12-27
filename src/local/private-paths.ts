@@ -33,7 +33,7 @@ const WINDOWS = [
 /** In the desktop app's folder: keys, database, sign-ins of its windows and of the bots' browsers. Not the chats' folders, uploads or skills. */
 const APP = ['data', 'secrets', 'web-data', 'link', 'hosted-sandboxes', 'browser', 'logs', 'Local State', 'Cookies', 'Network', 'Local Storage', 'Session Storage', 'IndexedDB', 'Partitions']
 /** In DSH's home: its credentials and every chat's log. */
-const DSH = ['.credentials.yaml', 'sessions', 'storages', 'agentry', 'agent-dock-agents.json', 'agentry-composio-relay']
+const DSH = ['.credentials.yaml', 'sessions', 'storages', 'storages-before-0.4', 'agentry', 'agent-dock-agents.json', 'agentry-composio-relay']
 
 /** The whole list for a machine, whether or not it exists there. `AGENTRY_PRIVATE_PATHS` (separated like PATH) adds to it. */
 export function privateCandidates(source: Source = process.env, platform: NodeJS.Platform = process.platform): { paths: string[]; signIns: string[] } {
