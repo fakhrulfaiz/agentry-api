@@ -57,6 +57,6 @@ export function searchIndex(ctx: Context, path: string): () => Promise<Search> {
     // The class DSH's own profile runs, so there is nothing to import and no second version of it.
     const engine = (Object.getPrototypeOf(ctx.sessionQuery) as { constructor: Plugin }).constructor
     await own.plugin(engine, { path, openAt: 'first-search' })
-    return own.sessionQuery
+    return own.get('sessionQuery') as Search
   })().catch((error: unknown) => { index = undefined; throw error })
 }
