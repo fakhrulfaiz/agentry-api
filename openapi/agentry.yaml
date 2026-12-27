@@ -11019,6 +11019,22 @@ components:
           type: boolean
           enum: [true]
           description: "As a chat's or bot's brain it answers in the chat itself, with the tools, apps and skills of that agent or bot."
+        fence:
+          type: object
+          description: "Claude Code on This computer: whether the commands it runs in a chat are fenced (they write only in the chat's folder and cannot read keys and sign-ins). `needs` names the programs to install first; `blocked` means that the system does not let bubblewrap start. Without the fence each command is still asked about, unless the chat has full access."
+          properties:
+            on:
+              type: boolean
+            needs:
+              type: array
+              items:
+                type: string
+                enum: [bubblewrap, socat]
+            blocked:
+              type: boolean
+              enum: [true]
+          required:
+            - "on"
         server_program:
           type: object
           description: "Claude Code on a Linux server: its program there, which signs people in and answers in chats without a sandbox. It is downloaded only when an admin asks for it."
