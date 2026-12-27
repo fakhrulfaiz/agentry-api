@@ -103,7 +103,10 @@ describe('tool groups and presets over HTTP', () => {
     expect(tools.body.groups.find((g: { id: string }) => g.id === 'manage')).toMatchObject({ mode: 'off', source: 'preset' })
     const overridden = await call('GET', `/agents/${String(created.body.id)}/tools?session_overrides=${encodeURIComponent(JSON.stringify({ preset: 'lean' }))}`)
     expect(overridden.body.groups.find((g: { id: string }) => g.id === 'routines').mode).toBe('off')
-    expect(overridden.body.tools.every((t: { group: string }) => t.group === 'core')).toBe(true)
+    expect(overridden.body.tools.every((t: { group: string }) => t.group === 'core' || t.group === 'documents')).toBe(true)
+    const plain = await call('GET', `/agents/${String(created.body.id)}/tools?session_overrides=${encodeURIComponent(JSON.stringify({ tool_groups: { documents: 'off' } }))}`)
+    expect(plain.body.tools.map((t: { name: string }) => t.name)).toContain('read')
+    expect(plain.body.tools.map((t: { name: string }) => t.name)).not.toContain('edit_cells')
 
     // A sent map replaces the stored one; null (or {}) clears.
     const merged = await call('POST', `/agents/${String(created.body.id)}`, { tool_groups: { helpers: 'off' } })

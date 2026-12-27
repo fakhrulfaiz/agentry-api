@@ -55,9 +55,16 @@ export const BUILTIN_TOOL_GROUPS: readonly ToolGroup[] = [
     id: 'core',
     block: 'shared',
     label: 'Core',
-    summary: 'Files, shell, web, questions, todo list, skills, mini apps and publishing.',
+    summary: 'Files, shell, web, questions, todo list, skills and publishing.',
     locked: true,
-    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'skill', 'web_search', 'web_fetch', 'present', 'job_list', 'job_output', 'job_kill', 'working_directory', 'show_app', 'read_app', 'edit_app', 'edit_doc', 'edit_cells', 'run_sheet', 'run_doc', 'run_python', 'convert_file', 'check_page', 'secret_request', 'publish_site'],
+    tools: ['read', 'write', 'edit', 'bash', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'skill', 'web_search', 'web_fetch', 'present', 'job_list', 'job_output', 'job_kill', 'working_directory', 'run_python', 'secret_request', 'publish_site'],
+  },
+  {
+    id: 'documents',
+    block: 'shared',
+    label: 'Documents and small apps',
+    summary: 'Documents, sheets, slides and mini apps beside the chat, and turning files into other kinds. Off: only plain files.',
+    tools: ['show_app', 'read_app', 'edit_app', 'edit_doc', 'edit_cells', 'run_sheet', 'run_doc', 'convert_file', 'check_page'],
   },
   {
     id: 'bots',

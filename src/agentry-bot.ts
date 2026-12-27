@@ -72,12 +72,15 @@ ${DELEGATION}
 ${AGENTRY_AGENT_INSTRUCTIONS.replace(/^You are Agentry[^\n]*\n+/u, '').replace('use bot_list, bot_department_list, bot_department_create, bot_move and bot_set_presence.', 'use bot_list. Departments and pausing a bot are done in Bot mode.')}`
 
 /**
- * @param agent - any agent row; only the crown changes.
+ * @param saved - any agent row; only the crown changes.
  * @param place - `Room.place` of the chat it is for.
  * @returns the crown with the tools and brief of that place.
  */
-export function agentryAt(agent: OAIAgent, place: string | undefined): OAIAgent {
-  if (agent.id !== AGENTRY_BOT_ID) return agent
+export function agentryAt(saved: OAIAgent, place: string | undefined): OAIAgent {
+  if (saved.id !== AGENTRY_BOT_ID) return saved
+  // The owner's switches for the tools: one set for each place, the app's following the other until it is set.
+  const { app_tool_groups: inApp, ...agent } = saved
+  if (place === 'app' && inApp != null) agent.tool_groups = inApp
   // Its brief and its tool list are ours whatever was saved on the row; what the owner hid (`deny`) stays hidden.
   if (place !== 'app') return { ...agent, instructions: AGENTRY_BOT_INSTRUCTIONS, host_tools: { ...agent.host_tools, allow: [...AGENTRY_BOT_TOOLS] } }
   // Setting up needs no connected app and no add-on, so the drawer opens without waiting for them.

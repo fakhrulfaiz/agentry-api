@@ -184,6 +184,7 @@ export async function updateSavedAgent(store: Store, owner: OwnerId, id: string,
   if (isCrownedAgent(existing) && Object.keys(params).some(key => !CROWN_AGENT_SETTINGS.includes(key as never))) {
     throw new AgentInputError('Agentry\'s name, instructions and tool list are fixed; its model, apps, skills, tool groups and the like can be changed')
   }
+  if (params.app_tool_groups != null && !isCrownedAgent(existing)) throw new AgentInputError('app_tool_groups is only for Agentry; use tool_groups')
   const replacement = updatedAgent(existing, params)
   if (descriptionOf(replacement) === '') throw new AgentInputError('description must not be empty')
   if (!isBotAgent(existing)) return store.agents.update(owner, id, replacement)

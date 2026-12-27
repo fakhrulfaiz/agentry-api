@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Documents and small apps can be turned off** for an agent, a bot or Agentry (tool group `documents`, about 2,300 tokens in every chat; on by default, also in every preset). They were part of Core, which is always on.
+- 2026-12-27: **Agentry's tools are set and counted for each place.** `GET /v1/agents/agentry_bot/tools?place=app` gives what it has behind the Ask Agentry button, and `app_tool_groups` on `POST /v1/agents/agentry_bot` sets the groups there; without it they follow `tool_groups`, as before.
 - 2026-12-27: **A bot goes on by itself when you give its desktop back.** Its next action waits while you have control, as in the browser, and then it looks at the screen again. Before, it was refused and often stopped.
 - 2026-12-27: **Fix: a bot whose brain is Claude Code, asked by another bot, answers with that brain**, as itself and in the asking chat's place. It answered with its Agentry model. The same for a saved agent with a brain. Not in the desktop app yet.
 - 2026-12-27: Fix: a chat changed from Claude Code back to Agentry gets its Vault secrets back, at the next message.

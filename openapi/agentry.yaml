@@ -3040,6 +3040,12 @@ paths:
           description: 'JSON object `{ "preset": "<id>", "tool_groups": { "<group>": "loaded" | "off" }, "mcp_servers": ["mcps_..."] }`, the same fields as session create.'
           schema:
             type: string
+        - name: place
+          in: query
+          description: "Only for the crowned Agentry bot, which has other tools in each place: `app` is the Ask Agentry button; without it, Bot mode and channels."
+          schema:
+            type: string
+            enum: [app]
       responses:
         "200":
           description: OK
@@ -12251,6 +12257,11 @@ components:
           oneOf:
             - $ref: "#/components/schemas/ToolGroupModes"
             - type: "null"
+        app_tool_groups:
+          description: "Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one (`{}` changes nothing there), `null` follows `tool_groups` again."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
         preset:
           description: "Agentry extension: the Agentry preset this agent starts from (a shipped id such as `standard`, `general`, `coding`, or one of the owner's `preset_...`). Not a DSH agent preset. Absent or null follows the server default preset (`standard`: the tools agents always had; plain agents leave out the bot-only tools). A deleted preset falls back to the default and the agent keeps its own `tool_groups`. Unknown ids answer 400."
           oneOf:
@@ -12947,6 +12958,11 @@ components:
             - type: "null"
         tool_groups:
           description: "Agentry extension: tool groups this agent changes from its preset or the server default (group id to `loaded` or `off`; ids from `GET /v1/agents/tool_groups`). A group not named follows the preset, then the server default for the agent's kind. On update, the map sent replaces the stored one (`{}` or `null` clears it; omit it to keep it). Unknown group ids answer 400; `listed` and `searchable` are not yet supported (400). Groups only hide tools: app grants, approvals and always-ask tools are never changed by them."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        app_tool_groups:
+          description: "Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one (`{}` changes nothing there), `null` follows `tool_groups` again."
           oneOf:
             - $ref: "#/components/schemas/ToolGroupModes"
             - type: "null"
