@@ -95,6 +95,8 @@ export function describeRequest(req: { toolName: string; reason?: string | undef
   const args = (call?.arguments ?? {}) as Record<string, unknown>
   // Adding is an edit; replacing what other chats read is asked about.
   if (req.toolName === PROJECT_FILE_TOOL) return call === undefined || args['replace'] === true ? { alwaysAsk: false, file: false } : { alwaysAsk: false, file: true, keys: [`tool:${PROJECT_FILE_TOOL}`] }
+  // One program of one computer. One that is signed in to everything (a browser, mail) is asked about in each chat.
+  if (req.toolName === USE_COMPUTER && typeof args['app'] === 'string') return args['each'] === true ? { alwaysAsk: true, file: false } : { alwaysAsk: false, needsYes: true, file: false, keys: [`computer-app:${String(args['id'])}:${args['app'].toLowerCase()}:${String(args['name'])}`] }
   // One computer, never all of them. The name is for the person who reads the list.
   if (req.toolName === USE_COMPUTER) return { alwaysAsk: false, needsYes: true, file: false, keys: [`computer:${String(args['id'])}:${String(args['name'])}`] }
   // On Windows the shell is `pwsh`: there too only this command is remembered, never the whole tool.

@@ -43,11 +43,11 @@ describe('the computers of a person', () => {
 describe('the question before a computer is used', () => {
   afterEach(() => { forgetComputerAnswers() })
   const laptop = (id: string, window: string): OwnComputer => ({ id, name: `Laptop ${id}`, connected: true, windows: [{ id: window, title: 'Budget\n.xlsx', app: 'Excel', minimized: false }], created_at: 1, service_id: 's' })
-  function gate(answers: string[], unattended = false) {
+  function gate(answers: string[], unattended = false, computers = [laptop('a', 'win_1'), laptop('b', 'win_2')]) {
     const asked: ExternalApproval[] = []
     let hook: (exec: object, next: () => Promise<unknown>) => Promise<unknown>
     mountComputersGate({ on: (_event: string, fn: typeof hook) => { hook = fn } } as unknown as Context, {
-      sessionId: 'sess_1', unattended, computers: async () => [laptop('a', 'win_1'), laptop('b', 'win_2')],
+      sessionId: 'sess_1', unattended, computers: async () => computers, apps: async () => [{ name: 'Excel', app: 'EXCEL.EXE', each: false }, { name: 'Google Chrome', app: 'chrome.exe', each: true }],
       approve: async (_id, request) => { asked.push(request); return (answers.shift() ?? 'rejected') as 'rejected' },
     })
     return { asked, call: (name: string, args: unknown = {}) => hook({ name, arguments: args }, async () => 'ran') }
@@ -63,6 +63,26 @@ describe('the question before a computer is used', () => {
     expect(asked.map(a => a.prompt)).toEqual(['Use Laptop a in this chat: the windows you share from it, now "Budget .xlsx" (Excel)'])
     expect(await call('mcp__computer_2__computer_click', { window: 'win_2' })).toEqual({ kind: 'deny', reason: COMPUTER_REFUSED })
     expect(await call('mcp__computer__computer_click', { window: 'win_9' })).toMatchObject({ kind: 'deny' })
+  })
+
+  it('is one of its own for a program, and its windows are only for a chat that asked', async () => {
+    const pc = { ...laptop('a', 'win_1'), apps: true }
+    const { asked, call } = gate(['allowed-once', 'allowed-once', 'rejected'], false, [pc])
+    expect(await call('mcp__computer__computer_app')).toBe('ran')
+    expect(await call('mcp__computer__computer_app', { app: 'PowerShell' })).toMatchObject({ kind: 'deny' })
+    expect(asked).toEqual([])
+    expect(await call('mcp__computer__computer_app', { app: 'excel' })).toBe('ran')
+    pc.windows.push({ id: 'win_3', title: 'Book1', app: 'EXCEL.EXE', minimized: false, asked: 'Excel' }, { id: 'win_4', title: 'Inbox', app: 'chrome.exe', minimized: false, asked: 'Google Chrome' })
+    expect(await call('mcp__computer__computer_read', { window: 'win_3' })).toBe('ran')
+    expect(asked.map(a => a.prompt)).toEqual(['Use Excel on Laptop a in this chat, with all its windows'])
+    // The windows the person ticked are another question, and so is a program another chat asked for.
+    expect(await call('mcp__computer__computer_read', { window: 'win_1' })).toBe('ran')
+    expect(await call('mcp__computer__computer_read', { window: 'win_4' })).toMatchObject({ kind: 'deny', reason: COMPUTER_REFUSED })
+    expect(asked).toHaveLength(3)
+    const info = (request: ExternalApproval) => describeRequest({ toolName: request.toolName }, { name: request.toolName, arguments: request.input }, 'mcp__composio__')
+    expect(info(asked[0]!)).toMatchObject({ needsYes: true, keys: ['computer-app:a:excel.exe:Excel on Laptop a'] })
+    // A browser is signed in to everything: there is no "always" for it.
+    expect(info(asked[2]!)).toEqual({ alwaysAsk: true, file: false })
   })
 
   it('is not waited for when nobody is there', async () => {

@@ -291,7 +291,7 @@ export class SessionSetup {
       const computers = new Computers(this.host.sandboxServices)
       const tools = await computers.tools(owner, mode)
       if (tools.length === 0) return
-      mountComputersGate(agentCtx, { sessionId, unattended, approve: (id, request) => this.host.approvals.ask(id, request), computers: async () => (await computers.list(owner)).data })
+      mountComputersGate(agentCtx, { sessionId, unattended, approve: (id, request) => this.host.approvals.ask(id, request), computers: async () => (await computers.list(owner)).data, apps: id => computers.apps(owner, id) })
       mountComputersGuidance(agentCtx, () => typedComputer(sessionId))
       await mountMcpTools(agentCtx, tools, BRIDGE_HOST_CWD)
     } catch (error: unknown) {

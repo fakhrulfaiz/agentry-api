@@ -2,7 +2,7 @@
  * A person's own computers, by the windows they share in Agentry Link. A sandbox service keeps the connection; this asks
  * every connected service in the name of the owner, so a person never sees another's computers.
  */
-import { SandboxApiError, type WireComputer } from '@agentry/sandbox/client'
+import { SandboxApiError, type WireComputer, type WireComputerApp } from '@agentry/sandbox/client'
 import type { SandboxServices } from '../sandbox/services.ts'
 import type { OAIMcpTool } from '../types.ts'
 
@@ -105,15 +105,23 @@ export class Computers {
   async stop(owner: string, id: string): Promise<void> { await this.#call(await this.#serviceOf(owner, id), owner, 'POST', `/${encodeURIComponent(id)}/stop`) }
   async remove(owner: string, id: string): Promise<void> { await this.#call(await this.#serviceOf(owner, id), owner, 'DELETE', `/${encodeURIComponent(id)}`) }
 
-  /** The services' own tools for a chat, one server for each service that has a computer of the owner. In memory only: they hold the service's key. */
+  /** The programs an agent may ask for there; an error says why there are none. */
+  async apps(owner: string, id: string): Promise<WireComputerApp[]> {
+    return (await this.#call<{ data: WireComputerApp[] }>(await this.#serviceOf(owner, id), owner, 'GET', `/${encodeURIComponent(id)}/apps`)).data
+  }
+
+  /**
+   * The services' own tools for a chat, one server for each service that has a computer of the owner. In memory only: they hold
+   * the service's key, and say that the person is asked here (`gate.ts`), so mount them only behind it.
+   */
   async tools(owner: string, mode: 'look' | 'use'): Promise<OAIMcpTool[]> {
     const ids = [...new Set((await this.list(owner)).data.map(computer => computer.service_id))]
     return ids.map((id, index) => {
       const service = this.services!.get(id)!
       return {
         type: 'mcp', server_label: label(index), required: false,
-        transport: { type: 'http', server_url: `${service.url}/mcp`, headers: { Authorization: `Bearer ${service.key}`, 'X-Agentry-Owner': owner } },
-        allowed_tools: mode === 'look' ? LOOK_TOOLS : [...LOOK_TOOLS, 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_steps'],
+        transport: { type: 'http', server_url: `${service.url}/mcp`, headers: { Authorization: `Bearer ${service.key}`, 'X-Agentry-Owner': owner, 'X-Agentry-Asked': 'yes' } },
+        allowed_tools: mode === 'look' ? LOOK_TOOLS : [...LOOK_TOOLS, 'computer_click', 'computer_type', 'computer_key', 'computer_scroll', 'computer_steps', 'computer_app'],
       }
     })
   }
