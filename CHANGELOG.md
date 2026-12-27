@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: `screen` of a room message can be `{ kind: "computer", computer }`: the person means that computer of theirs and has no window chosen. The bot then works there, or says what is missing, and not on its own desktop. An agent also looks on the person's computer for a program that it does not have itself.
 - 2026-12-28: **Search in chats finds parts of words** (`exc` finds Excel) and file names, on DeepSeek Harness 0.4's own index. `GET /agents/search?steps=true` also looks in what the agent did. Agentry's own index file is gone (`agentry/search.db`).
 - 2026-12-28: Agents on this computer cannot read the new search index: it has the texts of every chat.
 - 2026-12-28: **DeepSeek Harness 0.4** (`dsh.pin`: `dsh-v0.4.0-rc.1`, before `0.3.0-rc.4`). Make a backup first (`scripts/backup.sh`): 0.4 rewrites `storages/schedule.json` and `storages/workspace.json` at its first start, and 0.3 cannot read them after that. Chats keep their format. Sandboxes made before keep working. DSH's `workflow` tool is gone from an agent's tools; Agentry's own Workflows are not changed. DSH does not start any more when its `.credentials.yaml` cannot be read.

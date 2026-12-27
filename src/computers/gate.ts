@@ -16,7 +16,7 @@ export const COMPUTER_NEEDS_ALLOW = 'Nobody is here to ask, and the person has n
 
 const GUIDANCE = [
   'The person\'s own computers (the `mcp__computer__*` tools): windows of their real computer that they share, with their files and accounts. It is not your sandbox, not a desktop in a sandbox, and not the machine your other tools work on.',
-  '- Use it when they mean their own machine ("my laptop", "my PC", "my Excel"), and only for that. Without such words use what you have yourself. Not clear? Ask.',
+  '- Use it when they mean their own machine ("my laptop", "my PC", "my Excel"), or the message says that their computer is the screen of this chat. Without such words use what you have yourself. A program or file that you do not have yourself, and they do, means their computer too. Not clear? Ask.',
   '- Start with `computer_list`. The window is not there, or the computer is not connected? `may_ask_for_programs`? Ask for the program with `computer_app`. Else say so and ask them to tick it there: in the Agentry app under Settings, Share this computer, or in Agentry Link. Never do the work in a sandbox instead.',
   '- They ask you to change to a computer or a window ("use my laptop")? `computer_read` that window at once: it asks them, and the screen beside the chat changes to it. Asked to go back to your own desktop? Take a screenshot there.',
   '- Say on which computer and in which window you work.',

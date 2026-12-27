@@ -38,24 +38,28 @@ const WINDOW = /^win_[\w-]{1,40}$/u
 
 /**
  * @param value - `screen` of a request body.
- * @throws RoomInputError when it is neither `{ kind: "desktop" }` nor `{ kind: "window", window, title?, computer? }`.
+ * @throws RoomInputError when it is none of `{ kind: "desktop" }`, `{ kind: "computer", computer }` and `{ kind: "window", window, title?, computer? }`.
  */
 export function parseScreen(value: unknown): RoomScreen | undefined {
   if (value === undefined || value === null) return undefined
   const { kind, window, title, computer } = (typeof value === 'object' ? value : {}) as Record<string, unknown>
   if (kind === 'desktop') return { kind }
-  if (kind !== 'window' || typeof window !== 'string' || !WINDOW.test(window)) {
-    throw new RoomInputError('Field "screen" must be { kind: "desktop" } or { kind: "window", window, title, computer }')
-  }
   const [name, place] = [title, computer].map(text => (typeof text === 'string' ? clean(text, TITLE_MAX) : ''))
+  if (kind === 'computer' && place) return { kind, computer: place }
+  if (kind !== 'window' || typeof window !== 'string' || !WINDOW.test(window)) {
+    throw new RoomInputError('Field "screen" must be { kind: "desktop" }, { kind: "computer", computer } or { kind: "window", window, title, computer }')
+  }
   return { kind, window, ...(name ? { title: name } : {}), ...(place ? { computer: place } : {}) }
 }
 
 /** Whether the bot may use that window is not decided here: the computer tools ask the person first (`computers/gate.ts`). */
 export function screenNote(screen: RoomScreen | undefined): string {
   if (screen === undefined) return ''
-  if (screen.kind === 'desktop') return '[They chose your own desktop as the screen for this chat. Work there, unless the message names another place.]\n'
-  return `[They chose a window of their own computer as the screen for this chat: ${screen.window}${screen.title === undefined ? '' : ` "${screen.title}"`}${screen.computer === undefined ? '' : ` on "${screen.computer}"`}. Work there with the mcp__computer__* tools, unless the message names another place; no need to look for it first.]\n`
+  if (screen.kind === 'desktop') return '[The screen they have for this chat is your own desktop. Work there, unless the message names another place.]\n'
+  if (screen.kind === 'computer') {
+    return `[The screen they have for this chat is their own computer "${screen.computer}", no window of it yet. Work there with the mcp__computer__* tools, not on your own desktop or browser, unless the message names another place: a shared window from computer_list, or ask for the program with computer_app. Cannot get one? Say what they can do; do not do it somewhere else instead.]\n`
+  }
+  return `[The screen they have for this chat is a window of their own computer: ${screen.window}${screen.title === undefined ? '' : ` "${screen.title}"`}${screen.computer === undefined ? '' : ` on "${screen.computer}"`}. Work there with the mcp__computer__* tools, unless the message names another place; no need to look for it first.]\n`
 }
 
 /** Both notes for one message. */
