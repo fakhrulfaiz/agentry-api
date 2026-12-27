@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **A bot goes on by itself when you give its desktop back.** Its next action waits while you have control, as in the browser, and then it looks at the screen again. Before, it was refused and often stopped.
 - 2026-12-27: **Fix: a bot whose brain is Claude Code, asked by another bot, answers with that brain**, as itself and in the asking chat's place. It answered with its Agentry model. The same for a saved agent with a brain. Not in the desktop app yet.
 - 2026-12-27: Fix: a chat changed from Claude Code back to Agentry gets its Vault secrets back, at the next message.
 - 2026-12-27: Fix: a computer connected with Agentry Link while a chat is open can be used from the next message.

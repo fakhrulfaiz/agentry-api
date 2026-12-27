@@ -181,6 +181,18 @@ describe('the TOML given to Codex', () => {
 })
 
 describe('the chat\'s own screen while a run holds it', () => {
+  it('waits while the person has control, and then has the agent look again instead of acting', async () => {
+    let hook: ((exec: { name: string; signal?: AbortSignal }, next: () => Promise<unknown>) => Promise<unknown>) | undefined
+    let holds = 3
+    mountScreenGuard({ on: (_event: string, fn: typeof hook) => { hook = fn } } as unknown as Context, 'sbx_person', async () => holds-- > 0, 1)
+    const next = async (): Promise<string> => 'ran'
+    expect(await hook!({ name: 'mcp__desktop__screenshot' }, next)).toBe('ran')
+    expect(await hook!({ name: 'mcp__desktop__click' }, next)).toMatchObject({ kind: 'deny', reason: expect.stringContaining('gave it back') })
+    expect(await hook!({ name: 'mcp__desktop__click' }, next)).toBe('ran')
+    holds = 1_000
+    expect(await hook!({ name: 'mcp__desktop__click', signal: AbortSignal.timeout(20) }, next)).toEqual({ kind: 'cancel' })
+  })
+
   /** A bare agent scope that remembers the pre-execute hook mountScreenGuard registers. */
   const guard = (sandboxId: string) => {
     let hook: ((exec: { name: string }, next: () => Promise<unknown>) => Promise<unknown>) | undefined

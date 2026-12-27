@@ -326,7 +326,11 @@ export class SessionSetup {
   /** `desktop-mcp` and its guidance for a chat on a Desktop sandbox. */
   async mountDesktop(agentCtx: Context, sandbox: BrowserSandbox, credentials: { url: string; key: string }, agentName: string, agentId?: string): Promise<void> {
     mountDesktopGuidance(agentCtx)
-    mountScreenGuard(agentCtx, sandbox.sandboxId)
+    const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+    mountScreenGuard(agentCtx, sandbox.sandboxId, async () => {
+      const answer = await provider?.proxyPort?.(sandbox.owner, sandbox.sandboxId, 6081, 'control', { method: 'GET', headers: {}, signal: AbortSignal.timeout(3_000) }).catch(() => undefined)
+      return answer?.ok === true && (await answer.json().catch(() => ({})) as { holder?: unknown }).holder === 'person'
+    })
     mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
     try {
       await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)

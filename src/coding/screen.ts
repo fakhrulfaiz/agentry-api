@@ -32,15 +32,19 @@ export interface ScreenSetup { args: readonly string[]; note: string }
 /** The screen actions of the chat that a running coding tool blocks; `screenshot` is not among them. */
 export const BLOCKED_SCREEN_ACTIONS: readonly string[] = ['click', 'move', 'drag', 'scroll', 'type', 'key', 'type_secret', 'open_app']
 
+/** Whether this call of the chat (`mcp__desktop__click`) does something on the screen. */
+export function isScreenAction(toolName: string): boolean {
+  const prefix = `mcp__${SCREEN_SERVER_NAME}__`
+  return toolName.startsWith(prefix) && BLOCKED_SCREEN_ACTIONS.includes(toolName.slice(prefix.length))
+}
+
 /**
  * @param toolName - the name of a tool call of the chat (`mcp__desktop__click`).
  * @param active - the run using the sandbox's screen, if any (`activeRun`).
  * @returns the refusal to give the chat, or `undefined` when the call may go on.
  */
 export function screenRefusal(toolName: string, active: { tool: CodingToolId; name: string } | undefined): string | undefined {
-  if (active === undefined) return undefined
-  const prefix = `mcp__${SCREEN_SERVER_NAME}__`
-  if (!toolName.startsWith(prefix) || !BLOCKED_SCREEN_ACTIONS.includes(toolName.slice(prefix.length))) return undefined
+  if (active === undefined || !isScreenAction(toolName)) return undefined
   return `${active.name} is using the screen. Wait until it has finished, or stop it.`
 }
 
