@@ -109,7 +109,7 @@ Change it midway with `POST /agents/sessions/{id}` and `{ "agent": { "brain": ..
 Where it works:
 
 - **The chat has a sandbox:** in it. Claude Code is downloaded once for the machine and shared by its sandboxes (sandbox service of 2026-12-27 or newer), else installed in the sandbox at the first message.
-- **No sandbox:** in a locked room on the server, one for each chat. It keeps all its own tools and is not asked about each step, but it sees only system programs (read-only), the chat's folder and its own home; not the server's files, environment or processes, nor other chats. Its network is the server's, as for a chat's own shell: services on the server that need no password are in its reach. `GET /agents/coding-tools` says `without_sandbox: true` when this server can do it.
+- **No sandbox:** in a locked room on the server, one for each chat. It keeps all its own tools and is not asked about each step, but it sees only system programs (read-only), the chat's folder, its own home and its own `/tmp` (all three stay until the chat is deleted); not the server's files, environment or processes, nor other chats. Its network is the server's, as for a chat's own shell: services on the server that need no password are in its reach. `GET /agents/coding-tools` says `without_sandbox: true` when this server can do it.
 
 The room needs Linux with bubblewrap (`bwrap`) that may make user namespaces. Docker's defaults do not allow that, so in our image such a chat needs a sandbox, as before. The desktop app does not use rooms: there Claude Code works in the folder the person chose, and asks.
 

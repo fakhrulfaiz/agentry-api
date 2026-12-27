@@ -45,7 +45,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
     process.env['ROOM_SECRET'] = 'server-key'
     const rooms = new Rooms({ workspacesRoot, download: pretend('#!/bin/sh\necho program') })
     await rooms.enter('sess_1', 'claude-code', workspace, signal(), async (room) => {
-      expect(await read(room, workspace, 'claude; pwd; echo hi > made.txt; echo kept > ~/kept; env')).toMatch(new RegExp(`^program\\n${workspace}\\n(?![\\s\\S]*server-key)`, 'u'))
+      expect(await read(room, workspace, 'claude; pwd; echo hi > made.txt; echo kept > ~/kept; echo note > /tmp/note; env')).toMatch(new RegExp(`^program\\n${workspace}\\n(?![\\s\\S]*server-key)`, 'u'))
       expect(readFileSync(join(workspace, 'made.txt'), 'utf8')).toBe('hi\n')
       for (const path of [homedir(), join(other, 'theirs.txt'), join(workspacesRoot, '.brains'), process.cwd()]) expect(await read(room, workspace, `test -e '${path}' && echo seen || echo hidden`)).toBe('hidden')
       expect(await read(room, workspace, `ls /proc | grep -cx ${String(process.pid)}`)).toBe('0')
@@ -53,7 +53,7 @@ describe.skipIf(!canLock)('a room on the server', () => {
     })
     // A link left in its home cannot move what the server writes for the next message.
     symlinkSync(join(other, 'theirs.txt'), join(roomState(workspacesRoot, 'sess_1'), 'home', 'passwd'))
-    await rooms.enter('sess_1', 'claude-code', workspace, signal(), async (room) => { expect(await read(room, workspace, 'cat ~/kept; whoami')).toBe('kept\nagent') })
+    await rooms.enter('sess_1', 'claude-code', workspace, signal(), async (room) => { expect(await read(room, workspace, 'cat ~/kept /tmp/note; whoami')).toBe('kept\nnote\nagent') })
     expect(readFileSync(join(other, 'theirs.txt'), 'utf8')).toBe('x')
   })
 

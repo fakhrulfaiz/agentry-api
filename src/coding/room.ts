@@ -24,7 +24,7 @@ const ETC = ['ssl', 'pki', 'ca-certificates', 'crypto-policies', 'resolv.conf', 
 const PASSED = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'TZ']
 
 export interface Room {
-  /** Kept between messages: `home` is the agent's (its settings and sessions); what is beside it the agent cannot reach. */
+  /** Kept between messages: `home` is the agent's (its settings and sessions), `tmp` its /tmp; what is beside it the agent cannot reach. */
   state: string
   /** The chat's folder, at the same path inside. */
   workspace: string
@@ -43,7 +43,7 @@ export function roomArguments(room: Room, cwd: string): string[] {
   args.push('--dir', '/etc')
   for (const name of ETC) args.push('--ro-bind-try', `/etc/${name}`, `/etc/${name}`)
   args.push('--ro-bind', join(room.state, 'passwd'), '/etc/passwd', '--ro-bind', join(room.state, 'group'), '/etc/group')
-  args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--bind', join(room.state, 'home'), HOME, '--bind', room.workspace, room.workspace)
+  args.push('--proc', '/proc', '--dev', '/dev', '--bind', join(room.state, 'tmp'), '/tmp', '--bind', join(room.state, 'home'), HOME, '--bind', room.workspace, room.workspace)
   for (const [name, path] of Object.entries(room.programs)) args.push('--ro-bind', path, `${TOOLS}/${name}`)
   return [...args, '--chdir', cwd]
 }
@@ -57,7 +57,7 @@ function roomEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
 
 /** Make the room's state folder ready. */
 async function furnish(state: string): Promise<void> {
-  await mkdir(join(state, 'home'), { recursive: true, mode: 0o700 })
+  for (const kept of ['home', 'tmp']) await mkdir(join(state, kept), { recursive: true, mode: 0o700 })
   await writeFile(join(state, 'passwd'), `agent:x:1000:1000::${HOME}:/bin/bash\n`)
   await writeFile(join(state, 'group'), 'agent:x:1000:\n')
 }
