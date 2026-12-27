@@ -51,6 +51,9 @@ importers:
       '@chat-adapter/tests':
         specifier: 4.45.0
         version: 4.45.0(chat@4.45.0(zod@4.6.6))(vitest@4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1))
+      '@deepseek-ai/dsh-util-text-secrets':
+        specifier: 0.4.0-rc.1
+        version: 0.4.0-rc.1
       '@testcontainers/postgresql':
         specifier: ^12.2.1
         version: 12.2.1(bare-buffer@3.7.1)
@@ -194,6 +197,11 @@ packages:
     peerDependencies:
       chat: ^4.28.1
       vitest: ^5.0.0
+
+  '@deepseek-ai/dsh-util-text-secrets@0.4.0-rc.1':
+    resolution: {integrity: sha512-otEOHhl/C1hryVh6CIXMFVp1IbVFu89YORyX9T0Vq23G1eTjI6lLPk99BOi3ZQm+FMDKAIbNAG4gozlDCGFhyw==}
+    peerDependencies:
+      '@deepseek-ai/cordis': ~4.3.0
 
   '@esbuild/aix-ppc64@0.28.2':
     resolution: {integrity: sha512-XExcO+dvLKvVtNTibSTBej1NCAbaGhWn9Ww1ZPx80qsahhPFe/8jgWP0IchNe0F3HwkU7n8ejhH8bjonqht8mQ==}
@@ -2852,6 +2860,8 @@ snapshots:
     dependencies:
       chat: 4.45.0(zod@4.6.6)
       vitest: 4.1.12(@types/node@22.20.5)(esbuild@0.28.2)(tsx@4.23.15)(yaml@2.9.1)
+
+  '@deepseek-ai/dsh-util-text-secrets@0.4.0-rc.1': {}
 
   '@esbuild/aix-ppc64@0.28.2':
     optional: true
