@@ -105,17 +105,22 @@ describe('the host-wide switch', () => {
     const updates: unknown[] = []
     // Like Cordis: `ctx.settings` itself throws; only `get` answers.
     const settings = { update: async (ns: string, patch: object) => { updates.push([ns, patch]) } }
-    const ctx = { get: (name: string) => name === 'settings' ? settings : undefined, get settings(): never { throw new Error('no settings service') }, logger: { debug: () => undefined } } as unknown as Context
+    const saved: { options: { id: string; config: Record<string, unknown> } } = { options: { id: 'ui-cua', config: { enabled: true } } }
+    const services: Record<string, unknown> = { settings, configEditor: { entries: () => [saved] } }
+    const ctx = { get: (name: string) => services[name], get settings(): never { throw new Error('no settings service') }, logger: { debug: () => undefined } } as unknown as Context
     let list: Array<{ id: string; screen?: boolean }> = []
     const host = new HostComputerUse()
     host.attach(ctx, { agents: agents(list) as never } as never, ['local' as never])
     await host.settled()
+    // The person allowed the real mouse and keyboard: that stays.
+    saved.options.config = { enabled: false, blockSystemInput: false }
     list = [{ id: 'a', screen: true }]
     const store = { agents: { list: async () => ({ data: list, last_id: null, has_more: false }) } }
     host.attach(ctx, store as never, ['local' as never])
     await host.settled()
     host.changed(); await host.settled()
-    expect(updates).toEqual([['ui-cua', { enabled: false }], ['ui-cua', { enabled: true }]])
+    // Nobody chose yet (a line saved by an older version): the real mouse and keyboard are off, not DSH's default.
+    expect(updates).toEqual([['ui-cua', { enabled: false, blockSystemInput: true }], ['ui-cua', { enabled: true }]])
   })
 
   it('tells the switch after an agent is created, updated or deleted', async () => {

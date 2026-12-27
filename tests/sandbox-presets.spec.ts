@@ -97,7 +97,7 @@ describe('sandbox presets', () => {
     expect(group).toMatchObject({ name: 'cordis:group', group: true })
     expect(Object.keys(group['isolate'] as object).sort()).toEqual([...SANDBOX_ISOLATED].sort())
     const inside = ids(group['config'] as PresetRow[])
-    for (const id of ['agentry-sbx-runtime', 'agentry-sbx-policy', 'agentry-sbx-working-directory', 'agentry-sbx-bash', 'tool-bash', 'tool-fs', 'tool-fs-search', 'tool-jobs', 'present', 'tool-workflow', 'workflow-ptc', 'tool-subagent', 'tool-subagent-fork', 'persona']) expect(inside).toContain(id)
+    for (const id of ['agentry-sbx-runtime', 'agentry-sbx-policy', 'agentry-sbx-working-directory', 'agentry-sbx-bash', 'tool-bash', 'tool-fs', 'tool-fs-search', 'tool-jobs', 'present', 'tool-subagent', 'tool-subagent-fork', 'persona']) expect(inside).toContain(id)
     const isolatedGroups = JSON.stringify(rows).match(/"subprocess":true/g) ?? []
     expect(isolatedGroups).toHaveLength(1)
     expect(JSON.stringify(rows)).not.toMatch(/"key"|"url"/)

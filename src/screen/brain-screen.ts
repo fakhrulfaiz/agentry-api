@@ -1,7 +1,8 @@
 /**
  * This computer's screen for an agent brain (Claude Code, Codex, ACP agents) in a chat on This computer. The brain gets
  * the same engine the chat's own model uses, as a stdio MCP server started with the run and ended with it:
- *   Windows and macOS: `dsh --profile cua-mcp` (DSH's `dsh-cua-mcp`), consent `allow` because Agentry asks first;
+ *   Windows and macOS: `dsh --profile cua-mcp` (DSH's `dsh-cua-mcp`), consent `allow` because Agentry asks first, and
+ *   the real mouse and keyboard blocked (`profiles/cua-mcp.patch.yml`), because `allow` would hand them over unasked;
  *   Linux: the shipped `cua-driver mcp` (the desktop app passes its path as `AGENTRY_CUA_DRIVER`).
  * Every `tools/call` goes through `gatedScreen` first: refused after the tray's Stop, and the first one in a chat asks the
  * person once, the same question and answer as the chat's own calls (`askToUseScreen`).
@@ -12,6 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
+import { CUA_MCP_PATCH } from '../package-files.ts'
 import { askToUseScreen, screenActivity, SCREEN_STOPPED_REASON, stepLabel, type ScreenActivity } from './computer-use.ts'
 import { ownDisplay } from './own-display.ts'
 import { personQuiet } from './person-quiet.ts'
@@ -79,12 +81,13 @@ export function appScreen(options: AppScreenOptions = {}): ScreenChild | undefin
   if (env['AGENTRY_HOST_HOME'] === undefined) return undefined
   const argv = options.argv ?? process.argv
   const cli = argv[1]
-  if (cli === undefined || !exists(cli)) return undefined
+  // Without the patch there is no screen, not a screen with the real mouse.
+  if (cli === undefined || !exists(cli) || !exists(CUA_MCP_PATCH)) return undefined
   const dshHome = join(env['DSH_HOME'] ?? join(homedir(), '.dsh'), 'agentry-cua-mcp')
   const electron = options.electron ?? process.versions['electron'] !== undefined
   return {
     command: options.execPath ?? process.execPath,
-    args: [...runtimeArgs(options.execArgv ?? process.execArgv), cli, '--profile', 'cua-mcp'],
+    args: [...runtimeArgs(options.execArgv ?? process.execArgv), cli, '--profile', 'cua-mcp', '--patch', CUA_MCP_PATCH],
     env: { ...pick(env), ...(env['DSH_ROOT'] === undefined ? {} : { DSH_ROOT: env['DSH_ROOT'] }), DSH_HOME: dshHome, DSH_CUA_CONSENT: 'allow', ...(electron ? { ELECTRON_RUN_AS_NODE: '1' } : {}) },
   }
 }

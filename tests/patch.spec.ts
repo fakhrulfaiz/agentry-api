@@ -33,6 +33,10 @@ describe('dsh-agents-api bundle', () => {
     expect(patch).toContain("name: '@agentry/api/private-fs'")
     // DSH would send the whole log of a chat to DeepSeek with each request.
     expect(patch).toMatch(/^- id: session-log-deepseek\n\s+config:\n\s+enabled: false$/mu)
+    // DSH offers agents the real mouse and keyboard by default; here the person turns them on.
+    expect(patch).toMatch(/^- id: ui-cua\n\s+config:\n\s+blockSystemInput: true$/mu)
+    // Titles come from the chat's own model, not from DeepSeek.
+    expect(patch).toMatch(/^- id: auxiliary-model-session-title\n\s+config:\n\s+model: primary$/mu)
     const exports = (JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { exports: Record<string, unknown> }).exports
     for (const name of ['working-directory', 'private-sandbox', 'private-fs']) expect(exports[`./${name}`]).toEqual({ default: `./lib/${name}.js` })
   })

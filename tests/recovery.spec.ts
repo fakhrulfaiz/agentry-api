@@ -98,9 +98,7 @@ describe('recoveryUnavailable against the real agent registry', () => {
     const registry = new AgentRegistry(ctx)
     expect(recoveryUnavailable(registry, {})).toBeInstanceOf(RecoveryUnavailableError)
     const dispose = registry.setFactory({
-      createAgent: () => Promise.reject(new Error('unused')),
-      resume: () => Promise.reject(new Error('unused')),
-      createFromData: () => Promise.reject(new Error('unused')),
+      start: () => Promise.reject(new Error('unused')),
     })
     expect(recoveryUnavailable(registry, {})).toBeUndefined()
     dispose()

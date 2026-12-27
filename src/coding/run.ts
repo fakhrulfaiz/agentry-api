@@ -431,7 +431,7 @@ interface StartRequest extends Pick<ResolvedSubagentStartRequest, 'cwd' | 'signa
 export function codingProvider(deps: ProviderDeps): SubagentProvider {
   return {
     name: deps.name,
-    capabilities: { agentOptions: false, agentPreset: false, outputSchema: false, depthLimit: false },
+    capabilities: { agentOptions: false, agentPreset: false, depthLimit: false },
     inheritsParentContext: false,
     async start(request: ResolvedSubagentStartRequest): Promise<SubagentRun> {
       const options = take(deps.sandboxId)
