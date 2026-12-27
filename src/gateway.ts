@@ -924,9 +924,10 @@ export class AgentsGateway {
       },
       cli: async (owner, tool, here) => {
         if (here) return { path: (await this.sessionSetup.hostCodingTools(owner)).find(found => found.tool === tool)?.path }
-        // On a server the sandbox's program is not at hand: the one that signs people in answers, with the owner's sign-in.
+        // On a server the program that runs in chats answers, so that a name means the same model there; where it is not at hand, the one that signs people in.
+        const own = this.chatBrains.has(tool) && this.hasRooms ? await this.rooms.program(tool).catch(() => undefined) : undefined
         const program = (tool === 'codex' ? coding?.codexLoginCli : coding?.loginCli) ?? ADAPTERS.get(tool)!.command
-        return { path: resolveProgram(program, systemDetectDeps()), credential: await this.ownerSecrets.get(owner, codingSecret(tool)) }
+        return { path: own ?? resolveProgram(program, systemDetectDeps()), credential: await this.ownerSecrets.get(owner, codingSecret(tool)) }
       },
       models: () => this.modelProviders.modelOptions(),
       outside: () => this.outside.list(),

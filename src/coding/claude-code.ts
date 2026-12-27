@@ -11,7 +11,7 @@ import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
 
 /** Version installed in a sandbox that has no Claude Code (override with `AGENTRY_CLAUDE_CODE_VERSION`). */
-export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.332'
+export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.358'
 
 const NO_ATTRIBUTION = JSON.stringify({ attribution: { commit: '', pr: '' } })
 
