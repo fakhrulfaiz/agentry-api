@@ -4456,6 +4456,52 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/side-model:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The model for side jobs
+      description: Agentry extension. The server's model for chat titles and learning; `model` is null when each chat's own model does them.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SideModel"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      summary: Choose the model for side jobs
+      description: Agentry extension. Admin only. A chat model one of the server's providers has, or null for each chat's own model.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              properties:
+                model: { type: [string, "null"] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SideModel"
+        "400":
+          description: No provider has this chat model
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          description: This server cannot choose one
   /v1/agents/model-providers:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -10484,6 +10530,13 @@ components:
     LogSettings: { type: object, properties: { level: { $ref: "#/components/schemas/LogLevel" }, keep_days: { type: integer, minimum: 1, maximum: 365 }, max_mb: { type: integer, minimum: 10, maximum: 5000 }, bytes: { type: integer, readOnly: true } } }
     Tracing: { type: object, required: [enabled, url, header_names, include_text, last_sent_at, last_error], properties: { enabled: { type: boolean }, url: { type: string }, header_names: { type: array, items: { type: string } }, include_text: { type: boolean }, last_sent_at: { type: [integer, "null"] }, last_error: { type: [string, "null"] } } }
     TracingUpdate: { type: object, properties: { enabled: { type: boolean }, url: { type: string }, include_text: { type: boolean }, headers: { type: object, writeOnly: true, additionalProperties: { type: string } } } }
+    SideModel:
+      type: object
+      properties:
+        object: { type: string, enum: [side_model] }
+        model: { type: [string, "null"] }
+        provider: { type: [string, "null"] }
+        can_configure: { type: boolean }
     ModelCheckResult:
       type: object
       properties:

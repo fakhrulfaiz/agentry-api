@@ -27,6 +27,13 @@ describe('limits', () => {
 })
 
 describe('writeNote', () => {
+  it('saves no key, and says so', async () => {
+    const store = await setup()
+    const result = await writeNote(store, alice, 'agent_1', { ...base, autoApprove: true, kind: 'work', content: `Deploy with ghp_${'a1B2'.repeat(9)}` })
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/key or a password/) })
+    expect(await store.agentNotes.list(alice, 'agent_1')).toEqual([])
+  })
+
   it('stores pending, or active with auto-approve', async () => {
     const store = await setup()
     const a = await writeNote(store, alice, 'agent_1', { ...base, kind: 'user', content: 'Prefers short answers.' })

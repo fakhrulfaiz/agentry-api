@@ -57,11 +57,11 @@
   config:
     enabled: false
 
-# A chat's title comes from the chat's own model. DSH's default sends the first message to DeepSeek whenever it has a key,
-# also when the chat runs on another provider.
-- id: auxiliary-model-session-title
+# Side jobs (chat titles, learning) run on each chat's own model until an admin picks one (Settings, Models). DSH's own
+# list of candidates would send the text to DeepSeek whenever it has a key, also from a chat on another provider.
+- id: auxiliary-model
   config:
-    model: primary
+    candidates: []
 
 # Composio Connect, profile-wide fallback for single-user setups: one MCP server,
 # tools appear as mcp__composio__*. The consumer key stays in the harness
@@ -130,6 +130,8 @@
       name: '@agentry/api/private-fs'
 
 - insert:
+    - id: auxiliary-model-self-learning
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
     - id: self-learning
       name: '@agentry/api/self-learning'
       config:

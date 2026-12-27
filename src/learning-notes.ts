@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { NOTE_LIMITS, usageText, type NoteKind } from './learning-settings.ts'
 import { scanProposal } from './self-learning/reviewer.ts'
+import { holdsSecret, SECRET_REFUSED } from './self-learning/secrets.ts'
 import type { AgentNoteRow, Store } from './store/store.ts'
 
 /** Pending notes an agent may hold before new ones are dropped (nobody has looked at them). */
@@ -46,6 +47,7 @@ export async function writeNote(store: Store, owner: OwnerId, agentId: string, w
   if (content === '') return { ok: false, code: 'invalid', message: 'content must not be empty' }
   const limit = NOTE_LIMITS[write.kind]
   if (content.length > limit) return { ok: false, code: 'invalid', message: `a ${write.kind} note may be at most ${limit.toLocaleString('en-US')} characters (the whole total for that kind); shorten it` }
+  if (holdsSecret(content)) return { ok: false, code: 'invalid', message: SECRET_REFUSED }
   if (!scanProposal({ kind: write.kind, content }).safe) return { ok: false, code: 'quarantined', message: 'the note looks like an instruction, not a fact, and was not saved' }
 
   const existing = await store.agentNotes.list(owner, agentId)

@@ -1,8 +1,10 @@
 import type { Context } from '@deepseek-ai/cordis'
+import { AuxiliaryModel } from '@deepseek-ai/dsh-auxiliary-model'
 import { resolveConfig, type RawConfig, type ResolvedConfig } from './self-learning/config.ts'
 import { filesystemReviewRead, reviewAgent, type ReviewAgentStats } from './self-learning/review-agent.ts'
 import { review, type ReviewLogger, type ReviewedProposal } from './self-learning/reviewer.ts'
 import { openLearningStore, type CounterUpdate, type LearningStore } from './self-learning/store.ts'
+import { holdsSecret, SECRET_REFUSED } from './self-learning/secrets.ts'
 import { isApiHost, registerTurnHook } from './self-learning/session.ts'
 import { createSkillSink, type StageProposal } from './self-learning/sink.ts'
 import { createFileLearningBackend } from './self-learning/backend.ts'
@@ -44,6 +46,8 @@ interface ReviewRun { outcome: ReviewOutcome; retries: number; inputTokens: numb
 /** Late-bound DSH services: resolving `llm` during `apply` would need an injection fiber. */
 export interface SelfLearningRuntime {
   resolveLlm?: () => unknown
+  /** The model for side jobs, as `provider/model`, for a chat that ran on `model`. */
+  resolveModel?: (model: string) => Promise<string>
   /** Host-scoped read catalog for the fork; the plugin falls back to its own drafts. */
   resolveReviewRead?: () => LearningReviewRead | undefined
 }
@@ -171,7 +175,7 @@ class SelfLearning implements SelfLearningService {
     if (last !== undefined && now.getTime() - last < HOUR_MS) return
     this.curatorChecked.set(key, now.getTime())
     try {
-      const model = this.config.model ?? input.model
+      const model = await this.modelFor(input.model)
       await runCurator({
         backend,
         principal: input.principal,
@@ -186,8 +190,15 @@ class SelfLearning implements SelfLearningService {
     }
   }
 
+  /** What learning runs on: this plugin's own setting, else the model for side jobs, else the chat's model. */
+  private async modelFor(model: string): Promise<string> {
+    return this.config.model ?? await this.runtime.resolveModel?.(model).catch(() => model) ?? model
+  }
+
   /** Every write goes through the host's backend; the older sink services remain a fallback. */
   private async stageSkill(principal: LearningPrincipal, proposal: StageProposal, target?: AgentLearningTarget): Promise<SkillSinkResult> {
+    // The last gate, whoever wrote the proposal: a refused one would be kept on disk too.
+    if (holdsSecret(proposal)) throw new Error(`self-learning: ${SECRET_REFUSED}`)
     if (this.backend !== undefined) return this.backend.stage(principal, proposal, target)
     // A plugin fiber can start before the API publishes its backend. Never fall
     // back to the standalone file sink under an API host marker.
@@ -197,6 +208,7 @@ class SelfLearning implements SelfLearningService {
   }
 
   private async stageNote(principal: LearningPrincipal, note: MemoryProposal, target: AgentLearningTarget): Promise<NoteSinkResult | undefined> {
+    if (holdsSecret(note)) return { id: '', status: 'active', ok: false, message: SECRET_REFUSED }
     if (this.backend !== undefined) return this.backend.stageNote(principal, note, target)
     if (this.apiMode()) return { id: '', status: 'active', ok: false, message: 'API host backend is not available' }
     return this.sink?.stageNote(principal, note, target)
@@ -321,7 +333,7 @@ class SelfLearning implements SelfLearningService {
     try {
       const read = this.runtime.resolveReviewRead?.() ?? filesystemReviewRead(store)
       result = await reviewAgent(
-        this.runtime.resolveLlm?.(), { ...input, transcript }, this.config, read,
+        this.runtime.resolveLlm?.(), { ...input, transcript }, { ...this.config, model: await this.modelFor(input.model) }, read,
         collectingLogger(warnings), stats,
       )
     } catch (error) {
@@ -460,7 +472,7 @@ class SelfLearning implements SelfLearningService {
     const warnings: string[] = []
     let result: ReviewedProposal | undefined
     try {
-      result = await review(this.runtime.resolveLlm?.(), turn, this.config, collectingLogger(warnings))
+      result = await review(this.runtime.resolveLlm?.(), turn, { ...this.config, model: await this.modelFor(turn.model) }, collectingLogger(warnings))
     } catch (error) {
       await this.audit(store, turn, 'review-error', { message: describe(error) })
       return undefined
@@ -600,7 +612,20 @@ function hostedBackend(ctx: Context): LearningBackend | undefined {
 export function apply(ctx: Context, config: RawConfig = {}): () => void {
   const resolved = resolveConfig(config)
   const store = resolved.enabled ? openLearningStore(resolved.memoryDir) : undefined
+  const slot = store === undefined || typeof ctx.inject !== 'function' || ctx.fiber === undefined
+    ? undefined
+    : AuxiliaryModel.bindSlot(ctx, {
+      id: 'self-learning', defaultModel: 'auxiliary', defaultEffort: 'inherit', notice: 'history',
+      label: { en: 'Learning', zh: '学习', ja: '学習', de: 'Lernen', es: 'Aprendizaje', fr: 'Apprentissage', pt: 'Aprendizagem', ru: 'Обучение' },
+    }, 'builtin')
   const runtime: SelfLearningRuntime = {
+    ...(slot === undefined ? {} : {
+      resolveModel: async (own) => {
+        const slash = own.indexOf('/')
+        const { route } = await slot.resolve(slash > 0 ? { provider: own.slice(0, slash), model: own.slice(slash + 1) } : undefined)
+        return `${route.provider}/${route.model}`
+      },
+    }),
     resolveLlm: () => {
       try {
         const get = ctx.get as ((name: string, strict?: boolean) => unknown) | undefined

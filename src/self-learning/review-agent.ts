@@ -16,6 +16,7 @@
 
 import type { ResolvedConfig } from './config.ts'
 import { lintSkillProposal } from './lint.ts'
+import { holdsSecret, redactSecrets, SECRET_REFUSED } from './secrets.ts'
 import { runSessionSearch, SESSION_SEARCH_PARAMETERS } from './recall.ts'
 import type {
   AgentLearningTarget,
@@ -422,6 +423,10 @@ async function runTool(
       ...(patchName === undefined ? {} : { patch: { name: patchName, reason: asString(args['reason']) ?? 'user correction' } }),
       provenance: prov,
     }
+    if (holdsSecret(proposal)) {
+      stats.toolErrors.push('the proposal held a key or a password')
+      return { ok: false, error: SECRET_REFUSED }
+    }
     try {
       validateSkillProposal(proposal, config.limits)
     } catch (error) {
@@ -551,7 +556,7 @@ export async function reviewAgent(
         break
       }
       if (response.text !== '') {
-        stats.answers?.push({ chars: response.text.length, head: response.text.slice(0, 200) })
+        stats.answers?.push({ chars: response.text.length, head: redactSecrets(response.text).slice(0, 200) })
       }
       if (response.calls.length === 0) {
         let answer = response.text
@@ -572,7 +577,7 @@ export async function reviewAgent(
             stats.overBudget = true
             break
           }
-          if (retry.text !== '') stats.answers?.push({ chars: retry.text.length, head: retry.text.slice(0, 200) })
+          if (retry.text !== '') stats.answers?.push({ chars: retry.text.length, head: redactSecrets(retry.text).slice(0, 200) })
           answer = retry.text
         }
         if (answer.trim() !== '') {

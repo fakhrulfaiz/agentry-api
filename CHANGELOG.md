@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: **Learning never saves a key or a password.** A lesson, skill or note that holds one is not written anywhere, and the agent is told to write it again without the value. Keys are found by their published formats (DSH's `dsh-util-text-secrets`) and passwords by their label; the model that reviews a chat gets them covered.
+- 2026-12-28: **One model for side jobs** (chat titles, learning): `GET` and `POST /agents/side-model` `{ model }`, admin only. Nothing picked: each chat's own model, as before. `AGENTRY_SELF_LEARNING_MODEL` still counts first for learning.
 - 2026-12-28: `screen` of a room message can be `{ kind: "computer", computer }`: the person means that computer of theirs and has no window chosen. The bot then works there, or says what is missing, and not on its own desktop. An agent also looks on the person's computer for a program that it does not have itself.
 - 2026-12-28: **Search in chats finds parts of words** (`exc` finds Excel) and file names, on DeepSeek Harness 0.4's own index. `GET /agents/search?steps=true` also looks in what the agent did. Agentry's own index file is gone (`agentry/search.db`).
 - 2026-12-28: Agents on this computer cannot read the new search index: it has the texts of every chat.

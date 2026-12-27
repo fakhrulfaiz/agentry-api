@@ -12,6 +12,7 @@
 
 import { lintSkillProposal } from './lint.ts'
 import { scanProposal, validateSkillProposal, type ReviewLimits } from './reviewer.ts'
+import { holdsSecret, SECRET_REFUSED } from './secrets.ts'
 import type { SkillProposal, SupportFile, TurnCompleteInput } from './contract.ts'
 import { checkSupportFiles, SUPPORT_FILE_LIMITS } from './support-files.ts'
 
@@ -138,6 +139,7 @@ export function checkLearnArgs(
     ...(update ? { patch: { name, reason: asText(args['reason']).trim() || 'learned from a source' } } : {}),
     provenance,
   }
+  if (holdsSecret(proposal)) return { ok: false, error: SECRET_REFUSED }
   try {
     validateSkillProposal(proposal, limits)
   } catch (error) {

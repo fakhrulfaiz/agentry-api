@@ -125,6 +125,8 @@ export class ModelProvidersApi {
     private readonly kinds: () => ModelKindCollection | undefined = () => undefined,
     /** Local models on the person's own computers. */
     private readonly own: (owner: string) => OwnModelRow[] = () => [],
+    /** A provider is gone: whoever keeps a choice of one of its models lets go of it. */
+    private readonly removed: (provider: string) => Promise<void> = () => Promise.resolve(),
   ) {}
 
   /** Where a provider is and its key, for a server-side call that is not chat (a decision model's own endpoint). Never sent to a client. */
@@ -395,6 +397,7 @@ export class ModelProvidersApi {
     }
     if (current.apiKeyEnv?.startsWith(REF_PREFIX) === true) await services.credentials.unset(current.apiKeyEnv)
     await this.kinds()?.forget((current.models ?? []).map(model => model.id))
+    await this.removed(id)
     json(res, 200, { object: 'model_provider.deleted', id, deleted: true })
   }
 }

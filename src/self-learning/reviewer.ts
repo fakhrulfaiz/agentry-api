@@ -17,6 +17,7 @@ import {
   reviewPrompt,
   REVIEW_TRANSCRIPT_INSTRUCTION,
 } from './prompts.ts'
+import { holdsSecret, redactSecrets, SECRET_REFUSED, textLeaves } from './secrets.ts'
 
 /** The config fields the reviewer needs; a full `ResolvedConfig` is accepted. */
 export interface ReviewLimits {
@@ -73,20 +74,6 @@ const SKILL_NAME_MAX = 64
 const SKILL_DESCRIPTION_MAX = 1024
 const REVIEW_MAX_TOKENS = 4096
 const TRUNCATION_MARKER = '\n[Earlier transcript truncated to stay within the review budget.]\n'
-
-const REDACTIONS: readonly [RegExp, string][] = [
-  [/\bsk-[A-Za-z0-9_-]{6,}/gu, '[REDACTED_CREDENTIAL]'],
-  [/\bBearer\s+[A-Za-z0-9._~+/=-]{6,}/giu, 'Bearer [REDACTED_CREDENTIAL]'],
-  [/\b(AGENTRY_[A-Z0-9_]*(?:KEY|SECRET|TOKEN)\b)\s*[:=]?\s*["']?[^\s"',;]+/giu, '$1=[REDACTED_CREDENTIAL]'],
-  [/\b(api[_-]?key|access[_-]?token|password)\s*[:=]\s*["']?[^\s"',;]{4,}/giu, '$1=[REDACTED_CREDENTIAL]'],
-]
-
-/** Remove credential-looking substrings from one transcript leaf. */
-export function redactSecrets(text: string): string {
-  let redacted = text
-  for (const [pattern, replacement] of REDACTIONS) redacted = redacted.replace(pattern, replacement)
-  return redacted
-}
 
 function describe(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
@@ -208,23 +195,7 @@ function normalizeForScan(text: string): string {
 
 /** Denylist scan of every text leaf; a hit quarantines, it never auto-fixes. */
 export function scanProposal(proposal: SkillProposal | MemoryProposal | unknown): ScanResult {
-  const parts: string[] = []
-  const collect = (value: unknown, depth: number): void => {
-    if (depth > 4) return
-    if (typeof value === 'string') {
-      parts.push(value)
-      return
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) collect(item, depth + 1)
-      return
-    }
-    if (value !== null && typeof value === 'object') {
-      for (const item of Object.values(value)) collect(item, depth + 1)
-    }
-  }
-  collect(proposal, 0)
-  const text = parts.join('\n')
+  const text = textLeaves(proposal).join('\n')
   const normalized = normalizeForScan(text)
   const reasons = new Set<string>()
   for (const [label, pattern] of [...INJECTION_PATTERNS, ...EXFILTRATION_PATTERNS]) {
@@ -333,6 +304,7 @@ export function parseReviewerOutput(
   if (record.kind === 'skill') {
     const skill = skillFrom(record.skill, provenance)
     if (skill === undefined) return none('reviewer returned an invalid skill proposal')
+    if (holdsSecret(skill)) return none(SECRET_REFUSED)
     try {
       validateSkillProposal(skill, limits)
     } catch (error) {
@@ -346,6 +318,7 @@ export function parseReviewerOutput(
     if (options.memory !== true) return none('notes are not enabled for this agent')
     const memory = memoryFrom(record.memory, provenance)
     if (memory === undefined) return none('reviewer returned an invalid note')
+    if (holdsSecret(memory)) return none(SECRET_REFUSED)
     const max = NOTE_KIND_MAX[memory.kind]
     if (memory.content.length > max) return none(`the note is longer than ${String(max)} characters`)
     const scan = scanProposal(memory)
@@ -524,7 +497,7 @@ export async function review(
     stats.answers = []
     stats.chunkTypes = {}
     let answer = await callLlm(llm, options, stats.chunkTypes)
-    stats.answers.push({ chars: answer.length, head: answer.slice(0, 200) })
+    stats.answers.push({ chars: answer.length, head: redactSecrets(answer).slice(0, 200) })
     const missing = missingPart(answer)
     if (missing !== undefined) {
       // One correction retry as a single fresh user message (the transcript prompt plus a
@@ -540,7 +513,7 @@ export async function review(
           content: `${first}\n\nYour previous answer was missing ${missing}. Reply with one JSON object matching the schema.`,
         }],
       }, stats.chunkTypes)
-      stats.answers.push({ chars: answer.length, head: answer.slice(0, 200) })
+      stats.answers.push({ chars: answer.length, head: redactSecrets(answer).slice(0, 200) })
     }
     const proposal = parseReviewerOutput(answer, config.limits, {
       sessionId: input.sessionId,

@@ -53,6 +53,7 @@ import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
 import { refreshSessionAgent } from './gateway/session-agent.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
+import { SideModelApi, type SideModelSettings } from './model-providers/side-model.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { isBotAgent } from './agent-kind.ts'
 import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-target.ts'
@@ -184,7 +185,7 @@ import { MoveOut } from './move/out.ts'
 import type { LogStore } from './move/records.ts'
 import { moveRoutes } from './move/routes.ts'
 import { ComputerLink, fromDevice } from './computers/link.ts'
-import { OwnModels } from './computers/models.ts'
+import { OWN_MODELS, OwnModels } from './computers/models.ts'
 import { Addons } from './addons/addons.ts'
 import { runAddonStep, runToolStep } from './workflows/addon.ts'
 import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
@@ -1337,6 +1338,7 @@ export class AgentsGateway {
       ...this.codingToolsApi.routes(),
       ...this.harnessApi.routes(),
       ...this.modelProviders.routes(),
+      ...this.sideModel.routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),
@@ -1955,7 +1957,21 @@ export class AgentsGateway {
     return this.#modelProviders ??= new ModelProvidersApi(() => {
       const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
       return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
-    }, fetch, () => this.store.modelKinds, owner => this.ownModels.list(owner))
+    }, fetch, () => this.store.modelKinds, owner => this.ownModels.list(owner), provider => this.sideModel.providerRemoved(provider))
+  }
+
+  #sideModel: SideModelApi | undefined
+  /** The model for chat titles and learning. */
+  private get sideModel(): SideModelApi {
+    return this.#sideModel ??= new SideModelApi({
+      settings: () => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.('settings') as SideModelSettings | undefined,
+      providerOf: async (model) => {
+        if (((await this.store.modelKinds.all())[model] ?? 'chat') !== 'chat') return undefined
+        const { provider, known } = await lookUpModel(this.ctx, model, String(this.ctx.agentDefaultModel.currentSelection().provider))
+        // A model on one person's computer is not for everybody's chats.
+        return known === false || provider === OWN_MODELS ? undefined : provider
+      },
+    })
   }
 
   private async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> { return this.sessionCreate.agentOptionsFor(agent) }

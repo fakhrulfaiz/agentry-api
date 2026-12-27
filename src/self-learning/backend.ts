@@ -31,6 +31,7 @@ import type {
   StageProposal,
 } from './contract.ts'
 import { scanProposal } from './reviewer.ts'
+import { holdsSecret, SECRET_REFUSED } from './secrets.ts'
 import { principalRoot, type LearningStore } from './store.ts'
 
 /** Hermes' `memory_tool_store.py` totals, per kind. */
@@ -431,6 +432,7 @@ export function createFileLearningBackend(options: FileBackendOptions): Learning
     },
 
     async stageNote(principal, note, target) {
+      if (holdsSecret(note)) return { id: '', status: 'active', ok: false, message: SECRET_REFUSED }
       const scan = scanProposal(note)
       if (!scan.safe) return quarantine(principal, note, scan.reasons)
       const action = note.action ?? 'add'

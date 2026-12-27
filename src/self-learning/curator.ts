@@ -20,6 +20,7 @@ import type {
 } from './contract.ts'
 import { callLlm, scanProposal, validateSkillProposal, type ReviewCallOptions } from './reviewer.ts'
 import { lintSkillProposal } from './lint.ts'
+import { holdsSecret } from './secrets.ts'
 
 export const CURATOR_STALE_AFTER_DAYS = 14
 export const CURATOR_ARCHIVE_AFTER_DAYS = 30
@@ -168,7 +169,7 @@ export function createConsolidator(deps: {
           provenance: { sessionId: '', model: deps.model, at: deps.now.toISOString(), trigger: 'scheduled' },
         }
         validateSkillProposal(proposal, deps.limits)
-        if (!scanProposal(proposal).safe || lintSkillProposal(proposal).length > 0) continue
+        if (holdsSecret(proposal) || !scanProposal(proposal).safe || lintSkillProposal(proposal).length > 0) continue
         // A merge may reuse one source's name only by patching it; keep it simple: a new name only.
         if (skills.some(skill => skill.name === proposal.name)) continue
         proposals.push(proposal)
