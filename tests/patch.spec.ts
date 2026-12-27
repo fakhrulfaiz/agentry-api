@@ -27,6 +27,8 @@ describe('dsh-agents-api bundle', () => {
     // The base working-directory row is replaced by ours, which checks a sandbox session's folder in its sandbox.
     expect(patch).toMatch(/^- id: working-directory\n\s+disabled: true$/mu)
     expect(patch).toMatch(/- id: agentry-working-directory\n\s+name: '@agentry\/api\/working-directory'/u)
+    // DSH would send the whole log of a chat to DeepSeek with each request.
+    expect(patch).toMatch(/^- id: session-log-deepseek\n\s+config:\n\s+enabled: false$/mu)
     const exports = (JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { exports: Record<string, unknown> }).exports
     expect(exports['./working-directory']).toEqual({ default: './lib/working-directory.js' })
   })

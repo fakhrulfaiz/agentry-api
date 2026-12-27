@@ -52,6 +52,11 @@
     assetRoot: !!js (process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`) + '/../office-skills'
     pythonEnvironment: workspace-dependencies
 
+# DSH attaches the whole log of a chat to its requests to DeepSeek's own API, for DeepSeek. Agentry's chats stay here.
+- id: session-log-deepseek
+  config:
+    enabled: false
+
 # Composio Connect, profile-wide fallback for single-user setups: one MCP server,
 # tools appear as mcp__composio__*. The consumer key stays in the harness
 # environment (COMPOSIO_API_KEY), never in agent records or session config.
