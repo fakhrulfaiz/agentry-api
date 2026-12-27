@@ -251,7 +251,9 @@ describe('Claude Code on a server', () => {
     const stored = await h.secrets.get(owner, 'claude-code')
     expect(ADAPTERS.get('claude-code')!.env(stored)).toEqual({ ANTHROPIC_API_KEY: KEY })
     expect(ADAPTERS.get('claude-code')!.env(SECRET)).toEqual({ CLAUDE_CODE_OAUTH_TOKEN: SECRET })
-    await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'Try' })
+    const run = await h.call('POST', '/agents/sessions/sess_a/delegations', { to: 'claude-code', task: 'Try' })
+    // To its end: it holds the sandbox, which the later tests use too.
+    await untilDirectEnds(run.body.id)
     await expect.poll(() => { try { return (JSON.parse(readFileSync(outFile, 'utf8').trim().split('\n')[0]!) as { env: unknown }).env } catch { return undefined } }).toEqual([KEY, null])
     await h.call('POST', '/agents/coding-tools/claude-code/sign-in')
     const plan = await h.call('POST', '/agents/coding-tools/claude-code/sign-in/complete', { id: 'flow_1', code: 'GOODCODE#abc' })
