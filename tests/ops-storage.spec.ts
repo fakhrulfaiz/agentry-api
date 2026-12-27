@@ -103,7 +103,7 @@ describe('storage', () => {
     utimesSync(fresh, new Date(), new Date())
     const use = await storage.use(A, true)
     expect(use.measuring).toBe(false)
-    expect(use.parts.map(part => [part.id, part.count])).toEqual([['folders', 1], ['history', 1], ['files', 0]])
+    expect(use.parts.map(part => [part.id, part.count])).toEqual([['folders', 1], ['history', 1], ['files', 0], ['projects', 0]])
     expect(use.largest_chats).toEqual([expect.objectContaining({ session_id: chat(1), title: 'One' })])
     expect(use.leftovers.count).toBe(1)
     expect(await storage.clearLeftovers(A)).toMatchObject({ removed: 1, failed: 0 })

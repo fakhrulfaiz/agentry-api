@@ -8,6 +8,7 @@ import type { EnvdClient } from '@agentry/sandbox/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
+import { insideFolder } from './files/inside.ts'
 import { localReader, sandboxReader, type FolderReader } from './publish/reader.ts'
 import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { RunError, type Runner } from './throwaway.ts'
@@ -34,7 +35,8 @@ const numbered = (name: string, n: number): string => (n === 0 ? name : `${basen
 export function localWorkspace(cwd: string): Workspace {
   const reader = localReader(cwd)
   return {
-    read: path => reader.read('.', path),
+    // An agent often names a file by its full path; one outside the folder is refused by the reader.
+    read: path => reader.read('.', isAbsolute(path) ? relative(cwd, path) : path),
     async writeBeside(beside, name, bytes) {
       const root = await realpath(cwd)
       const dir = await realpath(dirname(resolve(root, beside)))
@@ -59,16 +61,8 @@ export function localWorkspace(cwd: string): Workspace {
       await writeFile(target, bytes)
     },
     async put(path, bytes) {
-      const root = await realpath(cwd)
-      const out = new RunError('The file must be inside this chat\'s workspace.')
-      let there = resolve(root, path)
-      const inside = async (at: string): Promise<boolean> => { const way = relative(root, await realpath(at)); return !way.startsWith('..') && !isAbsolute(way) }
-      const target = there
-      // The nearest folder that is there must be inside before any is made, and a link at the file's own place counts too.
-      while (!await inside(there).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error })) {
-        if (await realpath(there).then(() => true, () => false) || dirname(there) === there) throw out
-        there = dirname(there)
-      }
+      const target = await insideFolder(cwd, path)
+      if (target === undefined) throw new RunError('The file must be inside this chat\'s workspace.')
       await mkdir(dirname(target), { recursive: true })
       await writeFile(target, bytes)
     },
@@ -100,7 +94,10 @@ export function workspaceOf(provider: Pick<AgentrySandboxProvider, 'api'> | unde
 
 export function sandboxWorkspace(envd: EnvdClient, reader: FolderReader, workspace: string): Workspace {
   return {
-    read: path => reader.read(posix.dirname(path), posix.basename(path)),
+    read: (path) => {
+      const inside = posix.isAbsolute(path) ? posix.relative(workspace, path) : path
+      return reader.read(posix.dirname(inside), posix.basename(inside))
+    },
     async writeBeside(beside, name, bytes) {
       const dir = posix.resolve(workspace, posix.dirname(beside))
       for (let n = 0; n < 100; n++) {

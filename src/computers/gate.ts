@@ -1,7 +1,9 @@
 /**
  * Agentry's rules in front of the `computer_*` tools of one chat: the person is asked before a computer of theirs is first
- * used, also at Full access, because these are their real files and accounts. "Always allow" is for one computer.
+ * used, also at Full access, because these are their real files and accounts. "Always allow" is for one computer. A program an
+ * agent asks for is a question of its own, and its windows are only for the chats that asked.
  */
+import type { WireComputerApp } from '@agentry/sandbox/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
@@ -15,7 +17,7 @@ export const COMPUTER_NEEDS_ALLOW = 'Nobody is here to ask, and the person has n
 const GUIDANCE = [
   'The person\'s own computers (the `mcp__computer__*` tools): windows of their real computer that they share, with their files and accounts. It is not your sandbox, not a desktop in a sandbox, and not the machine your other tools work on.',
   '- Use it when they mean their own machine ("my laptop", "my PC", "my Excel"), and only for that. Without such words use what you have yourself. Not clear? Ask.',
-  '- Start with `computer_list`. The window is not there, or the computer is not connected? Say so and ask them to tick it there: in the Agentry app under Settings, Share this computer, or in Agentry Link. Never do the work in a sandbox instead.',
+  '- Start with `computer_list`. The window is not there, or the computer is not connected? `may_ask_for_programs`? Ask for the program with `computer_app`. Else say so and ask them to tick it there: in the Agentry app under Settings, Share this computer, or in Agentry Link. Never do the work in a sandbox instead.',
   '- They ask you to change to a computer or a window ("use my laptop")? `computer_read` that window at once: it asks them, and the screen beside the chat changes to it. Asked to go back to your own desktop? Take a screenshot there.',
   '- Say on which computer and in which window you work.',
   '- More than one computer is connected, and it is not clear which they mean? Ask.',
@@ -35,9 +37,15 @@ export interface ComputersGate {
   approve(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
   /** The owner's computers now. */
   computers(): Promise<readonly OwnComputer[]>
+  /** The programs that can be asked for on one. */
+  apps(computerId: string): Promise<readonly WireComputerApp[]>
 }
 
 const plain = (value: string, most: number): string => value.replace(/[\s\p{Cc}]+/gu, ' ').trim().slice(0, most)
+
+/** As Agentry Link compares names. */
+const same = (name: string): string => name.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+const deny = (reason: string) => ({ kind: 'deny' as const, reason })
 
 interface Execution { name: string; arguments?: unknown; signal?: AbortSignal }
 
@@ -50,12 +58,52 @@ export function mountComputersGate(agentCtx: Context, gate: ComputersGate): void
     if (what === undefined || what === 'list') return next()
     let args = exec.arguments
     if (typeof args === 'string') { try { args = JSON.parse(args) } catch { args = undefined } }
-    const id = (args as { window?: unknown } | null | undefined)?.window
-    const computer = (await gate.computers()).find(one => one.windows.some(window => window.id === id))
-    if (computer === undefined) return { kind: 'deny' as const, reason: 'There is no such shared window. Call computer_list. Only the person can share one, in Agentry or Agentry Link on their computer.' }
+    const given = (args ?? {}) as { window?: unknown; app?: unknown; computer?: unknown }
+    /** One program: a question of its own, whatever else of that computer this chat may use. */
+    const askApp = async (computer: OwnComputer, app: WireComputerApp): Promise<unknown> => {
+      const key = `${gate.sessionId}\n${computer.id}\n${same(app.name)}`
+      if (allowed.has(key)) return next()
+      const name = `${plain(app.name, 60)} on ${plain(computer.name, 60)}`
+      const answer = await gate.approve(gate.sessionId, {
+        source: `computer:${gate.sessionId}`, toolName: USE_COMPUTER, input: { id: computer.id, name, app: app.app, each: app.each },
+        prompt: `Use ${name} in this chat, with all its windows`,
+        unattended: gate.unattended, ...(exec.signal === undefined ? {} : { signal: exec.signal }),
+      })
+      if (answer !== 'allowed-once') return deny(answer === 'unavailable' ? COMPUTER_NEEDS_ALLOW : COMPUTER_REFUSED)
+      allowed.add(key)
+      return next()
+    }
+    const all = await gate.computers()
+    if (what === 'app') {
+      const wanted = typeof given.app === 'string' ? given.app.trim() : ''
+      // Without a name it only says what there is.
+      if (wanted === '') return next()
+      const there = all.filter(one => one.connected)
+      const named = typeof given.computer === 'string' && given.computer !== '' ? given.computer.toLowerCase() : undefined
+      const found = named !== undefined ? there.filter(one => one.name.toLowerCase() === named) : there.length > 1 ? there.filter(one => one.apps === true) : there
+      if (found.length !== 1) return deny(there.length === 0 ? 'No computer is connected.' : `Say which computer: ${there.map(one => one.name).join(', ')}.`)
+      let apps: readonly WireComputerApp[]
+      try { apps = await gate.apps(found[0]!.id) } catch (error: unknown) { return deny(error instanceof Error ? error.message : 'That computer did not answer.') }
+      const app = apps.find(one => same(one.name) === same(wanted))
+      if (app === undefined) {
+        const near = apps.filter(one => same(one.name).includes(same(wanted)) || same(wanted).includes(same(one.name))).slice(0, 5).map(one => one.name)
+        return deny(`There is no program "${plain(wanted, 60)}" you may ask for on ${found[0]!.name}.${near.length === 0 ? '' : ` Did you mean ${near.join(' or ')}?`}`)
+      }
+      return askApp(found[0]!, app)
+    }
+    const id = given.window
+    const computer = all.find(one => one.windows.some(window => window.id === id))
+    if (computer === undefined) return deny('There is no such shared window. Call computer_list. Only the person can share one, in Agentry or Agentry Link on their computer.')
+    const target = computer.windows.find(one => one.id === id)!
+    if (target.asked !== undefined) {
+      const name = target.asked
+      if (allowed.has(`${gate.sessionId}\n${computer.id}\n${same(name)}`)) return next()
+      // Another chat asked for it.
+      return askApp(computer, (await gate.apps(computer.id).catch(() => [])).find(one => same(one.name) === same(name)) ?? { name, app: target.app, each: true })
+    }
     const key = `${gate.sessionId}\n${computer.id}`
     if (!allowed.has(key)) {
-      const window = computer.windows.find(one => one.id === id)!
+      const window = target
       const name = plain(computer.name, 60)
       const answer = await gate.approve(gate.sessionId, {
         source: `computer:${gate.sessionId}`, toolName: USE_COMPUTER, input: { id: computer.id, name },

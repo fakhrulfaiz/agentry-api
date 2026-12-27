@@ -1,9 +1,11 @@
-/** `GET`/`POST /agents/voice`, `POST`/`DELETE /agents/voice/setup`, and `POST /audio/transcriptions` in OpenAI's shape. */
+/** `GET`/`POST /agents/voice`, `GET`/`POST /agents/voice/words`, `POST`/`DELETE /agents/voice/setup`, and `POST /audio/transcriptions` in OpenAI's shape. */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import busboy from 'busboy'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
 import { json, readBody, writeRequestError } from '../http.ts'
+import type { Personal } from '../personal.ts'
+import { applyWords } from '../voice/words.ts'
 import { MAX_BYTES, MAX_SECONDS, type Voice } from '../voice/voice.ts'
 import type { Route } from './types.ts'
 
@@ -33,8 +35,8 @@ function recordingOf(req: IncomingMessage): Promise<{ audio: Buffer; language?: 
   })
 }
 
-export function voiceRoutes(options: { voice: Voice; isAdmin: (owner: OwnerId) => boolean }): Route[] {
-  const { voice, isAdmin } = options
+export function voiceRoutes(options: { voice: Voice; isAdmin: (owner: OwnerId) => boolean; personal: Pick<Personal, 'words' | 'setWords'> }): Route[] {
+  const { voice, isAdmin, personal } = options
   const answer = async (res: ServerResponse, work: () => unknown): Promise<void> => {
     try {
       json(res, 200, await work())
@@ -54,13 +56,17 @@ export function voiceRoutes(options: { voice: Voice; isAdmin: (owner: OwnerId) =
     { method: 'POST', pattern: root, handler: admin(async req => voice.use((await readBody(req))['place'])) },
     { method: 'POST', pattern: `${root}/setup`, handler: admin(async () => voice.setUp()) },
     { method: 'DELETE', pattern: `${root}/setup`, handler: admin(() => voice.cancel()) },
-    { method: 'POST', pattern: '/audio/transcriptions', handler: (req, res) => answer(res, async () => {
+    { method: 'GET', pattern: `${root}/words`, handler: (_req, res, _url, _params, p) => answer(res, async () => ({ object: 'list', data: await personal.words(p.owner) })) },
+    { method: 'POST', pattern: `${root}/words`, handler: (req, res, _url, _params, p) => answer(res, async () => ({ object: 'list', data: await personal.setWords(p.owner, (await readBody(req))['words']) })) },
+    { method: 'POST', pattern: '/audio/transcriptions', handler: (req, res, _url, _params, p) => answer(res, async () => {
       const gone = new AbortController()
       res.on('close', () => { if (!res.writableEnded) gone.abort() })
       const { audio, language } = await recordingOf(req)
       try {
         const { text, seconds } = await voice.transcribe(audio, language, gone.signal)
-        return { text, usage: { type: 'duration', seconds: Math.ceil(seconds) } }
+        // Without the person's words the text is still good.
+        const words = await personal.words(p.owner).catch(() => [])
+        return { text: applyWords(text, words), usage: { type: 'duration', seconds: Math.ceil(seconds) } }
       } catch (error: unknown) {
         // Nobody reads the answer any more.
         if (gone.signal.aborted) throw new AgentsApiRequestError('The request was stopped.')

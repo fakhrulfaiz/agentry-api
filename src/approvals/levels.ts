@@ -8,6 +8,7 @@
  */
 
 import { slugsInCall } from '../composio-grants.ts'
+import { PROJECT_FILE_TOOL } from '../mount-project-file.ts'
 import { innerTool } from '../on-demand-tools.ts'
 import type { ApprovalMode } from '../types.ts'
 
@@ -24,6 +25,9 @@ export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit',
 
 /** The question before a person's own computer is used in a chat (`src/computers/gate.ts`). */
 export const USE_COMPUTER = 'use_computer'
+
+/** A command of an agent's program that asks to run without its fence. Remembered apart from the same command inside it. */
+export const COMMAND_OUTSIDE = 'command_outside_folder'
 
 const ESCALATION = /^escalate sandbox to ([a-z-]+)/u
 
@@ -92,12 +96,16 @@ export function describeRequest(req: { toolName: string; reason?: string | undef
   const file = FILE_TOOLS.has(req.toolName) && target === 'workspace-write'
   if (ALWAYS_ASK_TOOLS.has(req.toolName)) return { alwaysAsk: true, file: false }
   const args = (call?.arguments ?? {}) as Record<string, unknown>
+  // Adding is an edit; replacing what other chats read is asked about.
+  if (req.toolName === PROJECT_FILE_TOOL) return call === undefined || args['replace'] === true ? { alwaysAsk: false, file: false } : { alwaysAsk: false, file: true, keys: [`tool:${PROJECT_FILE_TOOL}`] }
+  // One program of one computer. One that is signed in to everything (a browser, mail) is asked about in each chat.
+  if (req.toolName === USE_COMPUTER && typeof args['app'] === 'string') return args['each'] === true ? { alwaysAsk: true, file: false } : { alwaysAsk: false, needsYes: true, file: false, keys: [`computer-app:${String(args['id'])}:${args['app'].toLowerCase()}:${String(args['name'])}`] }
   // One computer, never all of them. The name is for the person who reads the list.
   if (req.toolName === USE_COMPUTER) return { alwaysAsk: false, needsYes: true, file: false, keys: [`computer:${String(args['id'])}:${String(args['name'])}`] }
   // On Windows the shell is `pwsh`: there too only this command is remembered, never the whole tool.
-  if (req.toolName === 'bash' || req.toolName === 'pwsh') {
+  if (req.toolName === 'bash' || req.toolName === 'pwsh' || req.toolName === COMMAND_OUTSIDE) {
     const command = typeof args['command'] === 'string' ? args['command'].trim() : ''
-    return { alwaysAsk: false, file: false, ...(command === '' || command.length > KEY_MAX ? {} : { keys: [`cmd:${command}`] }) }
+    return { alwaysAsk: false, file: false, ...(command === '' || command.length > KEY_MAX ? {} : { keys: [`${req.toolName === COMMAND_OUTSIDE ? 'cmd-outside' : 'cmd'}:${command}`] }) }
   }
   if (req.toolName.startsWith(composioPrefix)) {
     const slugs = slugsInCall(req.toolName.slice(composioPrefix.length), args)

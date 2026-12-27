@@ -116,6 +116,21 @@ describe('Agentry itself', () => {
     for (const name of ['remember', 'session_search', 'delegate']) { expect(app).toContain(name); expect(bot).toContain(name) }
   })
 
+  it('has its own switches and sizes in each place', async () => {
+    const groups = async (place = ''): Promise<Record<string, { mode: string; tokens: number }>> => Object.fromEntries((await call('GET', `/agents/${AGENTRY_BOT_ID}/tools${place}`)).body.groups.map((one: any) => [one.id, one]))
+    const set = async (body: object): Promise<number> => (await call('POST', `/agents/${AGENTRY_BOT_ID}`, body)).status
+    expect(await set({ tool_groups: { helpers: 'off' }, app_tool_groups: null })).toBe(200)
+    expect([(await groups()).helpers!.mode, (await groups('?place=app')).helpers!.mode]).toEqual(['off', 'off'])
+    expect(await set({ app_tool_groups: {} })).toBe(200)
+    expect([(await groups()).helpers!.mode, (await groups('?place=app')).helpers!.mode]).toEqual(['off', 'loaded'])
+    expect(await set({ app_tool_groups: { nope: 'off' } })).toBe(400)
+    // What it cannot do in a place costs nothing there.
+    const [bot, app] = [await groups(), await groups('?place=app')]
+    expect(Object.keys(bot).filter(id => bot[id]!.tokens > 0 && app[id]!.tokens === 0)).not.toEqual([])
+    const other = (await call('POST', '/agents', { name: 'Other', model: 'deepseek-flash', description: 'x' })).body
+    expect((await call('POST', `/agents/${other.id}`, { app_tool_groups: { helpers: 'off' } })).status).toBe(400)
+  })
+
   it('gets the bots\' computer in its own chats and none over the app', async () => {
     const owner = ownerId('bob')
     const store = new MemoryStore()

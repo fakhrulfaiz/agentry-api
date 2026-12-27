@@ -28,6 +28,8 @@ export interface Room {
   state: string
   /** The chat's folder, at the same path inside. */
   workspace: string
+  /** A folder it may read, at the same path inside: the files of the chat's project. */
+  readable?: string | undefined
   /** Programs put on the PATH, by name. */
   programs: Readonly<Record<string, string>>
 }
@@ -44,6 +46,7 @@ export function roomArguments(room: Room, cwd: string): string[] {
   for (const name of ETC) args.push('--ro-bind-try', `/etc/${name}`, `/etc/${name}`)
   args.push('--ro-bind', join(room.state, 'passwd'), '/etc/passwd', '--ro-bind', join(room.state, 'group'), '/etc/group')
   args.push('--proc', '/proc', '--dev', '/dev', '--bind', join(room.state, 'tmp'), '/tmp', '--bind', join(room.state, 'home'), HOME, '--bind', room.workspace, room.workspace)
+  if (room.readable !== undefined) args.push('--ro-bind-try', room.readable, room.readable)
   for (const [name, path] of Object.entries(room.programs)) args.push('--ro-bind', path, `${TOOLS}/${name}`)
   return [...args, '--chdir', cwd]
 }
@@ -226,13 +229,13 @@ export class Rooms {
    * Do `work` with the room of a chat, when it is this run's turn.
    * @throws CodingError when the program cannot be had.
    */
-  async enter<T>(chat: string, tool: CodingToolId, workspace: string, signal: AbortSignal, work: (subprocess: SubprocessService) => Promise<T>): Promise<T> {
+  async enter<T>(chat: string, tool: CodingToolId, workspace: string, signal: AbortSignal, readable: string | undefined, work: (subprocess: SubprocessService) => Promise<T>): Promise<T> {
     const done = await this.#turns.take(signal)
     try {
       if (!this.has(tool)) throw new CodingError(`${ADAPTERS.get(tool)?.name ?? tool} is not installed on this server. Install it under Plugins, then Connect agents.`)
       const state = roomState(this.#workspaces, chat)
       const [program] = await Promise.all([this.program(tool), furnish(state)])
-      return await work(roomSubprocess({ state, workspace, programs: { [ADAPTERS.get(tool)!.command]: program, node: process.execPath } }))
+      return await work(roomSubprocess({ state, workspace, readable, programs: { [ADAPTERS.get(tool)!.command]: program, node: process.execPath } }))
     } finally {
       done()
     }

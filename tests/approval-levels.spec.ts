@@ -50,6 +50,19 @@ describe('approval levels', () => {
     expect(h.bridge.pending('sess_1').map(a => a.type === 'approval' && a.tool_name)).toEqual(['write', 'bash'])
   })
 
+  it('a command remembered inside the fence of an agent\'s program still asks when it wants to leave it', async () => {
+    const { h, calls, state } = levelled('ask', ['cmd:npm test'])
+    calls.record('call_bash', 'bash', { command: 'npm test' })
+    await expect(h.approve(request(h, 'bash'))).resolves.toBe('allowed-once')
+    calls.record('call_out', 'command_outside_folder', { command: 'npm test' })
+    const asked = h.approve(request(h, 'command_outside_folder', { callId: 'call_out' }))
+    await h.flush()
+    const [pending] = h.bridge.pending('sess_1')
+    expect(pending).toMatchObject({ tool_name: 'command_outside_folder', remember_key: 'cmd-outside:npm test' })
+    expect(state.alwaysAllow).toEqual(['cmd:npm test'])
+    void asked
+  })
+
   it('on Windows remembers one PowerShell command, never every later one', async () => {
     const { h, calls, state } = levelled('ask', ['tool:pwsh@danger-full-access'])
     const outside = { reason: 'escalate sandbox to danger-full-access: outside the folder' }

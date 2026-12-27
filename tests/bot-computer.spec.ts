@@ -161,7 +161,7 @@ describe('own and desktop computers', () => {
     expect(first).toBe('env_1')
     expect(second).toBe('env_1')
     expect(await computers.environmentFor(alice, bot.id)).toBe('env_1')
-    expect(made).toEqual([{ body: { provider: 'sandbox', name: "Wren's computer", profile_key: bot.id }, metadata: { bot_id: bot.id, computer: 'own' } }])
+    expect(made).toEqual([{ body: { provider: 'sandbox', name: "Wren's sandbox", profile_key: bot.id }, metadata: { bot_id: bot.id, computer: 'own' } }])
     expect(botComputerOf((await store.bots.get(alice, bot.id))!)).toEqual({ kind: 'own', environment_id: 'env_1' })
 
     // Deleted: a new one is made.
@@ -175,7 +175,7 @@ describe('own and desktop computers', () => {
     await computers.environmentFor(alice, bot.id)
     await updateBotProfile(store, alice, bot.id, { computer: { kind: 'desktop' } })
     expect(await computers.environmentFor(alice, bot.id)).toBe('env_2')
-    expect(made[1]).toEqual({ body: { provider: 'sandbox', name: "Wren's computer", profile_key: bot.id, template_id: DESKTOP_TEMPLATE_ID }, metadata: { bot_id: bot.id, computer: 'desktop' } })
+    expect(made[1]).toEqual({ body: { provider: 'sandbox', name: "Wren's desktop", profile_key: bot.id, template_id: DESKTOP_TEMPLATE_ID }, metadata: { bot_id: bot.id, computer: 'desktop' } })
     await updateBotProfile(store, alice, bot.id, { computer: { kind: 'own' } })
     expect(await computers.environmentFor(alice, bot.id)).toBe('env_1')
     expect(made).toHaveLength(2)
@@ -219,7 +219,7 @@ describe('the shared computer', () => {
     const second = await another(store, 'Ember')
     const ids = await Promise.all([computers.environmentFor(alice, created.id), computers.environmentFor(alice, second.id), computers.environmentFor(alice, created.id)])
     expect(new Set(ids).size).toBe(1)
-    expect(made).toEqual([{ body: { provider: 'sandbox', name: "Bots' computer", profile_key: 'bots-shared' }, metadata: { shared_bots: '1', computer: 'shared' } }])
+    expect(made).toEqual([{ body: { provider: 'sandbox', name: "Bots' sandbox", profile_key: 'bots-shared' }, metadata: { shared_bots: '1', computer: 'shared' } }])
     expect(botComputerOf((await store.bots.get(alice, created.id))!)).toEqual({ kind: 'shared', environment_id: ids[0] })
     expect(botComputerOf((await store.bots.get(alice, second.id))!)).toEqual({ kind: 'shared', environment_id: ids[0] })
   })
@@ -228,7 +228,7 @@ describe('the shared computer', () => {
     const { store, made, computers } = await setup()
     const created = await another(store, 'Sol')
     // A look-alike by name is not it.
-    await store.environments.create(alice, { id: 'env_named', object: 'environment', provider: 'sandbox', status: 'connected', created_at: 1, provider_metadata: { sandbox_id: 'sbx_n', name: "Bots' computer" } })
+    await store.environments.create(alice, { id: 'env_named', object: 'environment', provider: 'sandbox', status: 'connected', created_at: 1, provider_metadata: { sandbox_id: 'sbx_n', name: "Bots' sandbox" } })
     const first = await computers.environmentFor(alice, created.id)
     expect(first).toBe('env_1')
     expect(await computers.environmentFor(alice, created.id)).toBe('env_1')
@@ -260,7 +260,7 @@ describe('the shared computer', () => {
     const bot = await another(store, 'Ember')
     const env = (await computers.environmentFor(alice, bot.id))!
     const note = await resolveComputerNote({ store, overview: async () => undefined, allowedBrowsers: async () => [] }, alice, bot.id, undefined, env)
-    expect(note).toContain("Bots' computer")
+    expect(note).toContain("Bots' sandbox")
     expect(note).toContain("shared with the owner's other bots")
     expect(note).toContain('/workspace/bots/ember')
     expect(created.id).not.toBe(bot.id)
@@ -296,7 +296,7 @@ describe('computers list', () => {
     const byBot = async (): Promise<BotProfile['id'][]> => (await listBotComputers(store, alice, async () => undefined)).map(row => row.bot_id)
     // Not created yet.
     let rows = await listBotComputers(store, alice, async () => undefined)
-    expect(rows.find(row => row.bot_id === bot.id)).toMatchObject({ kind: 'own', environment_id: null, state: 'none', state_at: null, name: "Wren's computer" })
+    expect(rows.find(row => row.bot_id === bot.id)).toMatchObject({ kind: 'own', environment_id: null, state: 'none', state_at: null, name: "Wren's sandbox" })
     expect(rows.find(row => row.bot_id === other.id)).toMatchObject({ kind: 'server', state: 'none', name: 'This server' })
     expect(await byBot()).toHaveLength(2)
 
@@ -304,7 +304,7 @@ describe('computers list', () => {
     let calls = 0
     const read = (value: ComputerOverview | undefined) => async () => { calls += 1; return value }
     rows = await listBotComputers(store, alice, read(overview('running')))
-    expect(rows.find(row => row.bot_id === bot.id)).toMatchObject({ environment_id: 'env_1', name: "Wren's computer", place: 'main', state: 'ready', state_at: 100 })
+    expect(rows.find(row => row.bot_id === bot.id)).toMatchObject({ environment_id: 'env_1', name: "Wren's sandbox", place: 'main', state: 'ready', state_at: 100 })
     expect(calls).toBe(1)
     expect((await listBotComputers(store, alice, read(overview('stopped')))).find(row => row.bot_id === bot.id)).toMatchObject({ state: 'asleep', state_at: 90 })
     expect((await listBotComputers(store, alice, read(overview('provisioning')))).find(row => row.bot_id === bot.id)?.state).toBe('starting')
@@ -378,7 +378,7 @@ describe('Your computer section', () => {
     const record = (await store.environments.get(alice, id!))!
     await store.environments.update(alice, id!, { ...record, provider_metadata: { ...record.provider_metadata, desktop_browser: 'edge', desktop_firefox: '1' } })
     const text = await resolveComputerNote(deps(store, ['edge', 'firefox']), alice, bot.id, undefined, id!)
-    expect(text).toBe("Your computer: Wren's computer (a desktop with a screen, on workshop-pc). It is yours across all your chats: files in /workspace, software you installed and browser sign-ins stay between chats, so check what is there before reinstalling or recreating. This chat already runs on it; you don't need sandbox_create or sandbox_exec for it. Browser: Microsoft Edge (shown on the screen). Apps: terminal, files, editor, Firefox.")
+    expect(text).toBe("Your computer: Wren's desktop (a desktop with a screen, on workshop-pc). It is yours across all your chats: files in /workspace, software you installed and browser sign-ins stay between chats, so check what is there before reinstalling or recreating. This chat already runs on it; you don't need sandbox_create or sandbox_exec for it. Browser: Microsoft Edge (shown on the screen). Apps: terminal, files, editor, Firefox.")
     // The admin no longer allows Edge or Firefox, or cannot be reached: Chromium, no Firefox.
     expect(await resolveComputerNote(deps(store, []), alice, bot.id, undefined, id!)).toContain('Browser: Chromium (shown on the screen). Apps: terminal, files, editor.')
   })

@@ -1,5 +1,8 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { FileStore } from '../files/file-store.ts'
+import type { ProjectChat, ProjectContext } from '../project-context.ts'
+import type { ProjectFiles } from '../project-files.ts'
 import type { Call } from '../on-demand-tools.ts'
 import type { ApprovalLevels } from './approval-levels.ts'
 import type { AgentSetupHost } from '../agent-setup.ts'
@@ -120,6 +123,15 @@ export interface GatewayHost {
   readonly chatBrains: ReadonlySet<string>
   /** Whether such an agent has a place to work in this environment: a sandbox, or a room on the server for a chat without one. */
   readonly brainPlace: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, isBotChat?: boolean) => Promise<boolean>
+  /** Chats that were set up without something they may have now: asked at the next message (`refreshIfStale`). */
+  readonly outdated: Map<string, () => Promise<boolean>>
+  /** Children of chats that answer with a brain of their own (`coding/brain-children.ts`). */
+  readonly brainChildren: import('../coding/brain-children.ts').BrainChildren
+  /**
+   * The model route of a bot's or saved agent's own brain, for a task in the place of the chat that asks; `undefined` when it has none.
+   * @throws DelegationRefusal when that brain has no place to work there.
+   */
+  readonly brainForTask: (owner: OwnerId, agentId: string, environment: OAIEnvironmentConfig | undefined) => Promise<{ provider: string; model: string } | undefined>
   /** The outside agent the owner's default names, if it names one. */
   readonly defaultRunsOn: (owner: OwnerId) => Promise<OutsideDefault | undefined>
   /** The agent, on the owner's default when it is one that follows it and has not chosen where it runs. */
@@ -182,6 +194,15 @@ export interface GatewayHost {
   readonly setupFailures: Map<string, string>
   readonly setups: Map<string, SetupJob>
   readonly skillInvalidations: SkillInvalidations
+  /** What each chat's project tells it. */
+  readonly projectContext: ProjectContext
+  readonly projectFiles: ProjectFiles
+  /** A stored chat as its project sees it. */
+  readonly projectChat: (row: Pick<SessionIndexRow, 'id' | 'ownerId' | 'projectId'>) => Promise<ProjectChat>
+  /** A file in a chat's folder or sandbox (`ArtifactRoutes.sessionFile`). */
+  readonly sessionFile: (owner: OwnerId, sessionId: string, path: string) => Promise<{ size: number; read(): Promise<Uint8Array> } | undefined>
+  /** Uploads that no message carries yet; undefined when uploads are off. */
+  readonly stagedFiles: FileStore | undefined
   readonly skillsGithub: GithubDeps | undefined
   readonly skillsRoot: string
   readonly snapshotProvider: () => AgentrySandboxProvider | undefined

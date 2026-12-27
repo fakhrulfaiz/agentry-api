@@ -12,6 +12,7 @@
  * (`projects.ts`, `agent-service.ts`, the Library). Creating or changing anything asks the user first
  * (`tools/pre-execute` answers `ask`, which the approval bridge turns into an approval card); reads never ask.
  */
+import { sandboxName } from './bot-computer.ts'
 import type { WireLimits } from '@agentry/sandbox/client'
 import { softLimits } from './sandbox-limits.ts'
 import type { Context } from '@deepseek-ai/cordis'
@@ -118,6 +119,7 @@ const projectSummary = (p: OAIProject) => {
     agent_id: p.agent_id,
     environment_id: typeof env?.environment_id === 'string' ? env.environment_id : null,
     directory: typeof env?.directory === 'string' ? env.directory : null,
+    ...(p.instructions ? { instructions: p.instructions } : {}),
     link: `/?project=${p.id}`,
   }
 }
@@ -158,6 +160,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
     const body: Record<string, unknown> = {}
     if (args.name !== undefined) body.name = args.name
     if (args.pinned !== undefined) body.pinned = args.pinned
+    if (args.instructions !== undefined) body.instructions = args.instructions
     if (args.agent_id === null) body.agent_id = null
     else if (str(args.agent_id)) {
       await checkAgent(str(args.agent_id)!)
@@ -225,7 +228,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
       async (args) => {
         const status = args.status === 'archived' || args.status === 'all' ? args.status : 'active'
         const page = await store.projects.list({ owner, status, limit: 100 })
-        return { projects: page.data.map(projectSummary), has_more: page.has_more }
+        return { projects: page.data.map(p => projectSummary({ ...p, instructions: p.instructions && p.instructions.length > 2000 ? `${p.instructions.slice(0, 2000)}… (cut here; the project's page has the rest)` : p.instructions ?? null })), has_more: page.has_more }
       }),
 
     tool('project_create', 'Create a project: a named group of chats with a default agent, environment and starting folder. The user is asked to approve it. Propose it and get the user\'s yes before calling this.',
@@ -236,8 +239,8 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         return projectSummary(await createProject(store, owner, parsed.value))
       }),
 
-    tool('project_update', 'Change a project\'s name, agent, environment, folder or pin. The user is asked to approve it. Send only the fields that change.',
-      object({ id: { type: 'string', description: 'A project id from project_list.' }, name: { type: 'string', minLength: 1, maxLength: 80 }, ...projectFields }, ['id']),
+    tool('project_update', 'Change a project: its name, instructions (told to its chats), agent, environment, folder or pin. The user is asked to approve it. Send only the fields that change.',
+      object({ id: { type: 'string', description: 'A project id from project_list.' }, name: { type: 'string', minLength: 1, maxLength: 80 }, instructions: { type: ['string', 'null'] }, ...projectFields }, ['id']),
       async (args) => {
         const existing = await project(args.id)
         const parsed = parseProjectInput(await projectBody(args, existing), true)
@@ -381,7 +384,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
             const env = await deps.describe(record)
             return {
               id: env.id,
-              name: env.name ?? record.provider_metadata['name'] ?? null,
+              name: env.name ?? sandboxName(record.provider_metadata) ?? null,
               provider: env.provider,
               state: env.sandbox?.state ?? env.status,
               ...(env.template_id ? { template_id: env.template_id } : {}),
@@ -412,7 +415,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
   async function approvalText(name: string, args: Args): Promise<string> {
     const envName = async (id: unknown) => {
       const record = typeof id === 'string' ? await store.environments.get(owner, id).catch(() => undefined) : undefined
-      return record?.provider_metadata['name'] ?? (typeof id === 'string' ? id : undefined)
+      return (record && sandboxName(record.provider_metadata)) ?? (typeof id === 'string' ? id : undefined)
     }
     const agentName = async (id: unknown) => {
       if (typeof id !== 'string') return undefined
@@ -426,6 +429,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         typeof args.environment_id === 'string' ? `environment "${String(await envName(args.environment_id))}"` : args.environment_id === null ? 'no environment' : undefined,
         str(args.directory) ? `folder ${String(str(args.directory))}` : undefined,
         args.pinned === true ? 'pinned' : undefined,
+        args.instructions === null ? 'no instructions' : str(args.instructions) ? `instructions "${str(args.instructions)!.replace(/\s+/gu, ' ').slice(0, 400)}${str(args.instructions)!.length > 400 ? '…' : ''}"` : undefined,
       ].filter(Boolean)
       const label = name === 'project_create' ? `Create project "${str(args.name) ?? ''}"` : `Update project "${String(await projectName(args.id))}"${str(args.name) ? ` (rename to "${String(str(args.name))}")` : ''}`
       return parts.length > 0 ? `${label}: ${parts.join(', ')}` : label

@@ -4,7 +4,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
-import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, botComputerOf, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
+import { BOT_COMPUTER_KINDS, BOT_MASCOT_BODIES, BOT_MASCOT_FACES, BOT_MASCOT_TEXTURES, BotInputError, createBlankBot, deleteBot, evolveAgentToBot, botComputerOf, getBot, isCrownedBot, listBots, updateBotProfile } from '../bot-records.ts'
 import { ensureAgentryBot } from '../agentry-bot.ts'
 import { listBotComputers, locateComputer } from '../bot-computer.ts'
 import type { AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
@@ -79,7 +79,7 @@ function parseBotUpdateBody(input: unknown): BotUpdate {
     if (typeof value !== 'string') throw new BotInputError(`${field} must be a string`)
     patch[field] = value
   }
-  for (const [field, choices] of [['mascot_body', BOT_MASCOT_BODIES], ['mascot_face', BOT_MASCOT_FACES]] as const) {
+  for (const [field, choices] of [['mascot_body', BOT_MASCOT_BODIES], ['mascot_face', BOT_MASCOT_FACES], ['mascot_texture', BOT_MASCOT_TEXTURES]] as const) {
     const value = body[field]
     if (value === undefined) continue
     if (typeof value !== 'string' || !choices.some((choice) => choice === value)) {

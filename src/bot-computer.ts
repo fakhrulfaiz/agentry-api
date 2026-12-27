@@ -2,7 +2,7 @@
  * A bot's computer. `own` and `desktop` bots get a sandbox environment made for them on their first turn
  * (standard template, or the built-in Desktop template), named after the bot, with `bot_id` in its metadata.
  * It is kept between chats; one that was deleted is made again. `sandbox` is one the owner picked and `server`
- * has none. `shared` bots all use one environment per owner ("Bots' computer", found by a metadata marker, made on
+ * has none. `shared` bots all use one environment per owner ("Bots' sandbox", found by a metadata marker, made on
  * first need and again when deleted), each in its own folder `bots/<folder>` of its workspace. A chat may override the bot's computer with a sandbox or the server.
  *
  * With several sandbox services a bot stays where it started: its service is kept on its profile, a service that is
@@ -64,7 +64,16 @@ export async function locateComputer(store: Store, owner: OwnerId, bot: Pick<Bot
 /** Metadata marker of the owner's shared computer (found by it, never by name). */
 export const SHARED_MARKER = 'shared_bots'
 /** Name of the shared computer. */
-export const SHARED_NAME = "Bots' computer"
+export const SHARED_NAME = "Bots' sandbox"
+
+const ownName = (bot: string, isDesktop: boolean): string => `${bot}'s ${isDesktop ? 'desktop' : 'sandbox'}`
+
+/** A sandbox's name. Those of bots were called "Wren's computer" until 2026-12-27; a computer is a real one now. */
+export function sandboxName(metadata: Record<string, string>): string | undefined {
+  const name = metadata['name']
+  const isBots = metadata['bot_id'] !== undefined || metadata[SHARED_MARKER] === '1'
+  return isBots ? name?.replace(/(?<=['’]s?) computer$/u, metadata['computer'] === 'desktop' ? ' desktop' : ' sandbox') : name
+}
 /** One browser profile for the shared computer's sign-ins. */
 const SHARED_PROFILE = 'bots-shared'
 
@@ -215,7 +224,7 @@ export class BotComputers {
     if (current !== null && await this.#usable(owner, current)) return current
     let id = await this.#findOwned(owner, bot.id, kind, service)
     if (id === undefined) {
-      const name = `${bot.name.slice(0, 60)}'s computer`
+      const name = ownName(bot.name.slice(0, 60), kind === 'desktop')
       // The provider is named: the deployment's default may be plain folders on the server, which is no computer.
       id = (await this.#deps.provision(owner, { provider: 'sandbox', name, profile_key: bot.id, ...(kind === 'desktop' ? { template_id: DESKTOP_TEMPLATE_ID } : {}), ...(service === undefined ? {} : { service_id: service }) }, { bot_id: bot.id, computer: kind })).id
     }
@@ -275,8 +284,8 @@ export async function listBotComputers(
     if (here?.environmentId !== undefined && kind === 'server') return { ...base, environment_id: here.environmentId, name: 'This computer', place: null, state: 'ready', state_at: null }
     if (kind === 'server') return none('This server')
     const record = environmentId === null ? undefined : await store.environments.get(owner, environmentId)
-    if (record === undefined) return none(kind === 'shared' ? SHARED_NAME : `${names.get(botId) ?? 'Bot'}'s computer`)
-    const name = record.provider_metadata['name'] ?? record.id
+    if (record === undefined) return none(kind === 'shared' ? SHARED_NAME : ownName(names.get(botId) ?? 'Bot', kind === 'desktop'))
+    const name = sandboxName(record.provider_metadata) ?? record.id
     const known = { ...base, name }
     const changedAt = record.updated_at ?? record.created_at
     const sandboxId = record.provider_metadata['sandbox_id']
@@ -376,7 +385,7 @@ export async function resolveComputerNote(deps: ComputerNoteDeps, owner: OwnerId
     const sandboxId = record.provider_metadata['sandbox_id']
     const kind = computer.kind === 'desktop' ? 'desktop' : computer.kind === 'own' ? 'own' : computer.kind === 'shared' ? 'shared' : 'sandbox'
     const place = sandboxId === undefined ? undefined : (await deps.overview().catch(() => undefined))?.sandboxes.get(sandboxId)?.place
-    const name = record.provider_metadata['name'] ?? `${bot.name}'s computer`
+    const name = sandboxName(record.provider_metadata) ?? ownName(bot.name, computer.kind === 'desktop')
     if (kind !== 'desktop') return computerNote({ name, kind, place, workspace, folder: bot.computer_folder })
     const allowed = await deps.allowedBrowsers().catch(() => [] as string[])
     return computerNote({ name, kind, place, workspace, browser: effectiveBrowser(record.provider_metadata['desktop_browser'], allowed), firefox: record.provider_metadata['desktop_firefox'] === '1' && allowed.includes('firefox') })

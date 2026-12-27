@@ -69,6 +69,8 @@ export interface GatewayOptions {
   publicWebhooks?: boolean
   /** The web app's address (`AGENTRY_WEB_URL`), for Open links in notifications. */
   webUrl?: string
+  /** Sends notifications to browsers. Tests give their own. */
+  push?: Pick<import('../notify/push.ts').PushSender, 'publicKey' | 'send'> | undefined
   /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */
   publicUrl?: string
   /** The address Agentry Link gets when it is not `publicUrl` (`AGENTRY_LINK_URL`): one that leads only `/v1/computers` here, such as the web app's. */
@@ -110,6 +112,8 @@ export interface GatewayOptions {
   logs?: import('../ops/logs.ts').LogBook
   /** DSH's stored sessions, read at call time, so a deleted chat's log goes too; absent leaves them. */
   sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
+  /** DSH's index of what was said in chats, for `GET /agents/search`. */
+  sessionSearch?: () => Promise<Pick<import('@deepseek-ai/dsh-session-query').SessionQueryEngine, 'searchSessions'>>
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** Where a chat's brain works without a sandbox (tests). */

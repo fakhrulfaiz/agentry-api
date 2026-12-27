@@ -85,6 +85,7 @@ import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
+import { searchIndex } from './history/search-index.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { ToolCallStreamer } from './history/tool-stream.ts'
@@ -686,6 +687,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     invalidateSandbox(sandboxId)
     const copied = await copySkillsInto(routedSandbox.api(owner), sandboxId, [join(config.skills.dir, directorySegment(owner as OwnerId, 'owner')), config.skills.builtinDir])
     ctx.logger.info(`agents-api: sandbox ${sandboxId}: ${String(copied)} skill files copied`)
+    await gateway.projectContext.sandboxStarted(sandboxId)
     // A sign-in file a coding run left behind when it ended hard (nothing else removes it), unless a run holds the sandbox.
     await collectSandboxLeftover(owner, sandboxId, message => { ctx.logger.warn(message) })
   })
@@ -780,6 +782,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
+    sessionSearch: searchIndex(ctx),
   })
 
   ctx.effect(() => () => {

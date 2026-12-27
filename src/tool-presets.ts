@@ -69,8 +69,8 @@ export const SHIPPED_PRESETS: readonly ShippedPresetConfig[] = [
   {
     id: 'lean',
     name: 'Lean',
-    description: 'Core tools only, for cheap high-volume use. Everything else is off until loading modes arrive.',
-    tool_groups: Object.fromEntries(TOOL_GROUP_IDS.filter(id => id !== 'core').map(id => [id, 'off' as ToolMode])),
+    description: 'Core and document tools only, for cheap high-volume use. Everything else is off until loading modes arrive.',
+    tool_groups: Object.fromEntries(TOOL_GROUP_IDS.filter(id => id !== 'core' && id !== 'documents').map(id => [id, 'off' as ToolMode])),
   },
   {
     id: 'manager',
@@ -275,8 +275,8 @@ export async function updateOwnerPreset(store: Store, owner: OwnerId, id: string
  * @param body - anything with optional `tool_groups` and `preset`.
  * @returns a message to answer 400 with, or `undefined`.
  */
-export async function validateToolFields(store: Store, owner: OwnerId, config: ToolsConfig, body: { tool_groups?: unknown; preset?: unknown }): Promise<string | undefined> {
-  const groups = validateToolGroups(body.tool_groups)
+export async function validateToolFields(store: Store, owner: OwnerId, config: ToolsConfig, body: { tool_groups?: unknown; app_tool_groups?: unknown; preset?: unknown }): Promise<string | undefined> {
+  const groups = validateToolGroups(body.tool_groups) ?? validateToolGroups(body.app_tool_groups)
   if (groups !== undefined) return groups
   if (body.preset === undefined || body.preset === null) return undefined
   if (typeof body.preset !== 'string' || body.preset === '') return 'preset must be a preset id or null'

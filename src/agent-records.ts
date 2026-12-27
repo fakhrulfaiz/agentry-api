@@ -79,11 +79,13 @@ export function materializeAgent(params: CreateAgentParams): OAIAgent {
  * @returns the replacement record with a new `updated_at`.
  */
 export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAIAgent {
-  const { tool_groups: oldGroups, preset: oldPreset, mcp_servers: oldServers, ...rest } = existing
+  const { tool_groups: oldGroups, preset: oldPreset, mcp_servers: oldServers, app_tool_groups: oldInApp, ...rest } = existing
   // A sent `tool_groups` replaces the stored overrides (`{}` or `null` clears them, so Reset to preset works);
   // omitted keeps them. `preset: null` returns to the server default.
   const groups = params.tool_groups === undefined ? (oldGroups ?? undefined) : params.tool_groups === null ? undefined : { ...params.tool_groups }
   const preset = params.preset === undefined ? oldPreset : params.preset
+  // `{}` is kept here: every group as it comes, and no longer what `tool_groups` says.
+  const inApp = params.app_tool_groups === undefined ? oldInApp : params.app_tool_groups
   // A sent `mcp_servers` replaces the stored list (`[]` or `null` clears it); omitted keeps it.
   // Agentry itself keeps `[]` (use none): without a list it uses every add-on that is on.
   const servers = params.mcp_servers === undefined ? oldServers : params.mcp_servers === null ? undefined : [...params.mcp_servers]
@@ -94,6 +96,7 @@ export function updatedAgent(existing: OAIAgent, params: UpdateAgentParams): OAI
     ...rest,
     ...(servers != null && (servers.length > 0 || existing.id === AGENTRY_BOT_ID) ? { mcp_servers: servers } : {}),
     ...(groups !== undefined && Object.keys(groups).length > 0 ? { tool_groups: groups } : {}),
+    ...(inApp != null ? { app_tool_groups: { ...inApp } } : {}),
     ...(preset != null ? { preset } : {}),
     updated_at: Math.floor(Date.now() / 1000),
     name: params.name !== undefined ? params.name : existing.name,

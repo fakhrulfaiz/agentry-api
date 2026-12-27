@@ -7,6 +7,7 @@
 import { installComputerUseGate } from '../screen/computer-use.ts'
 import { Computers } from '../computers/computers.ts'
 import { mountFolders } from '../computers/folders.ts'
+import { mountProjectFile } from '../mount-project-file.ts'
 import { workspaceOf } from '../mount-convert-file.ts'
 import { mountComputersGate, mountComputersGuidance } from '../computers/gate.ts'
 import { typedComputer } from '../computers/link.ts'
@@ -95,7 +96,7 @@ type InheritedSandboxLike = { owner: string; sandboxId: string; workspace: strin
 
 /** Glue that mounts a session agent: skills, browser, presets, connectors, and the shared agent setup host. */
 export class SessionSetup {
-  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'isWithoutSecrets' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'approvals' | 'sandboxPresets' | 'sandboxServices' | 'directComputers' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'requireService' | 'agentOptionsFor' | 'outside' | 'withDefault' | 'brainForTask' | 'brainChildren' | 'outdated' | 'allowedDesktopBrowsers' | 'browserBridgePath' | 'browserDefault' | 'browserLive' | 'browserProbes' | 'browserRecorder' | 'history' | 'keptFiles' | 'builtinLibraryApi' | 'builtinSkills' | 'changeSettings' | 'composio' | 'composioRelay' | 'toolsConfig' | 'connectWatcher' | 'createRoomSchedule' | 'features' | 'ctx' | 'defaultModelName' | 'delegatePresets' | 'openDelegations' | 'destroyEnvironment' | 'ensureLive' | 'environmentJson' | 'hostToolCatalog' | 'hostToolSchemas' | 'callAs' | 'libraryApi' | 'ownerSecrets' | 'vault' | 'isWithoutSecrets' | 'publish' | 'provisionEnvironment' | 'sandboxHasBrowser' | 'approvals' | 'sandboxPresets' | 'sandboxServices' | 'directComputers' | 'sandboxTools' | 'sandboxes' | 'schedule' | 'skillInvalidations' | 'projectContext' | 'projectFiles' | 'skillsGithub' | 'skillsRoot' | 'sessionRegistry' | 'startBrowserRelay' | 'store' | 'triggerTurn'>) {}
 
   /** @returns what skill installs need; the store is read at call time (it opens after the gateway). */
   installDeps(): InstallDeps {
@@ -284,13 +285,18 @@ export class SessionSetup {
 
   /** The person's own computers (Agentry Link), for an agent or bot that may look at or use them. Never fails a chat. */
   async mountComputers(agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, unattended: boolean): Promise<void> {
+    this.host.outdated.delete(sessionId)
     const mode = resolved.computers ?? 'off'
     if (mode === 'off') return
     try {
       const computers = new Computers(this.host.sandboxServices)
       const tools = await computers.tools(owner, mode)
-      if (tools.length === 0) return
-      mountComputersGate(agentCtx, { sessionId, unattended, approve: (id, request) => this.host.approvals.ask(id, request), computers: async () => (await computers.list(owner)).data })
+      if (tools.length === 0) {
+        // One that is connected later comes with the next message.
+        this.host.outdated.set(sessionId, async () => (await computers.tools(owner, mode).catch(() => [])).length > 0)
+        return
+      }
+      mountComputersGate(agentCtx, { sessionId, unattended, approve: (id, request) => this.host.approvals.ask(id, request), computers: async () => (await computers.list(owner)).data, apps: id => computers.apps(owner, id) })
       mountComputersGuidance(agentCtx, () => typedComputer(sessionId))
       await mountMcpTools(agentCtx, tools, BRIDGE_HOST_CWD)
     } catch (error: unknown) {
@@ -320,7 +326,11 @@ export class SessionSetup {
   /** `desktop-mcp` and its guidance for a chat on a Desktop sandbox. */
   async mountDesktop(agentCtx: Context, sandbox: BrowserSandbox, credentials: { url: string; key: string }, agentName: string, agentId?: string): Promise<void> {
     mountDesktopGuidance(agentCtx)
-    mountScreenGuard(agentCtx, sandbox.sandboxId)
+    const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+    mountScreenGuard(agentCtx, sandbox.sandboxId, async () => {
+      const answer = await provider?.proxyPort?.(sandbox.owner, sandbox.sandboxId, 6081, 'control', { method: 'GET', headers: {}, signal: AbortSignal.timeout(3_000) }).catch(() => undefined)
+      return answer?.ok === true && (await answer.json().catch(() => ({})) as { holder?: unknown }).holder === 'person'
+    })
     mountSignInRequest(agentCtx, agentName, this.host.vault === undefined || agentId === undefined ? undefined : { vault: this.host.vault, owner: sandbox.owner as OwnerId, agentId, sessionId: sandbox.sessionId })
     try {
       await mountMcpTools(agentCtx, [desktopMcpTool(sandbox, credentials, this.host.browserBridgePath)], BRIDGE_HOST_CWD)
@@ -390,6 +400,20 @@ export class SessionSetup {
           ...(sandbox.environmentId === undefined ? {} : { environmentId: sandbox.environmentId }),
         }
         const hostChat = sandbox === undefined ? await this.hostChat(owner, environment, isBotAgent(resolved) ? resolved.id : sessionId, cwd, sessionId) : undefined
+        const row = await this.host.store.sessions.get(sessionId, owner)
+        const projectId = row === undefined ? this.host.sessionRegistry.get(sessionId)?.projector.base.projectId : row.projectId
+        await this.host.projectContext.mount(agentCtx, { owner, sessionId, projectId, sandboxId: sandbox?.sandboxId })
+        const project = projectId == null ? undefined : await this.host.store.projects.get(owner, projectId)
+        const files = workspaceOf(this.host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined, owner, sandboxOf, cwd)
+        if (project !== undefined && files !== undefined) {
+          mountProjectFile(scopeCtx, {
+            workspace: files, project: project.name,
+            save: async (name, bytes, replace) => {
+              if (await this.host.store.projects.get(owner, project.id) === undefined) throw new Error('The project is gone.')
+              return this.host.projectFiles.put(owner, project.id, name, bytes, replace)
+            },
+          })
+        }
         await this.mountComputers(agentCtx, resolved, owner, sessionId, cardId !== undefined || metadata?.source === 'schedule' || metadata?.source === 'workflow')
         const folders = resolved.computers ?? 'off'
         if (folders !== 'off') {
@@ -399,7 +423,7 @@ export class SessionSetup {
             workspace: workspaceOf(this.host.sandboxes.get('sandbox') as AgentrySandboxProvider | undefined, owner, sandboxOf, cwd),
           })
         }
-        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata, hostChat)
+        await this.mountDelegation(scopeCtx, agentCtx, resolved, owner, sessionId, sandboxOf, info.hiddenGroups, metadata, hostChat, environment)
       },
     })
   }
@@ -423,7 +447,7 @@ export class SessionSetup {
    * Register `delegate` and `delegations`: the helpers, the saved agents the chat may delegate to and, for a bot, the bots
    * it can reach, narrowed by what the agent's old tool list and its tool groups allowed.
    */
-  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>, hostChat?: HostChat): Promise<void> {
+  private async mountDelegation(scopeCtx: Context, agentCtx: Context, resolved: OAIAgent, owner: OwnerId, sessionId: string, sandboxOf: InheritedSandboxLike | undefined, hiddenGroups: ReadonlySet<string>, metadata?: Record<string, string>, hostChat?: HostChat, environment?: OAIEnvironmentConfig): Promise<void> {
     const roomId = metadata?.room_id
     const ledger = new DelegationLedger({ opened: id => { this.host.openDelegations.opened(sessionId, id) }, closed: id => { this.host.openDelegations.closed(sessionId, id) } })
     const sources: TargetSource[] = [async () => [helperTarget(agentCtx, ledger, model => this.host.outside.providerOf(model) === undefined ? undefined : `"${model}" is an agent, not a model a helper can use. Delegate to a saved agent that runs on it.`), forkTarget(agentCtx, ledger)]]
@@ -448,6 +472,12 @@ export class SessionSetup {
         throw error
       }
     }
+    // One that answers with a brain of its own is no chat of the store; the brain asks for it by the child's id.
+    const withBrain = (agentId: string, brain: unknown, started: DelegateStart): DelegateStart => {
+      if (brain !== undefined) this.host.brainChildren.add(started.childId, { owner, parent: sessionId, agentId })
+      return started
+    }
+    ;(agentCtx as { effect?: (fn: () => () => void) => void }).effect?.(() => () => { this.host.brainChildren.forget(sessionId) })
     if (presets !== undefined) {
       sources.push(async () => agentTargets(agentCtx, ledger, await resolveDelegateTargets({
         owner,
@@ -456,7 +486,10 @@ export class SessionSetup {
         defaultModel: this.host.defaultModelName(),
         delegation: resolved.delegation,
         multiAgentEnabled: resolved.multi_agent?.enabled,
-      }), (target, task, exec) => withLease(target.id, async presetId => delegateActivation(agentCtx, target, task, exec, presetId, { route: this.host.outside.route(target) }))))
+      }), (target, task, exec) => withLease(target.id, async (presetId) => {
+        const brain = await this.host.brainForTask(owner, target.id, environment)
+        return withBrain(target.id, brain, await delegateActivation(agentCtx, target, task, exec, presetId, { route: brain ?? this.host.outside.route(target) }))
+      })))
       // Every bot can ask the other bots it can reach, whatever its own delegation setting says.
       if (isBotAgent(resolved) && this.host.features.enabled('bots')) {
         sources.push(async () => botTargets({
@@ -467,8 +500,9 @@ export class SessionSetup {
           background: roomId !== undefined && metadata?.schedule !== 'true' && metadata?.kanban_card === undefined,
           start: (target, task, exec, delivery) => withLease(target.id, async (presetId) => {
             const agent = await this.host.store.agents.get(owner, target.id)
-            const route = agent === undefined ? undefined : this.host.outside.route(await this.host.withDefault(owner, agent))
-            return delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery, route })
+            const brain = await this.host.brainForTask(owner, target.id, environment)
+            const route = brain ?? (agent === undefined ? undefined : this.host.outside.route(await this.host.withDefault(owner, agent)))
+            return withBrain(target.id, brain, await delegateActivation(agentCtx, { id: target.id, name: target.name, label: target.name, description: target.description, model: target.model, builtIn: false }, task, exec, presetId, { delivery, route }))
           }),
         }))
       }

@@ -42,6 +42,8 @@ export interface ProblemsDeps {
   raised?: (row: ProblemRow, actions: readonly ProblemAction[]) => void
   /** A scheduled run finished well (the Notifier tells owners who asked for it). */
   scheduleDone?: (info: SessionInfo, done: { sessionId: string; taskId: string; turnId: string; taskTitle: string | undefined; result: string }) => void
+  /** A turn that nobody scheduled finished well. `seconds`: how long it took. */
+  answered?: (info: SessionInfo, done: { sessionId: string; turnId: string; seconds: number; result: string }) => void
   warn: (message: string) => void
 }
 
@@ -192,16 +194,17 @@ export class ProblemsService {
     }
     if (turn.status === 'completed') {
       await this.resolve(info.owner, { kinds: ['turn_failed', 'stalled'], sessionId })
+      const result = () => items
+        .filter(item => item.type === 'message' && item.role === 'assistant' && item.turn_id === turn.id)
+        .map(item => textFromContent((item as { content: unknown }).content).trim())
+        .filter(text => text !== '').at(-1) ?? ''
+      if (scheduled === undefined) this.#deps.answered?.(info, { sessionId, turnId: turn.id, seconds: Math.max(0, (turn.completed_at ?? turn.created_at) - turn.created_at), result: result() })
       if (scheduled !== undefined) {
         await this.resolve(info.owner, { kinds: ['schedule_failed'], sessionId })
         if (taskId !== undefined) await this.resolve(info.owner, { kinds: ['schedule_failed'], taskId })
         if (taskId !== undefined && this.#deps.scheduleDone !== undefined) {
-          const result = items
-            .filter(item => item.type === 'message' && item.role === 'assistant' && item.turn_id === turn.id)
-            .map(item => textFromContent((item as { content: unknown }).content).trim())
-            .filter(text => text !== '').at(-1) ?? ''
           const taskTitle = await this.#deps.taskTitle?.(taskId).catch(() => undefined)
-          this.#deps.scheduleDone(info, { sessionId, taskId, turnId: turn.id, taskTitle, result })
+          this.#deps.scheduleDone(info, { sessionId, taskId, turnId: turn.id, taskTitle, result: result() })
         }
       }
       return

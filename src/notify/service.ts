@@ -14,6 +14,7 @@ import type { ProblemAction } from '../usage/problems.ts'
 import type { ProblemRow } from '../usage/types.ts'
 import type { ApprovalAction, ApprovalBridge } from '../approvals/approval-bridge.ts'
 import type { Store } from '../store/store.ts'
+import { readDevice, type PushDevice, type PushMessage, type PushSender } from './push.ts'
 import { NOTIFY_ACTION_ID, type NotificationData, type NotificationSettings, type NotifyButton, type NotifyItem, type NotifyKind, type NotifyMessage, type NotifyVerb } from './types.ts'
 
 /** Sends a message to one paired account. The channel runtime provides it while it runs. */
@@ -31,6 +32,7 @@ export interface NotifierDeps {
   ownsSession: (owner: OwnerId, sessionId: string) => Promise<boolean>
   /** Retry, run now or dismiss a problem of `owner`. @returns the words to reply with. @throws AgentsApiRequestError when it cannot. */
   problemAction: (owner: OwnerId, verb: 'retry' | 'run_now' | 'dismiss', id: string) => Promise<string>
+  push: Pick<PushSender, 'publicKey' | 'send'>
   /** `AGENTRY_WEB_URL`, without a trailing slash. */
   webUrl?: string | undefined
   now?: () => number
@@ -40,10 +42,14 @@ export interface NotifierDeps {
 const WINDOW_MS = 60_000
 const MAX_PER_WINDOW = 3
 const KEEP_MS = 24 * 3_600_000
+/** More browsers than this: the oldest one goes. */
+const MAX_DEVICES = 10
+/** An answer that took less than this is one you were waiting for. */
+export const LONG_ANSWER_S = 60
 const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/u
 
-const DEFAULT_KINDS: NotificationSettings['kinds'] = { needs_you: true, problems: true, schedule_done: true, usage: true, workflow: true }
-const KIND_FIELD: Record<NotifyKind, keyof NotificationSettings['kinds']> = { needs_you: 'needs_you', problem: 'problems', schedule_done: 'schedule_done', usage: 'usage', workflow: 'workflow' }
+const DEFAULT_KINDS: NotificationSettings['kinds'] = { needs_you: true, problems: true, schedule_done: true, usage: true, workflow: true, finished: true }
+const KIND_FIELD: Record<NotifyKind, keyof NotificationSettings['kinds']> = { needs_you: 'needs_you', problem: 'problems', schedule_done: 'schedule_done', usage: 'usage', workflow: 'workflow', finished: 'finished' }
 
 /** Cut `text` to one short plain piece of at most `max` characters. */
 export function brief(text: string, max = 300): string {
@@ -80,6 +86,9 @@ function untilQuietEnds(quiet: NonNullable<NotificationSettings['quiet_hours']>,
 function validZone(tz: string): boolean {
   try { new Intl.DateTimeFormat('en-GB', { timeZone: tz }); return true } catch { return false }
 }
+
+/** Where a message goes: paired accounts and browsers. */
+interface Places { accounts: ChannelBinding[]; devices: PushDevice[] }
 
 interface OwnerState {
   /** Send times (ms) within the last minute. */
@@ -154,6 +163,8 @@ export class Notifier {
         label: `${CHANNEL_ADAPTERS.find(adapter => adapter.id === binding.provider)?.name ?? binding.provider} · ${binding.platformUserId}`,
         enabled: data.destinations?.[binding.id] !== false,
       })),
+      devices: (data.devices ?? []).map(({ id, name, added_at }) => ({ id, name, added_at })),
+      push_key: await this.#deps.push.publicKey(),
     }
   }
 
@@ -203,6 +214,23 @@ export class Notifier {
     return this.settings(owner)
   }
 
+  /**
+   * Show notifications in this browser too.
+   * @throws AgentsApiRequestError 400 when it is not a subscription.
+   */
+  async addDevice(owner: OwnerId, body: Record<string, unknown>): Promise<NotificationSettings> {
+    const device = readDevice(body, this.#now())
+    const data = await this.#data(owner)
+    await this.#deps.store().notifications.put(owner, { ...data, devices: [...(data.devices ?? []).filter(row => row.id !== device.id), device].slice(-MAX_DEVICES) })
+    return this.settings(owner)
+  }
+
+  async removeDevice(owner: OwnerId, id: string): Promise<NotificationSettings> {
+    const data = await this.#data(owner)
+    if (data.devices?.some(row => row.id === id) === true) await this.#deps.store().notifications.put(owner, { ...data, devices: data.devices.filter(row => row.id !== id) })
+    return this.settings(owner)
+  }
+
   /** The ids of the owner's tasks marked "tell me when done". */
   async taskFlags(owner: OwnerId): Promise<ReadonlySet<string>> {
     return new Set(Object.keys((await this.#data(owner)).tasks ?? {}))
@@ -218,10 +246,25 @@ export class Notifier {
 
   // ---- sending --------------------------------------------------------------------------------------------------
 
-  async #destinations(owner: OwnerId, data: NotificationData): Promise<ChannelBinding[]> {
+  async #places(owner: OwnerId, data: NotificationData): Promise<Places | undefined> {
     const transport = this.#transport
-    if (transport === undefined) return []
-    return (await this.#deps.store().channelBindings.list(owner)).filter(binding => data.destinations?.[binding.id] !== false && transport.canSend(binding.provider))
+    const accounts = transport === undefined ? [] : (await this.#deps.store().channelBindings.list(owner)).filter(binding => data.destinations?.[binding.id] !== false && transport.canSend(binding.provider))
+    const devices = data.devices ?? []
+    return accounts.length === 0 && devices.length === 0 ? undefined : { accounts, devices }
+  }
+
+  async #toDevices(owner: OwnerId, devices: readonly PushDevice[], message: PushMessage, urgent: boolean): Promise<number> {
+    const results = await Promise.all(devices.map(async (device) => {
+      try {
+        const result = await this.#deps.push.send(device, message, urgent)
+        if (result === 'gone') await this.removeDevice(owner, device.id)
+        return result === 'sent'
+      } catch (error: unknown) {
+        this.#deps.warn(`agents-api: notify a browser failed: ${error instanceof Error ? error.message : 'Error'}`)
+        return false
+      }
+    }))
+    return results.filter(Boolean).length
   }
 
   /** The web address of an in-app path, or `undefined` without `AGENTRY_WEB_URL`. */
@@ -243,13 +286,14 @@ export class Notifier {
   }
 
   /** Post to every destination. @returns how many accepted it. */
-  async #deliver(owner: OwnerId, destinations: ChannelBinding[], message: NotifyMessage, question?: { actionId: string }): Promise<number> {
+  async #deliver(owner: OwnerId, places: Places, message: NotifyMessage, item?: Pick<NotifyItem, 'kind' | 'key' | 'link' | 'question'>): Promise<number> {
+    const { question } = item ?? {}
+    let sent = await this.#toDevices(owner, places.devices, { title: message.title, ...(message.detail === undefined ? {} : { body: message.detail }), link: item?.link ?? '/', ...(item === undefined ? {} : { tag: item.key }) }, item?.kind === 'needs_you')
     const transport = this.#transport
-    if (transport === undefined) return 0
-    let sent = 0
-    for (const binding of destinations) {
+    // An answer that is ready is on its way in a paired chat already, and for the others it would be noise.
+    for (const binding of transport === undefined || item?.kind === 'finished' ? [] : places.accounts) {
       try {
-        const result = await transport.send(binding, message)
+        const result = await transport!.send(binding, message)
         sent += 1
         if (question !== undefined && result?.messageId !== undefined) this.#questions.set(`${binding.provider}:${result.messageId}`, { owner, actionId: question.actionId, at: this.#now() })
       } catch (error: unknown) {
@@ -275,12 +319,12 @@ export class Notifier {
   async #flush(owner: OwnerId, items: NotifyItem[]): Promise<void> {
     if (items.length === 0) return
     const data = await this.#data(owner)
-    const destinations = await this.#destinations(owner, data)
-    if (destinations.length === 0) return
+    const places = await this.#places(owner, data)
+    if (places === undefined) return
     const state = this.#state(owner)
     state.sent.push(this.#now())
-    if (items.length === 1) await this.#deliver(owner, destinations, this.#message(items[0]!), items[0]!.question)
-    else await this.#deliver(owner, destinations, this.#summary(items))
+    if (items.length === 1) await this.#deliver(owner, places, this.#message(items[0]!), items[0]!)
+    else await this.#deliver(owner, places, this.#summary(items), { kind: items.some(item => item.kind === 'needs_you') ? 'needs_you' : 'problem', key: 'summary', link: '/overview' })
   }
 
   #armBatch(owner: OwnerId, state: OwnerState): void {
@@ -326,28 +370,32 @@ export class Notifier {
     const seenKey = `${owner}\0${item.key}`
     if (this.#seen.has(seenKey)) return
     this.#seen.set(seenKey, now)
-    const destinations = await this.#destinations(owner, data)
-    if (destinations.length === 0) return
+    const places = await this.#places(owner, data)
+    // An answer that is ready goes to browsers only; without one it must not count against the messages of a minute.
+    if (places === undefined || (item.kind === 'finished' && places.devices.length === 0)) return
     const state = this.#state(owner)
     if (inQuietHours(data.quiet_hours ?? null, now)) {
+      // An old "has answered" in the morning says nothing new.
+      if (item.kind === 'finished') return
       state.held.push(item)
       this.#armQuiet(owner, state, data.quiet_hours!)
       return
     }
     state.sent = state.sent.filter(at => now - at < WINDOW_MS)
     if (state.batch.length > 0 || state.sent.length >= MAX_PER_WINDOW) {
+      if (item.kind === 'finished') return
       state.batch.push(item)
       this.#armBatch(owner, state)
       return
     }
     state.sent.push(now)
-    await this.#deliver(owner, destinations, this.#message(item), item.question)
+    await this.#deliver(owner, places, this.#message(item), item)
   }
 
   /** Send "Test from Agentry" to the enabled destinations. @returns how many accepted it. */
   async test(owner: OwnerId): Promise<number> {
-    const destinations = await this.#destinations(owner, await this.#data(owner))
-    return await this.#deliver(owner, destinations, this.#message({ title: 'Test from Agentry', detail: 'If you can read this, messages from Agentry reach you here.', buttons: [] }))
+    const places = await this.#places(owner, await this.#data(owner))
+    return places === undefined ? 0 : await this.#deliver(owner, places, this.#message({ title: 'Test from Agentry', detail: 'If you can read this, messages from Agentry reach you here.', buttons: [] }))
   }
 
   // ---- items ----------------------------------------------------------------------------------------------------

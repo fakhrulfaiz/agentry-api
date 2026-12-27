@@ -6,7 +6,7 @@ export interface OpsSetting<T = Record<string, unknown>> {
   sealed: string | null
 }
 
-/** The `ops_settings` table. Keys: `auto-delete:<owner>`, `logs`, `tracing`, `metrics`, `own-display`. */
+/** The `ops_settings` table. Keys: `auto-delete:<owner>`, `logs`, `tracing`, `metrics`, `own-display`, `person:<owner>`. */
 export interface OpsSettingsStore {
   get(key: string): Promise<OpsSetting | undefined>
   put(key: string, setting: OpsSetting): Promise<void>

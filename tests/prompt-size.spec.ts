@@ -144,5 +144,5 @@ describe('prompt size', () => {
   })
 })
 
-/** Budgets: measured on 2026-12-06 plus a little room. A new tool has to fit, or the budget is raised on purpose. */
-const BUDGET = { plain: 4700, apps: 9600, bot: 11900 }
+/** Budgets: measured on 2026-12-06 plus a little room. A new tool has to fit, or the budget is raised on purpose (2026-12-27: a project's instructions). */
+const BUDGET = { plain: 4750, apps: 9600, bot: 11900 }

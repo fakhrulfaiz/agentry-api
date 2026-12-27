@@ -66,6 +66,8 @@ export interface OAIProject {
   pinned: boolean
   agent_id: string | null
   environment: OAIEnvironmentConfig | null
+  /** What every chat in the project is told; absent or empty: nothing. */
+  instructions?: string | null
   archived_at: number | null
   created_at: number
   updated_at: number
@@ -272,6 +274,8 @@ export interface OAIAgent {
   host_tools?: OAIHostToolsConfig | null
   /** Agentry extension: tool groups this agent changes from its preset or the server default (`src/tool-groups.ts`); absent or `{}` changes nothing. */
   tool_groups?: ToolGroupModes | null
+  /** Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one; `null` follows `tool_groups` again. */
+  app_tool_groups?: ToolGroupModes | null
   /** Agentry extension: the Agentry preset (not a DSH agent preset) this agent starts from; absent or `null` follows the server default for its kind. */
   preset?: string | null
   /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */
@@ -291,7 +295,10 @@ export interface OAIAgent {
 /** Presence shown on a bot's contact card. */
 export type BotPresence = 'available' | 'working' | 'needs_you' | 'paused'
 export type BotMascotBody = 'pointer' | 'orb' | 'tile' | 'capsule' | 'drop' | 'prism' | 'comet'
+  | 'ghost' | 'cat' | 'bunny' | 'bear' | 'cloud' | 'star' | 'flower' | 'cookie' | 'heart' | 'droid' | 'egg' | 'hexagon' | 'sprout' | 'mushroom' | 'gem' | 'pebble'
+export type BotMascotTexture = 'glossy' | 'plush' | 'clay' | 'metal' | 'spots' | 'stripes'
 export type BotMascotFace = 'friendly' | 'curious' | 'focused' | 'sleepy' | 'playful' | 'calm' | 'wink' | 'surprised' | 'thoughtful'
+  | 'happy' | 'laughing' | 'cool' | 'cheeky' | 'smirk' | 'shy' | 'determined' | 'grumpy' | 'dreamy' | 'starry' | 'smitten' | 'pixel' | 'cyclops'
 
 /**
  * A bot's social layer. The bot itself is an agent row marked `metadata.kind =
@@ -317,6 +324,8 @@ export interface BotProfile {
   mascot_body?: BotMascotBody
   /** Agentry mascot face design. */
   mascot_face?: BotMascotFace
+  /** What the mascot's body is made of; without it, glossy. */
+  mascot_texture?: BotMascotTexture
   presence: BotPresence
   /** The server this bot was moved to; it is paused here. */
   moved_to?: string
@@ -390,6 +399,8 @@ export interface BotUpdate {
   color?: string
   mascot_body?: BotMascotBody
   mascot_face?: BotMascotFace
+  /** What the mascot's body is made of; without it, glossy. */
+  mascot_texture?: BotMascotTexture
   presence?: BotPresence
   contact_scope?: string[] | null
 }
@@ -570,6 +581,8 @@ export interface UpdateAgentParams {
   host_tools?: OAIHostToolsConfig | null
   /** Agentry extension: tool groups to change from the preset or server default; on update, supplied groups merge into the stored ones and `null` clears them all. */
   tool_groups?: ToolGroupModes | null
+  /** Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one; `null` follows `tool_groups` again. */
+  app_tool_groups?: ToolGroupModes | null
   /** Agentry extension: Agentry preset id (a shipped one such as `general` or one of the owner's `preset_...`); `null` returns to the server default. */
   preset?: string | null
   /** Agentry extension: ids (`mcps_...`) of the owner's registry MCP servers (`GET /v1/agents/mcp_servers`) this agent uses, mounted like inline `type: "mcp"` tools; at most 20. On update the list sent replaces the stored one (`[]` or `null` clears it). */

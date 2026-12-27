@@ -37,7 +37,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'brainPlace' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'projectContext' | 'brainPlace' | 'outdated' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -171,6 +171,8 @@ export class SessionRoutes {
       body: next,
     })
     if (!updated) return undefined
+    // With a brain a chat has no Vault secrets (`own-sandbox.ts`); without one it gets them back, at the next message.
+    if ((next.agent.brain == null) !== (current.agent.brain == null)) this.host.outdated.set(row.id, async () => true)
     const settled = this.host.sessionRegistry.applyConfig(row.id, next) ?? sessionFromRow(updated)
     return merge === undefined ? settled : this.mergeSessionMetadata(row, owner, merge)
   }
@@ -303,6 +305,7 @@ export class SessionRoutes {
     this.host.sessionRegistry.delete(sessionId)
     this.host.statusWrites.delete(sessionId)
     this.host.vault.clearTemp(sessionId)
+    this.host.projectContext.forget(sessionId)
     await this.stopLiveAgent(sessionId)
     this.host.deliverablesCache.delete(sessionId)
     this.host.appsCache.delete(sessionId)
@@ -312,21 +315,23 @@ export class SessionRoutes {
 
   /**
    * A live chat that mounted an older view of the owner's coding tools (a sign-in, sign-out, "Use for coding" or a default
-   * model changed since) gets a new agent at its next message, but only when it has no turn and no open work: DSH answers
+   * model changed since), or whose set-up is `outdated` (another brain, a computer connected since), gets a new agent at its next message, but only when it has no turn and no open work: DSH answers
    * a result only to the agent that handed the work over, so a new agent would lose it. Otherwise it stays as it is and is
    * looked at again at the next message after the work ends.
    * @param row - the session about to receive a message.
    */
   async refreshIfStale(row: SessionIndexRow): Promise<void> {
+    if (this.host.sessionRegistry.get(row.id) === undefined) return
     const coding = codingHost()
     const mounted = coding?.mounted.get(row.id)
-    if (coding === undefined || mounted === undefined || this.host.sessionRegistry.get(row.id) === undefined) return
-    if (mounted.revision === await coding.revision(mounted.owner)) return
+    const isOld = coding !== undefined && mounted !== undefined && mounted.revision !== await coding.revision(mounted.owner)
+    if (!isOld && await this.host.outdated.get(row.id)?.() !== true) return
     const status = this.host.sessionRegistry.get(row.id)?.projector.status
     const agentStatus = (this.host.handles.get(row.id)?.agent as { status?: string } | undefined)?.status
     if (status === 'in_progress' || status === 'requires_action' || (agentStatus !== undefined && agentStatus !== 'idle')) return
     const settling = (): boolean => false
     if (await hasOpenWork({ open: this.host.openDelegations, settling, store: this.host.store }, row.ownerId as OwnerId, row.id)) return
+    this.host.outdated.delete(row.id)
     await this.stopLiveAgent(row.id)
     this.host.sessionRegistry.unload(row.id)
   }

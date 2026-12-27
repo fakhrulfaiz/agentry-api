@@ -1037,6 +1037,42 @@ paths:
       responses:
         "200": { description: The state., content: { application/json: { schema: { $ref: "#/components/schemas/Voice" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/voice/words:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show your own words for voice
+      description: "Extension. Names and terms the speech model does not know. They are put right in every transcription of this person."
+      tags: [Agents]
+      responses:
+        "200": { description: The words., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/VoiceWord" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      summary: Replace your own words for voice
+      description: "Extension. The whole list, at most 100. A word heard in pieces (`tail scale`) is found by itself; `heard` is for what the model writes instead (`term fin`)."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [words], properties: { words: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/VoiceWord" } } } } } } }
+      responses:
+        "200": { description: The words as kept., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/VoiceWord" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/snoozed:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List what sleeps in the Inbox
+      description: "Extension. Only what still sleeps; what is due is not in the list any more."
+      tags: [Agents]
+      responses:
+        "200": { description: What sleeps., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/Snooze" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      summary: Put something to sleep, or wake it
+      description: "Extension. `until` is a time within the next year; `null` wakes it. The client hides `id` while it still looks like `mark`."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [id, until], properties: { id: { type: string, maxLength: 300 }, until: { type: [string, "null"], format: date-time }, mark: { type: string, maxLength: 300 } } } } } }
+      responses:
+        "200": { description: What sleeps now., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/Snooze" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
   /v1/audio/transcriptions:
     post:
       summary: Turn a recording into text
@@ -1915,6 +1951,38 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/UsageLimits" }
         "400": { description: "`invalid_value`." }
+  /v1/agents/search:
+    get:
+      summary: Search the caller's chats
+      description: "Extension. Chats with the words in the title (any part of a word) first, then in a message (whole words). Bots' chats count too."
+      parameters:
+        - { name: q, in: query, required: true, schema: { type: string, maxLength: 200 } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50 } }
+      responses:
+        "200":
+          description: The chats found.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, data]
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      required: [object, session_id, title, in, snippet, at, bot_id, room_id, project_id]
+                      properties:
+                        object: { const: search.result }
+                        session_id: { type: string }
+                        title: { type: string }
+                        in: { enum: [title, user, assistant] }
+                        snippet: { type: [string, "null"] }
+                        at: { type: integer }
+                        bot_id: { type: [string, "null"] }
+                        room_id: { type: [string, "null"] }
+                        project_id: { type: [string, "null"] }
   /v1/agents/notifications:
     get:
       summary: Notification settings
@@ -1942,6 +2010,7 @@ paths:
                     schedule_done: { type: boolean }
                     usage: { type: boolean }
                     workflow: { type: boolean }
+                    finished: { type: boolean }
                 quiet_hours:
                   oneOf:
                     - $ref: "#/components/schemas/QuietHours"
@@ -1961,6 +2030,44 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/NotificationSettings" }
         "400": { description: "`invalid_request` for a malformed field, an unknown kind or destination, or an unknown time zone." }
+  /v1/agents/notifications/devices:
+    post:
+      summary: Notify a browser
+      description: "Extension. Adds the browser of a Web Push subscription (made with `push_key`), or renews the one with the same endpoint. Only the push services of the browsers' makers are accepted."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [endpoint, keys]
+              properties:
+                name: { type: string }
+                endpoint: { type: string }
+                keys:
+                  type: object
+                  required: [p256dh, auth]
+                  properties:
+                    p256dh: { type: string }
+                    auth: { type: string }
+      responses:
+        "200":
+          description: The settings now in force.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationSettings" }
+        "400": { description: "`invalid_request` for a malformed subscription or an unknown push service." }
+  /v1/agents/notifications/devices/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Stop notifying a browser
+      responses:
+        "200":
+          description: The settings now in force.
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/NotificationSettings" }
   /v1/agents/notifications/test:
     post:
       summary: Send a test notification
@@ -2969,6 +3076,12 @@ paths:
           description: 'JSON object `{ "preset": "<id>", "tool_groups": { "<group>": "loaded" | "off" }, "mcp_servers": ["mcps_..."] }`, the same fields as session create.'
           schema:
             type: string
+        - name: place
+          in: query
+          description: "Only for the crowned Agentry bot, which has other tools in each place: `app` is the Ask Agentry button; without it, Bot mode and channels."
+          schema:
+            type: string
+            enum: [app]
       responses:
         "200":
           description: OK
@@ -3477,6 +3590,127 @@ paths:
           $ref: "#/components/responses/NotFound"
         "409":
           $ref: "#/components/responses/ProjectConflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/projects/{project_id}/files:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/ProjectId"
+    get:
+      summary: List a project's files
+      description: The files every chat of the project can read, by name.
+      tags:
+        - Projects
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectFileListResponse"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    post:
+      summary: Add a file to a project
+      description: >-
+        Adds an upload (`file_id` of a staged file, used up by it) or a file of one of the caller's chats (`session_id` and `path`).
+        A name that is taken answers `409 file_exists` unless `replace` is true. A file can be 25 MB, a project 200 files and 500 MB (`409 project_full`).
+      tags:
+        - Projects
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/AddProjectFileRequest"
+      responses:
+        "201":
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProjectFile"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: The file is larger than 25 MB.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/projects/{project_id}/files/{name}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/ProjectId"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: Download a project's file
+      tags:
+        - Projects
+      responses:
+        "200":
+          description: The file bytes.
+          content:
+            "*/*":
+              schema:
+                type: string
+                contentMediaType: application/octet-stream
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+    delete:
+      summary: Delete a project's file
+      tags:
+        - Projects
+      responses:
+        "200":
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name:
+                    type: string
+                  object:
+                    const: project.file.deleted
+                  deleted:
+                    const: true
+                required:
+                  - name
+                  - object
+                  - deleted
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/projects/{project_id}/archive:
@@ -10350,6 +10584,19 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    VoiceWord:
+      type: object
+      required: [word]
+      properties:
+        word: { type: string, maxLength: 60 }
+        heard: { type: array, maxItems: 10, items: { type: string, maxLength: 60 }, description: What the speech model writes instead. }
+    Snooze:
+      type: object
+      required: [id, until, mark]
+      properties:
+        id: { type: string }
+        until: { type: string, format: date-time }
+        mark: { type: string, description: What it looked like when it was put to sleep. }
     Voice:
       type: object
       required: [object, status, place, places, progress, problem, max_seconds, can_set_up]
@@ -10372,6 +10619,8 @@ components:
         connected: { type: boolean }
         created_at: { type: integer }
         service_id: { type: string }
+        apps: { type: boolean, description: Whether agents may ask for programs there. }
+        screens: { type: array, description: "Whole displays, for the person alone: agents cannot find or use them, and the video is sealed for a browser the person allowed on that computer.", items: { type: object, required: [id, title], properties: { id: { type: string }, title: { type: string } } } }
         windows:
           type: array
           items:
@@ -10672,6 +10921,7 @@ components:
             schedule_done: { type: boolean }
             usage: { type: boolean }
             workflow: { type: boolean }
+            finished: { type: boolean, description: "An answer that took over a minute; browsers only." }
         quiet_hours:
           oneOf:
             - $ref: "#/components/schemas/QuietHours"
@@ -10686,6 +10936,16 @@ components:
               provider: { type: string }
               label: { type: string }
               enabled: { type: boolean }
+        devices:
+          type: array
+          items:
+            type: object
+            required: [id, name, added_at]
+            properties:
+              id: { type: string }
+              name: { type: string }
+              added_at: { type: integer }
+        push_key: { type: string, description: "The public key a browser subscribes with." }
     Problem:
       type: object
       properties:
@@ -10759,6 +11019,22 @@ components:
           type: boolean
           enum: [true]
           description: "As a chat's or bot's brain it answers in the chat itself, with the tools, apps and skills of that agent or bot."
+        fence:
+          type: object
+          description: "Claude Code on This computer: whether the commands it runs in a chat are fenced (they write only in the chat's folder and cannot read keys and sign-ins). `needs` names the programs to install first; `blocked` means that the system does not let bubblewrap start. Without the fence each command is still asked about, unless the chat has full access."
+          properties:
+            on:
+              type: boolean
+            needs:
+              type: array
+              items:
+                type: string
+                enum: [bubblewrap, socat]
+            blocked:
+              type: boolean
+              enum: [true]
+          required:
+            - "on"
         server_program:
           type: object
           description: "Claude Code on a Linux server: its program there, which signs people in and answers in chats without a sandbox. It is downloaded only when an admin asks for it."
@@ -11860,6 +12136,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        instructions:
+          description: What every chat in the project is told, at most 20,000 characters.
+          oneOf:
+            - type: string
+              maxLength: 20000
+            - type: "null"
         environment:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentConfig"
@@ -11894,6 +12176,12 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        instructions:
+          description: What every chat in the project is told, at most 20,000 characters.
+          oneOf:
+            - type: string
+              maxLength: 20000
+            - type: "null"
         environment:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentConfig"
@@ -11915,12 +12203,60 @@ components:
           oneOf:
             - type: string
             - type: "null"
+        instructions:
+          description: What every chat in the project is told, at most 20,000 characters.
+          oneOf:
+            - type: string
+              maxLength: 20000
+            - type: "null"
         environment:
           oneOf:
             - $ref: "#/components/schemas/EnvironmentConfig"
             - type: "null"
         pinned:
           type: boolean
+    ProjectFile:
+      type: object
+      properties:
+        name:
+          type: string
+        bytes:
+          type: integer
+        modified_at:
+          type: integer
+      required:
+        - name
+        - bytes
+        - modified_at
+    ProjectFileListResponse:
+      type: object
+      properties:
+        object:
+          const: list
+        data:
+          type: array
+          items:
+            $ref: "#/components/schemas/ProjectFile"
+      required:
+        - object
+        - data
+    AddProjectFileRequest:
+      description: Send `file_id`, or `session_id` and `path`.
+      type: object
+      properties:
+        file_id:
+          type: string
+        session_id:
+          type: string
+        path:
+          type: string
+          description: A file in the chat's folder or sandbox.
+        name:
+          type: string
+          description: The name in the project; the file's own when left out.
+        replace:
+          type: boolean
+          default: false
     ProjectListResponse:
       type: object
       properties:
@@ -11983,6 +12319,11 @@ components:
             - type: "null"
         tool_groups:
           description: "Agentry extension: tool groups this agent changes from its preset or the server default (group id to `loaded` or `off`; ids from `GET /v1/agents/tool_groups`). A group not named follows the preset, then the server default for the agent's kind. On update, the map sent replaces the stored one (`{}` or `null` clears it; omit it to keep it). Unknown group ids answer 400; `listed` and `searchable` are not yet supported (400). Groups only hide tools: app grants, approvals and always-ask tools are never changed by them."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        app_tool_groups:
+          description: "Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one (`{}` changes nothing there), `null` follows `tool_groups` again."
           oneOf:
             - $ref: "#/components/schemas/ToolGroupModes"
             - type: "null"
@@ -12142,11 +12483,15 @@ components:
         mascot_body:
           description: Agentry mascot body silhouette selected by the bot owner.
           type: string
-          enum: [pointer, orb, tile, capsule, drop, prism, comet]
+          enum: [pointer, orb, tile, capsule, drop, prism, comet, ghost, cat, bunny, bear, cloud, star, flower, cookie, heart, droid, egg, hexagon, sprout, mushroom, gem, pebble]
         mascot_face:
           description: Agentry mascot face style selected by the bot owner.
           type: string
-          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful]
+          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful, happy, laughing, cool, cheeky, smirk, shy, determined, grumpy, dreamy, starry, smitten, pixel, cyclops]
+        mascot_texture:
+          description: What the mascot's body is made of. Without it, glossy.
+          type: string
+          enum: [glossy, plush, clay, metal, spots, stripes]
         presence:
           type: string
           enum: [available, working, needs_you, paused]
@@ -12332,10 +12677,14 @@ components:
           type: string
         mascot_body:
           type: string
-          enum: [pointer, orb, tile, capsule, drop, prism, comet]
+          enum: [pointer, orb, tile, capsule, drop, prism, comet, ghost, cat, bunny, bear, cloud, star, flower, cookie, heart, droid, egg, hexagon, sprout, mushroom, gem, pebble]
         mascot_face:
           type: string
-          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful]
+          enum: [friendly, curious, focused, sleepy, playful, calm, wink, surprised, thoughtful, happy, laughing, cool, cheeky, smirk, shy, determined, grumpy, dreamy, starry, smitten, pixel, cyclops]
+        mascot_texture:
+          description: What the mascot's body is made of. Without it, glossy.
+          type: string
+          enum: [glossy, plush, clay, metal, spots, stripes]
         presence:
           type: string
           enum: [available, working, needs_you, paused]
@@ -12682,6 +13031,11 @@ components:
             - type: "null"
         tool_groups:
           description: "Agentry extension: tool groups this agent changes from its preset or the server default (group id to `loaded` or `off`; ids from `GET /v1/agents/tool_groups`). A group not named follows the preset, then the server default for the agent's kind. On update, the map sent replaces the stored one (`{}` or `null` clears it; omit it to keep it). Unknown group ids answer 400; `listed` and `searchable` are not yet supported (400). Groups only hide tools: app grants, approvals and always-ask tools are never changed by them."
+          oneOf:
+            - $ref: "#/components/schemas/ToolGroupModes"
+            - type: "null"
+        app_tool_groups:
+          description: "Agentry extension, only for the crowned Agentry bot: the same as `tool_groups`, for its chats behind the Ask Agentry button. Absent: those follow `tool_groups`. On update the map sent replaces the stored one (`{}` changes nothing there), `null` follows `tool_groups` again."
           oneOf:
             - $ref: "#/components/schemas/ToolGroupModes"
             - type: "null"

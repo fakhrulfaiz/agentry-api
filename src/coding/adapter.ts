@@ -44,6 +44,8 @@ export interface HostAsk {
   /** What the person reads. */
   title: string
   command?: string
+  /** The command asks to run without the tool's own fence. */
+  outside?: true
   file?: string
   callId?: string
   input: Record<string, unknown>
