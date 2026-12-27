@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Notifications in a browser, also on a phone** (Web Push): `POST /agents/notifications/devices` adds the browser of a subscription, `DELETE /agents/notifications/devices/{id}` takes it away, and the settings list `devices` and the `push_key` to subscribe with. A browser gets what paired chats get, with the same kinds and quiet hours, and one more kind, `finished`: an answer that took a minute or longer is ready. The text is encrypted for that browser; only the push services of Apple, Google, Mozilla and Microsoft are called. The server's own key is made on first use in `.push` in the workspaces folder.
 - 2026-12-27: **Search in the messages of all chats**: `GET /agents/search?q=` gives the chats with the words in their title, then those with them in a message, with the piece of text around them. It covers bots' chats too, and only the caller's own. It uses DSH's own index (`agentry/search.db` in the DSH home, made with the first search and brought up to date with each one).
 
 - 2026-12-27: **Chats are no longer sent to DeepSeek beyond what the model needs.** DSH attached the whole log of a chat (messages, tool calls and results) to each request to DeepSeek's own API, on by default. The switch `session-log-deepseek` is now off in Agentry, on a server and in the desktop app.

@@ -148,7 +148,8 @@ import { ApprovalLevels } from './gateway/approval-levels.ts'
 import { textFromContent, toOAIUsage } from './input.ts'
 import { PublishService } from './publish/service.ts'
 import { PublishedRoutes } from './gateway/published.ts'
-import { Notifier, brief } from './notify/service.ts'
+import { LONG_ANSWER_S, Notifier, brief } from './notify/service.ts'
+import { PushSender } from './notify/push.ts'
 import { NotificationRoutes } from './gateway/notifications.ts'
 import { UsageLimitError, UsageService } from './usage/service.ts'
 import { loadCatalogPrice } from './usage/catalog-price.ts'
@@ -712,6 +713,7 @@ export class AgentsGateway {
         await this.usageRoutes.retryProblem(owner, id)
         return verb === 'run_now' ? 'Started the task.' : 'Trying again.'
       },
+      push: options.push ?? new PushSender(join(options.workspacesRoot, '.push'), options.webUrl?.startsWith('https://') === true ? options.webUrl : 'mailto:admin@example.com'),
       ...(options.webUrl === undefined ? {} : { webUrl: options.webUrl }),
       ...(options.clock === undefined ? {} : { now: options.clock }),
       warn: message => this.ctx.logger.warn(message),
@@ -760,6 +762,15 @@ export class AgentsGateway {
     this.replayRoutes = !this.features.enabled('bots') ? undefined : new ReplayRoutes({ store: () => this.store, recorder: this.replays, envdFor, ...(options.clock === undefined ? {} : { now: options.clock }) })
     this.problems = new ProblemsService({
       raised: (row, actions) => { this.notifier.background(row.owner, this.notifier.problemItem(row, actions)) },
+      answered: (info, done) => {
+        // Not the chats nobody opened by hand, nor those that answer in Telegram or Slack.
+        const { channel, kanban_card: card, source, learn, schedule } = info.metadata
+        if (done.seconds < LONG_ANSWER_S || channel !== undefined || card !== undefined || source === 'workflow' || learn !== undefined || schedule !== undefined) return
+        this.notifier.background(info.owner, {
+          kind: 'finished', key: `finished:${done.turnId}`, title: info.botId === null ? info.metadata['title'] ?? `${info.name} has answered` : `${info.name} has answered`,
+          ...(done.result === '' ? {} : { detail: brief(done.result, 200) }), buttons: [], link: info.botId === null ? `/c/${done.sessionId}` : `/bots/${info.botId}`,
+        })
+      },
       scheduleDone: (info, done) => {
         void this.notifier.taskFlags(info.owner).then((flags) => {
           if (!flags.has(done.taskId)) return
@@ -1146,6 +1157,8 @@ export class AgentsGateway {
       { method: 'PUT', pattern: '/agents/usage/limits', handler: (req, res, _url, _params, p) => this.usageRoutes.putLimits(req, res, p.owner) },
       { method: 'GET', pattern: '/agents/notifications', handler: (_req, res, _url, _params, p) => this.notificationRoutes.get(res, p.owner) },
       { method: 'PUT', pattern: '/agents/notifications', handler: (req, res, _url, _params, p) => this.notificationRoutes.put(req, res, p.owner) },
+      { method: 'POST', pattern: '/agents/notifications/devices', handler: (req, res, _url, _params, p) => this.notificationRoutes.addDevice(req, res, p.owner) },
+      { method: 'DELETE', pattern: '/agents/notifications/devices/:id', handler: (_req, res, _url, params, p) => this.notificationRoutes.removeDevice(res, p.owner, routeParam(params, 'id')) },
       { method: 'POST', pattern: '/agents/notifications/test', handler: (_req, res, _url, _params, p) => this.notificationRoutes.test(res, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => need(this.replayRoutes).list(res, p.owner, params) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => need(this.replayRoutes).video(req, res, p.owner, params) },
