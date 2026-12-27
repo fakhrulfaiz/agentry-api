@@ -58,6 +58,8 @@ import { isBotAgent } from './agent-kind.ts'
 import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-target.ts'
 import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
+import { BrainChildren } from './coding/brain-children.ts'
+import { DelegationRefusal } from './delegation/targets.ts'
 import { brainRoute, CHAT_BRAINS, chatBrain, type Brains } from './coding/chat-brain.ts'
 import { Rooms } from './coding/room.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
@@ -319,6 +321,8 @@ export class AgentsGateway {
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   private readonly outside: SelfContained
   private readonly chatBrains = new Set<string>()
+  private readonly brainChildren = new BrainChildren()
+  private readonly outdated = new Map<string, () => Promise<boolean>>()
   private readonly rooms: Rooms
   private readonly chatSearch: ChatSearch | undefined
   /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
@@ -874,7 +878,17 @@ export class AgentsGateway {
       const remove = CHAT_BRAINS.filter(tool => coding?.tools.includes(tool) === true).map((tool) => {
         const off = brains.register(chatBrain(tool, {
           chatOf: async (chat) => {
-            const row = await this.store.sessions.get(chat, 'any')
+            // A bot or saved agent that works for another chat: there, but as itself.
+            const found = await this.store.sessions.get(chat, 'any')
+            const child = found === undefined ? await this.brainChildren.get(chat) : undefined
+            if (child !== undefined) {
+              const [parent, agent] = await Promise.all([this.store.sessions.get(child.parent, child.owner), this.store.agents.get(child.owner, child.agentId)])
+              const cwd = this.sessionRegistry.get(child.parent)?.workspace ?? await this.history.workspace(child.parent)
+              if (parent === undefined || agent === undefined || cwd === undefined) return undefined
+              const [bot, notes] = await Promise.all([this.sessionSetup.botBrief(child.owner, { agent, environment: configOf(parent).environment, metadata: {} }), agentNotesText(this.store, child.owner, agent)])
+              return { owner: child.owner, cwd, agent, sandboxId: await directDeps.sandboxIdOf(child.owner, child.parent), about: [...bot?.about ?? [], ...(notes === undefined ? [] : [notes])] }
+            }
+            const row = found
             const cwd = row === undefined ? undefined : this.sessionRegistry.get(chat)?.workspace ?? await this.history.workspace(chat)
             if (row === undefined || cwd === undefined) return undefined
             const { agent } = configOf(row)
@@ -1402,6 +1416,9 @@ export class AgentsGateway {
       brainPlace: (owner, environment, isBotChat) => g.brainPlace(owner, environment, isBotChat),
       defaultRunsOn: owner => g.defaultRunsOn(owner),
       withDefault: (owner, agent) => g.withDefault(owner, agent),
+      brainChildren: g.brainChildren,
+      outdated: g.outdated,
+      brainForTask: (owner, agentId, environment) => g.brainForTask(owner, agentId, environment),
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
       get delegatePresets() { return g.delegatePresets },
       get openDelegations() { return g.openDelegations },
@@ -2291,6 +2308,15 @@ export class AgentsGateway {
 
   /** Not in the desktop app: there a bot's brain works beside the chat (`room-direct.ts`), on this computer too. */
   private botAsksInChat(tool: string): boolean { return this.hasRooms && this.chatBrains.has(tool) }
+
+  private async brainForTask(owner: OwnerId, agentId: string, environment: OAIEnvironmentConfig | undefined): Promise<{ provider: string; model: string } | undefined> {
+    const agent = await this.store.agents.get(owner, agentId)
+    if (agent === undefined || runsOutside(agent)) return undefined
+    const brain = isBotAgent(agent) ? await this.botBrain(owner, agentId) : agent.brain
+    if (brain == null || !this.botAsksInChat(brain.tool)) return undefined
+    if (!await this.brainPlace(owner, environment, true)) throw new DelegationRefusal(`${agent.name ?? 'That agent'} answers with ${ADAPTERS.get(brain.tool as CodingToolId)?.name ?? brain.tool}, which has no place to work in this chat`)
+    return brainRoute({ brain: { tool: brain.tool, model: brain.model ?? null, in_chat: true } })
+  }
 
   private async settleBotBrain(owner: OwnerId, sessionId: string): Promise<boolean> {
     const row = await this.store.sessions.get(sessionId, owner)
