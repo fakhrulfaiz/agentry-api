@@ -106,7 +106,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'chatBrains' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'chatBrains' | 'brainPlace' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -116,8 +116,8 @@ export class SessionCreate {
     try {
       fileIds = fileIdsFromInput(body.input)
       await this.host.ingest.validate(owner, fileIds)
-      // A brain in a sandbox answers on the person's own plan.
-      const onOwnPlan = body.environment?.type === 'sandbox' && body.agent?.brain != null && this.host.chatBrains.has(body.agent.brain.tool)
+      // A brain that answers in the chat does so on the person's own plan.
+      const onOwnPlan = body.agent?.brain != null && this.host.chatBrains.has(body.agent.brain.tool) && (body.environment?.type === 'sandbox' || await this.host.brainPlace(owner, body.environment))
       if (!onOwnPlan && ((userText !== undefined && userText !== '') || fileIds.length > 0)) {
         // A new chat is refused up front when a limit is reached, before anything is created.
         const saved = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
@@ -261,7 +261,7 @@ export class SessionCreate {
       if (error instanceof AgentsApiRequestError) throw error
       throw new AgentsApiRequestError(errorMessage(error), 400, 'bad_request')
     }
-    resolved = settleChatBrain(resolved, { mounted: this.host.chatBrains, inSandbox: await this.host.sandboxEnvironmentOf(owner, environment), isBotChat: isBotAgent(resolved) || body.metadata?.['bot_id'] !== undefined })
+    resolved = settleChatBrain(resolved, { mounted: this.host.chatBrains, hasPlace: resolved.brain != null && await this.host.brainPlace(owner, environment), isBotChat: isBotAgent(resolved) || body.metadata?.['bot_id'] !== undefined })
     assertChatModel(await this.host.store.modelKinds.all(), this.host.outside.modelId(resolved))
     const agentOptions = await this.agentOptionsFor(resolved)
     if (resolved.reasoning?.effort != null) {

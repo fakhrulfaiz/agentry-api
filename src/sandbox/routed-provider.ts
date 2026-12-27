@@ -101,6 +101,7 @@ export function createRoutedSandboxProvider(services: SandboxServices): AgentryS
       restore: async (id, snapshotId) => on(id).restore(id, snapshotId),
       networkLog: async (id, opts) => on(id).networkLog(id, opts),
       desktopBrowser: async (id, choice) => on(id).desktopBrowser(id, choice),
+      prepareBrain: async (id, brain) => on(id).prepareBrain(id, brain),
       computers: async () => (await fromAll(each().map(([, one]) => one.computers()))).flat(),
       act: async (computer, window, action) => main().act(computer, window, action),
       envd: id => on(id).envd(id),

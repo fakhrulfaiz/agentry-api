@@ -37,7 +37,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'brainPlace' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -183,7 +183,7 @@ export class SessionRoutes {
     const error = validateBrainField(brain)
     if (error !== undefined) throw new AgentsApiRequestError(error, 400, 'bad_request')
     const agent = settleChatBrain({ ...config.agent, brain }, {
-      mounted: this.host.chatBrains, inSandbox: await this.host.sandboxEnvironmentOf(owner, config.environment), isBotChat: isBotAgent(config.agent) || config.metadata['bot_id'] !== undefined,
+      mounted: this.host.chatBrains, hasPlace: brain !== null && await this.host.brainPlace(owner, config.environment), isBotChat: isBotAgent(config.agent) || config.metadata['bot_id'] !== undefined,
     })
     if (brain !== null && brainRoute(agent) === undefined) throw new AgentsApiRequestError('This chat cannot move to that agent. Start a new chat with it.', 400, 'model_switch_unsupported')
     return agent

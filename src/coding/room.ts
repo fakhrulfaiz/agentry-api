@@ -1,0 +1,217 @@
+/**
+ * Where a chat's brain works when the chat has no sandbox: a locked room on this server, one per chat. The agent keeps
+ * its own tools, but sees only system programs (read-only), the chat's folder and its own state; not the server's files,
+ * its environment or its other processes. The network stays open, as for a chat's own shell. Linux only, with bubblewrap;
+ * where the room cannot be made, such a chat needs a sandbox. The runner (`run.ts`) works in it as in a sandbox.
+ */
+import { execFile, spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, lstatSync, readlinkSync } from 'node:fs'
+import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
+import { promisify } from 'node:util'
+import type { CodingToolId } from './adapter.ts'
+import { ADAPTERS } from './adapter.ts'
+import { CodingError, type SubprocessService } from './run.ts'
+
+const exec = promisify(execFile)
+
+const HOME = '/home/agent'
+const TOOLS = '/opt/agentry/bin'
+/** Read-only parts of `/etc` that programs need: names, certificates, DNS. */
+const ETC = ['ssl', 'pki', 'ca-certificates', 'crypto-policies', 'resolv.conf', 'hosts', 'nsswitch.conf', 'ld.so.cache', 'ld.so.conf', 'ld.so.conf.d', 'alternatives', 'localtime', 'gitconfig']
+/** The server's own settings that a program in the room needs; nothing else of its environment goes in. */
+const PASSED = ['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'no_proxy', 'TZ']
+
+export interface Room {
+  /** Kept between messages: `home` is the agent's (its settings and sessions); what is beside it the agent cannot reach. */
+  state: string
+  /** The chat's folder, at the same path inside. */
+  workspace: string
+  /** Programs put on the PATH, by name. */
+  programs: Readonly<Record<string, string>>
+}
+
+/** The arguments of `bwrap` before the command to run. */
+export function roomArguments(room: Room, cwd: string): string[] {
+  const args = ['--unshare-all', '--share-net', '--uid', '1000', '--gid', '1000', '--die-with-parent', '--new-session', '--ro-bind', '/usr', '/usr']
+  for (const name of ['bin', 'sbin', 'lib', 'lib32', 'lib64']) {
+    const path = `/${name}`
+    if (!existsSync(path)) continue
+    args.push(...(lstatSync(path).isSymbolicLink() ? ['--symlink', readlinkSync(path), path] : ['--ro-bind', path, path]))
+  }
+  args.push('--dir', '/etc')
+  for (const name of ETC) args.push('--ro-bind-try', `/etc/${name}`, `/etc/${name}`)
+  args.push('--ro-bind', join(room.state, 'passwd'), '/etc/passwd', '--ro-bind', join(room.state, 'group'), '/etc/group')
+  args.push('--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--bind', join(room.state, 'home'), HOME, '--bind', room.workspace, room.workspace)
+  for (const [name, path] of Object.entries(room.programs)) args.push('--ro-bind', path, `${TOOLS}/${name}`)
+  return [...args, '--chdir', cwd]
+}
+
+function roomEnvironment(source: NodeJS.ProcessEnv): Record<string, string> {
+  return {
+    ...Object.fromEntries(PASSED.flatMap(name => source[name] === undefined ? [] : [[name, source[name]]])),
+    HOME, USER: 'agent', SHELL: '/bin/bash', LANG: 'C.UTF-8', PATH: `${TOOLS}:${HOME}/.local/bin:/usr/local/bin:/usr/bin:/bin`, DISABLE_AUTOUPDATER: '1',
+  }
+}
+
+/** Make the room's state folder ready. */
+async function furnish(state: string): Promise<void> {
+  await mkdir(join(state, 'home'), { recursive: true, mode: 0o700 })
+  await writeFile(join(state, 'passwd'), `agent:x:1000:1000::${HOME}:/bin/bash\n`)
+  await writeFile(join(state, 'group'), 'agent:x:1000:\n')
+}
+
+/** Everything the runner starts, started inside the room. */
+export function roomSubprocess(room: Room, source: NodeJS.ProcessEnv = process.env): SubprocessService {
+  return {
+    spawn(spec) {
+      const stdio = spec.stdio as { stdin?: string } | undefined
+      // The environment goes to bwrap itself, not on its command line, which other users of the machine can read.
+      const child = spawn('bwrap', [...roomArguments(room, spec.cwd), ...spec.argv], {
+        env: { ...roomEnvironment(source), ...spec.env }, stdio: [stdio?.stdin === 'pipe' ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+      })
+      const done = new Promise<{ exitCode: number | null }>((settle) => {
+        child.once('error', () => { settle({ exitCode: null }) })
+        child.once('exit', (code) => { settle({ exitCode: code }) })
+      })
+      // Its first process ends the whole room: nothing it started stays.
+      const terminate = (): void => { child.kill('SIGKILL') }
+      if (spec.signal?.aborted === true) terminate()
+      spec.signal?.addEventListener('abort', terminate, { once: true })
+      void done.then(() => { spec.signal?.removeEventListener('abort', terminate) })
+      return { stdin: child.stdin ?? undefined, stdout: child.stdout, stderr: child.stderr, done, terminate, waitForExit: () => done }
+    },
+  }
+}
+
+/** Lets a number of runs go on at the same time; the others wait their turn. */
+export class Turns {
+  #free: number
+  readonly #waiting: Array<() => void> = []
+  constructor(size: number) { this.#free = size }
+
+  /** @returns gives the turn back. @throws the signal's reason when it is aborted first. */
+  async take(signal: AbortSignal): Promise<() => void> {
+    signal.throwIfAborted()
+    if (this.#free > 0) this.#free -= 1
+    else {
+      await new Promise<void>((settle, fail) => {
+        const stop = (): void => { this.#waiting.splice(this.#waiting.indexOf(go), 1); fail(signal.reason as Error) }
+        const go = (): void => { signal.removeEventListener('abort', stop); settle() }
+        this.#waiting.push(go)
+        signal.addEventListener('abort', stop, { once: true })
+      })
+    }
+    let given = false
+    return () => {
+      if (given) return
+      given = true
+      const next = this.#waiting.shift()
+      if (next === undefined) this.#free += 1
+      else next()
+    }
+  }
+}
+
+/** The folder of a chat's room under the workspaces root; removed with the chat. */
+export const roomState = (workspacesRoot: string, chat: string): string => join(resolve(workspacesRoot), '.brains', 'rooms', chat)
+
+export interface RoomsOptions {
+  workspacesRoot: string
+  /** Runs at the same time, each a program of its own (`AGENTRY_BRAINS_AT_ONCE`). */
+  atOnce?: number | undefined
+  /** Puts the agent's package into a folder; default npm. */
+  download?: (spec: string, dir: string) => Promise<void>
+}
+
+/** The rooms of this server and the programs in them. */
+export class Rooms {
+  readonly #root: string
+  readonly #workspaces: string
+  readonly #download: (spec: string, dir: string) => Promise<void>
+  readonly #turns: Turns
+  readonly #getting = new Map<string, Promise<string>>()
+  #works: Promise<boolean> | undefined
+
+  constructor(options: RoomsOptions) {
+    this.#workspaces = options.workspacesRoot
+    this.#root = join(resolve(options.workspacesRoot), '.brains')
+    this.#download = options.download ?? npmDownload
+    this.#turns = new Turns(options.atOnce ?? 4)
+  }
+
+  /** Whether this server can make a room (looked at once). */
+  works(): Promise<boolean> {
+    return this.#works ??= (async () => {
+      if (process.platform !== 'linux') return false
+      const state = join(this.#root, 'rooms', '.try')
+      try {
+        await furnish(state)
+        await exec('bwrap', [...roomArguments({ state, workspace: state, programs: {} }, state), 'true'], { timeout: 10_000, env: roomEnvironment(process.env) })
+        return true
+      } catch {
+        return false
+      } finally {
+        await rm(state, { recursive: true, force: true }).catch(() => undefined)
+      }
+    })()
+  }
+
+  /**
+   * The agent's program, downloaded once for this server in the version the connector names.
+   * @throws CodingError with the reason.
+   */
+  program(tool: CodingToolId): Promise<string> {
+    const adapter = ADAPTERS.get(tool)
+    if (adapter === undefined || tool !== 'claude-code') return Promise.reject(new CodingError(`${adapter?.name ?? tool} needs a sandbox. Start a new chat with one.`))
+    const home = join(this.#root, tool)
+    const dir = join(home, adapter.version)
+    const file = join(dir, 'node_modules', '@anthropic-ai', `claude-code-linux-${process.arch}`, 'claude')
+    if (existsSync(file)) return Promise.resolve(file)
+    const running = this.#getting.get(dir)
+    if (running !== undefined) return running
+    const getting = (async () => {
+      const part = join(home, `.${randomUUID()}`)
+      try {
+        await mkdir(part, { recursive: true })
+        await this.#download(`${adapter.npmPackage}@${adapter.version}`, part)
+        await rename(part, dir)
+        if (!existsSync(file)) throw new Error('its program for this server is not in the package')
+        // An older version is not needed any more; a run that still has it open keeps it.
+        for (const name of await readdir(home)) if (name !== adapter.version && !name.startsWith('.')) await rm(join(home, name), { recursive: true, force: true })
+        return file
+      } catch (error: unknown) {
+        await rm(part, { recursive: true, force: true }).catch(() => undefined)
+        throw new CodingError(`${adapter.name} could not be downloaded to the server: ${(error instanceof Error ? error.message : 'error').trim().split('\n').slice(-2).join(' ').slice(0, 300)}`)
+      }
+    })().finally(() => { this.#getting.delete(dir) })
+    this.#getting.set(dir, getting)
+    return getting
+  }
+
+  /**
+   * Do `work` with the room of a chat, when it is this run's turn.
+   * @throws CodingError when the program cannot be had.
+   */
+  async enter<T>(chat: string, tool: CodingToolId, workspace: string, signal: AbortSignal, work: (subprocess: SubprocessService) => Promise<T>): Promise<T> {
+    const done = await this.#turns.take(signal)
+    try {
+      const state = roomState(this.#workspaces, chat)
+      const [program] = await Promise.all([this.program(tool), furnish(state)])
+      return await work(roomSubprocess({ state, workspace, programs: { [ADAPTERS.get(tool)!.command]: program, node: process.execPath } }))
+    } finally {
+      done()
+    }
+  }
+}
+
+async function npmDownload(spec: string, dir: string): Promise<void> {
+  const beside = join(dirname(process.execPath), 'npm')
+  // The package's own scripts are not run: they only move the program to another place.
+  await exec(existsSync(beside) ? beside : 'npm', ['install', '--prefix', dir, '--no-audit', '--no-fund', '--no-save', '--ignore-scripts', '--omit=dev', '--loglevel=error', spec], {
+    timeout: 10 * 60_000, maxBuffer: 4 * 1024 * 1024, cwd: dir,
+    env: { ...Object.fromEntries(PASSED.flatMap(name => process.env[name] === undefined ? [] : [[name, process.env[name]]])), PATH: `${dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, HOME: dir, npm_config_cache: join(dir, '.npm') },
+  })
+  await rm(join(dir, '.npm'), { recursive: true, force: true })
+}

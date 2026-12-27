@@ -192,6 +192,8 @@ export interface ProviderDeps {
   /** The sandbox's owner, whose credentials the runs use. */
   owner: string
   sandboxId: string
+  /** A room of its own on the server (`room.ts`), which never holds the Vault's secrets. */
+  isRoom?: boolean
   subprocess: SubprocessService
   logger: { warn(message: string): void }
 }
@@ -234,15 +236,21 @@ function skillShell(subprocess: SubprocessService): SkillShell {
 }
 
 /**
- * Make sure the sandbox can run the tool: the CLI is there (installed when missing) and, without a stored credential,
+ * Make sure the sandbox can run the tool: the CLI is there (`shared` by its machine or installed when missing) and, without a stored credential,
  * the sandbox user is signed in.
  * @returns a sentence for the answer when the CLI had to be installed, else `undefined`.
  * @throws CodingError with the reason.
  */
-export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; install?: string | undefined; authCheck?: string | undefined; setup?: string | undefined; cwd: string; hasToken: boolean }): Promise<string | undefined> {
+export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; install?: string | undefined; authCheck?: string | undefined; setup?: string | undefined; cwd: string; hasToken: boolean; /** The program every sandbox of the machine sees, when there is one. */ shared?: (() => Promise<string | undefined>) | undefined }): Promise<string | undefined> {
   let note: string | undefined
   const quoted = `'${opts.command.replace(/'/gu, `'\\''`)}'`
-  if ((await sh(subprocess, `command -v ${quoted} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
+  const isThere = async (): Promise<boolean> => (await sh(subprocess, `command -v ${quoted} >/dev/null 2>&1`, opts.cwd, 30_000)).code === 0
+  const link = async (): Promise<boolean> => {
+    const path = await opts.shared?.().catch(() => undefined)
+    if (path === undefined) return false
+    return (await sh(subprocess, 'test -x "$1" && mkdir -p "$HOME/.local/bin" && ln -sf "$1" "$HOME/.local/bin/$2"', opts.cwd, 30_000, { args: [path, opts.command] })).code === 0 && isThere()
+  }
+  if (!await isThere() && !await link()) {
     const install = await sh(subprocess, `{ ${opts.install ?? `npm install -g --prefix "$HOME/.local" ${opts.npmPackage}@${opts.version}`}; } 2>&1 | tail -n 5; exit \${PIPESTATUS[0]}`, opts.cwd, 5 * 60_000)
     if (install.code !== 0) throw new CodingError(`${opts.name} is not installed in this sandbox and installing it failed: ${install.out.trim().split('\n').slice(-2).join(' ').slice(0, 300) || 'no output'}`)
     note = `${opts.name} was not in this sandbox, so ${opts.install === undefined ? `version ${opts.version}` : 'it'} was installed first.`
@@ -442,13 +450,13 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   if (adapter === undefined) throw new CodingError(`${options.tool} cannot run on this server.`)
   const { subprocess, owner } = deps
   const callerId = String(request.parent?.session?.id ?? '')
-  const secrets = await host.secretsInReach?.(owner, deps.sandboxId, host.rootSession(callerId), callerId) ?? []
+  const secrets = deps.isRoom === true ? [] : await host.secretsInReach?.(owner, deps.sandboxId, host.rootSession(callerId), callerId) ?? []
   if (secrets.length > 0) {
     const named = `${secrets.slice(0, 5).join(', ')}${secrets.length > 5 ? ` and ${String(secrets.length - 5)} more` : ''}`
     throw new CodingError(`${adapter.name} did not start: it could read the Vault secrets of this sandbox (${named}). In the Vault, let only other agents use them, or turn on "Run beside Vault secrets" in Plugins, Connect agents.`)
   }
   const credential = await host.credential(owner, options.tool)
-  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, install: adapter.install, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined })
+  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, install: adapter.install, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined, ...(deps.isRoom === true ? {} : { shared: async () => host.sharedProgram?.(owner, deps.sandboxId, options.tool, adapter.version) }) })
   if (acp !== undefined && readKey(acp.acp, credential) === undefined) throw new CodingError(`${adapter.name} has no key. Add one under Plugins, then Connect agents.`)
   const task = textOf(request.prompt)
   const parentId = callerId
@@ -466,8 +474,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   const id = randomUUID()
   // On a Desktop computer the tool may use its screen; wherever the sandbox has the browser, the tool gets it too.
   // An agent that takes servers over ACP would see every screen tool, also the ones a run never gets: it has the browser only.
-  const desktop = adapter.screen !== undefined && acp === undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
-  const browser = adapter.screen === undefined ? undefined : await host.sandboxBrowser?.(owner, deps.sandboxId, rootId).catch(() => undefined)
+  const desktop = deps.isRoom !== true && adapter.screen !== undefined && acp === undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
+  const browser = deps.isRoom === true || adapter.screen === undefined ? undefined : await host.sandboxBrowser?.(owner, deps.sandboxId, rootId).catch(() => undefined)
   const browserServers = browser === undefined ? {} : { [BROWSER_SERVER_LABEL]: runBrowserServer({ runId: id, port: browser.port, desktop: browser.desktop, workspace: request.cwd }) }
   const screen = adapter.screen === undefined || (!desktop && browser === undefined)
     ? undefined

@@ -2,7 +2,7 @@ import { stat } from 'node:fs/promises'
 import type { ActionOutcome } from './approvals/approval-bridge.ts'
 import { recordRoomActionOutcome } from './room-routing.ts'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import type { Duplex } from 'node:stream'
@@ -58,6 +58,7 @@ import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-t
 import { webAddress } from './sandbox/browser-input.ts'
 import { startDirect, type DirectDeps } from './coding/direct.ts'
 import { CHAT_BRAINS, chatBrain, type Brains } from './coding/chat-brain.ts'
+import { Rooms } from './coding/room.ts'
 import { agentNotesText } from './mount-agent-notes.ts'
 import { pausedBotName } from './bot-records.ts'
 import { RoomDirect } from './room-direct.ts'
@@ -314,6 +315,7 @@ export class AgentsGateway {
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   private readonly outside: SelfContained
   private readonly chatBrains = new Set<string>()
+  private readonly rooms: Rooms
   /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
   readonly attachBrains: (brains: Brains) => () => void
   private readonly featureRoutes: FeatureRoutes
@@ -584,6 +586,9 @@ export class AgentsGateway {
     setDelegateRuntimeHost({ applySetup: (agentCtx, config) => this.applyDelegateSetup(agentCtx, config) })
     this.runtimeInfoPath = options.runtimeInfoPath
     this.workspacesRoot = options.workspacesRoot
+    this.hasRooms = options.devices === undefined
+    const atOnce = Number(process.env['AGENTRY_BRAINS_AT_ONCE'])
+    this.rooms = options.brainRooms ?? new Rooms({ workspacesRoot: options.workspacesRoot, ...(Number.isInteger(atOnce) && atOnce > 0 ? { atOnce } : {}) })
     this.history = options.history
     this.approvals = options.approvals
     this.schedule = options.schedule
@@ -847,6 +852,7 @@ export class AgentsGateway {
             const { agent } = configOf(row)
             return { owner: row.ownerId, cwd, agent, sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), notes: await agentNotesText(this.store, row.ownerId, agent) }
           },
+          rooms: this.hasRooms ? this.rooms : undefined,
           keepPlan: (owner, id, plan) => codingSettings.recordPlan(owner as OwnerId, id, plan, Math.floor(Date.now() / 1000)),
           warn: message => this.ctx.logger.warn(message),
         }))
@@ -893,6 +899,7 @@ export class AgentsGateway {
     const customAgents = new CustomAgents(this.ownerSecrets)
     const codingToolsApi = new CodingToolsApi({
       tools: coding?.tools ?? [],
+      withoutSandbox: async tool => this.chatBrains.has(tool) && this.hasRooms && this.rooms.works(),
       ...(coding === undefined ? {} : { customAgents }),
       ...(this.sandboxes.get('host') === undefined ? {} : { hostTools: () => this.sessionSetup.hostCodingTools() }),
       secrets: this.ownerSecrets,
@@ -953,6 +960,12 @@ export class AgentsGateway {
         defaultModel: async (owner, tool) => (await codingSettings.read(owner as OwnerId)).models[tool],
         gitIdentity: async owner => (await codingSettings.read(owner as OwnerId)).git ?? undefined,
         desktop: (owner, sandboxId) => this.sandboxIsDesktop(owner as OwnerId, sandboxId),
+        sharedProgram: async (owner, sandboxId, tool, version) => {
+          if (tool !== 'claude-code') return undefined
+          // An older sandbox service does not know this; the sandbox then gets its own.
+          const provider = this.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+          return (await provider?.api?.(owner).prepareBrain(sandboxId, { id: tool, version }).catch(() => undefined))?.path ?? undefined
+        },
         secretsInReach: async (owner, sandboxId, rootSessionId, callerSessionId) => {
           if (!this.vault.enabled || (await codingSettings.read(owner as OwnerId)).with_secrets) return []
           const own = this.sessionRegistry.get(rootSessionId)?.projector.base.agent
@@ -1347,6 +1360,7 @@ export class AgentsGateway {
       standInModel: () => g.modelProviders.standIn(),
       get outside() { return g.outside },
       get chatBrains() { return g.chatBrains },
+      brainPlace: (owner, environment) => g.brainPlace(owner, environment),
       defaultRunsOn: owner => g.defaultRunsOn(owner),
       withDefault: (owner, agent) => g.withDefault(owner, agent),
       defaultModelName: ((...args: unknown[]) => Reflect.apply(g.defaultModelName, g, args)) as GatewayHost['defaultModelName'],
@@ -2189,6 +2203,19 @@ export class AgentsGateway {
     }
     const has = await probe.catch(() => { this.browserProbes.delete(sandboxId); return false })
     return has ? { port: browserPorts.acquire(sandboxId, rootSessionId), desktop } : undefined
+  }
+
+  /** Not in the desktop app: there an agent works in the folder the person chose, and asks. */
+  private readonly hasRooms: boolean
+
+  private async brainPlace(owner: OwnerId, environment: OAIEnvironmentConfig | undefined): Promise<boolean> {
+    if (environment === undefined || environment.type === 'none' || environment.type === 'local') {
+      // Only a folder Agentry made for the person: the agent may change all of it.
+      const folder = environment?.type === 'local' ? environment.workspace_directory : undefined
+      const home = join(resolve(this.workspacesRoot), directorySegment(owner, 'owner')) + sep
+      return this.hasRooms && (folder === undefined || resolve(folder).startsWith(home)) && await this.rooms.works()
+    }
+    return this.sandboxEnvironmentOf(owner, environment)
   }
 
   /** Whether a session environment is an Agentry Sandbox environment. */

@@ -102,9 +102,18 @@ It uses the program and sign-in a run would use: this computer's, or on a server
 
 ## Claude Code as the brain of a chat (`agent.brain`)
 
-`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `@agentry/brains` in the profile and a chat in a sandbox, the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
+`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `@agentry/brains` in the profile, and a sandbox or a server that can lock the agent in (below), the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
 
 Change it midway with `POST /agents/sessions/{id}` and `{ "agent": { "brain": ... } }`; null is Agentry's own loop. What was said stays known to the next brain. 400 `model_switch_unsupported`: that agent cannot answer in this chat.
+
+Where it works:
+
+- **The chat has a sandbox:** in it. Claude Code is downloaded once for the machine and shared by its sandboxes (sandbox service of 2026-12-27 or newer), else installed in the sandbox at the first message.
+- **No sandbox:** in a locked room on the server, one for each chat. It keeps all its own tools and is not asked about each step, but it sees only system programs (read-only), the chat's folder and its own home; not the server's files, environment or processes, nor other chats. Its network is the server's, as for a chat's own shell: services on the server that need no password are in its reach. `GET /agents/coding-tools` says `without_sandbox: true` when this server can do it.
+
+The room needs Linux with bubblewrap (`bwrap`) that may make user namespaces. Docker's defaults do not allow that, so in our image such a chat needs a sandbox, as before. The desktop app does not use rooms: there Claude Code works in the folder the person chose, and asks.
+
+Claude Code (about 400 MB) is downloaded once, at the first message, into `.brains` under the workspaces folder; a chat's room is removed with the chat. At most `AGENTRY_BRAINS_AT_ONCE` (default 4) answer on the server at the same time; the next one waits its turn.
 
 ## Agents that run outside Agentry (`runs_on`)
 

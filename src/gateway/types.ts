@@ -112,6 +112,8 @@ export interface GatewayOptions {
   sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
+  /** Where a chat's brain works without a sandbox (tests). */
+  brainRooms?: import('../coding/room.ts').Rooms
   /** The bundled runtime payload's `runtime.json`, for `GET /agents/environments/runtimes`; absent means none. */
   runtimeInfoPath?: string
   /** Reads items, turns, and wire events from the Session log. */

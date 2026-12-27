@@ -53,6 +53,8 @@ export interface CodingHost {
    * agent, of the helper that made the call, and of the other live chats in the sandbox. Absent or empty: it may start.
    */
   secretsInReach?(owner: string, sandboxId: string, rootSessionId: string, callerSessionId: string): Promise<string[]>
+  /** The tool's program as the sandbox's machine shares it with all its sandboxes, downloaded there at first use; `undefined` where that is not possible. */
+  sharedProgram?(owner: string, sandboxId: string, tool: CodingToolId, version: string): Promise<string | undefined>
   /** Whether the sandbox is a Desktop computer (its environment's template or image, as the desktop tools decide): a run there may use the screen. */
   desktop(owner: string, sandboxId: string): Promise<boolean>
   /**

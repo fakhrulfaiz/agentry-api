@@ -106,10 +106,10 @@ describe('Claude Code answers in the chat', () => {
 
 describe('which chats have it', () => {
   const agent = (value: unknown): OAIAgent => ({ model: 'm', brain: value }) as unknown as OAIAgent
-  const here = { mounted: new Set(['claude-code']), inSandbox: true, isBotChat: false }
-  it('only sandbox chats of people whose agent is mounted, whatever the request says', () => {
+  const here = { mounted: new Set(['claude-code']), hasPlace: true, isBotChat: false }
+  it('only chats where it has a place, whose agent is mounted, whatever the request says', () => {
     expect(brainRoute(settleChatBrain(agent({ tool: 'claude-code', model: 'sonnet' }), here))).toEqual({ provider: 'brain', model: 'brain/claude-code@sonnet' })
-    for (const other of [{ inSandbox: false }, { isBotChat: true }, { mounted: new Set<string>() }]) {
+    for (const other of [{ hasPlace: false }, { isBotChat: true }, { mounted: new Set<string>() }]) {
       expect(brainRoute(settleChatBrain(agent({ tool: 'claude-code', in_chat: true }), { ...here, ...other }))).toBeUndefined()
     }
     expect(brainRoute(settleChatBrain(agent(null), here))).toBeUndefined()
