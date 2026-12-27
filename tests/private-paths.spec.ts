@@ -8,7 +8,7 @@ import SandboxPolicyService from '@deepseek-ai/dsh-sandbox-policy'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { claudeFence, codexFence, fenceState, rulePath } from '../src/coding/host-fence.ts'
-import { PrivateFileSystem } from '../src/local/private-fs.ts'
+import { PrivateFileSystem, walksInto } from '../src/local/private-fs.ts'
 import { isUnder, privateCandidates, privatePaths } from '../src/local/private-paths.ts'
 import { PrivateSandboxProvider, bwrapHides, hideIn } from '../src/local/private-sandbox.ts'
 import { MemorySessionDataService } from './support/live-session.ts'
@@ -123,9 +123,20 @@ describe('file tools', () => {
     await expect(fs.listDir(await fs.resolve(join(here.home, '.ssh')))).rejects.toMatchObject({ code: 'FS_SANDBOX_DENIED' })
   })
 
+  it('knows which searches from above would read a private file', () => {
+    expect(walksInto('/h', '/h/app/data')).toBe(true)
+    expect(walksInto('/h', '/h/.ssh')).toBe(false)
+    expect(walksInto('/h/p', '/h/p/.env', '*.ts')).toBe(false)
+    for (const include of ['.env', '*.env', '.e*', '*', '**', '{.env,a}', '.[e]nv']) expect(walksInto('/h/p', '/h/p/.env', include), include).toBe(true)
+    expect(walksInto('/h', '/h/.config/app/data', '**/*.ts')).toBe(false)
+    expect(walksInto('/h/p', '/h/q', '*')).toBe(false)
+  })
+
   it('a search that starts in a private folder is refused, any other goes on', async () => {
     const { run } = await files()
     await expect(run({ name: 'grep', arguments: { pattern: 'x', path: join(here.home, '.ssh') } })).resolves.toMatchObject({ kind: 'deny' })
+    await expect(run({ name: 'grep', arguments: { pattern: 'x', path: here.app } })).resolves.toMatchObject({ kind: 'deny' })
+    await expect(run({ name: 'glob', arguments: { pattern: '*', path: here.app } })).resolves.toBe('ran')
     await expect(run({ name: 'grep', arguments: { pattern: 'x', path: here.chat } })).resolves.toBe('ran')
     await expect(run({ name: 'read', arguments: { path: join(here.home, '.ssh') } })).resolves.toBe('ran')
   })

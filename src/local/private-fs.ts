@@ -1,11 +1,12 @@
 /**
  * `@agentry/api/private-fs`: DSH's fenced file service (`@deepseek-ai/dsh-fs-sandbox`), mounted in its place, that also
  * refuses to read the {@link privatePaths}. The file tools work inside the API, where no fence of the operating system
- * holds them, so this is the rule on every platform. The search tools start ripgrep themselves: a search that begins at or
- * inside one of the paths is refused before it runs (one that begins above them skips folders with a dot, as ripgrep does).
+ * holds them, so this is the rule on every platform. The search tools start ripgrep themselves, so a search is judged
+ * before it runs: one that begins at or inside one of the paths is refused, and so is a `grep` from above that would walk
+ * into one ({@link walksInto}). `glob` from above only lists names.
  */
 import { homedir } from 'node:os'
-import { resolve as resolvePath } from 'node:path'
+import { relative, resolve as resolvePath, sep } from 'node:path'
 import { realpathSync } from 'node:fs'
 import type { Context } from '@deepseek-ai/cordis'
 import { FsError } from '@deepseek-ai/dsh-fs'
@@ -21,6 +22,20 @@ export function privateRefusal(path: string): string | undefined {
   let real = path
   try { real = realpathSync.native(path) } catch { /* missing: compared as written */ }
   return privatePaths().some(entry => isUnder(real, entry.path)) ? reasonFor(path) : undefined
+}
+
+/**
+ * Whether ripgrep, started in `root`, reads what is at `path` below it. It skips every name that starts with a dot, unless
+ * its `include` pattern matches that name; the pattern is read generously here, so a doubt counts as a yes.
+ */
+export function walksInto(root: string, path: string, include?: string): boolean {
+  if (path === root || !isUnder(path, root)) return false
+  const dotted = relative(root, path).split(sep).filter(name => name.startsWith('.'))
+  if (dotted.length === 0) return true
+  if (include === undefined || include === '') return false
+  const patterns = include.split('/').filter((part, i, all) => part !== '' && (part !== '**' || i === all.length - 1))
+    .map(part => new RegExp(`^${part.replace(/\{.*\}|\*+|\[.*\]|\?|[.+^$()|\\{}[\]]/gu, found => found === '?' ? '.' : found.length === 1 && found !== '*' ? `\\${found}` : '.*')}$`, 'iu'))
+  return dotted.every(name => patterns.some(pattern => pattern.test(name)))
 }
 
 interface Execution { name: string; arguments?: unknown; agent?: { ctx: unknown } }
@@ -46,10 +61,16 @@ export class PrivateFileSystem extends SandboxedFileSystem {
   private async searchRefusal(exec: Execution): Promise<string | undefined> {
     let args = exec.arguments
     if (typeof args === 'string') try { args = JSON.parse(args) as unknown } catch { return undefined }
-    const path = (args as { path?: unknown } | null | undefined)?.path
-    if (typeof path !== 'string' || path === '') return undefined
+    const { path, include } = (args ?? {}) as { path?: unknown; include?: unknown }
     const folder = await (this.ctx as unknown as { get(name: string): { ensure(agent: unknown): Promise<string> } | undefined }).get('workingDirectory')?.ensure(exec.agent).catch(() => undefined)
-    return privateRefusal(resolvePath(folder ?? process.cwd(), path.replace(/^~(?=$|[\\/])/u, homedir())))
+    if (folder === undefined && (typeof path !== 'string' || path === '')) return undefined
+    const root = resolvePath(folder ?? process.cwd(), typeof path === 'string' ? path.replace(/^~(?=$|[\\/])/u, homedir()) : '.')
+    const refusal = privateRefusal(root)
+    if (refusal !== undefined || exec.name !== 'grep') return refusal
+    let real = root
+    try { real = realpathSync.native(root) } catch { return undefined }
+    const reached = privatePaths().find(entry => walksInto(real, entry.path, typeof include === 'string' ? include : undefined))
+    return reached === undefined ? undefined : `This search would read "${reached.path}", which is private. Search a folder that does not hold it.`
   }
 
   private allow(target: FsTarget): void {
