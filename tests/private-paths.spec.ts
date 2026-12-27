@@ -60,7 +60,7 @@ describe('the list', () => {
   })
 
   it('covers the database wherever it is, and Windows folders', () => {
-    expect(privateCandidates({ AGENTRY_HOST_HOME: '/h', AGENTRY_DATABASE_FILE: '/srv/a.db' }, 'linux').paths).toEqual(expect.arrayContaining(['/srv/a.db', '/srv/a.db-wal', '/srv/local-key']))
+    expect(privateCandidates({ AGENTRY_HOST_HOME: '/h', AGENTRY_DATABASE_FILE: '/srv/a.db' }, 'linux').paths).toEqual(expect.arrayContaining(['/h/.dsh/.credentials.yaml', '/srv/a.db', '/srv/a.db-wal', '/srv/local-key']))
     const win = privateCandidates({ AGENTRY_HOST_HOME: 'C:\\Users\\u', AGENTRY_APP_DATA_DIR: 'C:\\Users\\u\\AppData\\Roaming\\Agentry' }, 'win32').paths
     expect(win).toEqual(expect.arrayContaining(['C:\\Users\\u\\.ssh', 'C:\\Users\\u\\AppData\\Local\\Google\\Chrome\\User Data', 'C:\\Users\\u\\AppData\\Roaming\\Agentry\\data']))
     expect(isUnder('c:\\users\\U\\.SSH\\id', 'C:\\Users\\u\\.ssh', 'win32')).toBe(true)

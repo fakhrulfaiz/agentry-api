@@ -51,7 +51,8 @@ export function privateCandidates(source: Source = process.env, platform: NodeJS
       ...under(home, KEYS), ...signIns,
       ...under(home, platform === 'win32' ? WINDOWS : platform === 'darwin' ? MAC : LINUX),
       ...under(text('AGENTRY_APP_DATA_DIR'), APP),
-      ...under(dshHome, DSH),
+      // The person may have a DeepSeek Harness of their own beside Agentry's.
+      ...under(dshHome, DSH), ...under(api.join(home, '.dsh'), DSH),
       // DSH reads its own names from this file, so the server's keys may be in it.
       ...under(text('DSH_ROOT'), ['.env']),
       ...(file === undefined ? [] : [file, `${file}-wal`, `${file}-shm`, ...under(api.dirname(file), ['local-key', 'secrets-key', 'session-secret'])]),
