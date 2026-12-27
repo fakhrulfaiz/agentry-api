@@ -50,7 +50,7 @@ export function bridgeConfigFromEnv(env: Record<string, string | undefined>): Br
     if (error instanceof SyntaxError) throw new Error(`${BRIDGE_ENV.command} must be a JSON array of strings`)
     throw error
   }
-  if (!Array.isArray(command) || command.length === 0 || command.some(part => typeof part !== 'string' || part === '')) {
+  if (!Array.isArray(command) || command.length === 0 || command[0] === '' || command.some(part => typeof part !== 'string')) {
     throw new Error(`${BRIDGE_ENV.command} must be a JSON array of strings`)
   }
   const [cmd, ...args] = command as string[]

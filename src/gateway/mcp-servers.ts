@@ -14,7 +14,7 @@ import type { GatewayHost } from './host.ts'
 
 /** Registry MCP server routes. */
 export class McpServerRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'store' | 'vault' | 'composio' | 'delegatePresets'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'store' | 'vault' | 'composio' | 'delegatePresets'>) {}
 
   private reserved(): string[] {
     return [this.host.composio.serverLabel.toLowerCase()]
@@ -114,7 +114,7 @@ export class McpServerRoutes {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
-    const done = await testServer(this.host.store, this.host.vault, owner, record, typeof agentId === 'string' ? agentId : undefined)
+    const done = await testServer(this.host.store, this.host.vault, owner, record, this.host.mayRunHere(owner), typeof agentId === 'string' ? agentId : undefined)
     json(res, 200, { ...done.result, server: await this.wire(owner, done.record) })
   }
 
@@ -146,7 +146,7 @@ export class McpServerRoutes {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
-    const result = await callServer(this.host.vault, owner, record, tool, (args ?? {}) as Record<string, unknown>, typeof agentId === 'string' ? agentId : undefined)
+    const result = await callServer(this.host.vault, owner, record, tool, (args ?? {}) as Record<string, unknown>, this.host.mayRunHere(owner), typeof agentId === 'string' ? agentId : undefined)
     json(res, 200, result)
   }
 }

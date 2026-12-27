@@ -52,6 +52,11 @@
     assetRoot: !!js (process.env.AGENTRY_OFFICE_RUNTIME ?? `${process.env.HOME}/.dsh/office-runtime/primary-runtime`) + '/../office-skills'
     pythonEnvironment: workspace-dependencies
 
+# DSH attaches the whole log of a chat to its requests to DeepSeek's own API, for DeepSeek. Agentry's chats stay here.
+- id: session-log-deepseek
+  config:
+    enabled: false
+
 # Composio Connect, profile-wide fallback for single-user setups: one MCP server,
 # tools appear as mcp__composio__*. The consumer key stays in the harness
 # environment (COMPOSIO_API_KEY), never in agent records or session config.
@@ -81,6 +86,20 @@
 # handled exactly as DSH's own service does (src/working-directory.ts).
 - id: working-directory
   disabled: true
+
+# Speech to text for `/v1/audio/transcriptions`. The local model is the default and not DSH's `auto`, which sends recordings to
+# DeepSeek's paid cloud as soon as there is a key. Nothing is downloaded or loaded before an admin sets it up.
+- insert:
+    - id: speech-to-text
+      name: '@deepseek-ai/dsh-experimental-speech-to-text'
+      config:
+        defaultProvider: sensevoice-local
+    - id: speech-to-text-sensevoice
+      name: '@deepseek-ai/dsh-experimental-speech-to-text-sensevoice'
+      config:
+        dataRoot: !!js dshHomePath('speech-to-text', 'sensevoice')
+    - id: speech-to-text-deepseek
+      name: '@deepseek-ai/dsh-speech-to-text-deepseek'
 
 - insert:
     - id: agentry-working-directory

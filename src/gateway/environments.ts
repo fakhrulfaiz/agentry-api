@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import { AgentsApiRequestError } from '../errors.ts'
 import { badRequest, errorMessage, json, listQuery, notFound, readBody, routeParam, writeRequestError } from '../http.ts'
 import { type AgentrySandboxProvider } from '../sandbox/agentry-sandbox-provider.ts'
-import { SandboxApiError } from '@agentry/sandbox/client'
+import { SandboxApiError, type WireSandbox } from '@agentry/sandbox/client'
 import { builtinTemplate, BUILTIN_TEMPLATES, isBuiltinTemplateId } from '../environment/builtin-templates.ts'
 import { forgetWorkspaceAlias } from '../sandbox/workspace-alias.ts'
 import { snapshotMessage } from '../sandbox/snapshots.ts'
@@ -165,7 +165,7 @@ export class EnvironmentRoutes {
     const body = raw as { template_id?: string; session_id?: string; image?: string; provider?: string; name?: unknown; place?: unknown; service_id?: unknown; snapshot_id?: unknown; profile_key?: unknown; workspace_directory?: unknown; approved?: unknown; tier?: unknown }
     if (body.name !== undefined && (typeof body.name !== 'string' || body.name.trim().length > 80)) fail('Field "name" must be a string of at most 80 characters')
     if (body.place !== undefined && (typeof body.place !== 'string' || body.place.trim() === '')) fail('Field "place" must be a non-empty string')
-    if (body.service_id !== undefined && (typeof body.service_id !== 'string' || this.host.sandboxServices?.get(body.service_id) === undefined)) fail('That sandbox service is not connected', 'sandbox_service_not_connected')
+    if (body.service_id !== undefined && (typeof body.service_id !== 'string' || this.host.sandboxServices?.usable(body.service_id, owner) !== true)) fail('That sandbox service is not connected', 'sandbox_service_not_connected')
     if (body.snapshot_id !== undefined && (typeof body.snapshot_id !== 'string' || !/^snap_[0-9a-f]{32}$/.test(body.snapshot_id))) fail('Field "snapshot_id" must be a snapshot id')
     if (body.profile_key !== undefined && (typeof body.profile_key !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(body.profile_key))) fail('Field "profile_key" must be 1 to 64 letters, digits, - or _')
     const input: CreateEnvironmentInput = {
@@ -216,7 +216,7 @@ export class EnvironmentRoutes {
     }
     // Named from here on, so the page can say where a sandbox that is still being made will be.
     if (provider.kind === 'sandbox' && input.service_id === undefined && input.snapshot_id === undefined) {
-      const id = this.host.sandboxServices?.forNew()
+      const id = this.host.sandboxServices?.forNew(owner)
       if (id !== undefined) input.service_id = id
     }
     // A template the provider cannot fully apply is stored, but nothing is provisioned from it: never ignore fields silently.
@@ -377,6 +377,49 @@ export class EnvironmentRoutes {
     json(res, 200, { ...page, data: await Promise.all(page.data.map(async record => this.environmentJson(owner, await this.settleInterrupted(owner, record)))) })
   }
 
+  /** The owner's sandboxes on the connected services that this Agentry did not make: another Agentry with the same key, or the service's own page. */
+  async #madeElsewhere(owner: OwnerId): Promise<WireSandbox[]> {
+    const provider = this.host.sandboxes.get('sandbox') as Partial<AgentrySandboxProvider> | undefined
+    const seen = typeof provider?.overview === 'function' ? await provider.overview(owner) : undefined
+    if (seen === undefined) return []
+    const known = new Set<string>()
+    let making = false
+    let after: string | undefined
+    for (;;) {
+      const page = await this.host.store.environments.list(owner, { limit: 100, order: 'asc', ...(after === undefined ? {} : { after }) })
+      for (const { status, provider_metadata: { sandbox_id: id } } of page.data) {
+        if (id !== undefined) known.add(id)
+        else if (status === 'pending') making = true
+      }
+      if (!page.has_more || page.last_id === null) break
+      after = page.last_id
+    }
+    // While one of ours is being made its id is not known yet: a new one on the service may be that.
+    const recent = Date.now() / 1000 - 15 * 60
+    return [...seen.sandboxes.values()].filter(sandbox => !known.has(sandbox.id) && !(making && sandbox.created_at > recent))
+  }
+
+  async listElsewhere(res: ServerResponse, owner: OwnerId): Promise<void> {
+    json(res, 200, { object: 'list', data: (await this.#madeElsewhere(owner)).map(({ id, name, state, place, created_at }) => {
+      const service = this.host.sandboxServices?.serviceOf(id)
+      return { id, object: 'agent.sandbox', name, state, place, created_at, ...(service === undefined ? {} : { service_id: service }) }
+    }) })
+  }
+
+  /** Use one of those here too. Deleting it here only forgets it: it belongs to where it was made. */
+  async useElsewhere(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const { sandbox_id: id } = await readBody(req)
+    const sandbox = (await this.#madeElsewhere(owner)).find(one => one.id === id)
+    if (sandbox === undefined) return notFound(res, 'sandbox not found')
+    const service = this.host.sandboxServices?.serviceOf(sandbox.id)
+    const record: EnvironmentRecord = {
+      id: `env_${randomUUID().replaceAll('-', '')}`, object: 'environment', provider: 'sandbox', status: 'connected', created_at: Math.floor(Date.now() / 1000),
+      provider_metadata: { sandbox_id: sandbox.id, workspace_directory: sandbox.workspace_path, image: sandbox.image, owner, name: sandbox.name, made_elsewhere: '1', ...(service === undefined ? {} : { service_id: service }) },
+    }
+    await this.host.store.environments.create(owner, record)
+    json(res, 201, await this.environmentJson(owner, record))
+  }
+
   /**
    * Update an environment: `name` (empty clears it) and/or, for a desktop, `desktop_browser` (`chromium` | `chrome` | `edge` |
    * `brave`) and `desktop_firefox` (the extra Firefox app). They are kept in the sandbox's template env and in
@@ -521,7 +564,7 @@ export class EnvironmentRoutes {
     // Snapshots outlive their environment unless the caller asks for them to go too.
     const sandboxId = record.provider_metadata['sandbox_id']
     const snapshotProvider = this.host.snapshotProvider()
-    if (url.searchParams.get('delete_snapshots') === 'true' && sandboxId !== undefined && record.provider === 'sandbox' && snapshotProvider !== undefined) {
+    if (url.searchParams.get('delete_snapshots') === 'true' && record.provider_metadata['made_elsewhere'] !== '1' && sandboxId !== undefined && record.provider === 'sandbox' && snapshotProvider !== undefined) {
       try {
         const api = snapshotProvider.api(owner)
         for (const snap of await api.listSnapshots({ sandbox: sandboxId })) {
@@ -583,7 +626,8 @@ export class EnvironmentRoutes {
     // A coding run in the sandbox ends first, while its subprocess service still exists.
     if (sandboxId !== undefined) await stopSandboxRun(sandboxId)
     if (sandboxId !== undefined) await this.host.sandboxPresets?.evict(sandboxId)
-    await provider.destroy(record)
+    // One made elsewhere stays: it belongs to the Agentry or the page that made it.
+    if (record.provider_metadata['made_elsewhere'] !== '1') await provider.destroy(record)
   }
 
   /** The wire form of an environment: the SDK `agent.environment`, with the resources of its template when it still exists. */

@@ -196,6 +196,7 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
   action?: RoomMessage['action']
   files?: RoomMessage['files']
   page?: RoomMessage['page']
+  screen?: RoomMessage['screen']
 }): Promise<RoomMessage | undefined> {
   if (await getRoom(store, owner, roomId) === undefined) return undefined
   const text = boundBytes(input.text, MESSAGE_MAX_BYTES)
@@ -215,6 +216,7 @@ export async function appendRoomMessage(store: Store, owner: OwnerId, roomId: st
     ...(input.action !== undefined ? { action: input.action } : {}),
     ...(files.length === 0 ? {} : { files }),
     ...(input.page === undefined ? {} : { page: input.page }),
+    ...(input.screen === undefined ? {} : { screen: input.screen }),
     created_at: now(),
   }
   return store.roomMessages.create(owner, message)

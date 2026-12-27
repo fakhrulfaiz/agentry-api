@@ -37,10 +37,17 @@ RUN cd dsh-agents-api && npm pack --pack-destination /opt >/dev/null && mv /opt/
 # without channels needs none), so npm skips them; the image must carry them for Settings > Channels.
 RUN cd dsh-agents-api && node -p "Object.entries(require('./package.json').peerDependencies).filter(([n]) => n === 'chat' || n.startsWith('@chat-adapter/')).map(([n, v]) => n + '@' + v).join(' ')" > /opt/channel-packages
 
+# The plugin that lets Claude Code answer a chat itself (`@agentry/brains`), when it is given:
+#   (cd ../agentry-brains && pnpm build && npm pack --pack-destination dist)
+#   docker build --build-context brains=../agentry-brains/dist ...
+# Without it the image is the same but for that. Claude Code is never in the image: an admin installs it from Agentry.
+FROM scratch AS brains
+
 FROM node:24.19.0-bookworm-slim
 ARG DSH_TAG
+# bubblewrap makes the locked room in which Claude Code answers a chat without a sandbox (docker/README.md).
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates git tini procps \
+ && apt-get install -y --no-install-recommends bubblewrap ca-certificates git tini procps \
  && rm -rf /var/lib/apt/lists/*
 # DeepSeek Harness as published on npm at the pinned version (dsh-v0.3.0-rc.4 -> 0.3.0-rc.4): the
 # built packages only, without the source tree, its dev dependencies and the build toolchain.
@@ -63,6 +70,10 @@ RUN mkdir -p /opt/agentry-plugin && cd /opt/agentry-plugin \
 # The plugin's files import `@deepseek-ai/*` as peers, and Node resolves them from the plugin's own
 # node_modules: point that at DSH's tree so there is one copy of cordis and the providers.
 RUN ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai /opt/agentry-plugin/node_modules/@deepseek-ai
+COPY --from=brains / /tmp/brains/
+RUN set -eu; for f in /tmp/brains/agentry-brains-*.tgz; do [ -f "$f" ] || continue; \
+   to=/opt/agentry-plugin/node_modules/@agentry/brains; mkdir -p "$to"; tar xzf "$f" -C "$to" --strip-components=1; \
+ done; rm -rf /tmp/brains
 COPY --from=build --chown=node:node /opt/office-runtime /opt/office-runtime
 COPY --chown=node:node docker/profile /opt/agentry/profile
 COPY --chown=node:node docker/entrypoint.sh /opt/agentry/entrypoint.sh

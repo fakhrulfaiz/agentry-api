@@ -6,6 +6,8 @@
  * - `POST /agents/coding-tools/{tool}` `{ model }`: the tool's default model (`null` clears); answers the `CodingTool`.
  * - `POST /agents/coding-tools/{tool}/sign-in`: `{ id, url, user_code? }`.
  * - `POST /agents/coding-tools/{tool}/sign-in/complete` `{ id, code? }`: the `CodingTool`, or 202 `{ pending: true }` while a device sign-in waits.
+ * - `POST /agents/coding-tools/{tool}/key` `{ name, key, model? }`: an API key instead of a sign-in, for the agents that take one (`keys`); answers the `CodingTool`.
+ * - `POST /agents/coding-tools/{tool}/install`: 202, download its program to this server; `DELETE`: remove it. Admins only; `server_program` says how it is.
  * - `DELETE /agents/coding-tools/{tool}/sign-in/{id}`: cancel. `DELETE /agents/coding-tools/{tool}`: sign out.
  * - `POST /agents/sessions/{id}/delegations` `{ to, task, new_session?, continue? }`: a direct run (`continue` is a run id of this chat and tool: that run's session goes on); answers the subagent resource.
  * - `POST /agents/sessions/{id}/subagents/{sid}/stop`: stop a helper or a coding run; answers the subagent resource.
@@ -27,7 +29,10 @@ import { SignInError } from '../claude-code/signin.ts'
 import type { SessionIndexRow } from '../store/store.ts'
 import { acpAgent, isCustomToolId, type AcpAgent } from './acp-agents.ts'
 import type { CustomAgents } from './custom-agents.ts'
+import { SANDBOX_ACP, sandboxAdapter } from './acp-sandbox.ts'
 import { ADAPTERS, CODING_TOOL_IDS, type CodingToolId, type PlanWindow } from './adapter.ts'
+import { readKey, type KeyName } from './keys.ts'
+import type { Rooms, ServerProgram } from './room.ts'
 import type { GitIdentity } from './git-identity.ts'
 import { DirectError, startDirect, stopHostRun, type DirectDeps } from './direct.ts'
 import { checkGitIdentity } from './git-identity.ts'
@@ -38,15 +43,29 @@ import { runResource } from './runs.ts'
 import { effectivePreferred, MODEL_NAME, outsideDefault, planOf, readDefaultBrain, toolBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
 import type { SignInRegistry } from './sign-in.ts'
 
+/** The one tool whose program a server keeps for the chats and sign-ins of its people. */
+const SERVER_PROGRAM: CodingToolId = 'claude-code'
+
 /** A coding tool as the web app sees it. */
 export interface CodingTool {
   id: CodingToolId
   name: string
   signed_in: boolean
   /** How the person signs in: paste a code, enter a code on the tool's page, or in the sandbox's terminal. */
-  sign_in: 'code' | 'device' | 'terminal'
+  sign_in: 'code' | 'device' | 'terminal' | 'key'
+  /** Whose API keys it takes, by the variable that holds one (with `sign_in: 'key'` the only way in, else instead of the sign-in), and whether a model has to be named with it. */
+  keys?: readonly KeyName[]
+  needs_model?: boolean
+  /** What is stored is an API key, not a sign-in. */
+  has_key?: true
+  /** Its program on this server, where it can be put there (`POST …/install`). */
+  server_program?: ServerProgram & { can_install: boolean }
   /** Signed in with the person's own login on this computer, for chats that run there (only where the API is on their machine). */
   signed_in_here?: boolean
+  /** As a chat's brain it needs no sandbox on this server (`room.ts`). */
+  without_sandbox?: true
+  /** As a chat's or bot's brain it answers in the chat itself, with the tools, apps and skills of that agent or bot. */
+  in_chat?: true
   /** Epoch seconds of the stored sign-in; `null` when signed out. */
   updated_at: number | null
   /** The default model; `null` for the tool's own. */
@@ -71,6 +90,9 @@ export interface CodingToolsDeps {
   /** The tools the deployment offers, in order (each has an adapter). */
   tools: readonly CodingToolId[]
   secrets: OwnerSecrets
+  /** Whether a tool answers in a chat that has no sandbox. Absent: none does. */
+  withoutSandbox?: (tool: CodingToolId) => Promise<boolean>
+  answersInChat?: (tool: CodingToolId) => boolean
   /** The owner's own ACP agents, listed after the tools above and run on This computer. Absent: none. */
   customAgents?: CustomAgents
   settings: CodingSettings
@@ -87,6 +109,8 @@ export interface CodingToolsDeps {
   /** The tools found on the person's own computer, each with whether its own login works there; absent where the API is not on their machine. */
   hostTools?(): Promise<readonly HostTool[]>
   detectAcp?(tools: readonly CodingToolId[]): Promise<readonly HostTool[]>
+  /** The programs that this server can download for its people; absent where it cannot (the desktop app, not Linux). */
+  programs?: Pick<Rooms, 'state' | 'install' | 'remove'> & { mayChange(owner: OwnerId): boolean }
 }
 
 function fail(res: ServerResponse, status: number, code: string, message: string): void {
@@ -102,6 +126,9 @@ export class CodingToolsApi {
       { method: 'GET', pattern: '/agents/coding-tools', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools', handler: (req, res, _url, _params, p) => this.setPreferred(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools/:tool/sign-in/complete', handler: (req, res, _url, params, p) => this.complete(req, res, params, p.owner) },
+      { method: 'POST', pattern: '/agents/coding-tools/:tool/install', handler: (_req, res, _url, params, p) => this.changeProgram(res, params, p.owner, true) },
+      { method: 'DELETE', pattern: '/agents/coding-tools/:tool/install', handler: (_req, res, _url, params, p) => this.changeProgram(res, params, p.owner, false) },
+      { method: 'POST', pattern: '/agents/coding-tools/:tool/key', handler: (req, res, _url, params, p) => this.setKey(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools/:tool/sign-in', handler: (_req, res, _url, params, p) => this.start(res, params, p.owner) },
       { method: 'DELETE', pattern: '/agents/coding-tools/:tool/sign-in/:sign_in_id', handler: (_req, res, _url, params, p) => this.cancel(res, params, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools/:tool', handler: (req, res, _url, params, p) => this.setModel(req, res, params, p.owner) },
@@ -139,21 +166,31 @@ export class CodingToolsApi {
 
   async #tool(tool: CodingToolId, owner: OwnerId, prefs: CodingPrefs): Promise<CodingTool> {
     const acp = acpAgent(tool)
-    if (acp !== undefined) {
+    // Where the API is not on the person's computer, these run in a sandbox like the others, with a key.
+    const keyed = this.deps.hostTools === undefined ? SANDBOX_ACP.get(tool) : undefined
+    if (acp !== undefined && keyed === undefined) {
       const installed = (await this.#acpTools()).find(found => found.tool === tool)?.path !== undefined
       return { id: tool, name: acp.name, signed_in: installed, sign_in: 'terminal', updated_at: null, model: prefs.models[tool] ?? null, plan: [], plan_seen_at: null, protocol: 'acp', installed, command: acp.command, ...(acp.install === undefined ? {} : { install_command: acp.install }) }
     }
     const status = await this.deps.secrets.status(owner, codingSecret(tool))
+    const keys = keyed?.acp.keys ?? ADAPTERS.get(tool)?.keys
+    const hasKey = keyed === undefined && keys !== undefined && status.configured && readKey(keys, await this.deps.secrets.get(owner, codingSecret(tool)).catch(() => undefined)) !== undefined
     const here = (await this.deps.hostTools?.().catch(() => []))?.find(found => found.tool === tool)
     return {
       id: tool,
-      name: ADAPTERS.get(tool)?.name ?? tool,
+      name: sandboxAdapter(tool)?.name ?? tool,
       signed_in: status.configured,
+      ...(await this.deps.withoutSandbox?.(tool) === true ? { without_sandbox: true as const } : {}),
+      ...(this.deps.answersInChat?.(tool) === true ? { in_chat: true as const } : {}),
       ...(here === undefined ? {} : { installed: here.path !== undefined, signed_in_here: here.signedIn }),
-      sign_in: this.deps.signIns.get(tool)?.kind ?? 'terminal',
+      sign_in: keyed === undefined ? this.deps.signIns.get(tool)?.kind ?? 'terminal' : 'key',
+      ...(keys === undefined ? {} : { keys }),
+      ...(keyed === undefined ? {} : { needs_model: keyed.acp.needsModel === true }),
+      ...(hasKey ? { has_key: true as const } : {}),
+      ...(tool !== SERVER_PROGRAM || this.deps.programs === undefined ? {} : { server_program: { ...this.deps.programs.state(tool), can_install: this.deps.programs.mayChange(owner) } }),
       updated_at: status.updated_at,
       model: prefs.models[tool] ?? null,
-      ...planOf(prefs, tool),
+      ...(hasKey ? { plan: [], plan_seen_at: null } : planOf(prefs, tool)),
     }
   }
 
@@ -252,7 +289,7 @@ export class CodingToolsApi {
         return
       }
       if (!(await this.signedIn(owner)).includes(wanted as CodingToolId)) {
-        fail(res, 409, 'not_signed_in', `Sign in to ${ADAPTERS.get(wanted as CodingToolId)?.name ?? wanted as string} first.`)
+        fail(res, 409, 'not_signed_in', `Sign in to ${sandboxAdapter(wanted as CodingToolId)?.name ?? wanted as string} first.`)
         return
       }
     }
@@ -269,9 +306,60 @@ export class CodingToolsApi {
       badRequest(res, 'model must be null or a model name (letters, digits, . _ : / @ - and no spaces)')
       return
     }
+    if (model === null && this.deps.hostTools === undefined && SANDBOX_ACP.get(tool)?.acp.needsModel === true) {
+      badRequest(res, `${sandboxAdapter(tool)?.name ?? tool} needs a model`)
+      return
+    }
     if (this.#secretsOff(res)) return
     const prefs = await this.deps.settings.write(owner, { model: { tool, model: model === null ? null : model.trim() } })
     json(res, 200, await this.#tool(tool, owner, prefs))
+  }
+
+  async setKey(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined || this.#secretsOff(res)) return
+    const acp = this.deps.hostTools === undefined ? SANDBOX_ACP.get(tool)?.acp : undefined
+    const keys = acp?.keys ?? ADAPTERS.get(tool)?.keys
+    if (keys === undefined) {
+      fail(res, 409, 'no_key', `${sandboxAdapter(tool)?.name ?? tool} does not take a key here.`)
+      return
+    }
+    const body = await readBody(req)
+    const [name, key, model] = [body['name'], typeof body['key'] === 'string' ? body['key'].trim() : '', body['model']]
+    if (!keys.some(one => one.env === name)) {
+      badRequest(res, `name must be one of: ${keys.map(one => one.env).join(', ')}`)
+      return
+    }
+    if (!/^[\x21-\x7e]{8,1000}$/u.test(key)) {
+      badRequest(res, 'key must be an API key: 8 to 1000 characters without spaces')
+      return
+    }
+    if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL_NAME.test(model.trim())) || acp?.needsModel === true && typeof model !== 'string') {
+      badRequest(res, `model must be a model name (letters, digits, . _ : / @ - and no spaces)${acp?.needsModel === true ? `; ${sandboxAdapter(tool)?.name ?? tool} needs one` : ''}`)
+      return
+    }
+    await this.deps.secrets.set(owner, codingSecret(tool), JSON.stringify({ env: name, value: key }))
+    // Its plan windows, if any, were of the sign-in that the key replaces; the model chosen for that still counts.
+    if (acp === undefined) await this.deps.settings.clearPlan(owner, tool)
+    const prefs = acp === undefined && typeof model !== 'string' ? await this.deps.settings.read(owner) : await this.deps.settings.write(owner, { model: { tool, model: typeof model === 'string' ? model.trim() : null } })
+    json(res, 200, await this.#tool(tool, owner, prefs))
+  }
+
+  async changeProgram(res: ServerResponse, params: Record<string, string>, owner: OwnerId, install: boolean): Promise<void> {
+    const tool = this.#pathTool(res, params)
+    if (tool === undefined) return
+    const { programs } = this.deps
+    if (tool !== SERVER_PROGRAM || programs === undefined) {
+      fail(res, 409, 'not_installable', `${sandboxAdapter(tool)?.name ?? tool} cannot be installed on this server.`)
+      return
+    }
+    if (!programs.mayChange(owner)) {
+      fail(res, 403, 'admin_only', 'Only an admin can change what is installed on this server.')
+      return
+    }
+    if (install) programs.install(tool)
+    else await programs.remove(tool)
+    json(res, install ? 202 : 200, await this.#tool(tool, owner, await this.deps.settings.read(owner)))
   }
 
   async start(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -279,7 +367,7 @@ export class CodingToolsApi {
     if (tool === undefined || this.#secretsOff(res)) return
     const flow = this.deps.signIns.get(tool)
     if (flow === undefined) {
-      fail(res, 409, 'sign_in_in_terminal', `${ADAPTERS.get(tool)?.name ?? tool} signs in inside the sandbox's terminal.`)
+      fail(res, 409, 'sign_in_in_terminal', `${sandboxAdapter(tool)?.name ?? tool} signs in inside the sandbox's terminal.`)
       return
     }
     try {
@@ -294,7 +382,7 @@ export class CodingToolsApi {
     if (tool === undefined || this.#secretsOff(res)) return
     const flow = this.deps.signIns.get(tool)
     if (flow === undefined) {
-      fail(res, 409, 'sign_in_in_terminal', `${ADAPTERS.get(tool)?.name ?? tool} signs in inside the sandbox's terminal.`)
+      fail(res, 409, 'sign_in_in_terminal', `${sandboxAdapter(tool)?.name ?? tool} signs in inside the sandbox's terminal.`)
       return
     }
     const body = await readBody(req)
@@ -364,6 +452,10 @@ export class CodingToolsApi {
       badRequest(res, 'Field "new_session" must be true or false')
       return
     }
+    if (body['brain'] !== undefined && typeof body['brain'] !== 'boolean') {
+      badRequest(res, 'Field "brain" must be true or false')
+      return
+    }
     const model = body['model']
     if (model !== undefined && model !== null && (typeof model !== 'string' || !MODEL_NAME.test(model))) {
       badRequest(res, 'Field "model" must be a model id or null')
@@ -393,7 +485,7 @@ export class CodingToolsApi {
     const brain = typeof model === 'string' ? undefined : own ?? toolBrain((await this.deps.settings.read(owner).catch(() => undefined))?.default_brain)
     const runModel = typeof model === 'string' ? model : brain?.tool === to && typeof brain.model === 'string' ? brain.model : undefined
     try {
-      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
+      const run = await startDirect(this.deps.direct, { owner, sessionId, to: to as CodingToolId, task, newSession: body['new_session'] === true, ...(body['brain'] === true ? { brain: true } : {}), ...(runModel === undefined ? {} : { model: runModel }), ...(continued === undefined ? {} : { continueRunId: continued }) })
       json(res, 200, runResource(run))
     } catch (error: unknown) {
       if (error instanceof DirectError) fail(res, error.status, error.code, error.message)

@@ -59,6 +59,8 @@ export interface AcpRunInput {
   cwd: string
   /** A model id or name to select when the agent offers a model choice in its session config options; otherwise ignored. */
   model?: string | undefined
+  /** The key is billed by use: a model the agent does not have ends the run instead of running on another. */
+  strictModel?: boolean | undefined
   /** MCP servers for the agent (the chat's browser); the ones its advertised capabilities cannot use are left out. */
   mcpServers?: readonly AcpMcpSpec[] | undefined
   /** The agent's own session id from an earlier run to continue (`session/resume`, else `session/load`). */
@@ -162,6 +164,21 @@ export function acpMcpServers(specs: readonly AcpMcpSpec[] | undefined, caps: { 
   return out
 }
 
+/** A model of an agent that offers them beside its options (`models` of `session/new`, chosen with `session/set_model`). */
+interface AcpModel { id: string; name: string; current: boolean }
+
+function modelsOf(session: unknown): AcpModel[] {
+  const state = object(object(session)?.['models'])
+  const rows = Array.isArray(state?.['availableModels']) ? state['availableModels'] as unknown[] : []
+  return rows.flatMap((row) => { const id = text(object(row)?.['modelId']); return id === '' ? [] : [{ id, name: text(object(row)?.['name']), current: id === state?.['currentModelId'] }] })
+}
+
+/** By id, by name, or by id without the maker in front (`openrouter/x/y`, `openrouter:x/y`). */
+function matchModel<T extends { id: string; name: string }>(list: readonly T[], wanted: string): T | undefined {
+  const is = (value: string): boolean => value.toLowerCase() === wanted
+  return list.find(one => is(one.id)) ?? list.find(one => is(one.name)) ?? list.find(one => is(one.id.replace(/^[a-z0-9-]+[/:]/iu, '')))
+}
+
 /** @returns the id and value of the model option to set for `model` (its value id or its name, any case), or `undefined`. */
 export function pickModelOption(options: readonly SessionConfigOption[] | null | undefined, model: string): { configId: string; value: string } | undefined {
   const wanted = model.trim().toLowerCase()
@@ -169,10 +186,16 @@ export function pickModelOption(options: readonly SessionConfigOption[] | null |
   for (const option of options ?? []) {
     if (option.type !== 'select' || (option.category !== 'model' && option.id !== 'model')) continue
     const flat = option.options.flatMap(entry => 'options' in entry ? entry.options : [entry])
-    const hit = flat.find(entry => entry.value.toLowerCase() === wanted) ?? flat.find(entry => entry.name.toLowerCase() === wanted)
+    const hit = matchModel(flat.map(entry => ({ id: entry.value, name: entry.name, entry })), wanted)?.entry
     if (hit !== undefined) return hit.value === option.currentValue ? undefined : { configId: option.id, value: hit.value }
   }
   return undefined
+}
+
+/** Whether the agent's options hold the model (also as the one in use), or it does not say which it has. */
+function hasModel(options: readonly SessionConfigOption[] | null | undefined, model: string): boolean {
+  const flat = (options ?? []).flatMap(option => option.type === 'select' && (option.category === 'model' || option.id === 'model') ? option.options.flatMap(entry => 'options' in entry ? entry.options : [entry]) : [])
+  return flat.length === 0 || matchModel(flat.map(entry => ({ id: entry.value, name: entry.name })), model.trim().toLowerCase()) !== undefined
 }
 
 /** @returns whether an error from the agent is the protocol's "authentication required" (code -32000). */
@@ -359,14 +382,20 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
   try {
     const hello = await Promise.race([remote.request(methods.agent.initialize, { protocolVersion: PROTOCOL_VERSION, clientCapabilities: {} }), failed, dropped])
     const caps = hello.agentCapabilities
-    const mcpServers = acpMcpServers(input.mcpServers, caps?.mcpCapabilities)
+    const mcpServers = acpMcpServers(input.mcpServers, agent.takesHttp === true ? { http: true } : caps?.mcpCapabilities)
     let options: readonly SessionConfigOption[] | null | undefined
+    let models: AcpModel[] = []
     const open = async (): Promise<string> => {
       if (input.resume !== undefined) {
         try {
           if (caps?.sessionCapabilities?.resume !== undefined && caps.sessionCapabilities.resume !== null) {
-            const resumed = await Promise.race([remote.request(methods.agent.session.resume, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped])
-            options = resumed.configOptions
+            // Some repeat the earlier messages here too.
+            loading = true
+            try {
+              const resumed = await Promise.race([remote.request(methods.agent.session.resume, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped])
+              options = resumed.configOptions
+              models = modelsOf(resumed)
+            } finally { loading = false }
             return input.resume
           }
           if (caps?.loadSession === true) {
@@ -374,6 +403,7 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
             try {
               const loaded = await Promise.race([remote.request(methods.agent.session.load, { sessionId: input.resume, cwd: input.cwd, mcpServers }), failed, dropped])
               options = loaded.configOptions
+              models = modelsOf(loaded)
             } finally { loading = false }
             return input.resume
           }
@@ -384,14 +414,28 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
       }
       const created = await Promise.race([remote.request(methods.agent.session.new, { cwd: input.cwd, mcpServers }), failed, dropped])
       options = created.configOptions
-      return created.sessionId
+      models = modelsOf(created)
+        return created.sessionId
     }
     sessionId = await open()
     input.sink.session(sessionId)
     const modelOption = input.model === undefined ? undefined : pickModelOption(options, input.model)
     if (modelOption !== undefined) {
-      // A model the agent refuses is not a reason to fail the task: it runs on its own default.
+      // On this computer: a model the agent refuses is not a reason to fail the task: it runs on its own default.
       await Promise.race([remote.request(methods.agent.session.setConfigOption, { sessionId, configId: modelOption.configId, value: modelOption.value }), failed, dropped]).catch((error: unknown) => { if (exited) throw error })
+    } else if (input.model !== undefined && models.length > 0) {
+      const hit = matchModel(models, input.model.trim().toLowerCase())
+      // Its list is a selection; it knows itself whether it has another one.
+      if (hit?.current !== true) {
+        await Promise.race([remote.request('session/set_model', { sessionId, modelId: hit?.id ?? input.model }), failed, dropped]).catch((error: unknown) => { if (exited || input.strictModel === true) throw error })
+        // Hermes starts anew with the other model, without the servers it was given: opening the session once more brings them back.
+        if (mcpServers.length > 0 && caps?.sessionCapabilities?.resume !== undefined && caps.sessionCapabilities.resume !== null) {
+          loading = true
+          try { await Promise.race([remote.request(methods.agent.session.resume, { sessionId, cwd: input.cwd, mcpServers }), failed, dropped]) } finally { loading = false }
+        }
+      }
+    } else if (input.model !== undefined && input.strictModel === true && !hasModel(options, input.model)) {
+      return { outcome: { ok: false, answer: '', failure: 'other', detail: `${name} has no model "${input.model}" for this key.` }, exitCode: await finish() }
     }
     if (cancelled) throw new Error('cancelled before the prompt')
     const done = await Promise.race([remote.request(methods.agent.session.prompt, { sessionId, prompt: [{ type: 'text', text: input.task }] }), failed, dropped])

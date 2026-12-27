@@ -9,6 +9,7 @@
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { isBotAgent } from './agent-kind.ts'
+import { COMMAND_REFUSED, isCommand } from './host-commands.ts'
 import { callMcpTool, testMcpServer, type McpCallResult, type McpTestResult } from './mcp-test.ts'
 import { missingMessage, resolveTool } from './mcp-vault-refs.ts'
 import { AgentsApiMcpConfigError, normalizeServerName, validateMcpTool } from './mount-mcp-tools.ts'
@@ -269,8 +270,10 @@ export async function detachServer(store: Store, owner: OwnerId, id: string): Pr
 /**
  * Connect to a transport with `{{vault.NAME}}` references resolved from the agent's granted secrets (or every secret of the
  * owner without an agent), list its tools and disconnect.
+ * @param mayRunHere - whether this owner may start a program on this machine (a transport that is a command).
  */
-export async function testTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown): Promise<McpTestResult> {
+export async function testTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown, mayRunHere: boolean): Promise<McpTestResult> {
+  if (!mayRunHere && isCommand(transport)) return { ok: false, error: { code: 'command_failed', message: COMMAND_REFUSED } }
   const granted = vault.enabled ? agentId === undefined ? await vault.all(owner) : await vault.granted(owner, agentId) : []
   const probe: OAIMcpTool = { type: 'mcp', server_label: 'test', transport: transport as OAIMcpTool['transport'] }
   const resolved = typeof probe.transport === 'object' && probe.transport !== null ? resolveTool(probe, new Map(granted.map(secret => [secret.name, secret.value]))) : { tool: probe }
@@ -281,7 +284,8 @@ export async function testTransport(vault: Vault, owner: OwnerId, agentId: strin
 }
 
 /** Resolve vault refs and call one tool on a transport. */
-export async function callTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown, tool: string, args: Record<string, unknown>, timeoutMs?: number): Promise<McpCallResult> {
+export async function callTransport(vault: Vault, owner: OwnerId, agentId: string | undefined, transport: unknown, tool: string, args: Record<string, unknown>, mayRunHere: boolean, timeoutMs?: number): Promise<McpCallResult> {
+  if (!mayRunHere && isCommand(transport)) return { ok: false, error: { code: 'command_failed', message: COMMAND_REFUSED } }
   const granted = vault.enabled ? agentId === undefined ? await vault.all(owner) : await vault.granted(owner, agentId) : []
   const probe: OAIMcpTool = { type: 'mcp', server_label: 'test', transport: transport as OAIMcpTool['transport'] }
   const resolved = typeof probe.transport === 'object' && probe.transport !== null ? resolveTool(probe, new Map(granted.map(secret => [secret.name, secret.value]))) : { tool: probe }
@@ -292,8 +296,8 @@ export async function callTransport(vault: Vault, owner: OwnerId, agentId: strin
 }
 
 /** Call one tool on a registry server. */
-export async function callServer(vault: Vault, owner: OwnerId, record: McpServerRecord, tool: string, args: Record<string, unknown>, agentId?: string, timeoutMs?: number): Promise<McpCallResult> {
-  return await callTransport(vault, owner, agentId, record.transport, tool, args, timeoutMs)
+export async function callServer(vault: Vault, owner: OwnerId, record: McpServerRecord, tool: string, args: Record<string, unknown>, mayRunHere: boolean, agentId?: string, timeoutMs?: number): Promise<McpCallResult> {
+  return await callTransport(vault, owner, agentId, record.transport, tool, args, mayRunHere, timeoutMs)
 }
 
 /** The tools of a test result in the stored form. */
@@ -302,8 +306,8 @@ export function toolsOfTest(result: McpTestResult & { ok: true }): McpServerTool
 }
 
 /** Test a registry server and store what the test found on it. */
-export async function testServer(store: Store, vault: Vault, owner: OwnerId, record: McpServerRecord, agentId?: string): Promise<{ result: McpTestResult; record: McpServerRecord }> {
-  const result = await testTransport(vault, owner, agentId, record.transport)
+export async function testServer(store: Store, vault: Vault, owner: OwnerId, record: McpServerRecord, mayRunHere: boolean, agentId?: string): Promise<{ result: McpTestResult; record: McpServerRecord }> {
+  const result = await testTransport(vault, owner, agentId, record.transport, mayRunHere)
   const at = Math.floor(Date.now() / 1000)
   const next: McpServerRecord = result.ok
     ? { ...record, tools: toolsOfTest(result), last_test: { ok: true, tools_count: result.tools.length, at }, updated_at: at }

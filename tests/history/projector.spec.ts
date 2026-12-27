@@ -279,6 +279,13 @@ describe('WireProjector', () => {
     expect(projector.lastActiveAt).toBe(100)
   })
 
+  it('a finished message says in its event when its step ran, as the saved item does', () => {
+    const projector = foldSession(base(), [logEvent('turn/start', { turn: 1 }, 1), logEvent('step/start', { turn: 1, step: 1 }, 2), { ...assistant(3), data: { ...assistant(3).data as object, turn: 1, step: 1 } } as SessionEvent])
+    const done = projector.frames.map(frame => frame.event).findLast(event => event.type === 'agent.session.turn.item.done') as { item: { timing?: { started_at_ms?: number } } }
+    expect(done.item.timing?.started_at_ms).toBeTypeOf('number')
+    expect(done.item.timing).toEqual((projector.items.at(-1) as { timing?: unknown }).timing)
+  })
+
   it('turn/end without an open turn only returns the session to idle', () => {
     const projector = foldSession(base(), [logEvent('turn/end', { reason: { kind: 'completed' } }, 1)])
     expect(types(projector)).toEqual(['agent.session.created', 'agent.session.idle'])

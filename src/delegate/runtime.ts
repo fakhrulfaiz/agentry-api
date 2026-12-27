@@ -33,10 +33,13 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   // DSH appends `approval/policy: never` to every delegated child during setup.
   // `agent/created` runs after that, once the child is announced, so asking is
   // possible here and the existing approval bridge can route it to the parent.
+  // One setup serves every child that works for this agent at the time, so the words are registered once.
+  let isTold = false
   ctx.on('agent/created', ({ agent }) => {
     setApprovalPolicy(agent.session, 'ask')
     setHelperAgent(agent.session.id, config.agentId)
-    if (ctx.get('systemPrompt') !== undefined) {
+    if (!isTold && ctx.get('systemPrompt') !== undefined) {
+      isTold = true
       ctx.systemPrompt.context({
         name: 'subagent:delegation',
         order: ctx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),

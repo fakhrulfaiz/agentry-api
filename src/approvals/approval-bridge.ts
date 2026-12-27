@@ -114,6 +114,8 @@ export interface ExternalApproval {
   input?: unknown
   /** The request changes files inside the session's folder (the `edits` level lets it through). */
   inWorkspace?: boolean | undefined
+  /** Nobody watches this run: what is not allowed already is `unavailable`, not asked. */
+  unattended?: boolean | undefined
   signal?: AbortSignal | undefined
 }
 
@@ -409,6 +411,7 @@ export function installApprovalBridge(ctx: Context, deps: ApprovalBridgeDeps): A
           return 'allowed-once'
         }
       }
+      if (request.unattended === true) return 'unavailable'
       const keys = info.alwaysAsk ? undefined : info.keys
       return new Promise<ApprovalOutcome>((resolve) => {
         add(sessionId, {

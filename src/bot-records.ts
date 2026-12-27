@@ -159,6 +159,7 @@ export async function evolveAgentToBot(store: Store, owner: OwnerId, input: {
     ...(source.skills !== undefined ? { skills: source.skills } : {}),
     ...(source.browser !== undefined ? { browser: source.browser } : {}),
     ...(source.screen !== undefined ? { screen: source.screen } : {}),
+    ...(source.computers !== undefined ? { computers: source.computers } : {}),
     ...(source.learning !== undefined ? { learning: source.learning } : {}),
     ...(source.runs_on !== undefined ? { runs_on: source.runs_on } : {}),
     ...(source.hand_over_coding !== undefined ? { hand_over_coding: source.hand_over_coding } : {}),

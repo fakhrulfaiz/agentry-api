@@ -29,6 +29,8 @@ export interface BotMounters {
   readonly toolNames: readonly string[]
   /** A bot's own prompt context: who it is, who it can ask, the room, its computer. */
   mountContext(agentCtx: Context, input: BotContextInput): Promise<void>
+  /** The same context for an agent that answers as the bot and has its own prompt: `said` is the chat so far, without what waits for an answer. */
+  brief(input: BotContextInput): Promise<{ about: string[]; said: string | undefined }>
   /** The evolution tools only the internal maker session has. */
   mountMakerTools(scopeCtx: Context, input: BotMakerInput): void
 }

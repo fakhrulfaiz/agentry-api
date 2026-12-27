@@ -2,6 +2,7 @@
 
 import type { Call } from '../on-demand-tools.ts'
 import type { ApprovalLevels } from './approval-levels.ts'
+import type { AgentSetupHost } from '../agent-setup.ts'
 import type { Vault } from '../secrets/vault.ts'
 import type { ServerResponse } from 'node:http'
 import type { Context } from '@deepseek-ai/cordis'
@@ -88,6 +89,8 @@ export interface GatewayHost {
   readonly attachedStore: Store | undefined
   readonly allowedDesktopBrowsers: () => Promise<readonly string[]>
   readonly browserBridgePath: string | undefined
+  /** Whether this owner may start programs of their own on this machine (`host-commands.ts`). */
+  readonly mayRunHere: (owner: OwnerId) => boolean
   readonly browserDefault: BrowserMode
   readonly browserLive: BrowserLiveHub
   readonly browserProbes: Map<string, Promise<boolean>>
@@ -113,6 +116,10 @@ export interface GatewayHost {
   readonly defaultModelName: () => string
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   readonly outside: SelfContained
+  /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `@agentry/brains`. */
+  readonly chatBrains: ReadonlySet<string>
+  /** Whether such an agent has a place to work in this environment: a sandbox, or a room on the server for a chat without one. */
+  readonly brainPlace: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, isBotChat?: boolean) => Promise<boolean>
   /** The outside agent the owner's default names, if it names one. */
   readonly defaultRunsOn: (owner: OwnerId) => Promise<OutsideDefault | undefined>
   /** The agent, on the owner's default when it is one that follows it and has not chosen where it runs. */
@@ -146,6 +153,7 @@ export interface GatewayHost {
   readonly ownerSecrets: OwnerSecrets
   /** The owner's Vault of keys and tokens for agents. */
   readonly vault: Vault
+  readonly isWithoutSecrets: NonNullable<AgentSetupHost['isWithoutSecrets']>
   readonly pendingBySession: Map<string, PendingFunctionCalls>
   readonly providerOr400: (res: ServerResponse, record: EnvironmentRecord) => SandboxProvider | undefined
   readonly provisionEnvironment: (owner: OwnerId, raw: Record<string, unknown>, inline?: EnvironmentTemplateConfig, opts?: { background?: boolean; metadata?: Record<string, string>; }) => Promise<SdkEnvironment>
@@ -160,6 +168,7 @@ export interface GatewayHost {
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
   readonly sandboxOfSession: (owner: OwnerId, sessionId: string) => Promise<{ provider: AgentrySandboxProvider; record: EnvironmentRecord; } | undefined>
   readonly sandboxServices: import('../sandbox/services.ts').SandboxServices | undefined
+  readonly directComputers: import('../computers/direct.ts').DirectComputers
   /** @throws AgentsApiRequestError 409 when the sandbox service of an environment is not connected (any more). */
   readonly requireService: (record: EnvironmentRecord) => void
   readonly computerServices: import('../bot-computer.ts').ComputerServices | undefined

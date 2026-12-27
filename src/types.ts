@@ -256,7 +256,7 @@ export interface OAIAgent {
   /** Agentry extension: when true the agent does not write code: its file-writing and command tools are removed and it hands coding to the coding tool the owner chose ("Hand over all coding"); absent is false. */
   hand_over_coding?: boolean
   /** Agentry extension: the coding tool that is this agent's or bot's brain (`{ tool, model? }`, for example `{ tool: 'codex', model: null }`; a null model is the tool's own); every plain message goes to it as `@tool message`. Absent or null: Agentry's own loop. */
-  brain?: { tool: string; model?: string | null } | null
+  brain?: { tool: string; model?: string | null; in_chat?: boolean } | null
   /** Agentry extension: the outside agent this one runs on (`<provider>/<id>` from `GET /agents/harnesses`); `model` is then that agent's own model, null for its default. Null: Agentry's own loop on purpose. Absent: not chosen. Not together with `brain`. */
   runs_on?: string | null
   /** Agentry extension: skill selection; see `AgentSkillSelection`. */
@@ -265,6 +265,8 @@ export interface OAIAgent {
   browser?: boolean | null
   /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
   screen?: boolean | null
+  /** Agentry extension: the person's own computers, by the windows they share in Agentry Link: `look` reads them, `use` also clicks and types. Asked first in each chat. Absent, `null` or `off`: no such tools. */
+  computers?: 'off' | 'look' | 'use' | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -316,6 +318,8 @@ export interface BotProfile {
   /** Agentry mascot face design. */
   mascot_face?: BotMascotFace
   presence: BotPresence
+  /** The server this bot was moved to; it is paused here. */
+  moved_to?: string
   /** `null` means every bot of this owner; otherwise an explicit allow-list. */
   contact_scope: string[] | null
   /** Sandbox environment the bot works in; `null` or absent runs on this server. */
@@ -435,6 +439,12 @@ export interface RoomPage {
   title?: string
 }
 
+/**
+ * The screen the person has open beside the chat, chosen for the bot to work on: the bot's own desktop, or a window that
+ * they share from their own computer.
+ */
+export type RoomScreen = { kind: 'desktop' } | { kind: 'window'; window: string; title?: string; computer?: string }
+
 /** One durable line in a room transcript. */
 export interface RoomMessage {
   id: string
@@ -459,6 +469,8 @@ export interface RoomMessage {
   files?: RoomFile[]
   /** On a user line: the page it was sent from. */
   page?: RoomPage
+  /** On a user line: the screen that was chosen when it was sent. */
+  screen?: RoomScreen
   /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
   queued?: boolean
   created_at: string
@@ -503,6 +515,8 @@ export interface CreateAgentParams {
   browser?: boolean | null
   /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
   screen?: boolean | null
+  /** Agentry extension: the person's own computers, by the windows they share in Agentry Link: `look` reads them, `use` also clicks and types. Asked first in each chat. Absent, `null` or `off`: no such tools. */
+  computers?: 'off' | 'look' | 'use' | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -549,6 +563,8 @@ export interface UpdateAgentParams {
   browser?: boolean | null
   /** Agentry extension: this computer's screen (desktop app, chats on This computer only): true lets the agent see and act in the person's apps, asked first in each chat. Absent or `null` is off. */
   screen?: boolean | null
+  /** Agentry extension: the person's own computers, by the windows they share in Agentry Link: `look` reads them, `use` also clicks and types. Asked first in each chat. Absent, `null` or `off`: no such tools. */
+  computers?: 'off' | 'look' | 'use' | null
   /** Agentry extension: learning from chats (skills and notes the agent proposes); absent is everything off. Needs the server's self-learning plugin. */
   learning?: AgentLearning | null
   host_tools?: OAIHostToolsConfig | null
@@ -719,6 +735,8 @@ export interface UpdateSessionParams {
     model?: string | null
     /** Only the value the chat already has: a chat stays where it runs. */
     runs_on?: string | null
+    /** Another brain for a chat whose brain answers in the chat itself (`brain.in_chat`); null is Agentry's own loop. */
+    brain?: { tool: string; model?: string | null } | null
     reasoning?: { effort?: ReasoningEffort | null }
     service_tier?: ServiceTier | null
   }
@@ -791,6 +809,8 @@ export interface OAIMessageItem {
   usage?: OAITokenUsage
   /** Agentry extension: see `OAIItemTiming`. */
   timing?: OAIItemTiming
+  /** Agentry extension: a coding run's items only: the call (`call_id`) that started the agent's own helper this belongs to. */
+  parent_call_id?: string
 }
 
 /**
@@ -820,6 +840,8 @@ export interface OAIFunctionCallItem {
   step?: number
   /** Agentry extension: see `OAIItemTiming`. */
   timing?: OAIItemTiming
+  /** Agentry extension: a coding run's items only: the call (`call_id`) that started the agent's own helper this belongs to. */
+  parent_call_id?: string
 }
 
 /** Saved function-call result. */
@@ -837,6 +859,8 @@ export interface OAIFunctionCallOutputItem {
   images?: OAIOutputImagePart[]
   /** Agentry extension: see `OAIItemTiming`. */
   timing?: OAIItemTiming
+  /** Agentry extension: a coding run's items only: the call (`call_id`) that started the agent's own helper this belongs to. */
+  parent_call_id?: string
 }
 
 /** Agentry extension: one image a tool returned, served by `GET /agents/files/{file_id}/content`. */

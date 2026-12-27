@@ -32,10 +32,14 @@ import { validateMountableTools } from '../mount-function-tools.ts'
 import { AgentsApiMcpConfigError } from '../mount-mcp-tools.ts'
 import { builtinAgent } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { validateBrainField } from '../coding/hand-over.ts'
+import { validateComputersField } from '../computers/computers.ts'
 import { PendingFunctionCalls } from '../pending-function-calls.ts'
 import { type AttachedFiles } from '../files/ingest.ts'
 import { frameSseId, WireProjector, type ProjectionBase } from '../history/projector.ts'
 import { runsOutside } from '../self-contained.ts'
+import { isBotAgent } from '../agent-kind.ts'
+import { settleChatBrain } from '../coding/chat-brain.ts'
 import { NO_STORED_CONFIG } from '../recovery.ts'
 import { baseOf, configOf } from '../session-resource.ts'
 import { resolveProjectDefaults } from '../session-project.ts'
@@ -102,7 +106,7 @@ function wantsHostedEnvironment(environment: OAIOpenAIHostedEnvironment): boolea
 
 /** Creating, provisioning, setting up and resuming sessions. */
 export class SessionCreate {
-  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'requireService' | 'features' | 'activeProject' | 'attachFiles' | 'buildAgentSetup' | 'ctx' | 'defaultModelName' | 'defaultRunsOn' | 'chatBrains' | 'brainPlace' | 'outside' | 'withDefault' | 'standInModel' | 'discardSession' | 'handles' | 'history' | 'ingest' | 'inlineFileRefs' | 'pendingBySession' | 'recordStatus' | 'resuming' | 'sandboxEnvironmentOf' | 'toolsConfig' | 'sandboxPresets' | 'sandboxes' | 'sessionPayload' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'templateFor' | 'triggerTurn' | 'usage' | 'workspacesRoot'>) {}
 
   async createSession(req: IncomingMessage, res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
     const body = await readBody(req) as unknown as CreateSessionParams
@@ -112,7 +116,9 @@ export class SessionCreate {
     try {
       fileIds = fileIdsFromInput(body.input)
       await this.host.ingest.validate(owner, fileIds)
-      if ((userText !== undefined && userText !== '') || fileIds.length > 0) {
+      // A brain that answers in the chat does so on the person's own plan.
+      const onOwnPlan = body.agent?.brain != null && this.host.chatBrains.has(body.agent.brain.tool) && (body.environment?.type === 'sandbox' || await this.host.brainPlace(owner, body.environment))
+      if (!onOwnPlan && ((userText !== undefined && userText !== '') || fileIds.length > 0)) {
         // A new chat is refused up front when a limit is reached, before anything is created.
         const saved = typeof body.agent_id === 'string' && body.agent_id !== '' ? body.agent_id : null
         await this.host.usage.assertCanStart({ owner, agentId: saved, botId: body.metadata?.['bot_id'] ?? null })
@@ -229,7 +235,7 @@ export class SessionCreate {
     if (serversError !== undefined) throw new AgentsApiRequestError(serversError, 400, 'bad_request')
     const withTools = withChatTools(await this.resolveSessionAgent(body, owner), body)
     // The chat's own server list replaces the agent's for this chat (stored in the session's config, so a resume mounts the same).
-    const resolved = body.mcp_servers == null ? withTools : { ...withTools, mcp_servers: [...body.mcp_servers] }
+    let resolved = body.mcp_servers == null ? withTools : { ...withTools, mcp_servers: [...body.mcp_servers] }
     const refusal = background?.files === true ? this.host.outside.refusal(resolved, 'files') : undefined
     if (refusal !== undefined) throw refusal
     const toolError = validateMountableTools(resolved.tools)
@@ -239,6 +245,10 @@ export class SessionCreate {
     const browserError = validateBrowserField(resolved.browser)
     if (browserError) throw new AgentsApiRequestError(browserError, 400, 'bad_request')
     if (resolved.screen !== undefined && resolved.screen !== null && typeof resolved.screen !== 'boolean') throw new AgentsApiRequestError('screen must be a boolean or null', 400, 'bad_request')
+    const computersError = validateComputersField(resolved.computers)
+    if (computersError) throw new AgentsApiRequestError(computersError, 400, 'bad_request')
+    const brainError = (resolved.brain as unknown) === 'default' ? 'Leave "agent.brain" out to follow the default' : validateBrainField(resolved.brain)
+    if (brainError) throw new AgentsApiRequestError(brainError, 400, 'bad_request')
 
     const sessionId = SessionId(`sess_${randomUUID().replaceAll('-', '')}`)
     let cwd: string
@@ -251,6 +261,7 @@ export class SessionCreate {
       if (error instanceof AgentsApiRequestError) throw error
       throw new AgentsApiRequestError(errorMessage(error), 400, 'bad_request')
     }
+    resolved = settleChatBrain(resolved, { mounted: this.host.chatBrains, hasPlace: resolved.brain != null && await this.host.brainPlace(owner, environment, isBotAgent(resolved) || body.metadata?.['bot_id'] !== undefined) })
     assertChatModel(await this.host.store.modelKinds.all(), this.host.outside.modelId(resolved))
     const agentOptions = await this.agentOptionsFor(resolved)
     if (resolved.reasoning?.effort != null) {
@@ -495,7 +506,7 @@ export class SessionCreate {
       this.host.handles.set(row.id, handle)
       this.host.pendingBySession.set(row.id, pending)
     } catch (error: unknown) {
-      this.host.sessionRegistry.delete(row.id)
+      this.host.sessionRegistry.unload(row.id)
       throw error
     }
     this.host.recordStatus(row.id, projector.status, projector.error)

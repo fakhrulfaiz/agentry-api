@@ -9,6 +9,7 @@
 import { lstat, opendir, readdir, rm, rmdir } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import type { OwnerId } from '../auth/authenticator.ts'
+import { roomState } from '../coding/room.ts'
 import { directorySegment } from '../environment/local.ts'
 
 /** The part of `ctx.sessionPersistence` used here. */
@@ -142,6 +143,7 @@ export class SessionFiles {
         const folder = this.folderOf(owner, id)
         const shared = entries.some(entry => !gone.has(entry.root) && entry.cwd !== undefined && within(folder, entry.cwd))
         if (!shared) await rm(folder, { recursive: true, force: true, maxRetries: 3 })
+        await rm(roomState(this.#options.workspacesRoot, id), { recursive: true, force: true, maxRetries: 3 })
         for (const entry of entries) if (entry.root === id) await this.#removeLog(entry, id)
       } catch (error: unknown) {
         failed += 1
@@ -149,6 +151,12 @@ export class SessionFiles {
       }
     }
     return failed
+  }
+
+  /** Remove DSH's logs of these sessions, and nothing else. */
+  async removeLogs(ids: readonly string[]): Promise<void> {
+    const gone = new Set(ids)
+    for (const entry of await this.entries()) if (gone.has(entry.id)) await this.#removeLog(entry, entry.id)
   }
 
   async #removeLog(entry: LogEntry, chat: string): Promise<void> {

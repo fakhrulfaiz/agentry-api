@@ -18,8 +18,8 @@ sh token.sh                          # makes .env with new keys, prints your tok
 docker compose up -d                 # API on http://127.0.0.1:3080 (/v1, /health)
 ```
 
-`compose.yaml` and `agentry-api.env.example` are attached to every GitHub Release with `token.sh` (the compose file
-pinned to that version) and live in this folder. Compose reads `.env` for both services.
+`compose.yaml`, `seccomp.json` and `agentry-api.env.example` are attached to every GitHub Release with `token.sh` (the
+compose file pinned to that version) and live in this folder; keep them together. Compose reads `.env` for both services.
 
 | Setting | |
 |---|---|
@@ -29,9 +29,25 @@ pinned to that version) and live in this folder. Compose reads `.env` for both s
 | `COMPOSIO_API_KEY` | optional; without it the Composio entry does not start (a startup warning) |
 | `AGENTRY_SANDBOX_URL` / `AGENTRY_SANDBOX_KEY` | optional, both or neither: Agentry Sandbox |
 | `AGENTRY_PUBLIC_URL` | optional: the public address behind a proxy |
+| `AGENTRY_LINK_URL` | optional: the https address Agentry Link connects to, when it is not `AGENTRY_PUBLIC_URL`. With it the web app and people's computers can share one address: the proxy leads `/v1/computers` to this API and the rest to the web app. The name must be in `AGENTRY_TRUSTED_HOSTS`. Do not lead all of `/v1` there: published sites would share the web app's origin |
 | `AGENTRY_TRUSTED_HOSTS` | optional, comma-separated names the API is reached by: the reverse proxy's name, `host.docker.internal`, Agentry Web's service name for the API. DSH answers 403 to any other `Host` (the entrypoint already trusts the container's hostname and address and the host of `AGENTRY_PUBLIC_URL`; an entry without a port matches any port) |
 | `AGENTRY_FEATURES_DISABLE` | optional, comma-separated feature ids to switch off; today only `bots` (no bot, room, department or replay routes: they answer 404; no bot tools in chats; `GET /v1/agents/features` tells clients). The same switch in the plugin config is `features: { bots: false }`; the variable wins. An unknown id stops the server at start. Unset keeps everything on. |
+| `AGENTRY_CODING_TOOLS` | optional: which agents people can connect (`claude-code,codex`); unset is every one, `off` is none |
 | `AGENTRY_API_TAG`, `AGENTRY_API_PORT` | image tag (default `latest`), host port (default 3080) |
+
+### Claude Code
+
+Claude Code is not in the image. An admin opens Agentry, then Plugins, Connect agents, and presses **Install** (about
+400 MB from Anthropic's npm package, kept in `/data`). Then each person signs in with their own Claude plan or gives an
+Anthropic API key. Anthropic's rules for a plan sign-in are for the person's own use: when other people use your server,
+let them use API keys.
+
+In a chat with a sandbox it works in the sandbox. Without one it works in a locked room on the server (bubblewrap), and
+`compose.yaml` allows that: `seccomp.json` is Docker's default list plus `clone`, `unshare`, `mount`, `umount2` and
+`pivot_root`, AppArmor's Docker profile is off for this container, and all privileges are dropped. Ubuntu 23.10 and newer
+also forbid it for the whole machine until `sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Where the room cannot
+be made, such a chat gets a sandbox. Claude Code answering as the chat itself needs the plugin `@agentry/brains`; see the
+`Dockerfile` for building the image with it.
 
 The data volume (`/data`) holds the DSH home (`/data/dsh`: profile, settings, Session logs),
 workspaces (`/data/workspaces`) and uploads (`/data/uploads`). Keep it, and the Postgres volume,

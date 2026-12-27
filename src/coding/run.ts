@@ -10,11 +10,18 @@
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
-import { ADAPTERS, type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
+import { runAcp, type AcpMcpSpec } from './acp.ts'
+import { acpAgent } from './acp-agents.ts'
+import { SANDBOX_ACP, sandboxAdapter, sandboxSpawn, type SandboxAcpAdapter } from './acp-sandbox.ts'
+import { readKey } from './keys.ts'
+import { type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
+import { BRIDGE_NAME, type AgentryCall } from './agentry-tools.ts'
+import { TOOLS_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
 import { finalizeRun, type ChangedFile, type CodingStep, type ExternalRun } from './runs.ts'
 import { HIDDEN_SCREEN_TOOLS, SANDBOX_BROWSER_NOTE, SCREEN_NOTE, SCREEN_SERVER } from './screen.ts'
+import { openSandboxRelay } from './sandbox-relay.ts'
 import { BROWSER_SERVER_LABEL, runBrowserServer } from '../mount-browser.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
 import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
@@ -22,6 +29,8 @@ import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 /** The answer handed to the parent is cut here; the card keeps the whole of it. */
 export const MAX_RESULT_ANSWER = 4000
 const MAX_LINE = 64 * 1024
+/** With the chat's tools on the pipe a line can hold a whole call; one that is dropped would never be answered. */
+const MAX_TOOL_LINE = 16 * 1024 * 1024
 const MAX_CHANGES = 200
 const MAX_LISTED_CHANGES = 30
 
@@ -36,7 +45,7 @@ export class SandboxBusyError extends Error {
   /** The id of the tool that is running. */
   readonly running: string
   constructor(running: string) {
-    super(`${ADAPTERS.get(running as CodingToolId)?.name ?? running} is still running in this sandbox. Wait for it to finish or stop it first.`)
+    super(`${sandboxAdapter(running as CodingToolId)?.name ?? running} is still running in this sandbox. Wait for it to finish or stop it first.`)
     this.running = running
   }
 }
@@ -55,7 +64,26 @@ export interface CodingRunOptions {
    * the tool no longer has it): the whole task. The run's own task may be only a follow-up to the earlier session.
    */
   freshTask?: string | undefined
+  /** Set when the run is one answer inside the chat itself (`chat-brain.ts`): what happens goes here, and no run is stored. */
+  into?: RunListener
+  /** The tool's own session to go on with, for a run with {@link into}, which has no stored run to continue. */
+  resume?: string | undefined
+  /** What the chat's agent is told, for a run with {@link into}. */
+  about?: string | undefined
 }
+
+export interface RunListener {
+  step(step: CodingStep): void
+  session(id: string): void
+  /** Once, when nothing of the run is left. */
+  end(end: RunEnd): void
+}
+
+export type RunEnd = (
+  | { ok: true; answer: string }
+  /** `lost`: the session to go on with is gone, and nothing was done. */
+  | { ok: false; reason: string; lost: boolean }
+) & { usage?: RunUsage | undefined; plan: PlanWindow[] }
 
 interface Reservation { options: CodingRunOptions; taken: boolean; /** Ends the run that took the reservation and waits for its end. */ halt?: () => Promise<void> }
 
@@ -101,7 +129,41 @@ export function reservationOf(sandboxId: string): CodingRunOptions | undefined {
  */
 export function activeRun(sandboxId: string): { tool: CodingToolId; name: string } | undefined {
   const tool = reservations().get(sandboxId)?.options.tool
-  return tool === undefined ? undefined : { tool, name: ADAPTERS.get(tool)?.name ?? tool }
+  return tool === undefined ? undefined : { tool, name: sandboxAdapter(tool)?.name ?? tool }
+}
+
+const MOUNTED = Symbol.for('agentry.coding.mounted')
+function mounted(): Map<string, SubagentProvider> {
+  const holder = globalThis as Record<symbol, unknown>
+  return (holder[MOUNTED] ??= new Map<string, SubagentProvider>()) as Map<string, SubagentProvider>
+}
+
+/** Make a sandbox's provider known to who answers a chat from it. @returns takes it out again. */
+export function mountRunner(sandboxId: string, provider: SubagentProvider): () => void {
+  mounted().set(sandboxId, provider)
+  return () => { if (mounted().get(sandboxId) === provider) mounted().delete(sandboxId) }
+}
+
+/**
+ * One answer of a tool inside the chat `chat`: it runs like any other run of the sandbox, but nothing is stored of it here.
+ * @returns how it ended, once nothing of it runs any more.
+ * @throws SandboxBusyError, CodingError: it could not start; the message is safe to show.
+ */
+export async function answerInSandbox(
+  sandboxId: string,
+  input: { chat: string; cwd: string; tool: CodingToolId; model?: string | undefined; task: string; resume?: string | undefined; about?: string | undefined; signal: AbortSignal },
+  out: Pick<RunListener, 'step' | 'session'>,
+): Promise<RunEnd> {
+  const provider = mounted().get(sandboxId)
+  if (provider === undefined) throw new CodingError('The sandbox of this chat is not running.')
+  let ended: RunEnd | undefined
+  reserve(sandboxId, {
+    tool: input.tool, brain: true, resume: input.resume, about: input.about, ...(input.model === undefined ? {} : { model: input.model }),
+    into: { ...out, end: (end) => { ended = end } },
+  })
+  const run = await provider.start!({ cwd: input.cwd, signal: input.signal, prompt: [{ type: 'text', text: input.task }], parent: { session: { id: input.chat } } } as unknown as ResolvedSubagentStartRequest)
+  await run.result
+  return ended ?? { ok: false, reason: 'It ended without an answer.', lost: false, plan: [] }
 }
 
 /** The provider takes the options; from now on the run itself frees the sandbox. */
@@ -133,6 +195,8 @@ export interface ProviderDeps {
   /** The sandbox's owner, whose credentials the runs use. */
   owner: string
   sandboxId: string
+  /** A room of its own on the server (`room.ts`), which never holds the Vault's secrets. */
+  isRoom?: boolean
   subprocess: SubprocessService
   logger: { warn(message: string): void }
 }
@@ -175,18 +239,24 @@ function skillShell(subprocess: SubprocessService): SkillShell {
 }
 
 /**
- * Make sure the sandbox can run the tool: the CLI is there (installed when missing) and, without a stored credential,
+ * Make sure the sandbox can run the tool: the CLI is there (`shared` by its machine or installed when missing) and, without a stored credential,
  * the sandbox user is signed in.
  * @returns a sentence for the answer when the CLI had to be installed, else `undefined`.
  * @throws CodingError with the reason.
  */
-export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; authCheck?: string | undefined; setup?: string | undefined; cwd: string; hasToken: boolean }): Promise<string | undefined> {
+export async function preflight(subprocess: SubprocessService, opts: { name: string; command: string; npmPackage: string; version: string; install?: string | undefined; authCheck?: string | undefined; setup?: string | undefined; cwd: string; hasToken: boolean; /** The program every sandbox of the machine sees, when there is one. */ shared?: (() => Promise<string | undefined>) | undefined }): Promise<string | undefined> {
   let note: string | undefined
   const quoted = `'${opts.command.replace(/'/gu, `'\\''`)}'`
-  if ((await sh(subprocess, `command -v ${quoted} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
-    const install = await sh(subprocess, `npm install -g --prefix "$HOME/.local" ${opts.npmPackage}@${opts.version} 2>&1 | tail -n 5; exit \${PIPESTATUS[0]}`, opts.cwd, 5 * 60_000)
+  const isThere = async (): Promise<boolean> => (await sh(subprocess, `command -v ${quoted} >/dev/null 2>&1`, opts.cwd, 30_000)).code === 0
+  const link = async (): Promise<boolean> => {
+    const path = await opts.shared?.().catch(() => undefined)
+    if (path === undefined) return false
+    return (await sh(subprocess, 'test -x "$1" && mkdir -p "$HOME/.local/bin" && ln -sf "$1" "$HOME/.local/bin/$2"', opts.cwd, 30_000, { args: [path, opts.command] })).code === 0 && isThere()
+  }
+  if (!await isThere() && !await link()) {
+    const install = await sh(subprocess, `{ ${opts.install ?? `npm install -g --prefix "$HOME/.local" ${opts.npmPackage}@${opts.version}`}; } 2>&1 | tail -n 5; exit \${PIPESTATUS[0]}`, opts.cwd, 5 * 60_000)
     if (install.code !== 0) throw new CodingError(`${opts.name} is not installed in this sandbox and installing it failed: ${install.out.trim().split('\n').slice(-2).join(' ').slice(0, 300) || 'no output'}`)
-    note = `${opts.name} was not in this sandbox, so version ${opts.version} was installed first.`
+    note = `${opts.name} was not in this sandbox, so ${opts.install === undefined ? `version ${opts.version}` : 'it'} was installed first.`
   }
   if (!opts.hasToken && opts.authCheck !== undefined && (await sh(subprocess, `${opts.setup ?? ''}${quoted} ${opts.authCheck} >/dev/null 2>&1`, opts.cwd, 30_000)).code !== 0) {
     throw new CodingError(`${opts.name} is not signed in. Sign in to ${opts.name === 'Claude Code' ? 'Claude' : opts.name} under Plugins, then Connect agents, then try again.`)
@@ -378,17 +448,19 @@ export function codingProvider(deps: ProviderDeps): SubagentProvider {
 async function startRun(deps: ProviderDeps, request: StartRequest, options: CodingRunOptions): Promise<SubagentRun> {
   const host = codingHost()
   if (host === undefined) throw new CodingError('Coding tools are not set up on this server.')
-  const adapter = ADAPTERS.get(options.tool)
+  const adapter = sandboxAdapter(options.tool)
+  const acp = SANDBOX_ACP.get(options.tool)
   if (adapter === undefined) throw new CodingError(`${options.tool} cannot run on this server.`)
   const { subprocess, owner } = deps
   const callerId = String(request.parent?.session?.id ?? '')
-  const secrets = await host.secretsInReach?.(owner, deps.sandboxId, host.rootSession(callerId), callerId) ?? []
+  const secrets = deps.isRoom === true ? [] : await host.secretsInReach?.(owner, deps.sandboxId, host.rootSession(callerId), callerId) ?? []
   if (secrets.length > 0) {
     const named = `${secrets.slice(0, 5).join(', ')}${secrets.length > 5 ? ` and ${String(secrets.length - 5)} more` : ''}`
     throw new CodingError(`${adapter.name} did not start: it could read the Vault secrets of this sandbox (${named}). In the Vault, let only other agents use them, or turn on "Run beside Vault secrets" in Plugins, Connect agents.`)
   }
   const credential = await host.credential(owner, options.tool)
-  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined })
+  const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, install: adapter.install, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined, ...(deps.isRoom === true ? {} : { shared: async () => host.sharedProgram?.(owner, deps.sandboxId, options.tool, adapter.version) }) })
+  if (acp !== undefined && readKey(acp.acp.keys, credential) === undefined) throw new CodingError(`${adapter.name} has no key. Add one under Plugins, then Connect agents.`)
   const task = textOf(request.prompt)
   const parentId = callerId
   const rootId = host.rootSession(parentId)
@@ -404,12 +476,14 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   // On a Desktop computer the tool may use its screen (the host knows from the environment's template or image).
   const id = randomUUID()
   // On a Desktop computer the tool may use its screen; wherever the sandbox has the browser, the tool gets it too.
-  const desktop = adapter.screen !== undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
-  const browser = adapter.screen === undefined ? undefined : await host.sandboxBrowser?.(owner, deps.sandboxId, rootId).catch(() => undefined)
+  // An agent that takes servers over ACP would see every screen tool, also the ones a run never gets: it has the browser only.
+  const desktop = deps.isRoom !== true && adapter.screen !== undefined && acp === undefined && await host.desktop(owner, deps.sandboxId).catch(() => false)
+  const browser = deps.isRoom === true || adapter.screen === undefined ? undefined : await host.sandboxBrowser?.(owner, deps.sandboxId, rootId).catch(() => undefined)
+  const browserServers = browser === undefined ? {} : { [BROWSER_SERVER_LABEL]: runBrowserServer({ runId: id, port: browser.port, desktop: browser.desktop, workspace: request.cwd }) }
   const screen = adapter.screen === undefined || (!desktop && browser === undefined)
     ? undefined
     : {
-        args: adapter.screen(desktop ? structuredClone(SCREEN_SERVER) : undefined, HIDDEN_SCREEN_TOOLS, browser === undefined ? {} : { [BROWSER_SERVER_LABEL]: runBrowserServer({ runId: id, port: browser.port, desktop: browser.desktop, workspace: request.cwd }) }),
+        args: adapter.screen(desktop ? structuredClone(SCREEN_SERVER) : undefined, HIDDEN_SCREEN_TOOLS, browserServers),
         note: [desktop ? SCREEN_NOTE : undefined, browser === undefined ? undefined : SANDBOX_BROWSER_NOTE].filter(part => part !== undefined).join('\n\n'),
       }
   const before = await snapshot(subprocess, request.cwd)
@@ -442,6 +516,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   let chain: Promise<void> = Promise.resolve()
   const record = (next: ExternalRun): Promise<void> => {
     run = next
+    if (options.into !== undefined) return chain
     chain = chain.then(async () => {
       try { await host.record(owner, next) } catch (error: unknown) { deps.logger.warn(`coding: could not record run ${id}: ${error instanceof Error ? error.name : 'error'}`) }
     })
@@ -464,8 +539,19 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
       let note = installNote
       let outcome: RunOutcome = { ok: false, answer: '', failure: 'other' }
       let exitCode: number | null = null
+      let agentry: AgentryCall | undefined
+      let relay: BrowserRelay | undefined
       try {
-        let resume = options.continueRun?.transcript_id
+        // The chat's own tools, for the chat's brain: Claude Code asks for them over its open pipes, Codex calls a server beside it.
+        agentry = options.brain === true ? host.chatTools?.(rootId, id, abort.signal) : undefined
+        if (agentry !== undefined && (adapter.id === 'codex' || acp !== undefined)) {
+          relay = await openSandboxRelay(subprocess, request.cwd, agentry).catch((error: unknown) => { deps.logger.warn(`coding: run ${id} goes on without the chat's tools: ${error instanceof Error ? error.message : 'error'}`); return undefined })
+        }
+        // What the program may do in its sandbox is not asked about, as before; the chat's tools ask the person themselves.
+        const tools = agentry === undefined ? {} : adapter.id === 'claude-code'
+          ? { host: { approve: async () => 'allowed' as const, agentry } }
+          : relay === undefined ? {} : { agentryServer: { url: relay.url, tokenEnv: TOOLS_TOKEN_ENV } }
+        let resume = options.resume ?? options.continueRun?.transcript_id
         let sent = task
         // A new session starts with the whole task, not with a follow-up to a session it does not have.
         const startOver = (): void => {
@@ -477,11 +563,14 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           note = joinNotes(note, 'The earlier session was not kept, so this started a new session.')
           startOver()
         }
-        for (let attempt = 0; attempt < 2; attempt += 1) {
-          const input = { task: sent, cwd: request.cwd, ...(screen === undefined ? {} : { screen }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
-          const attemptRun = await runOnce(deps, adapter, input, credential, abort.signal, {
-            step: (step) => { steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
-            session: (session) => { if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
+        let isOldProgram = false
+        for (let attempt = 0; attempt < 3; attempt += 1) {
+          const input = { task: sent, cwd: request.cwd, ...(options.about === undefined ? {} : { about: options.about, isOldProgram }), ...tools, ...(screen === undefined ? {} : { screen }), ...(acp === undefined ? {} : { browser: browserServers }), ...(skillsDir === undefined ? {} : { skillsDir }), ...(options.model === undefined ? {} : { model: options.model }), ...(resume === undefined ? {} : { resume }), sessionId: randomUUID() }
+          const attemptRun = await (acp === undefined
+            ? (sink: RunSink) => runOnce(deps, adapter, input, credential, relay === undefined ? {} : { [TOOLS_TOKEN_ENV]: relay.token }, abort.signal, sink)
+            : (sink: RunSink) => runAcpOnce(deps, acp, { ...input, runId: id }, credential, relay, abort.signal, sink))({
+            step: (step) => { options.into?.step(step); steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
+            session: (session) => { options.into?.session(session); if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
             usage: (value) => { usage = value },
             plan: (window) => {
               windows.set(windowKey(window), window)
@@ -490,7 +579,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           })
           outcome = attemptRun.outcome
           exitCode = attemptRun.exitCode
-          if (outcome.failure === 'lost_session' && resume !== undefined && !abort.signal.aborted) {
+          if (outcome.failure === 'old_program' && !abort.signal.aborted) { isOldProgram = true; continue }
+          if (outcome.failure === 'lost_session' && resume !== undefined && options.into === undefined && !abort.signal.aborted) {
             note = joinNotes(note, 'The earlier session was gone (the sandbox may have been reset), so this started a new session.')
             resume = undefined
             steps = []
@@ -503,6 +593,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         deps.logger.warn(`coding: run ${id} failed: ${error instanceof Error ? error.name : 'error'}`)
         outcome = { ok: false, answer: '', failure: 'other' }
       }
+      agentry?.close()
+      await relay?.close().catch(() => undefined)
       try {
         // A credential the tool refreshed while it ran: keep it when it is newer than what is stored now.
         if (adapter.files !== undefined && credentialFile !== undefined && credential !== undefined) {
@@ -540,11 +632,15 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           steps: [...steps],
           ...(changed.length === 0 ? {} : { changes: changed }),
           ...(reason === undefined ? {} : { error: reason }),
-          ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure ?? 'other' as const } : {}),
+          ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure === undefined || outcome.failure === 'old_program' ? 'other' as const : outcome.failure } : {}),
           ...(usage === undefined ? {} : { usage }),
           ...(windows.size === 0 ? {} : { plan: [...windows.values()] }),
         }
         await chain
+        options.into?.end({
+          ...(outcome.ok ? { ok: true, answer: outcome.answer } : { ok: false, reason: reason!, lost: outcome.failure === 'lost_session' }),
+          usage, plan: [...windows.values()],
+        })
         await record(outcome.ok ? finalizeRun(closed, outcome.answer, note) : closed)
         await chain
         const forParent: RunOutcome = outcome.ok
@@ -593,24 +689,64 @@ function joinNotes(a: string | undefined, b: string): string {
   return a === undefined ? b : `${a} ${b}`
 }
 
+interface RunSink { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
+
+const noEntry = (name: string): string => `${name} did not get in with the key. Check it under Plugins, then Connect agents.`
+
+/** One run of an agent that speaks ACP. The sandbox is the boundary, as for the others, so what it does there is not asked about; the chat's tools ask the person themselves. */
+async function runAcpOnce(
+  deps: ProviderDeps,
+  adapter: SandboxAcpAdapter,
+  input: Parameters<CodingAdapter['drive']>[1] & { runId: string },
+  credential: string | undefined,
+  relay: BrowserRelay | undefined,
+  signal: AbortSignal,
+  sink: RunSink,
+): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
+  const env = {
+    ...adapter.env(credential), ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)),
+    ...(relay === undefined ? {} : adapter.acp.toolsEnv?.({ url: relay.url, token: relay.token }) ?? {}),
+  }
+  const mcpServers: AcpMcpSpec[] = [
+    ...Object.entries(input.browser ?? {}).map(([name, server]) => ({ name, ...server })),
+    ...(relay === undefined || adapter.acp.toolsEnv !== undefined ? [] : [{ name: BRIDGE_NAME, url: relay.url, headers: { authorization: `Bearer ${relay.token}` } }]),
+  ]
+  const { outcome, exitCode } = await runAcp({
+    agent: { id: adapter.id, name: adapter.name, command: adapter.command, args: adapter.acp.args, ...(acpAgent(adapter.id)?.takesHttp === true ? { takesHttp: true as const } : {}) }, path: adapter.command,
+    runId: input.runId, task: input.screen === undefined ? input.task : `${input.screen.note}\n\n${input.task}`, cwd: input.cwd,
+    model: input.model, strictModel: true, resume: input.resume, mcpServers, platform: 'linux', source: {}, signal, sink, approve: async () => 'allowed',
+    spawn: sandboxSpawn(deps.subprocess, adapter, env),
+  })
+  // Some agents end well with their model's refusal as the answer.
+  const refused = outcome.ok ? /^(?:HTTP (?=[45])|API call failed after )(\d+)\b/u.exec(outcome.answer)?.[1] : undefined
+  if (refused !== undefined) {
+    const failure = refused === '401' || refused === '403' ? 'signed_out' as const : refused === '402' || refused === '429' ? 'limit' as const : 'other' as const
+    return { outcome: { ok: false, answer: '', failure, detail: failure === 'signed_out' ? noEntry(adapter.name) : `${adapter.name} stopped: ${outcome.answer.slice(0, 200)}` }, exitCode }
+  }
+  return { outcome: outcome.failure === 'signed_out' ? { ...outcome, detail: noEntry(adapter.name) } : outcome, exitCode }
+}
+
 /** Spawn the tool once and let the adapter drive it; waits for the process to be gone. */
 async function runOnce(
   deps: ProviderDeps,
   adapter: CodingAdapter,
   input: Parameters<CodingAdapter['drive']>[1],
   credential: string | undefined,
+  relayEnv: Record<string, string>,
   signal: AbortSignal,
-  sink: { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void },
+  sink: RunSink,
 ): Promise<{ outcome: RunOutcome; exitCode: number | null }> {
+  const own = adapter.env(credential)
+  const unset = credential === undefined ? [] : (adapter.unset ?? []).filter(name => own[name] === undefined)
   const child = deps.subprocess.spawn({
     // A login shell, so the sandbox user's PATH (~/.local/bin, where npm installs the CLI) applies.
-    argv: ['bash', '-lc', `${credential === undefined || adapter.unset === undefined ? '' : `unset ${adapter.unset.join(' ')}; `}${adapter.setup ?? ''}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
+    argv: ['bash', '-lc', `${unset.length === 0 ? '' : `unset ${unset.join(' ')}; `}${adapter.setup ?? ''}exec ${adapter.command} "$@"`, adapter.command, ...adapter.argv(input), ...(input.skillsDir === undefined || adapter.skills === undefined ? [] : adapter.skills.argv(input.skillsDir))],
     cwd: input.cwd,
     stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
     graceMs: 3000,
     // The credential reaches this one process only: not the sandbox's persistent environment.
     // The owner's git name and email reach this one process too: they win over a repository's own user.name.
-    env: { ...adapter.env(credential), ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
+    env: { ...own, ...relayEnv, ...gitEnv(await codingHost()?.gitIdentity(deps.owner).catch(() => undefined)) },
   }) as Handle
   let exited = false
   const exit = Promise.resolve(child.done).then(
@@ -639,7 +775,7 @@ async function runOnce(
     write: (text) => { child.stdin?.write(text) },
     endInput: () => { child.stdin?.end() },
     lines: (async function* () {
-      if (child.stdout !== undefined) yield* boundedLines(child.stdout)
+      if (child.stdout !== undefined) yield* boundedLines(child.stdout, input.host === undefined ? MAX_LINE : MAX_TOOL_LINE)
       await stderrEnded
     })(),
     step: sink.step,

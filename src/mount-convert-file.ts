@@ -2,12 +2,14 @@
  * `convert_file`: an office file of the chat's workspace converted by LibreOffice in a throwaway container, the result
  * written next to it. The file never gets opened on this server or in the person's sandbox.
  */
-import { realpath, writeFile } from 'node:fs/promises'
+import { mkdir, realpath, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, isAbsolute, join, posix, relative, resolve } from 'node:path'
 import type { EnvdClient } from '@agentry/sandbox/client'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
-import { localReader, type FolderReader } from './publish/reader.ts'
+import type { OwnerId } from './auth/authenticator.ts'
+import { localReader, sandboxReader, type FolderReader } from './publish/reader.ts'
+import type { AgentrySandboxProvider } from './sandbox/agentry-sandbox-provider.ts'
 import { RunError, type Runner } from './throwaway.ts'
 
 export const CONVERT_FILE_TOOL = 'convert_file'
@@ -22,6 +24,8 @@ export interface Workspace {
   replace(path: string, bytes: Uint8Array): Promise<void>
   /** Have a file with these bytes at the top of the workspace, without replacing anything. @returns its name. */
   ensure(name: string, bytes: Uint8Array): Promise<string>
+  /** Write a file at a path, over one that is there; its folders are made. */
+  put(path: string, bytes: Uint8Array): Promise<void>
 }
 
 /** `name-N.ext` for the Nth try. */
@@ -54,6 +58,20 @@ export function localWorkspace(cwd: string): Workspace {
       if (inside.startsWith('..') || isAbsolute(inside)) throw new RunError('The file must be inside this chat\'s workspace.')
       await writeFile(target, bytes)
     },
+    async put(path, bytes) {
+      const root = await realpath(cwd)
+      const out = new RunError('The file must be inside this chat\'s workspace.')
+      let there = resolve(root, path)
+      const inside = async (at: string): Promise<boolean> => { const way = relative(root, await realpath(at)); return !way.startsWith('..') && !isAbsolute(way) }
+      const target = there
+      // The nearest folder that is there must be inside before any is made, and a link at the file's own place counts too.
+      while (!await inside(there).catch((error: NodeJS.ErrnoException) => { if (error.code === 'ENOENT') return false; throw error })) {
+        if (await realpath(there).then(() => true, () => false) || dirname(there) === there) throw out
+        there = dirname(there)
+      }
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, bytes)
+    },
     async ensure(name, bytes) {
       const root = await realpath(cwd)
       for (let n = 0; n < 100; n++) {
@@ -73,6 +91,13 @@ export function localWorkspace(cwd: string): Workspace {
   }
 }
 
+/** The files of a chat: of its sandbox, or of its folder on this server. */
+export function workspaceOf(provider: Pick<AgentrySandboxProvider, 'api'> | undefined, owner: OwnerId, sandbox: { sandboxId: string; workspace: string } | undefined, cwd: string | undefined): Workspace | undefined {
+  if (sandbox === undefined) return cwd === undefined ? undefined : localWorkspace(cwd)
+  const envd = provider?.api?.(owner).envd(sandbox.sandboxId)
+  return envd === undefined ? undefined : sandboxWorkspace(envd, sandboxReader(envd, sandbox.workspace), sandbox.workspace)
+}
+
 export function sandboxWorkspace(envd: EnvdClient, reader: FolderReader, workspace: string): Workspace {
   return {
     read: path => reader.read(posix.dirname(path), posix.basename(path)),
@@ -87,6 +112,11 @@ export function sandboxWorkspace(envd: EnvdClient, reader: FolderReader, workspa
       throw new RunError(`There are too many files called ${name}.`)
     },
     async replace(path, bytes) {
+      const target = posix.resolve(workspace, path)
+      if (!target.startsWith(`${workspace.replace(/\/$/u, '')}/`)) throw new RunError('The file must be inside this chat\'s workspace.')
+      await envd.writeFile(target, bytes, 'agent')
+    },
+    async put(path, bytes) {
       const target = posix.resolve(workspace, path)
       if (!target.startsWith(`${workspace.replace(/\/$/u, '')}/`)) throw new RunError('The file must be inside this chat\'s workspace.')
       await envd.writeFile(target, bytes, 'agent')

@@ -7,6 +7,7 @@ import type { ApprovalOutcome } from '@deepseek-ai/dsh-user-approval/types'
 import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 import type { AcpAgent } from './acp-agents.ts'
 import type { CodingToolId } from './adapter.ts'
+import type { AgentryCall } from './agentry-tools.ts'
 import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
 import type { RunBudget } from './budget.ts'
@@ -52,6 +53,8 @@ export interface CodingHost {
    * agent, of the helper that made the call, and of the other live chats in the sandbox. Absent or empty: it may start.
    */
   secretsInReach?(owner: string, sandboxId: string, rootSessionId: string, callerSessionId: string): Promise<string[]>
+  /** The tool's program as the sandbox's machine shares it with all its sandboxes, downloaded there at first use; `undefined` where that is not possible. */
+  sharedProgram?(owner: string, sandboxId: string, tool: CodingToolId, version: string): Promise<string | undefined>
   /** Whether the sandbox is a Desktop computer (its environment's template or image, as the desktop tools decide): a run there may use the screen. */
   desktop(owner: string, sandboxId: string): Promise<boolean>
   /**
@@ -76,6 +79,8 @@ export interface CodingHost {
   budget: RunBudget
   /** Ask the person (through the chat's approval level and card) about something a coding tool wants to do; absent: every such request is refused. */
   approve?(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
+  /** The live chat's own tools for one of its runs (`agentry-tools.ts`); `undefined` when the chat is not live. Stop ends its calls. */
+  chatTools?(rootSessionId: string, runId: string, signal: AbortSignal): AgentryCall | undefined
   /** Changes when the owner's sign-ins, "Use for coding" or a tool's default model change (`codingRevision`). */
   revision(owner: string): Promise<string>
   /** What each live chat mounted: its owner and the `revision` it read, so a changed one can be refreshed at the next message. */

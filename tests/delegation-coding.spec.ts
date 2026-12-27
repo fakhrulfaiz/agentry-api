@@ -54,8 +54,8 @@ describe('which coding tools are listed', () => {
     setCodingHost(hostWith({}))
     expect(labels()).toEqual(['claude-code'])
     expect(labels({ signedIn: [] })).toEqual([])
-    // Only a tool that has an adapter can be listed.
-    expect(labels({ signedIn: ['opencode'] })).toEqual([])
+    // The ACP agents run in a sandbox too, with a key.
+    expect(labels({ signedIn: ['opencode'] })).toEqual(['opencode'])
     expect(labels({ delegation: { mode: 'choose', agent_ids: ['claude-code'] } })).toEqual(['claude-code'])
     expect(labels({ delegation: { mode: 'choose', agent_ids: ['agent_x'] } })).toEqual([])
     expect(labels({ delegation: { mode: 'off', agent_ids: [] } })).toEqual([])

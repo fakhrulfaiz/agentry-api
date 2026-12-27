@@ -1,5 +1,6 @@
 /** Helpers shared by the gateway modules. */
 
+import { isOwnModel, OWN_MODELS } from '../computers/models.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-tools'
@@ -31,6 +32,8 @@ export function sessionProjectId(value: unknown): string | null | undefined {
  * @param fallback - `agentDefaultModel` provider.
  */
 export async function lookUpModel(ctx: Context, model: string, fallback: string): Promise<{ provider: string; known: boolean | undefined }> {
+  // A model on somebody's computer never goes to another provider, also when this server does not know it (any more).
+  if (isOwnModel(model)) return { provider: OWN_MODELS, known: true }
   const get = (ctx as { get?: (name: string) => unknown }).get
   if (typeof get !== 'function') return { provider: fallback, known: undefined }
   let llm: {

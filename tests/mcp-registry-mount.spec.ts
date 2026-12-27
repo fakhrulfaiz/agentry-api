@@ -1,13 +1,15 @@
 /** Registry MCP servers mounted at chat start by id: Vault references, deterministic order, tools remembered, the shared prefix untouched. */
 import { describe, expect, it, vi } from 'vitest'
 import type { Context } from '@deepseek-ai/cordis'
-import { buildAgentSetup, type AgentSetupHost } from '../src/agent-setup.ts'
+import { buildAgentSetup, type AgentSetupHost, type InheritedSandbox } from '../src/agent-setup.ts'
 import { ownerId } from '../src/auth/authenticator.ts'
 import { createServer } from '../src/mcp-servers.ts'
 import { PendingFunctionCalls } from '../src/pending-function-calls.ts'
 import { OwnerSecrets } from '../src/secrets/owner-secrets.ts'
 import { Vault } from '../src/secrets/vault.ts'
-import type { OAIAgent, OAIMcpTool } from '../src/types.ts'
+import { setSandboxCredentials } from '../src/sandbox/presets.ts'
+import { bridgeConfigFromEnv } from '../src/sandbox/remote/stdio-bridge.ts'
+import type { OAIAgent, OAIMcpStdioTransport, OAIMcpTool } from '../src/types.ts'
 import { MemoryStore } from './support/memory-store.ts'
 
 const mounted = vi.hoisted(() => ({ calls: [] as OAIMcpTool[][] }))
@@ -21,7 +23,7 @@ const http = (headers: Record<string, string> = {}) => ({ type: 'http', server_u
 
 interface Def { name: string; description?: string; parameters?: Record<string, unknown> }
 
-async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: Def[] = []): Promise<{ registered: string }> {
+async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: Def[] = [], sandbox?: InheritedSandbox): Promise<{ registered: string }> {
   const registered: Def[] = []
   const tools = { register: (def: Def) => { registered.push(def); return () => {} }, guard: () => () => {}, restrict: () => () => {}, get: () => undefined, getAll: () => [...registered, ...defs] }
   const systemPrompt = { section: () => {}, remove: () => {}, getSectionOrder: () => 0 }
@@ -43,7 +45,7 @@ async function build(subject: OAIAgent, store: MemoryStore, vault: Vault, defs: 
     ownerComposioKey: () => Promise.resolve(undefined), mountSessionPreset: () => Promise.resolve(undefined), mountBrowser: () => Promise.resolve(),
     storedAppTools: () => Promise.resolve([]), isComposioWrite: () => false, hostToolCatalog: () => Promise.resolve(new Set()), watchConnection: () => {},
   } as unknown as AgentSetupHost
-  await buildAgentSetup(host, { sessionId: 'sess_1', agent: subject, owner, cwd: '/tmp/work', pending: new PendingFunctionCalls() })(agentCtx)
+  await buildAgentSetup(host, { sessionId: 'sess_1', agent: subject, owner, cwd: '/tmp/work', pending: new PendingFunctionCalls(), inheritedSandbox: sandbox })(agentCtx)
   return { registered: JSON.stringify(registered.map(def => def.name)) }
 }
 
@@ -76,6 +78,28 @@ describe('registry MCP servers at chat start', () => {
     expect(second.registered).toBe(first.registered)
     expect(without.registered).toBe(first.registered)
     expect(mounted.calls[1]!.map(tool => tool.server_label)).toEqual(['zeta2', 'gh', 'zeta'])
+  })
+
+  it('starts a server that is a command inside the chat\'s sandbox, with its Vault secret, and never beside the API', async () => {
+    mounted.calls.length = 0
+    const store = new MemoryStore()
+    await store.ensureOwner(owner)
+    const vault = new Vault(new OwnerSecrets({ key: 'k'.repeat(48), store: () => store, warn: () => undefined }), async () => true)
+    await vault.put(owner, 'TOKEN', { value: 'fake-token-value', agents: ['agent_1'] })
+    const files = await createServer(store, owner, { server_label: 'files', transport: { type: 'stdio', command: 'npx', args: ['files'], env: { TOKEN: '{{vault.TOKEN}}' } } }, [])
+    const agent = { id: 'agent_1', object: 'agent', created_at: 0, updated_at: 0, model: 'm', metadata: {}, tools: [], mcp_servers: [files.id] } as unknown as OAIAgent
+    setSandboxCredentials(() => ({ url: 'http://sandbox', key: 'service-key' }))
+    try {
+      await build(agent, store, vault, [], { owner: 'alice--boxes', sandboxId: 'sbx_1', workspace: '/workspace' })
+    } finally { setSandboxCredentials(undefined) }
+    const transport = mounted.calls[0]![0]!.transport as OAIMcpStdioTransport
+    expect(transport.command).toBe(process.execPath)
+    const inside = bridgeConfigFromEnv(transport.env!)
+    expect(inside).toMatchObject({ sandboxId: 'sbx_1', owner: 'alice--boxes', env: { TOKEN: 'fake-token-value' } })
+    expect(inside.args.slice(-2)).toEqual(['npx', 'files'])
+    // In a chat on this server the same entry is left out for someone who is not an admin.
+    await build(agent, store, vault)
+    expect(mounted.calls[1]).toEqual([])
   })
 
   it('a server whose Vault secret is not granted is skipped (not required), and a required one fails the start', async () => {

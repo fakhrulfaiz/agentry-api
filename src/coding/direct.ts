@@ -14,7 +14,8 @@ import { subagentsOf } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { SessionIndexRow, Store } from '../store/store.ts'
 import { acpAgent, isCustomToolId } from './acp-agents.ts'
-import { ADAPTERS, type CodingToolId } from './adapter.ts'
+import type { CodingToolId } from './adapter.ts'
+import { sandboxAdapter } from './acp-sandbox.ts'
 import { codingHost } from './host.ts'
 import { hostCodingTargets, type ChatBrowser, type HostTool, type HostCodingTargetsInput } from './host-target.ts'
 import { CodingError, release, reserve, SandboxBusyError } from './run.ts'
@@ -99,7 +100,7 @@ export interface DirectInput {
  */
 export async function startDirect(deps: DirectDeps, input: DirectInput): Promise<ExternalRun> {
   const host = codingHost()
-  const adapter = ADAPTERS.get(input.to)
+  const adapter = sandboxAdapter(input.to)
   const own = host === undefined || !isCustomToolId(input.to) ? undefined : (await host.customAgents?.(input.owner))?.find(agent => agent.id === input.to)
   const acp = own ?? acpAgent(input.to)
   const name = adapter?.name ?? acp?.name ?? input.to
@@ -110,10 +111,10 @@ export async function startDirect(deps: DirectDeps, input: DirectInput): Promise
   const sandboxId = await deps.sandboxIdOf(input.owner, input.sessionId)
   if (sandboxId === undefined) {
     const chat = await deps.host?.chatOf(input.owner, row)
-    if (chat === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs in a sandbox or in a folder on This computer. This chat has neither.`)
+    if (chat === undefined) throw new DirectError(409, 'needs_sandbox', `${name} needs a sandbox. Pick one for this chat.`)
     return startOnHost(deps, input, row, chat, name)
   }
-  if (adapter === undefined) throw new DirectError(409, 'needs_sandbox', `${name} runs on This computer only.`)
+  if (adapter === undefined) throw new DirectError(409, 'needs_sandbox', `${name} does not run in a sandbox.`)
   if (!(await host.signedIn(input.owner)).includes(input.to)) throw new DirectError(409, 'not_signed_in', `${name} is not signed in. Sign in under Plugins, then Connect agents.`)
   const root = host.rootSession(input.sessionId)
   const runs = input.newSession ? [] : (await store.externalRuns.list(input.owner, root)).filter(run => run.provider === input.to)

@@ -18,11 +18,14 @@ import { errorMessage, json, listQuery, metadataFilter, notFound, readBody, rout
 import { browserPorts } from '../mount-browser.ts'
 import { subagentsOf } from '../mount-delegate-tools.ts'
 import { codingHost } from '../coding/host.ts'
+import { brainRoute, settleChatBrain } from '../coding/chat-brain.ts'
+import { validateBrainField } from '../coding/hand-over.ts'
+import { isBotAgent } from '../agent-kind.ts'
 import { hasOpenWork } from '../delegation/busy.ts'
 import { applySessionUpdate, configOf, sessionFromRow } from '../session-resource.ts'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { encodeSessionCursor, type SessionIndexRow } from '../store/store.ts'
-import type { OAIAgent, OAIAgentSession, OAIRequiredAction, SessionStatus, UpdateSessionParams } from '../types.ts'
+import type { OAIAgent, OAIAgentSession, OAIRequiredAction, SessionConfig, SessionStatus, UpdateSessionParams } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
 import { deliverRoomScheduleResult, roomScheduleResultOf } from './rooms.ts'
@@ -34,7 +37,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'brainPlace' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -142,10 +145,11 @@ export class SessionRoutes {
     if (projectId !== undefined && projectId !== null) await this.host.activeProject(owner, projectId)
     const current = configOf(row)
     await this.#staysWhereItRuns(current.agent, body.agent)
-    const next = applySessionUpdate(current, { ...body, ...(projectId === undefined ? {} : { project_id: projectId }) })
+    let next = applySessionUpdate(current, { ...body, ...(projectId === undefined ? {} : { project_id: projectId }) })
     if (next === undefined) {
       throw new AgentsApiRequestError('Field "agent.model" cannot be null or empty', 400, 'bad_request')
     }
+    if (body.agent?.brain !== undefined) next = { ...next, agent: await this.#withBrain(next, owner, body.agent.brain) }
     const merge = body.metadata_merge
     if (merge !== undefined && (merge === null || typeof merge !== 'object' || Object.values(merge).some(value => value !== null && typeof value !== 'string'))) {
       throw new AgentsApiRequestError('Field "metadata_merge" must map keys to strings or null', 400, 'bad_request')
@@ -157,7 +161,7 @@ export class SessionRoutes {
       if (!moved) return undefined
       return this.mergeSessionMetadata(row, owner, merge)
     }
-    if (next.agent.model !== current.agent.model || next.agent.reasoning?.effort !== current.agent.reasoning?.effort) {
+    if (this.host.outside.modelId(next.agent) !== this.host.outside.modelId(current.agent) || next.agent.reasoning?.effort !== current.agent.reasoning?.effort) {
       await this.applyLiveModel(row, next.agent, current.agent.model)
     }
     const updated = await this.host.store.sessions.update(row.id, owner, {
@@ -169,6 +173,20 @@ export class SessionRoutes {
     if (!updated) return undefined
     const settled = this.host.sessionRegistry.applyConfig(row.id, next) ?? sessionFromRow(updated)
     return merge === undefined ? settled : this.mergeSessionMetadata(row, owner, merge)
+  }
+
+  /**
+   * The chat's agent with another brain, or none (`null`).
+   * @throws AgentsApiRequestError 400 `model_switch_unsupported` for a brain that cannot answer in this chat.
+   */
+  async #withBrain(config: SessionConfig, owner: OwnerId, brain: { tool: string; model?: string | null } | null): Promise<OAIAgent> {
+    const error = validateBrainField(brain)
+    if (error !== undefined) throw new AgentsApiRequestError(error, 400, 'bad_request')
+    const agent = settleChatBrain({ ...config.agent, brain }, {
+      mounted: this.host.chatBrains, hasPlace: brain !== null && await this.host.brainPlace(owner, config.environment, isBotAgent(config.agent) || config.metadata['bot_id'] !== undefined),
+    })
+    if (brain !== null && brainRoute(agent) === undefined) throw new AgentsApiRequestError('This chat cannot move to that agent. Start a new chat with it.', 400, 'model_switch_unsupported')
+    return agent
   }
 
   /**
@@ -310,7 +328,7 @@ export class SessionRoutes {
     const settling = (): boolean => false
     if (await hasOpenWork({ open: this.host.openDelegations, settling, store: this.host.store }, row.ownerId as OwnerId, row.id)) return
     await this.stopLiveAgent(row.id)
-    this.host.sessionRegistry.delete(row.id)
+    this.host.sessionRegistry.unload(row.id)
   }
 
   /**

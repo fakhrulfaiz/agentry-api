@@ -48,7 +48,8 @@ export class ClaudeControl {
   private readonly open = new Map<string, AbortController>()
   private closed = false
 
-  constructor(private readonly host: RunHost, private readonly write: (text: string) => void) {}
+  /** @param stepOf - the saved step of a tool use, so that an approval names the step it belongs to. */
+  constructor(private readonly host: RunHost, private readonly write: (text: string) => void, private readonly stepOf: (useId: string) => string = id => id) {}
 
   handle(frame: Record<string, unknown>): boolean {
     if (frame['type'] === 'control_cancel_request') {
@@ -109,7 +110,7 @@ export class ClaudeControl {
       title: isCommand ? `Run: ${command}` : file !== '' ? `${tool}: ${file}` : `Use ${string(request['display_name']) || tool}`,
       ...(isCommand ? { command } : {}),
       ...(file === '' ? {} : { file }),
-      ...(callId === '' ? {} : { callId }),
+      ...(callId === '' ? {} : { callId: this.stepOf(callId) }),
       input,
       signal,
     })

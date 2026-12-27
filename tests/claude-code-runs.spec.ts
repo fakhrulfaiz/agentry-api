@@ -46,8 +46,28 @@ describe('runItems', () => {
     const final = finalizeRun(run({ status: 'completed', closed_at: 110, answer: 'Final answer', steps }), 'Final answer', 'Claude Code was installed first.')
     const items = runItems(final)
     const assistant = items.filter(item => item.type === 'message' && item.role === 'assistant')
-    expect(assistant.map(item => text(item as { content: Array<{ text?: string }> }))).toEqual(['Final answer', 'Claude Code was installed first.'])
+    expect(assistant.map(item => text(item as { content: Array<{ text?: string }> }))).toEqual(['Claude Code was installed first.', 'Final answer'])
     expect(items.some(item => item.id === 'item_run-1_answer')).toBe(false)
+  })
+
+  it('says when each step happened, and whose helper it was', () => {
+    const items = runItems(run({ status: 'completed', closed_at: 110, answer: 'All done', steps: [
+      { id: 's1', kind: 'tool_call', call_id: 's1', name: 'Agent', arguments: '{}', at: 101 },
+      { id: 's2', kind: 'tool_call', call_id: 's2', name: 'Read', arguments: '{}', at: 103, parent: 's1' },
+      { id: 's3', kind: 'tool_output', call_id: 's2', output: '3', at: 104, parent: 's1' },
+      { id: 's4', kind: 'message', text: 'Three', at: 106, parent: 's1' },
+      { id: 's5', kind: 'tool_output', call_id: 's1', output: '3', at: 107 },
+    ] })) as unknown as Array<{ timing?: unknown; parent_call_id?: string }>
+    expect(items.map(item => item.timing)).toEqual([
+      { completed_at_ms: 100_000 },
+      { started_at_ms: 101_000, completed_at_ms: 107_000 },
+      { started_at_ms: 103_000, completed_at_ms: 104_000 },
+      { completed_at_ms: 104_000 },
+      { started_at_ms: 104_000, completed_at_ms: 106_000 },
+      { completed_at_ms: 107_000 },
+      { started_at_ms: 107_000, completed_at_ms: 110_000 },
+    ])
+    expect(items.map(item => item.parent_call_id)).toEqual([undefined, undefined, 's1', 's1', 's1', undefined, undefined])
   })
 
   it('uses stable ids across projections', () => {

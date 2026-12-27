@@ -11,7 +11,8 @@ import { DelegationRefusal, type StartedDelegation, type StartRequest, type Targ
 import { subagentsOf, type DelegateExec } from '../mount-delegate-tools.ts'
 import { codingProviderName } from '../sandbox/presets.ts'
 import type { AgentDelegation } from '../types.ts'
-import { ADAPTERS, type CodingToolId } from './adapter.ts'
+import type { CodingToolId } from './adapter.ts'
+import { sandboxAdapter } from './acp-sandbox.ts'
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { codingHost } from './host.ts'
 import { release, reserve, SandboxBusyError } from './run.ts'
@@ -52,7 +53,7 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
   if (input.sandboxId === undefined || host === undefined) return []
   const sandboxId = input.sandboxId
   return allowedCoding(input.delegation, input.signedIn).flatMap((tool): Target[] => {
-    const adapter = ADAPTERS.get(tool)
+    const adapter = sandboxAdapter(tool)
     if (adapter === undefined) return []
     const begin = async (request: StartRequest): Promise<StartedDelegation> => {
       const parent = sessionOf(request.exec)
@@ -119,7 +120,7 @@ export function codingTargets(input: CodingTargetsInput): Target[] {
 /** @returns the signed-in tools the agent may use that a chat without a sandbox cannot, with the reason. */
 export function codingNeedsSandbox(delegation: AgentDelegation | undefined, signedIn: readonly CodingToolId[]): UnavailableTarget[] {
   return allowedCoding(delegation, signedIn).flatMap((tool) => {
-    const adapter = ADAPTERS.get(tool)
+    const adapter = sandboxAdapter(tool)
     return adapter === undefined ? [] : [{ label: tool, aliases: [adapter.name], reason: `${adapter.name} needs a chat that runs in a sandbox; this chat has none.` }]
   })
 }

@@ -3,6 +3,7 @@
  * line, the environment, how to read the tool's output into steps and an answer, and how it signs in. Adding a tool
  * means adding one adapter here, not another model-facing tool.
  */
+import type { KeyName } from './keys.ts'
 import { ACP_AGENTS, type AcpToolId, type CustomToolId } from './acp-agents.ts'
 import { claudeCodeAdapter } from './claude-code.ts'
 import { codexAdapter } from './codex.ts'
@@ -49,7 +50,7 @@ export interface HostAsk {
   signal: AbortSignal
 }
 
-/** What Agentry offers a run on "This computer" while it works: answers to what it asks, and the chat's browser. */
+/** What Agentry offers a run while it works: answers to what it asks, on "This computer" the chat's browser and the screen, and the chat's own tools. */
 export interface RunHost {
   approve(ask: HostAsk): Promise<'allowed' | 'rejected' | 'cancelled'>
   /** One JSON-RPC message to the browser's tool server; its reply (`undefined` for a notification). Absent: no browser. */
@@ -62,6 +63,10 @@ export interface RunHost {
 
 export interface RunInput {
   task: string
+  /** What the chat it answers in is about, beside the task: instructions, notes. Never set on Windows. */
+  about?: string
+  /** The program in this sandbox is too old for what was asked of it first ({@link RunOutcome} `old_program`). */
+  isOldProgram?: boolean
   cwd: string
   model?: string
   /** The tool's own session id to continue; absent for a fresh run. */
@@ -72,10 +77,14 @@ export interface RunInput {
   skillsDir?: string
   /** Set when the run in a sandbox gets the screen (on a Desktop) or the sandbox's browser: what to add (`CodingAdapter.screen`) and the note. */
   screen?: { args: readonly string[]; note: string }
-  /** Set for a run on "This computer" of a tool that can ask and be answered while it works. */
+  /** For an agent that takes tool servers over ACP: the sandbox's browser, by name. */
+  browser?: Record<string, { command: string; args: string[]; env: Record<string, string> }>
+  /** Set for a run of a tool that can ask and be answered while it works (Claude Code): on "This computer", and in a sandbox for the chat's own tools. */
   host?: RunHost
   /** The chat's browser as an MCP server on this computer (`browser-relay.ts`), for a tool that calls MCP servers itself; its token is in the environment variable `tokenEnv`. */
   browserServer?: { url: string; tokenEnv: string }
+  /** The chat's own Agentry tools the same way (`sandbox-relay.ts` in a sandbox), which ask the person themselves. */
+  agentryServer?: { url: string; tokenEnv: string }
   /** This computer's screen the same way (`src/screen/brain-screen.ts`, which asks the person first). */
   screenServer?: { url: string; tokenEnv: string }
 }
@@ -99,7 +108,7 @@ export interface RunIo {
 export interface RunOutcome {
   ok: boolean
   answer: string
-  failure?: 'limit' | 'signed_out' | 'lost_session' | 'other'
+  failure?: 'limit' | 'signed_out' | 'lost_session' | 'old_program' | 'other'
   /** A sentence for the user, safe to show (never output of the tool beyond its own error text). */
   detail?: string
 }
@@ -111,6 +120,8 @@ export interface CodingAdapter {
   /** The command started in the sandbox's login shell. */
   command: string
   npmPackage: string
+  /** Installs the program when it is missing, where that is not one npm package. */
+  install?: string
   /** Version installed when the CLI is missing in a sandbox. */
   version: string
   /** Arguments of a command that exits 0 when the sandbox user is signed in; used only when no credential is stored. */
@@ -121,6 +132,8 @@ export interface CodingAdapter {
   env(credential: string | undefined): Record<string, string>
   /** Variables of the sandbox removed for a run that has a stored credential, because the tool would use them instead (an API key is billed). */
   unset?: readonly string[]
+  /** API keys it takes in the place of a sign-in; stored like one, `env` tells them apart. */
+  keys?: readonly KeyName[]
   /** Shell run in the login shell before the command (and before `authCheck`): where the tool keeps its own state (`CODEX_HOME`). No secrets, no user text. */
   setup?: string
   /** Files to place before a run and read back after it; undefined when the sign-in is an env value. */

@@ -7,7 +7,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import { childDelegate } from '../coding/child.ts'
-import { codingProvider, type SubprocessService } from '../coding/run.ts'
+import { codingProvider, mountRunner, type SubprocessService } from '../coding/run.ts'
 
 export const name = 'agentry-coding-sandbox'
 export const inject = ['subagents', 'subprocess', 'tools']
@@ -23,7 +23,9 @@ export interface Config {
 export function apply(ctx: Context, config: Config): void {
   const subagents = (ctx as unknown as { subagents: { registerProvider(provider: unknown): () => void } }).subagents
   const subprocess = (ctx as unknown as { subprocess: SubprocessService }).subprocess
-  subagents.registerProvider(codingProvider({ name: config.providerName, owner: config.owner, sandboxId: config.sandboxId, subprocess, logger: ctx.logger }))
+  const provider = codingProvider({ name: config.providerName, owner: config.owner, sandboxId: config.sandboxId, subprocess, logger: ctx.logger })
+  subagents.registerProvider(provider)
+  ctx.effect(() => mountRunner(config.sandboxId, provider))
   const tool = childDelegate(ctx, config.sandboxId)
   try {
     ctx.tools.register(tool.definition)

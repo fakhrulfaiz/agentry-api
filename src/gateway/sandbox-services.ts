@@ -2,7 +2,8 @@
 import type { ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
 import { AgentsApiRequestError } from '../errors.ts'
-import { json, readBody, routeParam, writeRequestError } from '../http.ts'
+import { SandboxApiError } from '@agentry/sandbox/client'
+import { badRequest, json, readBody, routeParam, writeRequestError } from '../http.ts'
 import { SandboxServiceError, type SandboxServices } from '../sandbox/services.ts'
 import type { Route } from './types.ts'
 
@@ -19,7 +20,7 @@ export function sandboxServiceRoutes(options: { services: SandboxServices | unde
       here: options.here() ? 'computer' : 'server',
       default_id: main,
       can_manage: admin && services !== undefined,
-      data: await Promise.all((services?.list() ?? []).map(async (service) => {
+      data: await Promise.all((services?.list(owner) ?? []).map(async (service) => {
         const answer = await services!.check(service.id)
         return {
           id: service.id,
@@ -27,10 +28,12 @@ export function sandboxServiceRoutes(options: { services: SandboxServices | unde
           name: service.name,
           managed: service.managed,
           is_default: service.id === main,
+          /** Connected with one person's own key: nobody else here has it. */
+          ...(services!.get(service.id)?.only === undefined ? {} : { only_you: true }),
           state: !answer.ok ? 'down' : answer.chat_helper === 'missing' ? 'no_chat_helper' : 'ready',
           ...(answer.ok ? {} : { code: answer.code, message: answer.message }),
           // Where it is and how full it is are the admin's to know.
-          ...(admin ? { address: service.address, sandboxes: held?.get(service.id) ?? 0 } : {}),
+          ...(admin ? { address: service.address, sandboxes: held?.get(service.id) ?? 0, ...(answer.ok && answer.key !== null ? { key: answer.key } : {}) } : {}),
         }
       })),
     })
@@ -51,6 +54,20 @@ export function sandboxServiceRoutes(options: { services: SandboxServices | unde
     await list(res, owner)
   }
 
+  /** Something for the signed-in person on a service, no admin needed. */
+  const own = async (res: ServerResponse, owner: OwnerId, work: (services: SandboxServices) => Promise<void>): Promise<void> => {
+    try {
+      if (services === undefined || services.list(owner).length === 0) throw new AgentsApiRequestError('No sandbox service is connected', 404, 'no_sandbox_service')
+      await work(services)
+    } catch (error: unknown) {
+      if (error instanceof AgentsApiRequestError) return writeRequestError(res, error)
+      if (!(error instanceof SandboxApiError)) throw error
+      // An older service has no such call, and one connected with an access key may not make another.
+      const [status, message]: [400 | 409 | 429 | 503, string] = error.status === 0 || error.status >= 500 ? [503, error.message] : error.status === 404 || error.status === 403 ? [409, 'The sandbox service cannot give keys: it is too old, or the server has no service key for it'] : [error.status === 409 || error.status === 429 ? error.status : 400, error.message]
+      writeRequestError(res, new AgentsApiRequestError(message, status, 'sandbox_key_refused'))
+    }
+  }
+
   const root = '/agents/sandbox-services'
   const one = `${root}/:service_id`
   return [
@@ -59,6 +76,17 @@ export function sandboxServiceRoutes(options: { services: SandboxServices | unde
       const { name, address, key, holds_old } = await readBody(req)
       await change(res, p.owner, services => services.add({ name, address, key, holds_old: holds_old === true }, p.owner))
     } },
+    // A key of the person's own for their computer. The desktop app asks for it, never a page: the web app does not pass this on.
+    { method: 'POST', pattern: `${root}/keys`, handler: async (req, res, _url, _params, p) => {
+      const { name } = await readBody(req)
+      if (typeof name !== 'string' || name.trim() === '' || name.length > 100) return badRequest(res, 'name must be 1 to 100 characters')
+      await own(res, p.owner, async (services) => { json(res, 201, { object: 'agent.sandbox_key', ...await services.keyFor(p.owner, name.trim()) }) })
+    } },
+    { method: 'DELETE', pattern: `${root}/keys/:key_id`, handler: (_req, res, url, params, p) => own(res, p.owner, async (services) => {
+      const id = routeParam(params, 'key_id')
+      await services.revokeKey(p.owner, id, url.searchParams.get('service_id') ?? undefined)
+      json(res, 200, { id, object: 'agent.sandbox_key', deleted: true })
+    }) },
     // Before `{id}`, or “test” would read as an id.
     { method: 'POST', pattern: `${root}/test`, handler: async (req, res, _url, _params, p) => {
       if (!isAdmin(p.owner) || services === undefined) return change(res, p.owner, async () => undefined)
@@ -71,7 +99,7 @@ export function sandboxServiceRoutes(options: { services: SandboxServices | unde
     } },
     { method: 'POST', pattern: one, handler: async (req, res, _url, params, p) => {
       const { name, address, key } = await readBody(req)
-      await change(res, p.owner, services => services.update(routeParam(params, 'service_id'), { name, address, key }))
+      await change(res, p.owner, services => services.update(routeParam(params, 'service_id'), { name, address, key }, p.owner))
     } },
     { method: 'DELETE', pattern: one, handler: (_req, res, _url, params, p) => change(res, p.owner, services => services.remove(routeParam(params, 'service_id'))) },
     { method: 'POST', pattern: '/agents/sandbox-default', handler: async (req, res, _url, _params, p) => {

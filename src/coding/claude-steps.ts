@@ -45,6 +45,11 @@ export class ClaudeCodeStdoutParser {
     private readonly onError?: (error: unknown) => void,
   ) {}
 
+  /** The step that holds a tool use, by Claude Code's own id for it. */
+  stepOf(useId: string): string {
+    return this.calls.get(useId) ?? useId
+  }
+
   /** The steps emitted so far. */
   get steps(): readonly CodingStep[] {
     return this.collected
@@ -106,7 +111,12 @@ export class ClaudeCodeStdoutParser {
     const row = object(frame)
     if (row?.['type'] !== 'assistant' && row?.['type'] !== 'user') return
     const content = object(row['message'])?.['content']
+    // Claude Code marks the steps of a helper it started with the call that started it.
+    const starter = text(row['parent_tool_use_id'])
+    const parent = starter === '' ? {} : { parent: this.calls.get(starter) ?? starter }
     if (typeof content === 'string' && row['type'] === 'user') {
+      // A helper's own task: the call that started it has it already.
+      if (starter !== '') return
       this.emit({ id: '', kind: 'tool_output', call_id: '', output: content, at: this.now() }, emitted)
       return
     }
@@ -117,14 +127,14 @@ export class ClaudeCodeStdoutParser {
       if (row['type'] === 'assistant') {
         if (block['type'] === 'text') {
           const value = text(block['text'])
-          if (value !== '') this.emit({ id: '', kind: 'message', text: value, at: this.now() }, emitted)
+          if (value !== '') this.emit({ id: '', kind: 'message', text: value, at: this.now(), ...parent }, emitted)
         } else if (block['type'] === 'tool_use') {
           const id = text(block['id'])
           const name = text(block['name'])
           if (id === '' || name === '') continue
           const stepId = this.nextId()
           this.calls.set(id, stepId)
-          this.emit({ id: stepId, kind: 'tool_call', call_id: stepId, name, arguments: JSON.stringify(block['input'] ?? {}), at: this.now() }, emitted)
+          this.emit({ id: stepId, kind: 'tool_call', call_id: stepId, name, arguments: JSON.stringify(block['input'] ?? {}), at: this.now(), ...parent }, emitted)
         }
       } else if (block['type'] === 'tool_result') {
         const useId = text(block['tool_use_id'])
@@ -136,6 +146,7 @@ export class ClaudeCodeStdoutParser {
           output: contentText(block['content']),
           failed: block['is_error'] === true,
           at: this.now(),
+          ...parent,
         }, emitted)
       }
     }

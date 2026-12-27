@@ -38,6 +38,10 @@ export interface AgentryToolsInput {
   /** The run's: Stop aborts its calls. */
   signal: AbortSignal
   ask(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
+  /** Tools the agent has a kind of itself, and gets all the same. */
+  also?: readonly string[]
+  /** Reads a picture that a tool gave. Absent: the agent is told there was one. */
+  picture?(attachment: never): Promise<{ data: Uint8Array; mediaType: string }>
 }
 
 interface Definition { name: string; description?: string; parameters?: unknown }
@@ -45,7 +49,7 @@ interface Execution { name: string; callId?: unknown; arguments?: unknown; signa
 interface Decision { kind: string; reason?: string }
 interface Registry {
   getAll(agent: unknown): readonly Definition[]
-  execute(input: Record<string, unknown>): Promise<{ results: Array<{ result: { isError?: boolean; content?: Array<{ type: string; text?: string }> } }> }>
+  execute(input: Record<string, unknown>): Promise<{ results: Array<{ result: { isError?: boolean; content?: Array<{ type: string; text?: string; attachment?: unknown }> } }> }>
 }
 
 const REFUSED = 'The person did not allow this. Do not try it another way; say what you could not do.'
@@ -69,8 +73,14 @@ export function agentryTools(input: AgentryToolsInput): AgentryCall {
     return outcome === 'allowed-once' && !input.signal.aborted ? { kind: 'allow' } : { kind: 'deny', reason: REFUSED }
   }, { prepend: true })
 
-  const offered = (): Definition[] => tools.getAll(input.agent).filter(tool => !isAgentOwnTool(tool.name) && tool.name.length <= NAME_LIMIT)
-  const result = (content: Array<{ type: 'text'; text: string }>, isError: boolean): Message => ({ content, ...(isError ? { isError } : {}) })
+  const offered = (): Definition[] => tools.getAll(input.agent).filter(tool => (!isAgentOwnTool(tool.name) || input.also?.includes(tool.name) === true) && tool.name.length <= NAME_LIMIT)
+  type Part = { type: 'text'; text: string } | { type: 'image'; data: string; mimeType: string }
+  const partOf = async (block: { type: string; text?: string; attachment?: unknown }): Promise<Part> => {
+    if (block.type === 'text') return { type: 'text', text: block.text ?? '' }
+    const picture = block.type === 'image' && block.attachment !== undefined ? await input.picture?.(block.attachment as never).catch(() => undefined) : undefined
+    return picture === undefined ? { type: 'text', text: `[${block.type}]` } : { type: 'image', data: Buffer.from(picture.data).toString('base64'), mimeType: picture.mediaType }
+  }
+  const result = (content: Part[], isError: boolean): Message => ({ content, ...(isError ? { isError } : {}) })
   const failed = (words: string): Message => result([{ type: 'text', text: words }], true)
 
   const callTool = async (params: Message): Promise<Message> => {
@@ -84,7 +94,7 @@ export function agentryTools(input: AgentryToolsInput): AgentryCall {
       })
       const done = batch.results[0]?.result
       if (done === undefined) return failed(`${name} gave no answer.`)
-      return result((done.content ?? []).map(block => ({ type: 'text' as const, text: block.type === 'text' ? block.text ?? '' : `[${block.type}]` })), done.isError === true)
+      return result(await Promise.all((done.content ?? []).map(partOf)), done.isError === true)
     } catch (error: unknown) {
       return failed(error instanceof Error ? error.message : `${name} failed.`)
     }

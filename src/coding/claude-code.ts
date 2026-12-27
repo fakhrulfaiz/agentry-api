@@ -3,6 +3,7 @@
  * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
  */
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
+import { readKey, type KeyName } from './keys.ts'
 import { BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines, sdkArgs, sdkServers } from './claude-control.ts'
 import { SCREEN_NOTE } from '../screen/brain-screen.ts'
 import { BRIDGE_NOTE } from './agentry-tools.ts'
@@ -11,7 +12,10 @@ import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
 
 /** Version installed in a sandbox that has no Claude Code (override with `AGENTRY_CLAUDE_CODE_VERSION`). */
-export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.332'
+export const DEFAULT_CLAUDE_CODE_VERSION = '2.1.358'
+
+/** Instead of the person's Claude plan. */
+const CLAUDE_KEYS: readonly KeyName[] = [{ env: 'ANTHROPIC_API_KEY', label: 'Anthropic' }]
 
 const NO_ATTRIBUTION = JSON.stringify({ attribution: { commit: '', pr: '' } })
 
@@ -48,11 +52,12 @@ function outcomeOfResult(frame: Record<string, unknown>, rejected?: { resetsAt: 
     const when = rejected.resetsAt === null ? resetNote(said) : `, ${resetWords(rejected.resetsAt)}`
     return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${when}.` }
   }
+  if (/credit balance is too low/iu.test(said)) return { ok: false, answer: text, failure: 'limit', detail: 'Claude Code stopped: the API key has no credit left.' }
   if (/usage limit|rate limit|limit reached|credit balance|out of (extra )?usage|5-hour limit|weekly limit/iu.test(said)) {
     return { ok: false, answer: text, failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${resetNote(said)}.` }
   }
   if (/not logged in|\/login|invalid api key|oauth token has expired|authentication_error|failed to authenticate/iu.test(said)) {
-    return { ok: false, answer: text, failure: 'signed_out', detail: 'Claude Code is not signed in. Sign in to Claude under Plugins, then Connect agents, then try again.' }
+    return { ok: false, answer: text, failure: 'signed_out', detail: /api key/iu.test(said) ? 'Anthropic did not accept the API key. Change it under Plugins, then Connect agents.' : 'Claude Code is not signed in. Sign in to Claude under Plugins, then Connect agents, then try again.' }
   }
   if (/error_max_turns|error_max_budget/u.test(String(frame['subtype']))) {
     return { ok: false, answer: text, failure: 'other', detail: 'Claude Code stopped at its own turn or budget limit before it finished.' }
@@ -78,10 +83,12 @@ export function claudeCodeAdapter(): CodingAdapter {
         ...(input.model === undefined ? [] : ['--model', input.model]),
         ...(input.host === undefined ? [] : CONTROL_ARGS),
         // One note for what the host lends (the flag is given once), on one line: a `claude.cmd` cannot carry a line break.
-        ...(sdkServers(input.host).length === 0 ? [] : ['--append-system-prompt', [input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE].filter(note => note !== undefined).join(' ')]),
-        ...sdkArgs(sdkServers(input.host)),
-        // On a Desktop: the note beside the task, then the variadic flags last so they cannot take a later argument.
-        ...(input.screen === undefined ? [] : ['--append-system-prompt', input.screen.note, ...input.screen.args]),
+        ...(sdkServers(input.host).length === 0 && input.screen === undefined && input.about === undefined ? [] : ['--append-system-prompt', [[input.host?.browser === undefined ? undefined : BROWSER_NOTE, input.host?.screen === undefined ? undefined : SCREEN_NOTE, input.host?.agentry === undefined ? undefined : BRIDGE_NOTE, input.screen?.note].filter(note => note !== undefined).join(' '), input.about].filter(Boolean).join('\n\n')]),
+        // Else Claude Code keeps to what it was told when the session began, whatever is passed later.
+        ...(input.about === undefined || input.isOldProgram === true ? [] : ['--system-prompt-snapshot', 'off']),
+        // The variadic flags last, so they cannot take a later argument; `screen.args` ends with `--mcp-config` and takes ours after it.
+        ...(input.screen?.args ?? []),
+        ...sdkArgs(sdkServers(input.host)).slice(input.screen === undefined ? 0 : 1),
       ]
     },
     screen(server, hiddenTools, more = {}) {
@@ -94,9 +101,14 @@ export function claudeCodeAdapter(): CodingAdapter {
         '--mcp-config', JSON.stringify({ mcpServers: servers }),
       ]
     },
-    env: credential => credential === undefined ? {} : { CLAUDE_CODE_OAUTH_TOKEN: credential },
-    // In -p mode Claude Code prefers these over the subscription token.
-    unset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'],
+    keys: CLAUDE_KEYS,
+    env(credential) {
+      if (credential === undefined) return {}
+      const key = readKey(CLAUDE_KEYS, credential)
+      return key === undefined ? { CLAUDE_CODE_OAUTH_TOKEN: credential } : { [key.env]: key.value }
+    },
+    // One that the sandbox has is never used beside the person's: in -p mode Claude Code prefers a key over the plan.
+    unset: ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
     skills: {
       dir: '~/.agentry/coding/claude-code/skills-plugin',
       subdir: 'skills',
@@ -106,12 +118,12 @@ export function claudeCodeAdapter(): CodingAdapter {
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       io.session(input.resume ?? input.sessionId)
       // With a host the input stays open for its answers until the run reports its result.
-      const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) })
+      const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
+      const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) }, id => parser.stepOf(id))
       if (control === undefined) {
         io.write(input.task)
         io.endInput()
       } else io.write(openingLines(input.task, sdkServers(input.host)))
-      const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
       let result: Record<string, unknown> | undefined
       let rejected: { resetsAt: number | null } | undefined
       for await (const line of io.lines) {
@@ -137,6 +149,7 @@ export function claudeCodeAdapter(): CodingAdapter {
       // A window the tool rejected is the reason only when the run did not finish.
       if (result !== undefined) return outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)
       if (rejected !== undefined) return { ok: false, answer: '', failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${rejected.resetsAt === null ? '' : `, ${resetWords(rejected.resetsAt)}`}.` }
+      if (input.isOldProgram !== true && /unknown option '--system-prompt-snapshot'/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'old_program' }
       if (/No conversation found with session ID/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'lost_session' }
       return { ok: false, answer: '', failure: 'other' }
     },

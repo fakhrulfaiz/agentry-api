@@ -203,3 +203,29 @@ describe('SessionRegistry', () => {
     })
   })
 })
+
+describe('who follows a session', () => {
+  const idle = { type: 'agent.session.idle' } as never
+
+  it('still hears it after it was set up again, and nobody after it was deleted', () => {
+    const registry = registryWith('sess_1'), heard: string[] = []
+    registry.subscribe('sess_1', () => heard.push('page'))
+    registry.unload('sess_1')
+    expect(registry.get('sess_1')).toBeUndefined()
+    registry.register(new WireProjector(base('sess_1'), false))
+    registry.emitEphemeral('sess_1', idle)
+    registry.delete('sess_1')
+    registry.emitEphemeral('sess_1', idle)
+    expect(heard).toEqual(['page'])
+  })
+
+  it('is not lost when someone from before a deletion leaves', () => {
+    const registry = registryWith('sess_1'), heard: string[] = []
+    const leave = registry.subscribe('sess_1', () => heard.push('old'))
+    registry.delete('sess_1')
+    registry.subscribe('sess_1', () => heard.push('room'))
+    leave()
+    registry.emitEphemeral('sess_1', idle)
+    expect(heard).toEqual(['room'])
+  })
+})

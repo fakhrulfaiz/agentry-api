@@ -11,7 +11,7 @@ import { leadingCodingMention } from './coding/hand-over.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import type { ExternalRun } from './coding/runs.ts'
 import type { AttachedFiles } from './files/ingest.ts'
-import { pageNote } from './room-page.ts'
+import { messageNotes } from './room-page.ts'
 import { listBots } from './bot-records.ts'
 import { appendRoomMessage } from './room-routing.ts'
 import type { Store } from './store/store.ts'
@@ -62,7 +62,7 @@ export class RoomDirect {
     if (botId === undefined) return undefined
     const brain = await this.#deps.brainOf(owner, botId, room.id)
     // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
-    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: `${pageNote(message.page)}${message.text.trim()}`, ...(brain.model == null ? {} : { model: brain.model }) }, true, message.files) }
+    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: `${messageNotes(message)}${message.text.trim()}`, ...(brain.model == null ? {} : { model: brain.model }) }, true, message.files) }
     const mention = await this.#mention(owner, message.text)
     if (mention === undefined) return undefined
     return { done: this.#run(owner, room.id, botId, message.id, mention, false, message.files) }

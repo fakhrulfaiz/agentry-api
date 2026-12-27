@@ -19,6 +19,7 @@ import { validateSkillSelection } from '../skills/resolve.ts'
 import { validateMountableTools } from '../mount-function-tools.ts'
 import { builtinAgent, builtinAgents } from '../builtin-agents.ts'
 import { validateBrowserField } from '../mount-browser.ts'
+import { validateComputersField } from '../computers/computers.ts'
 import { validateBrainField, validateHandOverField } from '../coding/hand-over.ts'
 import { validateApprovalFields } from '../approvals/levels.ts'
 import { normalizeLearning, validateLearningField } from '../learning-settings.ts'
@@ -59,7 +60,7 @@ function withPending(agent: OAIAgent, pending: Record<string, number>): OAIAgent
 
 /** Saved agents CRUD and the host tool catalog. */
 export class AgentRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'outside' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'mayRunHere' | 'features' | 'builtinSkills' | 'composio' | 'toolsConfig' | 'ctx' | 'delegatePresets' | 'hostToolSchemas' | 'outside' | 'requireSession' | 'skillInvalidations' | 'store' | 'vault'>) {}
 
   async createAgent(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
     const body = await this.#settled(res, await readBody(req) as unknown as CreateAgentParams, undefined)
@@ -349,7 +350,7 @@ export class AgentRoutes {
       notFound(res, `Agent "${agentId}" not found`)
       return
     }
-    json(res, 200, await testTransport(this.host.vault, owner, typeof agentId === 'string' ? agentId : undefined, body['transport']))
+    json(res, 200, await testTransport(this.host.vault, owner, typeof agentId === 'string' ? agentId : undefined, body['transport'], this.host.mayRunHere(owner)))
   }
 
   async deleteAgent(res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
@@ -375,7 +376,7 @@ export class AgentRoutes {
    * @param body - agent create or update body.
    * @returns an error message for Agentry's extension fields (`skills`, `apps`, `send_policy`, `browser`), or `undefined`.
    */
-  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; screen?: unknown; learning?: unknown }): string | undefined {
+  validateAgentExtensions(body: { skills?: unknown; apps?: unknown; send_policy?: unknown; approval_mode?: unknown; always_allow?: unknown; hand_over_coding?: unknown; brain?: unknown; browser?: unknown; screen?: unknown; computers?: unknown; learning?: unknown }): string | undefined {
     const policy = body.send_policy
     if (policy !== undefined && policy !== null && policy !== 'ask' && policy !== 'auto') return 'send_policy must be "ask", "auto", or null'
     const approvalError = validateApprovalFields(body)
@@ -387,6 +388,8 @@ export class AgentRoutes {
     const browserError = validateBrowserField(body.browser)
     if (browserError !== undefined) return browserError
     if (body.screen !== undefined && body.screen !== null && typeof body.screen !== 'boolean') return 'screen must be a boolean or null'
+    const computersError = validateComputersField(body.computers)
+    if (computersError !== undefined) return computersError
     const learningError = validateLearningField(body.learning)
     if (learningError !== undefined) return learningError
     return this.validateSkills(body.skills) ?? validateAppGrants(body.apps)

@@ -8,7 +8,7 @@ import { createHash } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { textFromContent } from './input.ts'
 import { runShowApp, ShowAppError, SHOW_APP_TOOL, type ShowAppKind } from './mount-show-app.ts'
-import { pageNote } from './room-page.ts'
+import { messageNotes } from './room-page.ts'
 import { drainRoomQueue, queueRoomLine, takeQueuedLine } from './room-queue.ts'
 import {
   appendRoomMessage,
@@ -39,6 +39,8 @@ export interface RoomTurnEvent {
     /** `function_call`: the tool and its arguments; `function_call_output`: the result text. */
     name?: string
     call_id?: string
+    /** Set on what a helper of the agent did or said. */
+    parent_call_id?: string
     arguments?: unknown
     output?: unknown
   }
@@ -60,6 +62,9 @@ export interface RoomTurnEvent {
   }
 }
 
+/** A whole agent says nothing while a command of it runs, however long that takes. */
+const WHOLE_QUIET_MS = 1_800_000
+
 /** Session and stream services the turn engine needs from the gateway. */
 export interface RoomTurnDeps {
   store: Store
@@ -76,6 +81,11 @@ export interface RoomTurnDeps {
   workspaceOf?: (sessionId: string) => Promise<string | undefined>
   /** Moves a chat's stored and live setup to another model. */
   retargetSession?: ((owner: OwnerId, sessionId: string, model: string | null) => Promise<void>) | undefined
+  /**
+   * Gives the chat the brain its bot has now. @returns whether that brain answers this turn as a whole agent.
+   * @throws when the bot has one that cannot work in this chat; the message is safe to show.
+   */
+  settleBrain?: ((owner: OwnerId, sessionId: string) => Promise<boolean>) | undefined
   subscribe: (sessionId: string, listener: (event: RoomTurnEvent) => void) => () => void
   logger?: { warn: (message: string) => void } | undefined
   /**
@@ -165,7 +175,8 @@ interface TurnWait {
 
 /** @returns the text and stable item id carried by an assistant message item. */
 function assistantItem(event: RoomTurnEvent): { text: string; itemId?: string } | undefined {
-  if (event.item?.type !== 'message' || event.item.role !== 'assistant') return undefined
+  // What a helper of a whole agent says is said to that agent.
+  if (event.item?.type !== 'message' || event.item.role !== 'assistant' || event.item.parent_call_id !== undefined) return undefined
   const text = textFromContent(event.item.content).trim()
   return {
     text,
@@ -447,6 +458,7 @@ export class RoomTurns implements RoomTurnsLike {
       const started = await this.#sessionFor(owner, roomId, botId)
       session = started
       const sessionId = started.id
+      const isWhole = await this.#deps.settleBrain?.(owner, sessionId) === true
       await this.#deps.ensureLive(sessionId)
       // Stop may have arrived while the session was starting.
       if (this.#generation(roomId) !== generation) return
@@ -454,6 +466,7 @@ export class RoomTurns implements RoomTurnsLike {
       settled = this.#waitForTurn(listener => this.#deps.subscribe(sessionId, listener), this.#approvalLine(chat), {
         mode: 'room',
         sessionId,
+        ...(isWhole ? { quietMs: WHOLE_QUIET_MS } : {}),
         // Decided in the same step as the turn ends, so a result that wakes the bot next is not missed.
         onSettle: () => {
           this.#live.delete(roomId)
@@ -544,9 +557,9 @@ export class RoomTurns implements RoomTurnsLike {
       .map(id => byId.get(id))
       .filter((message): message is RoomMessage => message !== undefined && message.role === 'user')
     const lines = sent.map(message => message.text)
-    // Only the newest page counts: the notes go before all the lines, so the prompt still ends with what was typed.
+    // Only the newest page and screen count: the notes go before all the lines, so the prompt still ends with what was typed.
     // A slash command must stay first in its message.
-    const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : pageNote(sent.at(-1)?.page)}${lines.join('\n')}`
+    const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : messageNotes(sent.at(-1))}${lines.join('\n')}`
     const files = sent.flatMap(message => (message.files ?? []).map(file => file.id))
     const botId = (await getRoom(this.#deps.store, owner, roomId))?.member_bot_ids[0]
     return { text: botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`, files }
@@ -589,7 +602,7 @@ export class RoomTurns implements RoomTurnsLike {
   #waitForTurn(
     attach: (listener: (event: RoomTurnEvent) => void) => () => void,
     onApproval: (approval: { id: string; prompt: string }) => Promise<void>,
-    options: { mode: 'room' | 'follow'; sessionId: string; onSettle?: () => void; onForeign?: (feed: TurnFeed) => void },
+    options: { mode: 'room' | 'follow'; sessionId: string; quietMs?: number; onSettle?: () => void; onForeign?: (feed: TurnFeed) => void },
   ): TurnWait {
     const fresh = (): Settled => ({ replies: [], approvals: [], apps: [], deliveries: [] })
     let result = fresh()
@@ -617,7 +630,7 @@ export class RoomTurns implements RoomTurnsLike {
       dispose()
       fail(new Error('room turn timed out'))
     }
-    const quietMs = this.#deps.timeoutMs ?? 300_000
+    const quietMs = this.#deps.timeoutMs ?? options.quietMs ?? 300_000
     let timer = setTimeout(expire, quietMs)
     const cap = setTimeout(expire, this.#deps.maxTurnMs ?? 3_600_000)
     function stopTimers(): void { clearTimeout(timer); clearTimeout(cap) }
@@ -679,7 +692,7 @@ export class RoomTurns implements RoomTurnsLike {
           void onApproval({ id: action.id!, prompt: action.prompt ?? '' }).catch(() => undefined)
         }
         if (event.type === 'agent.session.requires_action') {
-          restart(pending > 0 ? this.#deps.approvalTimeoutMs ?? 1_800_000 : this.#deps.timeoutMs ?? 300_000)
+          restart(pending > 0 ? this.#deps.approvalTimeoutMs ?? 1_800_000 : quietMs)
         }
       }
       // Idle while a card is open is a pause, not the end of the turn.

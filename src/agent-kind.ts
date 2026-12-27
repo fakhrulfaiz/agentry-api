@@ -16,7 +16,7 @@ export const AGENTRY_BOT_ID = 'agentry_bot'
 export const AGENTRY_BOT_HANDLE = 'agentry'
 
 /** What the owner may set on the crown's agent row; the rest of it is ours, and a new revision keeps these. */
-export const CROWN_AGENT_SETTINGS = ['model', 'runs_on', 'brain', 'reasoning', 'preset', 'tool_groups', 'mcp_servers', 'browser', 'screen', 'learning', 'skills', 'send_policy', 'hand_over_coding', 'delegation', 'multi_agent', 'apps'] as const satisfies ReadonlyArray<keyof OAIAgent>
+export const CROWN_AGENT_SETTINGS = ['model', 'runs_on', 'brain', 'reasoning', 'preset', 'tool_groups', 'mcp_servers', 'browser', 'screen', 'computers', 'learning', 'skills', 'send_policy', 'hand_over_coding', 'delegation', 'multi_agent', 'apps'] as const satisfies ReadonlyArray<keyof OAIAgent>
 
 /** @returns whether an agent row is the crowned Agentry bot. */
 export function isCrownedAgent(agent: { id?: string; metadata?: Record<string, string> | null }): boolean {

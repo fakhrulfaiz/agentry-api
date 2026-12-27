@@ -221,6 +221,7 @@ function gateway(apiKey = '', options?: {
   failDispose?: boolean
   omitSystemPrompt?: boolean
   delegatePresets?: DelegatePresets
+  admins?: string[]
 }): {
   base: Promise<string>
   api: AgentsGateway
@@ -243,6 +244,7 @@ function gateway(apiKey = '', options?: {
   const api = new AgentsGateway(ctx, apiKey ? createStaticKeyAuthenticator({ key: apiKey, owner: 'test', admin: true }) : openAuthenticator, '/v1', store, registry, {
     ...testGatewayOptions(environments, query),
     ...(options?.delegatePresets === undefined ? {} : { delegatePresets: options.delegatePresets }),
+    ...(options?.admins === undefined ? {} : { admins: options.admins }),
   })
   return {
     base: listen((req, res) => api.handle(req, res)),
@@ -1027,7 +1029,7 @@ describe('AgentsGateway', () => {
     ]
 
     it('never returns header or env values from session create, get, list, update, or SSE', async () => {
-      const { base, store, pluginCalls } = gateway()
+      const { base, store, pluginCalls } = gateway('', { admins: ['test'] })
       const root = await base
       const createdResponse = await fetch(`${root}/v1/agents/sessions`, {
         method: 'POST',
@@ -1090,7 +1092,7 @@ describe('AgentsGateway', () => {
   })
 
   it('rejects unsupported MCP tools and mounts a client-supplied server', async () => {
-    const { base, pluginCalls } = gateway()
+    const { base, pluginCalls } = gateway('', { admins: ['test'] })
     const root = await base
     expect((await fetch(`${root}/v1/agents/sessions`, {
       method: 'POST',
@@ -1153,6 +1155,21 @@ describe('AgentsGateway', () => {
       cwd: expect.stringContaining(join('agentry-gateway-spec-workspaces', 'test')),
       failOnStartupError: false,
     })
+  })
+
+  it('in a chat on this server starts no command for someone who is not an admin', async () => {
+    const { base, store, pluginCalls } = gateway()
+    const create = async (required: boolean) => await fetch(`${await base}/v1/agents/sessions`, {
+      method: 'POST',
+      body: JSON.stringify({ agent: { model: 'deepseek-chat', tools: [{ type: 'mcp', server_label: 'local', required, transport: { type: 'stdio', command: 'echo' } }] } }),
+    })
+    expect((await create(false)).status).toBe(200)
+    // The chat is made before its tools are mounted, so the reason is on the chat.
+    const { id } = await (await create(true)).json() as { id: string }
+    await vi.waitFor(async () => {
+      expect(await store.sessions.get(id, TEST_OWNER)).toMatchObject({ status: 'failed', lastError: expect.stringContaining('Only an admin') })
+    })
+    expect(pluginCalls).toEqual([])
   })
 })
 

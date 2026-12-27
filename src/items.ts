@@ -20,7 +20,33 @@ import type {
   OAISlashCommandItem,
 } from './types.ts'
 
+/** The record `@agentry/brains` keeps for each step of a whole agent that answers the chat. */
+export const BRAIN_STEP = 'plugin:brains/step'
+
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'terminal'])
+
+/** Agentry's own tools have their own names, whoever calls them. */
+const OWN_TOOL = /^mcp__agentry__/u
+
+/** A step of the chat's brain, as the items a step of Agentry's own loop has. */
+function brainItems(event: SessionEvent, turnId: string): OAISessionItem[] {
+  const step = (event.data as { step?: Partial<Record<'kind' | 'call' | 'name' | 'input' | 'output' | 'text' | 'parent', unknown>> & { failed?: unknown } } | null)?.step
+  const text = (value: unknown): string => typeof value === 'string' ? value : ''
+  const common = { turn_id: turnId, ...(typeof step?.parent === 'string' ? { parent_call_id: step.parent } : {}) }
+  const seq = String(event.seq)
+  if (step?.kind === 'call') {
+    return [{ id: `item_fn_${seq}`, type: 'function_call', name: text(step.name).replace(OWN_TOOL, ''), call_id: text(step.call), arguments: parseToolArguments(step.input), status: 'in_progress', ...common, timing: { started_at_ms: event.time } }]
+  }
+  if (step?.kind === 'result') {
+    const output = text(step.output)
+    const failed = step.failed === true
+    return [{ id: `item_fn_out_${seq}`, type: 'function_call_output', call_id: text(step.call), output, status: failed ? 'failed' : 'completed', ...(failed ? { error: output || 'tool failed' } : {}), ...common, timing: { completed_at_ms: event.time } }]
+  }
+  if (step?.kind === 'said') {
+    return [{ id: `item_msg_${seq}`, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: text(step.text) }], status: 'completed', ...common, timing: { completed_at_ms: event.time } }]
+  }
+  return []
+}
 
 /** First line of the framing the Host schedule service puts on a delivered reminder or reminder batch. */
 const REMINDER_PREFIX = '[SCHEDULE REMINDER'
@@ -295,6 +321,8 @@ export function itemsFromEvent(event: SessionEvent, turnId: string, context: Ite
     }
     return [fnItem]
   }
+
+  if ((event.type as string) === BRAIN_STEP) return brainItems(event, turnId)
 
   if (event.type === 'tool/result') {
     const data = event.data as {

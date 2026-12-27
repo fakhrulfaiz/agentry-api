@@ -1,5 +1,6 @@
 /** Public and shared types of the gateway. */
 
+import type { SpeechLike } from '../voice/voice.ts'
 import type { ServerIdentity } from '../server-identity.ts'
 import type { ChannelHealth } from '../channels/config.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -58,6 +59,10 @@ export interface GatewayOptions {
   selfContainedProviders?: readonly string[] | undefined
   /** This server's identity for the public `GET /agents/server` (without it the route answers 404). */
   server?: ServerIdentity
+  /** Where the models that people's computers share are kept over a restart. */
+  computersFile?: string
+  /** Where moves of bots between a computer and this server are kept (`move/`); without it nothing can be moved. */
+  movesDir?: string
   /** Other computers paired with a one-time code (the local edition); absent: not offered. */
   devices?: import('../devices/devices.ts').DeviceKeys
   /** Whether platforms can post to this API (default true). Off in the local edition: channels other than polling ones are unavailable. */
@@ -66,6 +71,8 @@ export interface GatewayOptions {
   webUrl?: string
   /** This API's public address (`AGENTRY_PUBLIC_URL`); turns on Agentry links for `publish_site`. */
   publicUrl?: string
+  /** The address Agentry Link gets when it is not `publicUrl` (`AGENTRY_LINK_URL`): one that leads only `/v1/computers` here, such as the web app's. */
+  linkUrl?: string
   /** Where Agentry-link sites are stored (`AGENTRY_PUBLISH_DIR`; default `<workspaces>/.published`). */
   publishDir?: string
   /** Netlify client (tests inject a fake). */
@@ -105,6 +112,8 @@ export interface GatewayOptions {
   sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
+  /** Where a chat's brain works without a sandbox (tests). */
+  brainRooms?: import('../coding/room.ts').Rooms
   /** The bundled runtime payload's `runtime.json`, for `GET /agents/environments/runtimes`; absent means none. */
   runtimeInfoPath?: string
   /** Reads items, turns, and wire events from the Session log. */
@@ -166,6 +175,8 @@ export interface GatewayOptions {
   files?: FilesRuntime
   /** The DSH attachment service when the profile provides one, read at call time. */
   attachments?: () => AttachmentsPort | undefined
+  /** DSH's speech service; absent in a profile without it. */
+  speech?: () => SpeechLike | undefined
   /** DSH's Office-to-PDF service when the profile provides one, read at call time (absent: renders answer 503). */
   officeToPdf?: () => OfficeToPdfLike | undefined
   /** DSH's workspace-changes service when the profile provides one, read at call time (absent: local chats list no changes). */

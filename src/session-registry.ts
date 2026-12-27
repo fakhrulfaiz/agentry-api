@@ -167,6 +167,16 @@ export class SessionRegistry {
    */
   delete(id: string): boolean {
     this.subscribers.delete(id)
+    return this.unload(id)
+  }
+
+  /**
+   * Drop the live state of a session that will be set up again. Who follows it (an open page, a room that waits for
+   * the answer) stays and hears the next turn.
+   * @param id - session id.
+   * @returns whether the session was live.
+   */
+  unload(id: string): boolean {
     for (const key of [...this.subagents.keys()]) {
       if (key.startsWith(`${id}\0`)) this.subagents.delete(key)
     }
@@ -257,7 +267,7 @@ export class SessionRegistry {
     set.add(listener)
     return () => {
       set.delete(listener)
-      if (set.size === 0) this.subscribers.delete(sessionId)
+      if (set.size === 0 && this.subscribers.get(sessionId) === set) this.subscribers.delete(sessionId)
     }
   }
 

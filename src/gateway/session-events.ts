@@ -4,6 +4,7 @@
  * Moved out of `gateway.ts` unchanged; `host` is the gateway's closures (`GatewayHost`).
  */
 
+import { noteTyped } from '../computers/link.ts'
 import { refreshCanvasNote } from '../mount-show-app.ts'
 import { settleCodingCalls } from '../coding/runs.ts'
 import { NOTE_FLAG } from '../coding/note-block.ts'
@@ -31,6 +32,7 @@ import { type SessionIndexRow } from '../store/store.ts'
 import type { OAIAgent, OAIAgentSession, OAIInputEvent, OAISessionEvent, OAIToolResultInputEvent } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+import { brainRoute } from '../coding/chat-brain.ts'
 
 /**
  * Accept CoreAgent's event list, a single input event, or a bare `{ input }`.
@@ -510,8 +512,9 @@ export class SessionEvents {
     if (running !== 'in_progress' && running !== 'requires_action') {
       // A new turn only starts under the spending limits; a message steering a running turn is not refused.
       try {
-        const bot = (await this.host.store.sessions.get(sessionId, 'any'))?.body?.metadata['bot_id'] !== undefined
-        await this.host.usage.checkSession(sessionId, { problem: bot })
+        const body = (await this.host.store.sessions.get(sessionId, 'any'))?.body
+        // A brain answers on the person's own plan.
+        if (body == null || brainRoute(body.agent) === undefined) await this.host.usage.checkSession(sessionId, { problem: body?.metadata['bot_id'] !== undefined })
       } catch (error: unknown) {
         await attached?.rollback()
         throw error
@@ -532,6 +535,7 @@ export class SessionEvents {
       return false
     }
     codingHost()?.budget.reset(sessionId)
+    noteTyped(sessionId)
     agent.steer(createUserMessage({
       content: [
         ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
@@ -546,6 +550,7 @@ export class SessionEvents {
   async #send(sessionId: string, userText: string, attached?: AttachedFiles): Promise<void> {
     // A person (or a Kanban start) wrote: the coding runs a model may start in this chat count from here.
     codingHost()?.budget.reset(sessionId)
+    noteTyped(sessionId)
     // What a coding run the user started directly came to rides with this message, once.
     const note = await takeNote(this.host.store, sessionId).catch((error: unknown) => {
       this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)

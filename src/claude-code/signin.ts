@@ -90,8 +90,8 @@ export function cleanCode(pasted: string): string | null {
 
 /** Options of {@link ClaudeSignIn}. */
 export interface SignInOptions {
-  /** The CLI to run (`claude`, or an absolute path). */
-  cli: string
+  /** The CLI to run (`claude`, or an absolute path), looked up for each sign-in when it is a function. */
+  cli: string | (() => Promise<string>)
   /** Pause between typing the code and pressing Enter (default 500 ms). */
   enterDelayMs?: number
   /** Told the CLI's last output (tokens removed) when a sign-in fails, for the server log. */
@@ -135,6 +135,8 @@ export class ClaudeSignIn {
    */
   async start(owner: string): Promise<{ id: string; url: string }> {
     for (const flow of [...this.#flows.values()]) if (flow.owner === owner) await this.#end(flow)
+    const { cli } = this.#options
+    const program = typeof cli === 'string' ? cli : await cli()
     const home = await mkdtemp(join(tmpdir(), 'agentry-claude-signin-'))
     const run = this.#options.spawn ?? spawn
     const env: NodeJS.ProcessEnv = {
@@ -143,7 +145,7 @@ export class ClaudeSignIn {
       TERM: 'xterm',
       BROWSER: 'true',
       NO_COLOR: '1',
-      AGENTRY_CLAUDE_BIN: this.#options.cli,
+      AGENTRY_CLAUDE_BIN: program,
     }
     // A pseudo-terminal from `script`; the terminal is made very wide so the link and the token never wrap.
     const child = run('script', ['-qefc', 'stty cols 2000 rows 50 2>/dev/null; exec "$AGENTRY_CLAUDE_BIN" setup-token', '/dev/null'], { env, stdio: ['pipe', 'pipe', 'pipe'] })

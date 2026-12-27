@@ -25,7 +25,7 @@ import {
   titleRoom,
 } from '../room-routing.ts'
 import type { RoomDirect } from '../room-direct.ts'
-import { parsePage } from '../room-page.ts'
+import { parsePage, parseScreen } from '../room-page.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { Store } from '../store/store.ts'
 import type { OAISessionItem, Room, RoomMessage } from '../types.ts'
@@ -189,7 +189,8 @@ export class RoomRoutes {
       if (refusal !== undefined) throw refusal
       const files = (await this.host.ingest.validate(owner, ids)).map(row => ({ id: row.id, name: row.name, media_type: row.mediaType, bytes: row.bytes }))
       const page = parsePage(body.page)
-      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text, files, ...(page === undefined ? {} : { page }) })
+      const screen = parseScreen(body.screen)
+      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text, files, ...(page === undefined ? {} : { page }), ...(screen === undefined ? {} : { screen }) })
       if (message === undefined) {
         notFound(res, 'Room not found')
         return

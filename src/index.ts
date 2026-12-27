@@ -77,6 +77,9 @@ import { createFilesystemFileStore, type FileStore } from './files/file-store.ts
 import { startSweeper } from './files/sweeper.ts'
 import { AgentsGateway } from './gateway.ts'
 import { packageVersion, resolveServerIdentity } from './server-identity.ts'
+import type { ProviderRegistry } from './computers/models.ts'
+import { leashSpeech } from './voice/leash.ts'
+import type { SpeechLike } from './voice/voice.ts'
 import { resolveFeatures, type FeatureId } from './features.ts'
 import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
@@ -97,6 +100,7 @@ import { openSqliteStore } from './store/sqlite/open.ts'
 import { StoreStartError, type Store } from './store/store.ts'
 import { channelStartError, resolveChannels, type ChannelHealth, type ResolvedChannelsConfig } from './channels/config.ts'
 import { startChannelRuntime } from './channels/runtime.ts'
+import type { Brains } from './coding/chat-brain.ts'
 import { ChannelConfigVault } from './channels/vault.ts'
 
 export * from './types.ts'
@@ -548,6 +552,11 @@ export function createAuthenticator(auth: ResolvedAuthConfig, warn: (message: st
   return (local ?? verifier)!
 }
 
+/** Whether the sign-in settings let in one owner only: a Keycloak realm can always have more. */
+export function isOnePerson({ keycloak, devKey, apiKeys }: ResolvedAuthConfig): boolean {
+  return keycloak === undefined && new Set(apiKeys?.map(entry => entry.owner) ?? (devKey === undefined ? [] : [devKey.owner])).size === 1
+}
+
 /**
  * Register the Agents API prefix route and Session-event bridge, then migrate,
  * open the Postgres store, and recover sessions that were running at shutdown
@@ -653,6 +662,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     secretsKey: config.secrets?.key ?? undefined,
     workspacesRoot: runtime.workspacesRoot,
     here: sandboxes.get(HOST_PROVIDER) !== undefined,
+    onePerson: 'file' in config.database || isOnePerson(config.auth),
     warn: message => ctx.logger.warn(message),
   })
   const routedSandbox = createRoutedSandboxProvider(sandboxServices)
@@ -709,11 +719,14 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     features,
     selfContainedProviders: config.selfContainedProviders,
     server,
+    computersFile: join(identityDir, 'computers.json'),
+    movesDir: join(identityDir, 'moves'),
     ...(devices === undefined ? {} : { devices }),
     channels: config.channels,
     publicWebhooks,
     workflow: config.workflow,
     ...(process.env['AGENTRY_PUBLIC_URL'] === undefined || process.env['AGENTRY_PUBLIC_URL'].trim() === '' ? {} : { publicUrl: process.env['AGENTRY_PUBLIC_URL'].trim() }),
+    ...(process.env['AGENTRY_LINK_URL'] === undefined || process.env['AGENTRY_LINK_URL'].trim() === '' ? {} : { linkUrl: process.env['AGENTRY_LINK_URL'].trim() }),
     ...(process.env['AGENTRY_PUBLISH_DIR'] === undefined || process.env['AGENTRY_PUBLISH_DIR'].trim() === '' ? {} : { publishDir: process.env['AGENTRY_PUBLISH_DIR'].trim() }),
     ...(process.env['AGENTRY_WEB_URL'] === undefined || process.env['AGENTRY_WEB_URL'].trim() === '' ? {} : { webUrl: process.env['AGENTRY_WEB_URL'].trim() }),
     ...(process.env['AGENTRY_STALL_MINUTES'] === undefined || !(Number(process.env['AGENTRY_STALL_MINUTES']) > 0) ? {} : { stallMinutes: Number(process.env['AGENTRY_STALL_MINUTES']) }),
@@ -759,6 +772,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     ...(runtime.artifacts === undefined ? {} : { artifacts: runtime.artifacts }),
     ...(staging === undefined ? {} : { files: { staging, limits: config.uploads } }),
     attachments: () => ctx.get('attachments'),
+    speech: () => ctx.get('speechToText') as unknown as SpeechLike | undefined,
     officeToPdf: () => ctx.get('officeKit') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
@@ -772,6 +786,23 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     setCodingHost(undefined)
     void gateway.disposeClaudeSignIn()
   }, 'agents-api: coding tools')
+
+  // Local models of people's computers: one more provider of DSH's general adapter, which tells the relay whose chat asks.
+  ctx.inject(['piAiProviders'], (child) => {
+    child.effect(() => gateway.ownModels.attach(child.get('piAiProviders') as ProviderRegistry), 'agents-api: models of people\'s computers')
+  })
+  ;(ctx.on as (event: string, listener: (call: { provider: string; sessionId?: unknown }, headers: Headers, next: () => Headers) => Headers) => unknown)(
+    'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
+  )
+
+  // The plugin `@agentry/brains`, where it is installed: Claude Code then answers inside its chats.
+  ctx.inject(['brains'], (child) => {
+    child.effect(() => gateway.attachBrains((child as unknown as { brains: Brains }).brains), 'agents-api: agents that answer chats')
+  })
+
+  ctx.inject(['subprocess'], (child) => {
+    child.effect(() => leashSpeech(child.subprocess as never), 'agents-api: speech program ends with the host')
+  })
 
   // Job start, stop and finish reach the owning session's stream as ephemeral events (src/jobs.ts).
   ctx.inject(['jobs'], (jobsCtx) => {
@@ -1033,6 +1064,20 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'agents-api: screen socket',
   )
 
+  // A window a person shares from their own computer, live or controlled by hand.
+  ctx.effect(
+    () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({ path: `${prefix}/agents/computers/view-socket`, auth: 'anonymous', handler: (req, socket, head) => gateway.viewSocket(req, socket, head) }) ?? (() => {}),
+    'agents-api: shared window socket',
+  )
+
+  // A person's own computer: from the desktop app, and from Agentry Link.
+  for (const [kind, path] of [['app', `${prefix}/agents/computers/socket`], ['link', `${prefix}/computers/socket`]] as const) {
+    ctx.effect(
+      () => (ctx.webServer.registerUpgrade as typeof ctx.webServer.registerUpgrade | undefined)?.({ path, auth: 'anonymous', handler: (req, socket, head) => gateway.computerSocket(kind, req, socket, head) }) ?? (() => {}),
+      `agents-api: computer socket (${kind})`,
+    )
+  }
+
   // Sites published to an Agentry link: public, static files only.
   ctx.effect(
     () => ctx.webServer.register({
@@ -1124,6 +1169,11 @@ async function openStore(
     throw failure
   }
   gateway.attachStore(store)
+  try {
+    await gateway.recoverMoves()
+  } catch (error: unknown) {
+    ctx.logger.warn(`agents-api: could not end a broken-off move: ${errorMessage(error)}`)
+  }
   let detach: void | (() => void)
   try {
     detach = await onAttach?.(store)

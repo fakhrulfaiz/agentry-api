@@ -37,6 +37,14 @@ services:
       postgres:
         condition: service_healthy
     env_file: .env
+    # Lets Claude Code answer a chat without a sandbox in a locked room (bubblewrap): seccomp.json is Docker's own list
+    # with the calls that make one, and AppArmor's Docker profile forbids those. The API needs no privilege, so all are
+    # taken away. Without these lines everything else works, and such a chat gets a sandbox.
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=./seccomp.json
+      - apparmor=unconfined
     environment:
       # The bundled Postgres (the entrypoint builds the URL from POSTGRES_PASSWORD) unless .env
       # sets AGENTRY_DATABASE_URL.
