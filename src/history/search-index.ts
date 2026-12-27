@@ -51,10 +51,11 @@ export function readableChats(stored: Stored, warn: (message: string) => void): 
 /** How long after the start the index is brought up to date, so that nobody waits for it: the first time reads every chat. */
 const PREPARE_AFTER_MS = 30_000
 
-/** @returns the index, kept in the file at `path`. */
-export function searchIndex(ctx: Context, path: string): () => Promise<Search> {
+/** @returns the index, kept in `agentry/search.db` of DSH's home. */
+export function searchIndex(ctx: Context): () => Promise<Search> {
   let index: Promise<Search> | undefined
   const open = (): Promise<Search> => index ??= (async () => {
+    const path = (ctx.get('dshHomePath') as unknown as (...parts: string[]) => string)('agentry', 'search.db')
     const own = ctx.isolate('sessionPersistence').isolate('sessionQuery')
     own.provide('sessionPersistence', readableChats(ctx.sessionPersistence, message => ctx.logger.warn(message)) as SessionPersistence)
     // The class DSH's own profile runs, so there is nothing to import and no second version of it.

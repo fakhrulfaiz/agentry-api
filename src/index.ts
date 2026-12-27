@@ -782,7 +782,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
-    sessionSearch: searchIndex(ctx, (ctx.get('dshHomePath') as unknown as (...parts: string[]) => string)('agentry', 'search.db')),
+    sessionSearch: searchIndex(ctx),
   })
 
   ctx.effect(() => () => {
