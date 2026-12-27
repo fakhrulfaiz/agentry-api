@@ -75,6 +75,9 @@ importers:
       chat:
         specifier: 4.45.0
         version: 4.45.0(zod@4.6.6)
+      dsh-self-learning:
+        specifier: github:fakhrulfaiz/dsh-self-learning#280286b0d741d0a7d73b8a240a4f45fc14bca56e
+        version: https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e
       tsdown:
         specifier: ^0.22.2
         version: 0.22.14(tsx@4.23.15)(typescript@6.0.3)
@@ -1201,6 +1204,17 @@ packages:
   domutils@4.1.2:
     resolution: {integrity: sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==}
     engines: {node: '>=20.19.0'}
+
+  dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e:
+    resolution: {gitHosted: true, integrity: sha512-ojAVH0YJwWNkmu1uK1YbVtNf4W/lOU56ecEKJntxSFa+EI6YfHrtK2oa+juYfypFV8XJB1itIWnRxzo5c5NU7Q==, tarball: https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e}
+    version: 0.1.0
+    engines: {dsh: '>=0.4.0-rc.1', node: '>=24'}
+    peerDependencies:
+      '@deepseek-ai/cordis': ^4.1.0
+      '@deepseek-ai/dsh-auxiliary-model': '>=0.4.0-rc.1'
+      '@deepseek-ai/dsh-llm': '>=0.4.0-rc.1'
+      '@deepseek-ai/dsh-session': '>=0.4.0-rc.1'
+      '@deepseek-ai/dsh-tools': '>=0.4.0-rc.1'
 
   dts-resolver@3.0.0:
     resolution: {integrity: sha512-1T1f+z+4tl9XD+m+0HBgWoL/nm0bOIffyWaUuUSBlFg/86IWvfx+wjNaO/ybU0AJzG9/Mi5hBUgGV6zCmWEN7Q==}
@@ -3744,6 +3758,11 @@ snapshots:
       dom-serializer: 3.2.0
       domelementtype: 3.0.0
       domhandler: 6.0.1
+
+  dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e:
+    dependencies:
+      '@deepseek-ai/dsh-util-text-secrets': 0.4.0-rc.1
+      yaml: 2.9.1
 
   dts-resolver@3.0.0: {}
 

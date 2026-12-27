@@ -282,6 +282,7 @@
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "chat": "4.45.0",
+    "dsh-self-learning": "github:fakhrulfaiz/dsh-self-learning#280286b0d741d0a7d73b8a240a4f45fc14bca56e",
     "tsdown": "^0.22.2",
     "tsx": "^4.23.13",
     "typescript": "^6.0.3",

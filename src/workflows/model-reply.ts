@@ -1,5 +1,5 @@
 /** What a decide or structured model step asks for, and how its reply is read and checked. */
-import { extractJsonObject } from '../self-learning/reviewer.ts'
+import { extractJsonObject } from 'dsh-self-learning'
 import type { Choice, SchemaField } from './graph.ts'
 
 export type Reading<T> = ({ ok: true } & T) | { ok: false; problem: string }

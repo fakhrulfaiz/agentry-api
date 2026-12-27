@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: Self-learning's core is now its own plugin, [`dsh-self-learning`](https://github.com/fakhrulfaiz/dsh-self-learning), pinned to a commit and bundled into this package: nobody installs anything new, and saved lessons load as before. `src/self-learning/` and its tests moved there. A lesson may now keep a short quote from its chat, and the reviewer reads the newest text of a skill.
 - 2026-12-28: A program that another one opened on a person's computer (a game from its launcher) is a question of its own, which names both. Not open? The agent hears which program opens it, and nobody is asked for nothing.
 - 2026-12-28: **Learning never saves a key or a password.** A lesson, skill or note that holds one is not written anywhere, and the agent is told to write it again without the value. Keys are found by their published formats (DSH's `dsh-util-text-secrets`) and passwords by their label; the model that reviews a chat gets them covered.
 - 2026-12-28: **One model for side jobs** (chat titles, learning): `GET` and `POST /agents/side-model` `{ model }`, admin only. Nothing picked: each chat's own model, as before. `AGENTRY_SELF_LEARNING_MODEL` still counts first for learning.

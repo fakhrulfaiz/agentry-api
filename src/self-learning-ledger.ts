@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
-import type { LearningPrincipal, SkillProposal } from './self-learning/contract.ts'
+import type { LearningPrincipal, SkillProposal } from 'dsh-self-learning'
 import {
   applyCounterUpdate,
   normalizeCounterFile,
@@ -21,7 +21,7 @@ import {
   type ReviewLogEntry,
   type ReviewUsage,
   type StoredProposal,
-} from './self-learning/store.ts'
+} from 'dsh-self-learning'
 import type { Store } from './store/store.ts'
 
 const seconds = (iso: string): number => {

@@ -13,10 +13,22 @@ const { standardDecoratorPlugin } = (await import(pathToFileURL(resolve(dshRoot,
   standardDecoratorPlugin: () => Plugin
 }
 
+// Self-learning's core is a package in node_modules, where the path mapping below does not look:
+// resolve its DSH imports as ours are resolved.
+const fromOurSource: Plugin = {
+  name: 'dsh-imports-of-self-learning',
+  enforce: 'pre',
+  resolveId(id, importer) {
+    if (!id.startsWith('@deepseek-ai/') || !importer?.includes('/node_modules/dsh-self-learning/')) return null
+    return this.resolve(id, resolve('src/self-learning.ts'), { skipSelf: true })
+  },
+}
+
 export default defineConfig({
   // `tsconfig.dsh.json` extends DSH's tsconfig.base.json, which has no `include`:
   // the plugin applies its `paths` to every file, including this repository's tests.
-  plugins: [standardDecoratorPlugin(), tsconfigPaths({ projects: ['./tsconfig.dsh.json'] })],
+  plugins: [standardDecoratorPlugin(), fromOurSource, tsconfigPaths({ projects: ['./tsconfig.dsh.json'] })],
   // The service keeps its id and log in DSH's home; a test must not write in the person's own.
-  test: { include: ['tests/**/*.spec.ts'], env: { DSH_HOME: process.env['DSH_HOME'] ?? join(tmpdir(), 'agentry-api-tests-home') } },
+  // Self-learning's core is a package: read it like our own source, with DSH's sources behind its imports.
+  test: { server: { deps: { inline: ['dsh-self-learning'] } }, include: ['tests/**/*.spec.ts'], env: { DSH_HOME: process.env['DSH_HOME'] ?? join(tmpdir(), 'agentry-api-tests-home') } },
 })

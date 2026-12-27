@@ -10,8 +10,8 @@
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
 import { NOTE_LIMITS, usageText, type NoteKind } from './learning-settings.ts'
-import { scanProposal } from './self-learning/reviewer.ts'
-import { holdsSecret, SECRET_REFUSED } from './self-learning/secrets.ts'
+import { scanProposal } from 'dsh-self-learning'
+import { holdsSecret, SECRET_REFUSED } from 'dsh-self-learning'
 import type { AgentNoteRow, Store } from './store/store.ts'
 
 /** Pending notes an agent may hold before new ones are dropped (nobody has looked at them). */

@@ -14,8 +14,9 @@ export default defineConfig({
   deps: {
     neverBundle: [/^@deepseek-ai\/(?!dsh-util-text-secrets)/, /^@aws-sdk\//, /^@chat-adapter\//, /^chat$/, /^node:/, /^pg$/],
     // DSH uses its key finder only inside its web page, so the host has no copy of it to share: ship ours (MIT).
+    // Self-learning's core is a plugin of its own, taken from its repository: ship it inside ours.
     // The Agentry Sandbox client ships as TypeScript source (a linked package); bundle it and its RPC runtime.
-    alwaysBundle: [/^@deepseek-ai\/dsh-util-text-secrets/, /^@agentry\/sandbox/, /^@connectrpc\//, /^@bufbuild\//, /^zod/],
+    alwaysBundle: [/^dsh-self-learning/, /^@deepseek-ai\/dsh-util-text-secrets/, /^@agentry\/sandbox/, /^@connectrpc\//, /^@bufbuild\//, /^zod/],
   },
   // The built-in agent Library is read at runtime from `lib/agent-library` (see src/agent-import/builtin-library.ts).
   copy: [{ from: 'src/store/migrations/*.sql', to: 'lib/migrations' }, { from: 'src/store/sqlite/schema.sql', to: 'lib/sqlite' }, { from: 'src/agent-import/agent-library/*.md', to: 'lib/agent-library' }],

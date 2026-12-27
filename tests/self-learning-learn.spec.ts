@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import plugin from '../src/self-learning.ts'
 import { mountLearnTool, armLearnSession } from '../src/mount-learn-tool.ts'
-import { buildLearnPrompt } from '../src/self-learning/learn.ts'
-import type { SelfLearningService } from '../src/self-learning/contract.ts'
+import { buildLearnPrompt } from 'dsh-self-learning'
+import type { SelfLearningService } from 'dsh-self-learning'
 
 type Tool = { name: string; execute(args: unknown): Promise<unknown> }
 type Command = { name: string; handler(invocation: { rawInput: string; agent?: { followup(message: unknown): void } }): Promise<{ kind: string; text?: string }> }

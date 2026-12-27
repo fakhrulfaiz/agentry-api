@@ -1,14 +1,12 @@
 /**
- * `session_search` in both hosts: the same modes and caps over Postgres-shaped storage
- * (the Agentry source, on the in-memory store) and over DSH's own session query (a fake
- * of the service). Owner and agent scope are the point: no query reaches another's chats.
+ * `session_search` over Agentry's storage (on the in-memory store). Owner and agent scope are the
+ * point: no query reaches another's chats.
  */
 
 import { describe, expect, it } from 'vitest'
 import type { OwnerId } from '../src/auth/authenticator.ts'
 import { createAgentryRecallSource, mountSessionSearchTool } from '../src/self-learning-recall.ts'
-import { createDshSessionSource } from '../src/self-learning/recall-dsh.ts'
-import { RECALL_LIMITS, runSessionSearch, type RecallScope } from '../src/self-learning/recall.ts'
+import { RECALL_LIMITS, runSessionSearch, type RecallScope } from 'dsh-self-learning'
 import { MemoryStore } from './support/memory-store.ts'
 
 const A = 'owner_a' as OwnerId
@@ -84,36 +82,5 @@ describe('session_search over the Agentry store', () => {
     expect(tools.map(tool => tool.name)).toEqual(['session_search'])
     const answer = JSON.parse(await tools[0]!.execute({ query: 'docker staging' })) as { results: Array<{ session_id: string }> }
     expect(answer.results.map(hit => hit.session_id)).toEqual(['sess_1'])
-  })
-})
-
-describe('session_search over DSH session query (standalone)', () => {
-  const surface = [
-    { seq: 1, data: { message: { role: 'user', content: [{ type: 'text', text: 'Set up the release pipeline' }] } } },
-    { seq: 2, data: { message: { role: 'assistant', content: [{ type: 'text', text: 'Create a workflow file first.' }] } } },
-    { seq: 3, data: { message: { role: 'user', content: [{ type: 'text', text: 'Then add the deploy job' }] } } },
-  ]
-  const ctx = {
-    sessionQuery: {
-      searchSessions: async () => ({ items: [
-        { header: { id: 'old_1', title: 'Pipeline setup' }, bestMatch: { seq: 2, snippet: 'Create a workflow file first.', time: 1_700_000_000_000 } },
-        { header: { id: 'current', title: 'This chat' }, bestMatch: { seq: 1, snippet: 'release', time: 1_700_000_000_000 } },
-      ] }),
-      searchEvents: async () => ({ items: [{ seq: 2, snippet: 'workflow file' }] }),
-      readSurface: async () => ({ session: { title: 'Pipeline setup' }, events: surface }),
-    },
-  }
-
-  it('discovers, searches within, scrolls and reads, leaving out the running chat', async () => {
-    const source = createDshSessionSource(ctx)
-    const scope: RecallScope = { principal: { kind: 'profile', id: 'local' }, agent: undefined, excludeSessionId: 'current' }
-    const found = await runSessionSearch(source, scope, { query: 'workflow' }) as { results: Array<{ session_id: string; title: string; messages: Array<{ ref: number }> }> }
-    expect(found.results.map(hit => hit.session_id)).toEqual(['old_1'])
-    expect(found.results[0]!.messages).toHaveLength(3)
-    expect(await runSessionSearch(source, scope, { query: 'workflow', session_id: 'old_1' })).toMatchObject({ mode: 'within' })
-    const scroll = await runSessionSearch(source, scope, { session_id: 'old_1', around: 1 }) as { messages: unknown[] }
-    expect(scroll.messages.length).toBeGreaterThan(1)
-    expect(await runSessionSearch(source, scope, { session_id: 'old_1', read: 'head' })).toMatchObject({ total_messages: 3 })
-    expect(await runSessionSearch(source, scope, { session_id: 'current', read: 'head' })).toMatchObject({ ok: false })
   })
 })

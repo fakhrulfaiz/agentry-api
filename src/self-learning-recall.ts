@@ -6,7 +6,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
-import { RECALL_LIMITS, sessionSearchTool, type RecallMessage, type RecallScope, type SessionSearchSource } from './self-learning/recall.ts'
+import { RECALL_LIMITS, sessionSearchTool, type RecallMessage, type RecallScope, type SessionSearchSource } from 'dsh-self-learning'
 import type { RecallRow, Store } from './store/store.ts'
 
 const iso = (seconds: number): string => new Date(seconds * 1000).toISOString()

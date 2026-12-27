@@ -16,6 +16,7 @@ Read this first in every session. It records decisions already made so they are 
 | `deepseek-harness/` | Upstream DSH checkout | Never edit on `master`. Pin to a release tag. Upstream fixes go in a separate git worktree branch and become upstream PRs. |
 | `dsh-pinned/` | Git worktree of `deepseek-harness` at tag `dsh-v0.4.0-rc.1`, built with `pnpm run build:artifacts` | `DSH_ROOT` points here. Never edit. `scripts/dev.sh` and every build fail in `check:dsh-pin` if the checkout is not at the pinned tag (`git -C ~/code/dsh-pinned checkout dsh-v0.4.0-rc.1`, then `pnpm run build:artifacts`). `pnpm typecheck` needs `NODE_OPTIONS=--max-old-space-size=8192`. The stale in-tree copy of this repo was deleted 2026-11-08 after its `CHANGELOG.md` and note were carried over. |
 | `dsh-agents-api/` | **This repo** (future `agentry-api`) | All Agentry API work happens here. |
+| `dsh-self-learning/` | Self-learning core, a DSH plugin of its own (public on GitHub) | Change it there, then move the pinned commit in `package.json` and `allowBuilds` (`pnpm-workspace.yaml`). `src/self-learning.ts` re-exports it and tsdown bundles it. Keep here: `self-learning-adapter.ts`, `-ledger.ts`, `-recall.ts`, the mount files. Never load its bundle or web page. |
 | `agents-api-client/` | Python smokes + Streamlit dashboard | Throwaway client; the real frontend replaces it. |
 
 ## Decisions (do not re-litigate)
