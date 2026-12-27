@@ -327,7 +327,7 @@ export class AgentsGateway {
   private readonly outdated = new Map<string, () => Promise<boolean>>()
   private readonly rooms: Rooms
   private readonly chatSearch: ChatSearch | undefined
-  /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
+  /** Offers the agents that can answer inside a chat to the plugin `dsh-brains`. */
   readonly attachBrains: (brains: Brains) => () => void
   private readonly featureRoutes: FeatureRoutes
   readonly screenRoutes: ScreenRoutes

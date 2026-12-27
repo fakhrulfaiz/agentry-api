@@ -109,7 +109,7 @@ It uses the program and sign-in a run would use: this computer's, or on a server
 
 ## Claude Code as the brain of a chat (`agent.brain`)
 
-`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `@agentry/brains` in the profile, and a sandbox or a server that can lock the agent in (below), the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
+`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `dsh-brains` in the profile, and a sandbox or a server that can lock the agent in (below), the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
 
 Bots work the same way: set `brain` on the bot, and its chats take it with the next message. The tool says `in_chat: true` in `GET /agents/coding-tools` when it can do this. The instructions of the agent or bot go along with every message, so a change counts at once.
 

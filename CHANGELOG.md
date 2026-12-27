@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: The brain plugin is called `dsh-brains` now (before: `@agentry/brains`). In a profile that loads it, change the row to `{ id: brains, name: 'dsh-brains' }`; an image is built with `--build-context brains=../dsh-brains/dist`.
+
 ## 0.10.0 - 2026-12-27
 
 - 2026-12-27: **Agents on this computer cannot read your keys.** SSH and cloud keys, browser profiles, agents' sign-ins and Agentry's own data (its key, database and chat logs) are hidden from a bot's shell (Linux with bubblewrap, macOS), refused by the file tools and by a search that would reach them (everywhere). So a bot's shell can no longer use this API as its owner. `AGENTRY_PRIVATE_PATHS` adds folders and files. A command that needs one asks to run outside the sandbox. Not covered: a shell on Windows, and on Linux without bubblewrap.

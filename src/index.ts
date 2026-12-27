@@ -798,7 +798,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
   )
 
-  // The plugin `@agentry/brains`, where it is installed: Claude Code then answers inside its chats.
+  // The plugin `dsh-brains`, where it is installed: Claude Code then answers inside its chats.
   ctx.inject(['brains'], (child) => {
     child.effect(() => gateway.attachBrains((child as unknown as { brains: Brains }).brains), 'agents-api: agents that answer chats')
   })

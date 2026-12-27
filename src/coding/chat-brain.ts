@@ -1,5 +1,5 @@
 /**
- * Claude Code as the brain of a chat: in the chat's sandbox, or without one in a locked room on the server (`room.ts`). The plugin `@agentry/brains` asks and keeps the answer and every step
+ * Claude Code as the brain of a chat: in the chat's sandbox, or without one in a locked room on the server (`room.ts`). The plugin `dsh-brains` asks and keeps the answer and every step
  * in the chat itself; this starts the agent the way every coding run starts. Without the plugin nothing here is used, and
  * a chat's brain answers in runs beside it (`direct.ts`).
  */
@@ -17,7 +17,7 @@ export const BRAIN_PROVIDER = 'brain'
 /** The agents that answer inside a chat; the others still answer in runs beside it. */
 export const CHAT_BRAINS: readonly CodingToolId[] = ['claude-code']
 
-/** The part of the plugin's contract used here (`@agentry/brains`, `src/types.ts`). */
+/** The part of the plugin's contract used here (`dsh-brains`, `src/types.ts`). */
 export type BrainStep = (
   | { kind: 'call'; id: string; call: string; name: string; input: string; at: number }
   | { kind: 'result'; id: string; call: string; output: string; failed?: boolean; at: number }
