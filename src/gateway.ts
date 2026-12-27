@@ -173,6 +173,8 @@ import { addonRoutes } from './gateway/addons.ts'
 import { sandboxServiceRoutes } from './gateway/sandbox-services.ts'
 import { computerRoutes } from './gateway/computers.ts'
 import { voiceRoutes } from './gateway/voice.ts'
+import { inboxRoutes } from './gateway/inbox.ts'
+import { Personal } from './personal.ts'
 import { Voice } from './voice/voice.ts'
 import { Computers, linkAddress } from './computers/computers.ts'
 import { DirectComputers } from './computers/direct.ts'
@@ -833,6 +835,7 @@ export class AgentsGateway {
       },
     })
     // The local edition has one person, and it is theirs.
+    const personal = new Personal(() => this.store.opsSettings)
     const isAdmin = (owner: OwnerId): boolean => options.devices !== undefined || (options.admins ?? []).includes(owner)
     // Offering This computer already lets its people work on this machine.
     this.mayRunHere = owner => isAdmin(owner) || this.sandboxes.get('host') !== undefined
@@ -1357,7 +1360,8 @@ export class AgentsGateway {
         here: () => this.sandboxes.get('host') !== undefined,
       }),
       ...operationsRoutes(() => this.ops, isAdmin),
-      ...voiceRoutes({ voice: new Voice(options.speech ?? (() => undefined)), isAdmin }),
+      ...voiceRoutes({ voice: new Voice(options.speech ?? (() => undefined)), isAdmin, personal }),
+      ...inboxRoutes(personal),
       { method: 'GET', pattern: '/agents/mcp_servers', handler: (_req, res, _url, _params, p) => this.mcpServerRoutes.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers', handler: (req, res, _url, _params, p) => this.mcpServerRoutes.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/mcp_servers/test', handler: (req, res, _url, _params, p) => this.agentRoutes.testMcpServer(req, res, p.owner) },

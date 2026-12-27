@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Your own words for voice**: `GET`/`POST /v1/agents/voice/words` keeps a person's names and what the speech model writes instead (`{ word, heard }`); transcriptions put them right.
+- 2026-12-27: **Snooze**: `GET`/`POST /v1/agents/snoozed` keeps what a person put to sleep in the Inbox until a time (`{ id, until, mark }`, `until: null` wakes it), so that every device agrees.
 - 2026-12-27: 16 more values for a bot's `mascot_body` (ghost, cat, bunny…) and 13 for `mascot_face` (happy, cool, grumpy…), and a new `mascot_texture` (glossy, plush, clay, metal, spots, stripes). The older values stay.
 - 2026-12-27: **Documents and small apps can be turned off** for an agent, a bot or Agentry (tool group `documents`, about 2,300 tokens in every chat; on by default, also in every preset). They were part of Core, which is always on.
 - 2026-12-27: **Agentry's tools are set and counted for each place.** `GET /v1/agents/agentry_bot/tools?place=app` gives what it has behind the Ask Agentry button, and `app_tool_groups` on `POST /v1/agents/agentry_bot` sets the groups there; without it they follow `tool_groups`, as before.

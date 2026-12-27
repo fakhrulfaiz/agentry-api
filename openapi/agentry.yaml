@@ -1037,6 +1037,42 @@ paths:
       responses:
         "200": { description: The state., content: { application/json: { schema: { $ref: "#/components/schemas/Voice" } } } }
         "404": { $ref: "#/components/responses/NotFound" }
+  /v1/agents/voice/words:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: Show your own words for voice
+      description: "Extension. Names and terms the speech model does not know. They are put right in every transcription of this person."
+      tags: [Agents]
+      responses:
+        "200": { description: The words., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/VoiceWord" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      summary: Replace your own words for voice
+      description: "Extension. The whole list, at most 100. A word heard in pieces (`tail scale`) is found by itself; `heard` is for what the model writes instead (`term fin`)."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [words], properties: { words: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/VoiceWord" } } } } } } }
+      responses:
+        "200": { description: The words as kept., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/VoiceWord" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+  /v1/agents/snoozed:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List what sleeps in the Inbox
+      description: "Extension. Only what still sleeps; what is due is not in the list any more."
+      tags: [Agents]
+      responses:
+        "200": { description: What sleeps., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/Snooze" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
+    post:
+      summary: Put something to sleep, or wake it
+      description: "Extension. `until` is a time within the next year; `null` wakes it. The client hides `id` while it still looks like `mark`."
+      tags: [Agents]
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [id, until], properties: { id: { type: string, maxLength: 300 }, until: { type: [string, "null"], format: date-time }, mark: { type: string, maxLength: 300 } } } } } }
+      responses:
+        "200": { description: What sleeps now., content: { application/json: { schema: { type: object, required: [object, data], properties: { object: { const: list }, data: { type: array, items: { $ref: "#/components/schemas/Snooze" } } } } } } }
+        "400": { $ref: "#/components/responses/BadRequest" }
   /v1/audio/transcriptions:
     post:
       summary: Turn a recording into text
@@ -10548,6 +10584,19 @@ components:
             hour: { type: integer, minimum: 0, maximum: 23 }
             minute: { type: integer, minimum: 0, maximum: 59 }
             tz: { type: string, description: IANA zone; UTC when absent. }
+    VoiceWord:
+      type: object
+      required: [word]
+      properties:
+        word: { type: string, maxLength: 60 }
+        heard: { type: array, maxItems: 10, items: { type: string, maxLength: 60 }, description: What the speech model writes instead. }
+    Snooze:
+      type: object
+      required: [id, until, mark]
+      properties:
+        id: { type: string }
+        until: { type: string, format: date-time }
+        mark: { type: string, description: What it looked like when it was put to sleep. }
     Voice:
       type: object
       required: [object, status, place, places, progress, problem, max_seconds, can_set_up]

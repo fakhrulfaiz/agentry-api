@@ -8,6 +8,8 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { matchRoute } from '../src/http.ts'
 import { voiceRoutes } from '../src/gateway/voice.ts'
 import { leashSpeech, onLeash } from '../src/voice/leash.ts'
+import { Personal } from '../src/personal.ts'
+import { MemoryStore } from './support/memory-store.ts'
 import { plainWave, Voice, type SpeechLike } from '../src/voice/voice.ts'
 
 function wave(seconds: number): Buffer {
@@ -39,7 +41,7 @@ const servers: Server[] = []
 afterEach(() => { for (const server of servers.splice(0)) { server.closeAllConnections(); server.close() } })
 
 async function start(speech: SpeechLike | undefined, admin = true) {
-  const routes = voiceRoutes({ voice: new Voice(() => speech), isAdmin: () => admin })
+  const routes = voiceRoutes({ voice: new Voice(() => speech), isAdmin: () => admin, personal: new Personal(() => new MemoryStore().opsSettings) })
   const server = createServer((req, res) => {
     const route = routes.find(r => r.method === req.method && matchRoute(r.pattern, req.url!) !== null)!
     void route.handler(req, res, new URL(req.url!, 'http://x'), {}, { owner: 'me' } as never)
