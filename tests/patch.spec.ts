@@ -27,10 +27,14 @@ describe('dsh-agents-api bundle', () => {
     // The base working-directory row is replaced by ours, which checks a sandbox session's folder in its sandbox.
     expect(patch).toMatch(/^- id: working-directory\n\s+disabled: true$/mu)
     expect(patch).toMatch(/- id: agentry-working-directory\n\s+name: '@agentry\/api\/working-directory'/u)
+    // DSH's fences are replaced by ours, which also hide the person's keys and Agentry's data.
+    for (const id of ['sandbox', 'fs-sandbox']) expect(patch).toMatch(new RegExp(`^- id: ${id}\\n\\s+disabled: true$`, 'mu'))
+    expect(patch).toContain("name: '@agentry/api/private-sandbox'")
+    expect(patch).toContain("name: '@agentry/api/private-fs'")
     // DSH would send the whole log of a chat to DeepSeek with each request.
     expect(patch).toMatch(/^- id: session-log-deepseek\n\s+config:\n\s+enabled: false$/mu)
     const exports = (JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as { exports: Record<string, unknown> }).exports
-    expect(exports['./working-directory']).toEqual({ default: './lib/working-directory.js' })
+    for (const name of ['working-directory', 'private-sandbox', 'private-fs']) expect(exports[`./${name}`]).toEqual({ default: `./lib/${name}.js` })
   })
 
   it.skipIf(process.env['DSH_ROOT'] === undefined)('inherits the command registry and the /compact, /goal, /feedback definitions from the pinned bundles', () => {

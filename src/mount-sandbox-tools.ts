@@ -9,7 +9,7 @@
  */
 import type { WireLimits } from '@agentry/sandbox/client'
 import { softLimits } from './sandbox-limits.ts'
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
@@ -74,11 +74,19 @@ export function mountSandboxGuidance(agentCtx: Context): void {
 }
 
 /** `path` inside `root`, or a refusal when it escapes it. */
-function inside(root: string, path: string): string {
+async function inside(root: string, path: string): Promise<string> {
   const full = resolve(root, path)
-  const rel = relative(root, full)
-  if (rel === '' || rel.startsWith('..') || isAbsolute(rel)) throw new ToolRefusal(`"${path}" is outside this chat's workspace`)
-  return full
+  const refuse = (): never => { throw new ToolRefusal(`"${path}" is outside this chat's workspace`) }
+  const leaves = (from: string, to: string): boolean => { const rel = relative(from, to); return rel.startsWith('..') || isAbsolute(rel) }
+  if (full === resolve(root) || leaves(root, full)) refuse()
+  // A link in the folder must not lead out of it either: what is there already is followed.
+  let there = full
+  for (;;) {
+    const real = await realpath(there).catch(() => undefined)
+    if (real !== undefined) return leaves(await realpath(root).catch(() => resolve(root)), real) ? refuse() : full
+    if (await lstat(there).then(() => true, () => false) || dirname(there) === there) refuse()
+    there = dirname(there)
+  }
 }
 
 type Args = Record<string, unknown>
@@ -254,7 +262,7 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
         const from = str(args.from)
         if (!from) throw new ToolRefusal('from is empty')
         const abs = from.startsWith('~/') ? `/home/agent/${from.slice(2)}` : from.startsWith('/') ? from : `${r.workspace.replace(/\/+$/, '')}/${from}`
-        const dest = inside(deps.cwd, str(args.to) ?? abs.split('/').pop() ?? 'file')
+        const dest = await inside(deps.cwd, str(args.to) ?? abs.split('/').pop() ?? 'file')
         const bytes = await provider.api(owner).envd(r.sandboxId).readFile(abs, 'agent')
         if (bytes.byteLength > COPY_MAX) throw new ToolRefusal(`${from} is ${String(bytes.byteLength)} bytes; the limit is ${String(COPY_MAX)}`)
         await mkdir(dirname(dest), { recursive: true })
@@ -272,7 +280,7 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
         if (!deps.cwd) throw new ToolRefusal('this chat has no workspace to copy from')
         const from = str(args.from)
         if (!from) throw new ToolRefusal('from is empty')
-        const source = inside(deps.cwd, from)
+        const source = await inside(deps.cwd, from)
         const size = (await stat(source).catch(() => undefined))?.size
         if (size === undefined) throw new ToolRefusal(`no file "${from}" in this chat's workspace`)
         if (size > COPY_MAX) throw new ToolRefusal(`${from} is ${String(size)} bytes; the limit is ${String(COPY_MAX)}`)

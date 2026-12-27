@@ -2,8 +2,8 @@
  * Coding tools on "This computer": the person's own installed `claude` and `codex`, signed in as they are, run in the
  * chat's folder. A standalone runner over the same adapters as the sandbox runner (`run.ts`): the adapter says how to
  * start the tool and read its output; this module starts the process on the host, with an allow-list environment (no
- * Agentry key, vault secret or DSH setting), and keeps the tool inside the folder. The tool runs under its own
- * restrictions, never with its permission checks bypassed (the sandbox runner bypasses them because the sandbox is the boundary).
+ * Agentry key, vault secret or DSH setting), and keeps the tool inside the folder. The tool runs behind its own fence
+ * (`host-fence.ts`), never with its permission checks bypassed (the sandbox runner bypasses them because the sandbox is the boundary).
  */
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
@@ -18,9 +18,11 @@ import type { AgentDelegation } from '../types.ts'
 import { ACP_AGENTS, acpAgent, type AcpAgent } from './acp-agents.ts'
 import { realAcpSpawn, runAcp, type AcpPermissionAsk, type AcpSpawn } from './acp.ts'
 import { confineAcp, type AcpConfiner } from './acp-confine.ts'
+import { COMMAND_OUTSIDE } from '../approvals/levels.ts'
 import { ADAPTERS, type CodingAdapter, type CodingToolId, type HostAsk, type PlanWindow, type RunHost, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
+import { hostFence, type HostFence } from './host-fence.ts'
 import { codingHost } from './host.ts'
 import type { AgentryCall } from './agentry-tools.ts'
 import { openBrowserRelay, RELAY_NAME, RELAY_TOKEN_ENV, SCREEN_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
@@ -108,16 +110,17 @@ export async function detectHostTools(deps: DetectDeps, only?: readonly CodingTo
 /**
  * The arguments for a run on the host: the adapter's own, with the sandbox runner's "bypass every permission and every
  * sandbox" flags replaced by the tool's own restricted mode, and the sandbox-only credential store setting left out so
- * the tool uses the person's own login.
+ * the tool uses the person's own login. `fence` (`host-fence.ts`) adds its settings.
  * @throws CodingError for a tool this runner has no safe mode for.
  */
-export function hostArguments(tool: CodingToolId, args: readonly string[]): string[] {
-  const out: string[] = []
+export function hostArguments(tool: CodingToolId, args: readonly string[], fence?: HostFence): string[] {
+  const out: string[] = tool === 'codex' ? [...(fence?.codex ?? [])] : []
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!
     if (tool === 'claude-code' && arg === '--permission-mode') { out.push(arg, 'acceptEdits'); i += 1; continue }
+    if (tool === 'claude-code' && arg === '--settings' && fence?.settings !== undefined) { out.push(arg, JSON.stringify({ ...JSON.parse(args[i + 1]!) as object, ...fence.settings })); i += 1; continue }
     if (tool === 'codex' && arg === '-c' && args[i + 1] === 'cli_auth_credentials_store="file"') { i += 1; continue }
-    if (tool === 'codex' && arg === '--dangerously-bypass-approvals-and-sandbox') { out.push('--sandbox', 'workspace-write'); continue }
+    if (tool === 'codex' && arg === '--dangerously-bypass-approvals-and-sandbox') { if (fence?.codex === undefined) out.push('--sandbox', 'workspace-write'); continue }
     out.push(arg)
   }
   if (tool !== 'claude-code' && tool !== 'codex') throw new CodingError(`${tool} has no restricted mode for This computer.`)
@@ -176,6 +179,8 @@ export interface HostRunInput {
   browserServer?: { url: string; token: string } | undefined
   /** This computer's screen the same way. */
   screenServer?: { url: string; token: string } | undefined
+  /** Overrides the fence of this machine (tests); a real run always looks. */
+  fence?: HostFence | undefined
 }
 
 /** Run the tool once on the host and let the adapter drive it. @throws CodingError when the folder rule or the safe mode refuses. */
@@ -183,7 +188,8 @@ export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutc
   const { adapter } = input
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${adapter.name} may only work inside the chosen folder.`)
   const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }), ...(input.host === undefined ? {} : { host: input.host }), ...(input.browserServer === undefined ? {} : { browserServer: { url: input.browserServer.url, tokenEnv: RELAY_TOKEN_ENV } }), ...(input.screenServer === undefined ? {} : { screenServer: { url: input.screenServer.url, tokenEnv: SCREEN_TOKEN_ENV } }) }
-  const args = hostArguments(adapter.id, adapter.argv(runInput))
+  const fence = input.fence ?? (input.spawn === undefined ? await hostFence({ tool: adapter.id, path: input.path, workspace: input.workspace, platform: input.platform, source: input.source }) : undefined)
+  const args = hostArguments(adapter.id, adapter.argv(runInput), fence)
   // The person's own login is used: nothing is passed in to sign the tool in.
   const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}), ...(input.browserServer === undefined ? {} : { [RELAY_TOKEN_ENV]: input.browserServer.token }), ...(input.screenServer === undefined ? {} : { [SCREEN_TOKEN_ENV]: input.screenServer.token }) })
   const child = (input.spawn ?? realSpawn)(input.path, args, { cwd: input.cwd, env, shell: input.platform === 'win32' && isBatchLauncher(input.path) })
@@ -330,7 +336,7 @@ async function askAboutTool(approve: NonNullable<NonNullable<ReturnType<typeof c
   const outcome = await approve(chatId, {
     source: `tool:${runId}`, runId,
     // Outside the folder it has a name of its own, so "Always allow" for the folder never covers the rest of the computer.
-    toolName: ask.kind === 'command' ? 'bash' : ask.kind === 'file' ? (inWorkspace ? 'edit' : 'file_outside_folder') : ask.tool,
+    toolName: ask.kind === 'command' ? (ask.outside === true ? COMMAND_OUTSIDE : 'bash') : ask.kind === 'file' ? (inWorkspace ? 'edit' : 'file_outside_folder') : ask.tool,
     ...(ask.callId === undefined ? {} : { callId: ask.callId }), prompt: ask.title, inWorkspace,
     input: ask.kind === 'command' ? { command: ask.command } : ask.input,
     signal: AbortSignal.any([signal, ask.signal]),

@@ -105,6 +105,18 @@
     - id: agentry-working-directory
       name: '@agentry/api/working-directory'
 
+# DSH's fences for commands and file tools, which also keep agents from reading the person's keys and Agentry's own data
+# (src/local/private-paths.ts). Everything else is DSH's.
+- id: sandbox
+  disabled: true
+- id: fs-sandbox
+  disabled: true
+- insert:
+    - id: agentry-sandbox-fence
+      name: '@agentry/api/private-sandbox'
+    - id: agentry-fs-fence
+      name: '@agentry/api/private-fs'
+
 - insert:
     - id: self-learning
       name: '@agentry/api/self-learning'

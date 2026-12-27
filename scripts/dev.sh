@@ -8,6 +8,8 @@ ROOT=$(cd "$(dirname "$0")/.." && pwd)
 export DSH_ROOT=${DSH_ROOT:-$HOME/code/dsh-pinned}
 
 set -a; source "$ROOT/.env"; set +a
+# Agents on this computer may not read the file with those keys.
+export AGENTRY_PRIVATE_PATHS=${AGENTRY_PRIVATE_PATHS:+$AGENTRY_PRIVATE_PATHS:}$ROOT/.env
 : "${AGENTRY_DEV_KEY:?set AGENTRY_DEV_KEY in $ROOT/.env}"
 # Only the sandbox service needs its secret; keep it out of the API's environment. The admin key stays:
 # the API's admin-only machine routes (/v1/agents/admin/...) use it.

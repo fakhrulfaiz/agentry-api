@@ -37,7 +37,8 @@ import type { GitIdentity } from './git-identity.ts'
 import { DirectError, startDirect, stopHostRun, type DirectDeps } from './direct.ts'
 import { checkGitIdentity } from './git-identity.ts'
 import { codingHost, codingSecret } from './host.ts'
-import { detectHostTools, systemDetectDeps, type HostTool } from './host-target.ts'
+import { bwrapWorks, fenceState, type FenceState } from './host-fence.ts'
+import { detectHostTools, resolveProgram, systemDetectDeps, type HostTool } from './host-target.ts'
 import { configOf } from '../session-resource.ts'
 import { runResource } from './runs.ts'
 import { effectivePreferred, MODEL_NAME, outsideDefault, planOf, readDefaultBrain, toolBrain, type CodingPrefs, type CodingSettings, type DefaultBrain } from './settings.ts'
@@ -62,6 +63,8 @@ export interface CodingTool {
   server_program?: ServerProgram & { can_install: boolean }
   /** Signed in with the person's own login on this computer, for chats that run there (only where the API is on their machine). */
   signed_in_here?: boolean
+  /** Claude Code on this computer: whether the commands it runs in a chat are fenced (`host-fence.ts`). */
+  fence?: FenceState
   /** As a chat's brain it needs no sandbox on this server (`room.ts`). */
   without_sandbox?: true
   /** As a chat's or bot's brain it answers in the chat itself, with the tools, apps and skills of that agent or bot. */
@@ -108,6 +111,8 @@ export interface CodingToolsDeps {
   /** Which ACP tools are installed on the host (default: look on its PATH, at most every 30 s). */
   /** The tools found on the person's own computer, each with whether its own login works there; absent where the API is not on their machine. */
   hostTools?(): Promise<readonly HostTool[]>
+  /** Whether Claude Code's commands are fenced here (default: look). */
+  fence?(): Promise<FenceState>
   detectAcp?(tools: readonly CodingToolId[]): Promise<readonly HostTool[]>
   /** The programs that this server can download for its people; absent where it cannot (the desktop app, not Linux). */
   programs?: Pick<Rooms, 'state' | 'install' | 'remove'> & { mayChange(owner: OwnerId): boolean }
@@ -152,6 +157,18 @@ export class CodingToolsApi {
     return signed
   }
 
+  #fenceSeen: { at: number; state: Promise<FenceState> } | undefined
+
+  /** Looked up at most once a minute: the person may install what is missing meanwhile. */
+  #fence(): Promise<FenceState> {
+    const now = Date.now()
+    if (this.#fenceSeen === undefined || now - this.#fenceSeen.at > 60_000) {
+      const deps = systemDetectDeps()
+      this.#fenceSeen = { at: now, state: (this.deps.fence?.() ?? fenceState({ platform: deps.platform, find: program => resolveProgram(program, deps), works: bwrapWorks })).catch(() => ({ on: false })) }
+    }
+    return this.#fenceSeen.state
+  }
+
   #acpSeen: { at: number; found: Promise<readonly HostTool[]> } | undefined
 
   /** The ACP tools of this deployment found on the host, looked up at most every 30 seconds. */
@@ -182,7 +199,7 @@ export class CodingToolsApi {
       signed_in: status.configured,
       ...(await this.deps.withoutSandbox?.(tool) === true ? { without_sandbox: true as const } : {}),
       ...(this.deps.answersInChat?.(tool) === true ? { in_chat: true as const } : {}),
-      ...(here === undefined ? {} : { installed: here.path !== undefined, signed_in_here: here.signedIn }),
+      ...(here === undefined ? {} : { installed: here.path !== undefined, signed_in_here: here.signedIn, ...(tool === 'claude-code' && here.path !== undefined ? { fence: await this.#fence() } : {}) }),
       sign_in: keyed === undefined ? this.deps.signIns.get(tool)?.kind ?? 'terminal' : 'key',
       ...(keys === undefined ? {} : { keys }),
       ...(keyed === undefined ? {} : { needs_model: keyed.acp.needsModel === true }),

@@ -32,7 +32,9 @@ const string = (value: unknown): string => typeof value === 'string' ? value : '
 
 /** Only reads the web, as Agentry's own web tools do without asking. */
 const READS_WEB: ReadonlySet<string> = new Set(['WebFetch', 'WebSearch'])
-const COMMANDS: ReadonlySet<string> = new Set(['Bash', 'PowerShell'])
+/** A fenced command wants to reach a website. The person has just allowed the command, or lets commands run: no second question. */
+const NETWORK = 'SandboxNetworkAccess'
+const COMMANDS: ReadonlySet<string> = new Set(['Bash', 'PowerShell', 'Monitor'])
 /** They need a person at the program's own prompt. */
 const NEEDS_TERMINAL: ReadonlySet<string> = new Set(['AskUserQuestion', 'ExitPlanMode'])
 
@@ -98,17 +100,19 @@ export class ClaudeControl {
     const input = object(request['input'])
     const allow = { behavior: 'allow', updatedInput: input }
     // The screen's relay and the chat's own tools ask the person themselves: asking here too would ask twice.
-    if (READS_WEB.has(tool) || (this.host.browser !== undefined && tool.startsWith(`mcp__${BROWSER_NAME}__`)) || (this.host.screen !== undefined && tool.startsWith(`mcp__${SCREEN_SERVER}__`)) || (this.host.agentry !== undefined && tool.startsWith(`mcp__${BRIDGE_NAME}__`))) return allow
+    if (READS_WEB.has(tool) || tool === NETWORK || (this.host.browser !== undefined && tool.startsWith(`mcp__${BROWSER_NAME}__`)) || (this.host.screen !== undefined && tool.startsWith(`mcp__${SCREEN_SERVER}__`)) || (this.host.agentry !== undefined && tool.startsWith(`mcp__${BRIDGE_NAME}__`))) return allow
     if (NEEDS_TERMINAL.has(tool)) return { behavior: 'deny', message: 'The person cannot see this here. Put it in your reply instead.' }
     const callId = string(request['tool_use_id'])
     const file = string(input['file_path']) || string(input['notebook_path'])
     const command = string(input['command'])
     const isCommand = COMMANDS.has(tool) && command !== ''
+    const isOutside = isCommand && input['dangerouslyDisableSandbox'] === true
     const outcome = await this.host.approve({
       kind: isCommand ? 'command' : file !== '' ? 'file' : 'other',
       tool,
-      title: isCommand ? `Run: ${command}` : file !== '' ? `${tool}: ${file}` : `Use ${string(request['display_name']) || tool}`,
+      title: isCommand ? `${isOutside ? 'Run outside the folder' : 'Run'}: ${command}` : file !== '' ? `${tool}: ${file}` : `Use ${string(request['display_name']) || tool}`,
       ...(isCommand ? { command } : {}),
+      ...(isOutside ? { outside: true as const } : {}),
       ...(file === '' ? {} : { file }),
       ...(callId === '' ? {} : { callId: this.stepOf(callId) }),
       input,

@@ -1,6 +1,6 @@
 import http from 'node:http'
 import type { AddressInfo } from 'node:net'
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -98,6 +98,12 @@ describe('sandbox tools', () => {
       expect(await call('sandbox_push', { id, from: 'b.txt', to: '~/b.txt' })).toMatchObject({ bytes: 4 })
       expect(files.get('/home/agent/b.txt')).toBe('back')
       expect(await call('sandbox_push', { id, from: '../x' })).toHaveProperty('error')
+      // A link does not lead out of the folder, in either direction.
+      const elsewhere = await mkdtemp(join(tmpdir(), 'agentry-elsewhere-'))
+      await writeFile(join(elsewhere, 'key'), 'secret')
+      await symlink(elsewhere, join(workspace, 'link'))
+      expect(await call('sandbox_push', { id, from: 'link/key' })).toHaveProperty('error')
+      expect(await call('sandbox_pull', { id, from: '~/demo/a.txt', to: 'link/new.txt' })).toHaveProperty('error')
     } finally {
       envd.closeAllConnections()
       await new Promise<void>((r) => envd.close(() => r()))

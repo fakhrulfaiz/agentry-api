@@ -5,6 +5,10 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Agents on this computer cannot read your keys.** SSH and cloud keys, browser profiles, agents' sign-ins and Agentry's own data (its key, database and chat logs) are hidden from a bot's shell (Linux with bubblewrap, macOS), refused by the file tools and by a search that would reach them (everywhere). So a bot's shell can no longer use this API as its owner. `AGENTRY_PRIVATE_PATHS` adds folders and files. A command that needs one asks to run outside the sandbox. Not covered: a shell on Windows, and on Linux without bubblewrap.
+- 2026-12-27: **Claude Code and Codex on this computer work behind a fence**, their own one: commands write only in the chat's folder and cannot read the paths above. A command of Claude Code that wants out asks "Run outside the folder", and Always allow for it is kept apart from the same command inside. Claude Code's needs `bubblewrap` and `socat` on Linux; `fence` in `GET /v1/agents/coding-tools` says what is missing. No fence for commands on Windows.
+- 2026-12-27: Fix: a link in a chat's folder no longer leads `sandbox_push` and `sandbox_pull` out of it.
+- 2026-12-27: GitHub runs the types and every test on each push to `develop`, with bots and without.
 - 2026-12-27: **Your own words for voice**: `GET`/`POST /v1/agents/voice/words` keeps a person's names and what the speech model writes instead (`{ word, heard }`); transcriptions put them right.
 - 2026-12-27: **Snooze**: `GET`/`POST /v1/agents/snoozed` keeps what a person put to sleep in the Inbox until a time (`{ id, until, mark }`, `until: null` wakes it), so that every device agrees.
 - 2026-12-27: 16 more values for a bot's `mascot_body` (ghost, cat, bunny…) and 13 for `mascot_face` (happy, cool, grumpy…), and a new `mascot_texture` (glossy, plush, clay, metal, spots, stripes). The older values stay.

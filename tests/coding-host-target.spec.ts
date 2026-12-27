@@ -106,6 +106,8 @@ describe('a run on this computer', () => {
       { request_id: 'r3', request: { subtype: 'can_use_tool', tool_name: 'WebFetch', input: { url: 'https://a.b' }, tool_use_id: 't3' } },
       { request_id: 'r4', request: { subtype: 'mcp_message', server_name: 'browser', message: { jsonrpc: '2.0', id: 7, method: 'tools/list' } } },
       { request_id: 'r5', request: { subtype: 'can_use_tool', tool_name: 'mcp__browser__browser_navigate', input: {}, tool_use_id: 't5' } },
+      { request_id: 'r6', request: { subtype: 'can_use_tool', tool_name: 'Bash', input: { command: 'npm test', dangerouslyDisableSandbox: true }, tool_use_id: 't6' } },
+      { request_id: 'r7', request: { subtype: 'can_use_tool', tool_name: 'SandboxNetworkAccess', input: { host: 'a.b' }, tool_use_id: 't7' } },
     ]
     const spawn: HostSpawn = (_path, given) => {
       args = given
@@ -134,7 +136,9 @@ describe('a run on this computer', () => {
     })
     await target!.start({ task: 'go', exec: { agent: { session: { id: 'sess_a' } }, signal: new AbortController().signal } as never })
     const by = Object.fromEntries(answers.map(a => [a['request_id'], a['response']]))
-    expect(asked).toEqual([{ tool: 'bash', prompt: 'Run: npm publish', inWorkspace: false }, { tool: 'file_outside_folder', prompt: 'Write: /etc/hosts', inWorkspace: false }])
+    expect(asked).toEqual([{ tool: 'bash', prompt: 'Run: npm publish', inWorkspace: false }, { tool: 'file_outside_folder', prompt: 'Write: /etc/hosts', inWorkspace: false }, { tool: 'command_outside_folder', prompt: 'Run outside the folder: npm test', inWorkspace: false }])
+    expect(by['r6'].behavior).toBe('deny')
+    expect(by['r7'].behavior).toBe('allow')
     expect(by['r1']).toEqual({ behavior: 'allow', updatedInput: { command: 'npm publish' } })
     expect(by['r2'].behavior).toBe('deny')
     expect(by['r3'].behavior).toBe('allow')
@@ -215,6 +219,9 @@ describe('a run on this computer', () => {
     }
     expect(hostArguments('claude-code', ['--permission-mode', 'bypassPermissions'])).toEqual(['--permission-mode', 'acceptEdits'])
     expect(hostArguments('codex', ['exec', '--dangerously-bypass-approvals-and-sandbox'])).toEqual(['exec', '--sandbox', 'workspace-write'])
+    // A fence of its own joins the settings Claude Code already gets, and takes the place of Codex's older mode.
+    expect(hostArguments('claude-code', ['--settings', '{"a":1}'], { settings: { sandbox: { enabled: true } } })).toEqual(['--settings', '{"a":1,"sandbox":{"enabled":true}}'])
+    expect(hostArguments('codex', ['exec', '--dangerously-bypass-approvals-and-sandbox'], { codex: ['-c', 'x=1'] })).toEqual(['-c', 'x=1', 'exec'])
     expect(() => hostArguments('gemini', [])).toThrow(CodingError)
   })
 

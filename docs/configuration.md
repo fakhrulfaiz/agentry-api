@@ -31,6 +31,12 @@ Every field of the plugin, and the ways to sign in. In Docker you set [environme
 
 The caller's owner is the token `sub`; roles come from `realm_access.roles` (`agentry-user`, `agentry-admin`). Missing or invalid credentials return 401 `unauthenticated` with `WWW-Authenticate: Bearer`; a principal holding neither `agentry-user` nor `agentry-admin` gets 403 `forbidden`. Tokens need `exp`, `sub`, and `typ: Bearer`. `/health` is unauthenticated. The bundled `cordis.patch.yml` runs in `development` mode with the key read from `AGENTRY_DEV_KEY`.
 
+## What agents may not read
+
+Agents that work on the API's own machine cannot read SSH and cloud keys, browser profiles, agents' sign-ins and Agentry's own data (`src/local/private-paths.ts`). `AGENTRY_PRIVATE_PATHS` adds folders and files, as full paths separated by `:` (`;` on Windows). Put the file with your server's keys there; `scripts/dev.sh` does it for this repository's `.env`.
+
+The fence for commands needs bubblewrap on Linux (Claude Code's also `socat`), or macOS. In a container without user namespaces and on Windows, the file tools still refuse these paths and a command can read them: give agents a sandbox there.
+
 ## Auth modes
 
 | Mode | Credentials | Use |
