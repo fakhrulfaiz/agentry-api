@@ -10564,6 +10564,8 @@ components:
         connected: { type: boolean }
         created_at: { type: integer }
         service_id: { type: string }
+        apps: { type: boolean, description: Whether agents may ask for programs there. }
+        screens: { type: array, description: "Whole displays, for the person alone: agents cannot find or use them, and the video is sealed for a browser the person allowed on that computer.", items: { type: object, required: [id, title], properties: { id: { type: string }, title: { type: string } } } }
         windows:
           type: array
           items:

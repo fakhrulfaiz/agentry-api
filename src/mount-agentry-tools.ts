@@ -12,6 +12,7 @@
  * (`projects.ts`, `agent-service.ts`, the Library). Creating or changing anything asks the user first
  * (`tools/pre-execute` answers `ask`, which the approval bridge turns into an approval card); reads never ask.
  */
+import { sandboxName } from './bot-computer.ts'
 import type { WireLimits } from '@agentry/sandbox/client'
 import { softLimits } from './sandbox-limits.ts'
 import type { Context } from '@deepseek-ai/cordis'
@@ -383,7 +384,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
             const env = await deps.describe(record)
             return {
               id: env.id,
-              name: env.name ?? record.provider_metadata['name'] ?? null,
+              name: env.name ?? sandboxName(record.provider_metadata) ?? null,
               provider: env.provider,
               state: env.sandbox?.state ?? env.status,
               ...(env.template_id ? { template_id: env.template_id } : {}),
@@ -414,7 +415,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
   async function approvalText(name: string, args: Args): Promise<string> {
     const envName = async (id: unknown) => {
       const record = typeof id === 'string' ? await store.environments.get(owner, id).catch(() => undefined) : undefined
-      return record?.provider_metadata['name'] ?? (typeof id === 'string' ? id : undefined)
+      return (record && sandboxName(record.provider_metadata)) ?? (typeof id === 'string' ? id : undefined)
     }
     const agentName = async (id: unknown) => {
       if (typeof id !== 'string') return undefined

@@ -5,6 +5,11 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-27: **Fix: a bot whose brain is Claude Code, asked by another bot, answers with that brain**, as itself and in the asking chat's place. It answered with its Agentry model. The same for a saved agent with a brain. Not in the desktop app yet.
+- 2026-12-27: Fix: a chat changed from Claude Code back to Agentry gets its Vault secrets back, at the next message.
+- 2026-12-27: Fix: a computer connected with Agentry Link while a chat is open can be used from the next message.
+- 2026-12-27: Bots' sandboxes are called "Wren's sandbox" or "Wren's desktop", also the old ones that were called "Wren's computer".
+- 2026-12-27: `GET /v1/agents/computers` has `screens`: whole displays a person shares for themselves. No tool of an agent finds or reaches one; `view-socket` carries their sealed video.
 - 2026-12-27: **A chat can ask for a program on the person's own computer** (`computer_app`), when they turned that on in Agentry Link: "Use Excel on LAPTOP in this chat, with all its windows". Allow is for this chat, Always allow for this program of this computer (`computer-app:<id>:<exe>:<name>`). Browsers, mail and chat programs have no Always allow. Another chat that wants a window which came this way is asked about too. Needs the sandbox service and Agentry Link of the same day.
 - 2026-12-27: Fix: tools that take a file of the chat (`convert_file`, `show_app`, `project_file_save`) accept its full path too, as agents often give it.
 - 2026-12-27: **A project has instructions and files for all its chats.** `instructions` on a project is told to every chat in it and is read again before each message. Its files (`/agents/projects/{id}/files`) lie in one folder on the server (`<workspaces>/<owner>/<project id>/`) that every chat of the project reads; a sandbox gets a copy at `/project-files/<project id>` that the agent cannot change, and only what changed is sent. Claude Code as a brain gets both, also without a sandbox. A chat puts a result there with `project_file_save` (asks as an edit does; replacing asks except with full access). They go along when bots are moved to a server, count in Storage, and are deleted with the project.

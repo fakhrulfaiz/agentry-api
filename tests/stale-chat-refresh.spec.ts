@@ -14,7 +14,7 @@ import { MemoryStore } from './support/memory-store.ts'
 const owner = ownerId('alice')
 const row = { id: 'sess_1', ownerId: owner } as never
 
-async function world(over: { current?: string; status?: string; agent?: string } = {}) {
+async function world(over: { current?: string; status?: string; agent?: string; outdated?: boolean } = {}) {
   const store = new MemoryStore()
   await store.ensureOwner(owner)
   const open = new OpenDelegations()
@@ -29,7 +29,7 @@ async function world(over: { current?: string; status?: string; agent?: string }
     approvals: { cancelAll: vi.fn() }, pendingBySession: new Map(),
     handles: new Map([['sess_1', { dispose, agent: { status: over.agent ?? 'idle' } }]]),
     sessionRegistry: { get: (id: string) => registry.get(id), unload: (id: string) => { registry.delete(id) } },
-    openDelegations: open, store,
+    openDelegations: open, store, outdated: new Map(over.outdated === undefined ? [] : [['sess_1', async () => over.outdated === true]]),
   } as never)
   return { routes, open, store, dispose, registry, setCurrent: (value: string) => { current = value } }
 }
@@ -63,6 +63,14 @@ describe('a live chat and the owner\'s coding tools', () => {
     open.open.closed('sess_1', 'run_1')
     await open.routes.refreshIfStale(row)
     expect(open.dispose).toHaveBeenCalledOnce()
+  })
+
+  it('gets a new agent when its set-up is outdated: another brain, or a computer connected since', async () => {
+    const [changed, same] = [await world({ current: 'old', outdated: true }), await world({ current: 'old', outdated: false })]
+    await changed.routes.refreshIfStale(row)
+    await same.routes.refreshIfStale(row)
+    expect(changed.dispose).toHaveBeenCalledOnce()
+    expect(same.dispose).not.toHaveBeenCalled()
   })
 
   it('leaves a chat that already knows the current tools alone', async () => {
