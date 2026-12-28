@@ -3,12 +3,15 @@
  * The parser only reads the lines it is given; it never changes or owns the run.
  */
 import type { CodingStep } from './runs.ts'
+import type { StepPicture } from './step-pictures.ts'
 
-export const MAX_CLAUDE_STEPS = 200
+/** A long job must not look as if it stopped: past {@link MAX_CLAUDE_TOTAL} its steps go on, with only the start of what they hold. */
+export const MAX_CLAUDE_STEPS = 1_000
 export const MAX_CLAUDE_TEXT = 8 * 1024
 export const MAX_CLAUDE_TOTAL = 256 * 1024
 /** A partial line is bounded too: emitted steps are capped, but so is the JSON waiting for its newline. */
-export const MAX_CLAUDE_LINE = 64 * 1024
+export const MAX_CLAUDE_LINE = 16 * 1024 * 1024
+const SHORT_TEXT = 200
 
 const TRUNCATED = '… (truncated)'
 const TRUNCATED_BYTES = Buffer.from(TRUNCATED, 'utf8')
@@ -21,6 +24,18 @@ export const bound = (text: string): string => {
   return `${head}${TRUNCATED}`
 }
 
+const contentOf = (step: CodingStep): string => step.kind === 'message' ? step.text : step.kind === 'tool_output' ? step.output : step.arguments
+export const sizeOf = (step: CodingStep): number => Buffer.byteLength(contentOf(step), 'utf8')
+
+/** The step as it is kept, when `kept` bytes of earlier ones are. */
+export function fitted(step: CodingStep, kept: number): CodingStep {
+  const cut = (text: string): string => {
+    const whole = bound(text)
+    return whole.length <= SHORT_TEXT || kept + Buffer.byteLength(whole, 'utf8') <= MAX_CLAUDE_TOTAL ? whole : `${whole.slice(0, SHORT_TEXT)}${TRUNCATED}`
+  }
+  return step.kind === 'message' ? { ...step, text: cut(step.text) } : step.kind === 'tool_output' ? { ...step, output: cut(step.output) } : { ...step, arguments: cut(step.arguments) }
+}
+
 const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
 
 const text = (value: unknown): string => typeof value === 'string' ? value : ''
@@ -28,6 +43,15 @@ const text = (value: unknown): string => typeof value === 'string' ? value : ''
 function contentText(value: unknown): string {
   if (typeof value === 'string') return value
   return Array.isArray(value) ? value.map(part => typeof part === 'string' ? part : text(object(part)?.['text'])).join('') : ''
+}
+
+/** The pictures of a result: what the program saw. */
+function picturesOf(value: unknown): { pictures?: StepPicture[] } {
+  const pictures = !Array.isArray(value) ? [] : value.flatMap((part): StepPicture[] => {
+    const source = object(part)?.['type'] === 'image' ? object(object(part)?.['source']) : undefined
+    return typeof source?.['data'] === 'string' && typeof source['media_type'] === 'string' ? [{ media_type: source['media_type'], data: source['data'] }] : []
+  })
+  return pictures.length === 0 ? {} : { pictures }
 }
 
 /** Incremental NDJSON parser. `write` returns the steps added by that chunk; `onSteps` sees the same batches. */
@@ -145,6 +169,7 @@ export class ClaudeCodeStdoutParser {
           call_id: this.calls.get(useId) ?? useId,
           output: contentText(block['content']),
           failed: block['is_error'] === true,
+          ...picturesOf(block['content']),
           at: this.now(),
           ...parent,
         }, emitted)
@@ -161,16 +186,10 @@ export class ClaudeCodeStdoutParser {
   }
 
   private emit(step: CodingStep, emitted: CodingStep[]): void {
-    if (this.collected.length >= MAX_CLAUDE_STEPS || this.bytes >= MAX_CLAUDE_TOTAL) return
-    const bounded: CodingStep = step.kind === 'message'
-      ? { ...step, id: step.id || this.nextId(), text: bound(step.text) }
-      : step.kind === 'tool_output'
-        ? { ...step, id: step.id || this.nextId(), output: bound(step.output) }
-        : { ...step, arguments: bound(step.arguments) }
-    const size = Buffer.byteLength(bounded.kind === 'message' ? bounded.text : bounded.kind === 'tool_output' ? bounded.output : bounded.arguments, 'utf8')
-    if (this.bytes + size > MAX_CLAUDE_TOTAL) return
-    this.collected.push(bounded)
-    emitted.push(bounded)
-    this.bytes += size
+    if (this.collected.length >= MAX_CLAUDE_STEPS) return
+    const kept = fitted(step.id === '' ? { ...step, id: this.nextId() } : step, this.bytes)
+    this.bytes += sizeOf(kept)
+    this.collected.push(kept)
+    emitted.push(kept)
   }
 }

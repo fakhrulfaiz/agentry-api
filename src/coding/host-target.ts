@@ -28,6 +28,7 @@ import type { AgentryCall } from './agentry-tools.ts'
 import { openBrowserRelay, RELAY_NAME, RELAY_TOKEN_ENV, SCREEN_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { appScreen, gatedScreen, SCREEN_NAME, type GatedScreen } from '../screen/brain-screen.ts'
 import { boundedLines, CodingError, explainFailure, resultText } from './run.ts'
+import type { LivePiece } from './live-words.ts'
 import { finalizeRun, type CodingStep, type ExternalRun } from './runs.ts'
 import { allowedCoding } from './targets.ts'
 import { batchCommandLine, isBatchLauncher } from './windows-cmd.ts'
@@ -171,7 +172,7 @@ export interface HostRunInput {
   /** The API's environment, the source of the allow-list. */
   source: Record<string, string | undefined>
   signal: AbortSignal
-  sink: { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
+  sink: { step(step: CodingStep): void; live?(piece: LivePiece): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
   spawn?: HostSpawn
   git?: Record<string, string>
   /** Answers what the tool asks and lends it the chat's browser. Absent: it can ask nobody and refuses itself. */
@@ -219,6 +220,7 @@ export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutc
       await stderrEnded
     })(),
     step: input.sink.step,
+    live: input.sink.live ?? (() => undefined),
     session: input.sink.session,
     usage: input.sink.usage,
     plan: input.sink.plan,
@@ -413,6 +415,8 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
       const timer = setTimeout(() => { timedOut = true; abort.abort() }, host.timeoutMs)
       let timedOut = false
       let run: ExternalRun = { id, object: 'external_run', session_id: root, ...(root === parent ? {} : { parent_subagent_id: parent }), name: name, provider: toolId, ...(request.model === undefined ? {} : { model: request.model }), prompt: request.task, status: 'running', created_at: now(), ...(continueRun === undefined ? {} : { continues: continueRun.id }), ...(input.direct === true ? { unreported: true, direct: true } : {}), ...(input.brain === true ? { brain: true } : {}) }
+      // The words of the chat's own brain are shown as it writes them.
+      const live = input.brain === true ? host.live?.(root) : undefined
       let steps: CodingStep[] = []
       let usage: RunUsage | undefined
       const windows = new Map<string, PlanWindow>()
@@ -459,7 +463,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
             approve: host.approve === undefined || input.canAsk === false ? undefined : ask => askPerson(host.approve!, root, id, ask, abort.signal),
             browserServer, screenServer,
             sink: {
-              step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
+              step: (told) => { const step = host.keepPictures?.(root, told) ?? told; steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }); live?.step(step) },
               session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },
             },
           }) : await runOnHost({
@@ -467,8 +471,9 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
             source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }), host: runHost, browserServer, screenServer,
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             sink: {
-              step: (step) => { steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }) },
+              step: (told) => { const step = host.keepPictures?.(root, told) ?? told; steps.push(step); if (run.status === 'running') record({ ...run, steps: [...steps] }); live?.step(step) },
               session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },
+              live: (piece) => { live?.piece(piece) },
               usage: (value) => { usage = value },
               plan: (window) => { windows.set(windowKey(window), window); if (run.status === 'running') record({ ...run, plan: [...windows.values()], steps: [...steps] }) },
             },
@@ -479,6 +484,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
           outcome = { ok: false, answer: '', failure: 'other', detail: error instanceof CodingError ? error.message : `${name} could not start on this computer.` }
         }
         clearTimeout(timer)
+        live?.end(false)
         await relay?.close().catch(() => undefined)
         await screenRelay?.close().catch(() => undefined)
         screenCall?.close()

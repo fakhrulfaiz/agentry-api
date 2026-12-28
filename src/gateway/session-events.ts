@@ -35,6 +35,8 @@ import type { GatewayHost } from './host.ts'
 import { Rewinds } from './rewinds.ts'
 import { brainRoute } from '../coding/chat-brain.ts'
 
+export const STREAM_PING_MS = 15_000
+
 /**
  * Accept CoreAgent's event list, a single input event, or a bare `{ input }`.
  * @param body - POST /events JSON.
@@ -85,7 +87,7 @@ export class SessionEvents {
   /** Per session, the message requests still waiting for its agent; a cancel marks them, and they are then refused. */
   readonly #waiting = new Map<string, Set<{ cancelled: boolean }>>()
 
-  constructor(private readonly host: Pick<GatewayHost, 'changes' | 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'isBusy' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {
+  constructor(private readonly host: Pick<GatewayHost, 'changes' | 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'isBusy' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'liveWords' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {
     this.rewinds = new Rewinds(host)
   }
 
@@ -285,6 +287,9 @@ export class SessionEvents {
     let open = true
     // Frames are written in order through one chain, because an item frame with attachments waits for its file ids.
     let chain = Promise.resolve()
+    // A connection that died without a word (a laptop that slept, another network) is told apart from a quiet one by these.
+    const ping = setInterval(() => { if (open && !res.writableEnded && !res.destroyed) res.write(': ping\n\n') }, STREAM_PING_MS)
+    req.on('close', () => { clearInterval(ping) })
     const write = (evt: OAISessionEvent, sseId: string | undefined): void => {
       chain = chain
         .then(() => this.streamedEvent(owner, sessionId, evt))
@@ -305,6 +310,8 @@ export class SessionEvents {
           ? 'agent.session.in_progress'
           : session.status === 'failed' ? 'agent.session.failed' : 'agent.session.idle'
       write({ type, event_id: mintEventId(), session }, undefined)
+      const words = this.host.liveWords.of(sessionId)
+      if (words !== undefined) write(words, undefined)
       return
     }
 
@@ -328,6 +335,7 @@ export class SessionEvents {
     } catch (error: unknown) {
       unsubscribe()
       open = false
+      clearInterval(ping)
       this.host.ctx.logger.warn(`agents-api: replay of ${sessionId} failed: ${errorMessage(error)}`)
       res.end()
       return
@@ -343,6 +351,8 @@ export class SessionEvents {
     if (live !== undefined && (live.status === 'requires_action' || live.required_actions.some(action => action.type === 'approval'))) {
       write({ type: 'agent.session.requires_action', event_id: mintEventId(), session: live }, undefined)
     }
+    const words = this.host.liveWords.of(sessionId)
+    if (words !== undefined) write(words, undefined)
     replaying = false
   }
 

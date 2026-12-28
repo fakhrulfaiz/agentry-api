@@ -1,3 +1,6 @@
+import { keepPictures, stepPictureSource } from './coding/step-pictures.ts'
+import { LiveWords } from './coding/live-words.ts'
+import { mintEventId } from './bridge.ts'
 import { stat } from 'node:fs/promises'
 import type { ActionOutcome } from './approvals/approval-bridge.ts'
 import { listRooms, recordRoomActionOutcome } from './room-routing.ts'
@@ -249,6 +252,7 @@ const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
  * `store_unavailable`.
  */
 export class AgentsGateway {
+  readonly liveWords: LiveWords
   private readonly handles = new Map<string, AgentHandle>()
   private readonly pendingBySession = new Map<string, PendingFunctionCalls>()
   /** Tail of each session's status writes, so writes land in the order the statuses were produced. */
@@ -438,6 +442,7 @@ export class AgentsGateway {
   ) {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const g = this
+    this.liveWords = new LiveWords((event) => { this.sessionRegistry.emitEphemeral(event.session_id, event) }, mintEventId)
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
     this.screenRoutes = new ScreenRoutes(this.ctx, undefined, () => this.store.opsSettings)
@@ -903,6 +908,7 @@ export class AgentsGateway {
             return { owner: row.ownerId, cwd, agent, ...(row.projectId === null ? {} : { readable: this.projectFiles.dir(row.ownerId as OwnerId, row.projectId) }), sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), about: [...(project === undefined ? [] : [project]), ...bot?.about ?? [], ...(notes === undefined ? [] : [notes])], said: bot?.said }
           },
           rooms: this.hasRooms ? this.rooms : undefined,
+          live: this.liveWords,
           keepPlan: (owner, id, plan) => codingSettings.recordPlan(owner as OwnerId, id, plan, Math.floor(Date.now() / 1000)),
           warn: message => this.ctx.logger.warn(message),
         }))
@@ -991,6 +997,8 @@ export class AgentsGateway {
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
       setCodingHost({
         timeoutMs: coding.timeoutMs,
+        live: sessionId => this.liveWords.open(sessionId),
+        keepPictures: (sessionId, step) => keepPictures(step, sessionId, this.keptFiles, message => this.ctx.logger.warn(message)),
         chatTools: (sessionId, runId, signal) => this.chatTools(sessionId, runId, signal),
         credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
         saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
@@ -1142,7 +1150,7 @@ export class AgentsGateway {
           return logs.flat()
         },
         attachments,
-      })],
+      }), stepPictureSource({ owns: async (owner, sessionId) => await this.store.sessions.get(sessionId, owner) !== undefined, kept: () => this.keptFiles })],
       warn: message => this.ctx.logger.warn(message),
     })
     const table: Route[] = [
@@ -1401,6 +1409,7 @@ export class AgentsGateway {
       agentOptionsFor: ((...args: unknown[]) => Reflect.apply(g.agentOptionsFor, g, args)) as GatewayHost['agentOptionsFor'],
       get approvals() { return g.approvals },
       get artifacts() { return g.artifacts },
+      get liveWords() { return g.liveWords },
       get keptFiles() { return g.keptFiles },
       attachFiles: ((...args: unknown[]) => Reflect.apply(g.attachFiles, g, args)) as GatewayHost['attachFiles'],
       get attachedStore() { return g.#store },

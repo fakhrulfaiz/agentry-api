@@ -12,7 +12,8 @@ import type { OpenDelegations } from '../delegation/open.ts'
 import type { AgentDelegation } from '../types.ts'
 import type { RunBudget } from './budget.ts'
 import type { GitIdentity } from './git-identity.ts'
-import type { ExternalRun } from './runs.ts'
+import type { LiveWriter } from './live-words.ts'
+import type { CodingStep, ExternalRun } from './runs.ts'
 import type { SkillFolder } from './skills.ts'
 
 /** What a chat's delegation setting allows for coding, kept for the helpers that run under it. */
@@ -79,6 +80,10 @@ export interface CodingHost {
   budget: RunBudget
   /** Ask the person (through the chat's approval level and card) about something a coding tool wants to do; absent: every such request is refused. */
   approve?(sessionId: string, request: ExternalApproval): Promise<ApprovalOutcome>
+  /** Keeps the pictures of a step and names them on it (`step-pictures.ts`). */
+  keepPictures?(rootSessionId: string, step: CodingStep): CodingStep
+  /** Shows what the chat's brain writes in a run beside the chat, as it writes it. */
+  live?(sessionId: string): LiveWriter
   /** The live chat's own tools for one of its runs (`agentry-tools.ts`); `undefined` when the chat is not live. Stop ends its calls. */
   chatTools?(rootSessionId: string, runId: string, signal: AbortSignal): AgentryCall | undefined
   /** Changes when the owner's sign-ins, "Use for coding" or a tool's default model change (`codingRevision`). */

@@ -4,7 +4,7 @@
  * real run are in `tests/fixtures/codex-exec*.jsonl`. Anything unknown is ignored.
  */
 import type { RunUsage } from './adapter.ts'
-import { bound, MAX_CLAUDE_STEPS, MAX_CLAUDE_TOTAL } from './claude-steps.ts'
+import { fitted, MAX_CLAUDE_STEPS, sizeOf } from './claude-steps.ts'
 import type { CodingStep } from './runs.ts'
 
 const object = (value: unknown): Record<string, unknown> | undefined => typeof value === 'object' && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
@@ -139,16 +139,10 @@ export class CodexStream {
   }
 
   private emit(step: CodingStep, added: CodingStep[]): void {
-    if (this.steps.length >= MAX_CLAUDE_STEPS || this.bytes >= MAX_CLAUDE_TOTAL) return
-    const bounded: CodingStep = step.kind === 'message'
-      ? { ...step, id: step.id || this.nextId(), text: bound(step.text) }
-      : step.kind === 'tool_output'
-        ? { ...step, id: step.id || this.nextId(), output: bound(step.output) }
-        : { ...step, arguments: bound(step.arguments) }
-    const size = Buffer.byteLength(bounded.kind === 'message' ? bounded.text : bounded.kind === 'tool_output' ? bounded.output : bounded.arguments, 'utf8')
-    if (this.bytes + size > MAX_CLAUDE_TOTAL) return
-    this.steps.push(bounded)
-    added.push(bounded)
-    this.bytes += size
+    if (this.steps.length >= MAX_CLAUDE_STEPS) return
+    const kept = fitted(step.id === '' ? { ...step, id: this.nextId() } : step, this.bytes)
+    this.bytes += sizeOf(kept)
+    this.steps.push(kept)
+    added.push(kept)
   }
 }
