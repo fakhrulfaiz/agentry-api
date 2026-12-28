@@ -76,8 +76,8 @@ importers:
         specifier: 4.45.0
         version: 4.45.0(zod@4.6.6)
       dsh-self-learning:
-        specifier: github:fakhrulfaiz/dsh-self-learning#280286b0d741d0a7d73b8a240a4f45fc14bca56e
-        version: https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e
+        specifier: github:fakhrulfaiz/dsh-self-learning#de3a00e8b33f970e8b347058270fd22bd1905441
+        version: https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/de3a00e8b33f970e8b347058270fd22bd1905441
       tsdown:
         specifier: ^0.22.2
         version: 0.22.14(tsx@4.23.15)(typescript@6.0.3)
@@ -1205,8 +1205,8 @@ packages:
     resolution: {integrity: sha512-oSgrKh9KaGyxAsJSThQksmgAExC1H+pns6jiR63KYshmOIO96L5mt77RwcjsVT9SyRH/AyjLOVqORK49HQ+XAg==}
     engines: {node: '>=20.19.0'}
 
-  dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e:
-    resolution: {gitHosted: true, integrity: sha512-ojAVH0YJwWNkmu1uK1YbVtNf4W/lOU56ecEKJntxSFa+EI6YfHrtK2oa+juYfypFV8XJB1itIWnRxzo5c5NU7Q==, tarball: https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e}
+  dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/de3a00e8b33f970e8b347058270fd22bd1905441:
+    resolution: {gitHosted: true, integrity: sha512-3erA5986W80TJfp71KlqrKrTR8E6eCSyyPFYQw6kuLsJlFVwsrWtwb1fwtGROzLanZXJirdUxz+puTGaYArboQ==, tarball: https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/de3a00e8b33f970e8b347058270fd22bd1905441}
     version: 0.1.0
     engines: {dsh: '>=0.4.0-rc.1', node: '>=24'}
     peerDependencies:
@@ -3759,7 +3759,7 @@ snapshots:
       domelementtype: 3.0.0
       domhandler: 6.0.1
 
-  dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e:
+  dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/de3a00e8b33f970e8b347058270fd22bd1905441:
     dependencies:
       '@deepseek-ai/dsh-util-text-secrets': 0.4.0-rc.1
       yaml: 2.9.1

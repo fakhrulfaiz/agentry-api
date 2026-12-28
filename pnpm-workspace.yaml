@@ -2,7 +2,7 @@ autoInstallPeers: false
 allowBuilds:
   # Self-learning's core, from its repository, builds itself when installed. The key names the commit:
   # change it with the pin in package.json.
-  'dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/280286b0d741d0a7d73b8a240a4f45fc14bca56e': true
+  'dsh-self-learning@https://codeload.github.com/fakhrulfaiz/dsh-self-learning/tar.gz/de3a00e8b33f970e8b347058270fd22bd1905441': true
   esbuild: true
   # Optional native addons of the Testcontainers Docker client; its pure-JS paths suffice.
   cpu-features: false
