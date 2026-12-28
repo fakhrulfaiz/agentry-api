@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+## 0.11.0 - 2026-12-28
+
 - 2026-12-28: Agents, and Claude Code or Codex as a brain, are told to show a page they made in the chat (`show_app` or `present`), never by starting a web server, and to publish only when asked.
 - 2026-12-28: An app that an agent brain shows with `show_app` is saved with the chat (`GET /agents/sessions/{id}/apps`), and a bot's stays in its chat; before, it was lost. A run names the web pages it wrote (`pages`).
 - 2026-12-28: A chat that Claude Code answers shows what it writes while it writes it (`agent.session.writing` on the stream), not only once the next step is saved. A long job no longer looks as if it stopped: steps go on past 200 (up to 1,000) and past 256 KB (their text is then cut short), and a step with a very long output, such as a big file it read, is no longer lost. The same for a brain that runs beside the chat (the desktop app, bots, Codex).
