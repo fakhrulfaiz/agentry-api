@@ -265,7 +265,7 @@ export class SessionSetup {
     const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
     if (provider?.browser === undefined || provider.profilesDir === undefined) return
     try {
-      const started = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+      const started = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), folder: chat.workspace, profileDir: browserProfileDir(provider.profilesDir, chat.key) })
       mountBrowserGuidance(agentCtx, 'host', false, undefined, started.mcp.transport.type === 'http')
       await mountMcpTools(agentCtx, [started.mcp], chat.workspace)
     } catch (error: unknown) {
@@ -309,7 +309,7 @@ export class SessionSetup {
     if (browserMode(agent, this.host.browserDefault) === 'off') return undefined
     const provider = (this.host.sandboxes.get(HOST_PROVIDER) as HostComputerProvider | undefined)
     if (provider?.browser === undefined || provider.profilesDir === undefined) return undefined
-    const { mcp } = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), profileDir: browserProfileDir(provider.profilesDir, chat.key) })
+    const { mcp } = await provider.browser.start({ owner: chat.owner, botOrChatId: chat.key, ...(chat.chatId === undefined ? {} : { chatId: chat.chatId }), folder: chat.workspace, profileDir: browserProfileDir(provider.profilesDir, chat.key) })
     // Playwright MCP (no app browser) is a program of its own and not reachable this way.
     return mcp.transport.type === 'http' ? { url: mcp.transport.server_url, headers: mcp.transport.headers ?? {} } : undefined
   }

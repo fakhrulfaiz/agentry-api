@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { chatBrain } from '../src/coding/chat-brain.ts'
 import { setCodingHost } from '../src/coding/host.ts'
+import { DEFAULT_CLAUDE_CODE_VERSION } from '../src/coding/claude-code.ts'
 import { roomState, Rooms, Turns, type RoomsOptions } from '../src/coding/room.ts'
 import type { SubprocessService } from '../src/coding/run.ts'
 import { hostWith } from './support/coding-host.ts'
@@ -95,17 +96,33 @@ describe.skipIf(!canLock)('a room on the server', () => {
 describe('the program', () => {
   it('is only there after someone installed it, says why it failed, and is gone when removed', async () => {
     let online = false
-    const rooms = new Rooms({ workspacesRoot: root(), download: async (spec, dir) => { if (!online) throw new Error('no network'); await pretend('')(spec, dir) } })
-    expect(rooms.state('claude-code')).toEqual({ state: 'absent' })
+    const rooms = new Rooms({ workspacesRoot: root(), latest: async () => undefined, download: async (spec, dir) => { if (!online) throw new Error('no network'); await pretend('')(spec, dir) } })
+    expect(await rooms.state('claude-code')).toEqual({ state: 'absent' })
     await expect(rooms.enter('sess_1', 'claude-code', '/tmp', signal(), undefined, async () => undefined)).rejects.toThrow('not installed on this server')
     rooms.install('claude-code')
-    expect(rooms.state('claude-code')).toEqual({ state: 'installing' })
+    expect(await rooms.state('claude-code')).toEqual({ state: 'installing' })
     await expect.poll(() => rooms.state('claude-code')).toEqual({ state: 'absent', error: expect.stringContaining('no network') as string })
     online = true
     rooms.install('claude-code')
-    await expect.poll(() => rooms.state('claude-code')).toEqual({ state: 'installed' })
+    await expect.poll(() => rooms.state('claude-code')).toEqual({ state: 'installed', version: DEFAULT_CLAUDE_CODE_VERSION })
     await rooms.remove('claude-code')
-    expect(rooms.state('claude-code')).toEqual({ state: 'absent' })
+    expect(await rooms.state('claude-code')).toEqual({ state: 'absent' })
+  })
+
+  it('is brought to the newest version when asked, stays in use meanwhile, and is not put back by the next run', async () => {
+    let latest: string | undefined
+    let arrive = (): void => undefined
+    const workspacesRoot = root()
+    const options: RoomsOptions = { workspacesRoot, latest: async () => latest, download: async (spec, dir) => { if (spec.endsWith('@99.1.0')) await new Promise<void>((done) => { arrive = done }); await pretend(spec)(spec, dir) } }
+    await ready(options)
+    latest = '99.1.0'
+    const rooms = new Rooms(options)
+    expect(await rooms.state('claude-code')).toEqual({ state: 'installed', version: DEFAULT_CLAUDE_CODE_VERSION, latest })
+    rooms.install('claude-code')
+    expect(await rooms.state('claude-code')).toMatchObject({ state: 'installed', updating: true })
+    expect(await rooms.program('claude-code')).toContain(DEFAULT_CLAUDE_CODE_VERSION)
+    await expect.poll(() => { arrive(); return rooms.state('claude-code') }).toEqual({ state: 'installed', version: latest })
+    expect(await new Rooms(options).program('claude-code')).toContain('/99.1.0/')
   })
 
   it('is downloaded once, also when two chats ask at the same time, and again after a failure', async () => {

@@ -12,6 +12,8 @@ export interface BrowserStartInput {
   botOrChatId: string
   /** The chat: in the desktop app's browser each chat has its own page, also when several share a bot's profile. Default: `botOrChatId`. */
   chatId?: string
+  /** The folder the chat works in: the desktop app's browser shows pages from there. */
+  folder?: string
   /** The browser's profile folder: inside Agentry's data folder, never the person's own browser profile. */
   profileDir: string
 }

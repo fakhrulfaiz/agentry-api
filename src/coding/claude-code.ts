@@ -88,6 +88,7 @@ export function claudeCodeAdapter(): CodingAdapter {
     npmPackage: '@anthropic-ai/claude-code',
     authCheck: 'auth status',
     get version() { return process.env['AGENTRY_CLAUDE_CODE_VERSION'] ?? DEFAULT_CLAUDE_CODE_VERSION },
+    get isPinned() { return process.env['AGENTRY_CLAUDE_CODE_VERSION'] !== undefined },
     argv(input: RunInput): string[] {
       return [
         '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions',
