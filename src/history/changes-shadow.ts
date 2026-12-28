@@ -40,6 +40,8 @@ export interface Shadow {
   git(args: string[], options?: GitOptions): Promise<GitResult>
   /** Remember the permissions of files git is about to write; call the result afterwards to give them back. */
   keepModes?(paths: readonly string[]): Promise<() => Promise<void>>
+  /** Which of these files were written after `ms`; only where the times of files can be trusted. */
+  writtenSince?(paths: readonly string[], ms: number): Promise<string[]>
 }
 
 /** The folder is a home or root folder, or holds more than Agentry copies. */

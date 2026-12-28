@@ -210,6 +210,7 @@ it('puts the files of the taken-back answers back, or leaves them and says so', 
   expect(await items().then(list => list.at(-2)!.content![0]!.text)).toBe('leave them')
 
   // Changed by the person since: nothing happens without force.
+  await new Promise(done => setTimeout(done, 20))
   writeFileSync(join(model.folder, 'a.txt'), 'mine\n')
   const refused = await message('put back', { item_id: await mine('write a.txt two'), restore_files: true })
   expect(refused).toMatchObject({ status: 409, body: { error: { code: 'files_changed', files: ['a.txt'] } } })
@@ -225,6 +226,16 @@ it('puts the files of the taken-back answers back, or leaves them and says so', 
   await send('write a.txt four')
   await send('all back', { item_id: await mine('write a.txt one'), restore_files: true })
   expect(file('a.txt')).toBe('start')
+})
+
+it('asks before it takes away what the person saved right after an answer', { timeout: 60_000 }, async () => {
+  const { send, message, mine, file, model } = await chat()
+  writeFileSync(join(model.folder, 'a.txt'), 'start\n')
+  await send('write a.txt one')
+  await new Promise(done => setTimeout(done, 20)) // the times of files are a few ms behind; the folder may not be recorded yet
+  writeFileSync(join(model.folder, 'a.txt'), 'mine\n')
+  expect(await message('back', { item_id: await mine('write a.txt one'), restore_files: true })).toMatchObject({ status: 409, body: { error: { code: 'files_changed', files: ['a.txt'] } } })
+  expect(file('a.txt')).toBe('mine')
 })
 
 it('offers one Undo of the later answers when only they changed the files again', { timeout: 60_000 }, async () => {
