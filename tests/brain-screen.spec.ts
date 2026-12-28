@@ -2,8 +2,10 @@
  * This computer's screen for an agent brain: a stdio MCP server per run, the person asked once per chat (the answer the
  * chat's own calls use too), Stop obeyed, the server gone with the run.
  */
+import { readFileSync } from 'node:fs'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ExternalApproval } from '../src/approvals/approval-bridge.ts'
+import { CUA_MCP_PATCH } from '../src/package-files.ts'
 import { appScreen, gatedScreen, type ScreenChild } from '../src/screen/brain-screen.ts'
 import { askToUseScreen, forgetScreenAnswers, ScreenActivity, SCREEN_REFUSED_REASON, SCREEN_STOPPED_REASON, USE_SCREEN } from '../src/screen/computer-use.ts'
 
@@ -91,9 +93,12 @@ describe('which server a brain gets', () => {
       platform: 'win32', exists: here, electron: true, execPath: 'C:\\app\\node.exe', argv: ['node', 'C:\\app\\dsh\\bin.js', '--profile', 'agents'],
       execArgv: ['--import', 'file:///C:/app/guard.mjs', '--no-warnings'], env: { AGENTRY_HOST_HOME: 'C:\\Users\\p', DSH_HOME: 'C:\\d', SystemRoot: 'C:\\Windows', DEEPSEEK_API_KEY: 'y' },
     })
-    expect(screen).toMatchObject({ command: 'C:\\app\\node.exe', args: ['--no-warnings', 'C:\\app\\dsh\\bin.js', '--profile', 'cua-mcp'], env: { DSH_CUA_CONSENT: 'allow', ELECTRON_RUN_AS_NODE: '1', SystemRoot: 'C:\\Windows' } })
+    expect(screen).toMatchObject({ command: 'C:\\app\\node.exe', args: ['--no-warnings', 'C:\\app\\dsh\\bin.js', '--profile', 'cua-mcp', '--patch', CUA_MCP_PATCH], env: { DSH_CUA_CONSENT: 'allow', ELECTRON_RUN_AS_NODE: '1', SystemRoot: 'C:\\Windows' } })
     expect(screen!.env['DSH_HOME']).toMatch(/agentry-cua-mcp$/)
     expect(Object.keys(screen!.env)).not.toContain('DEEPSEEK_API_KEY')
+    // The real mouse and keyboard stay blocked: without that patch there is no screen at all.
+    expect(readFileSync(CUA_MCP_PATCH, 'utf8').match(/blockSystemInput: true/gu)).toHaveLength(2)
+    expect(appScreen({ platform: 'win32', exists: file => file !== CUA_MCP_PATCH, argv: ['node', 'C:\\b.js'], env: { AGENTRY_HOST_HOME: 'C:\\p' } })).toBeUndefined()
     // Not the desktop app: no screen.
     expect(appScreen({ platform: 'darwin', exists: here, argv: ['node', '/x/bin.js'], env: {} })).toBeUndefined()
   })

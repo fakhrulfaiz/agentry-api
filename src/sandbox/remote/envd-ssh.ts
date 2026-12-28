@@ -26,9 +26,11 @@ export const DSH_RUNTIME_MANIFEST = '/opt/agentry/dsh/manifest.json'
 /**
  * The DSH version the sandbox helper image (`agentry/dsh-runtime`, agentry-sandbox `images/dsh-runtime`) must be built
  * at: this API's pin (`dsh.pin`, checked by tests/envd-ssh-version.spec.ts). An older helper passes `hello` (the wire
- * version is unchanged) but lacks methods the pinned client calls, such as `fs.writeBytes`.
+ * version is unchanged) but can lack methods the pinned client calls.
  */
-export const EXPECTED_HELPER_VERSION = '0.3.0-rc.4'
+export const EXPECTED_HELPER_VERSION = '0.4.0-rc.1'
+/** Older helpers that work with the pinned client, so sandboxes made with them stay usable. Add one only after tests/sandbox-remote.spec.ts passed with it. */
+export const WORKING_HELPER_VERSIONS: readonly string[] = [EXPECTED_HELPER_VERSION, '0.3.0-rc.4']
 
 export interface EnvdSshConfig {
   /** Agentry Sandbox base URL and service key (server-side only); default: the API's configured credentials. */
@@ -285,7 +287,7 @@ export class EnvdSshConnection extends Service {
     }
     const manifest = manifestSchema.parse(JSON.parse(Buffer.from(raw).toString('utf8')))
     this.manifest = manifest
-    if (manifest.version !== EXPECTED_HELPER_VERSION) {
+    if (!WORKING_HELPER_VERSIONS.includes(manifest.version)) {
       throw new Error(`the sandbox helper in sandbox ${this.config.sandboxId} is DSH ${manifest.version} but this API needs ${EXPECTED_HELPER_VERSION}: rebuild and roll out the agentry/dsh-runtime image at ${EXPECTED_HELPER_VERSION} (agentry-sandbox images/dsh-runtime), then start a new chat`)
     }
     // Refresh what the API copies into the sandbox (skills) on every new helper: after a stop, reset or idle close too.

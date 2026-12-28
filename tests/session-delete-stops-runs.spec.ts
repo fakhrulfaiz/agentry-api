@@ -73,7 +73,7 @@ function sessionRoutes(subagents: unknown, extra: Record<string, unknown> = {}):
   const agent = { cancel: vi.fn(), id: 'sess_a' }
   const host = {
     ctx: { agents: { get: () => agent }, get: (name: string) => name === 'subagents' ? subagents : undefined, logger: { warn: vi.fn() } },
-    setups: new Map(), setupFailures: new Map(), connectWatcher: { stop: vi.fn() }, browserRecorder: { forget: vi.fn() }, sandboxChanges: { forget: vi.fn() },
+    setups: new Map(), setupFailures: new Map(), connectWatcher: { stop: vi.fn() }, browserRecorder: { forget: vi.fn() }, changes: { forget: vi.fn(), abandon: vi.fn() },
     approvals: { cancelAll: vi.fn() }, pendingBySession: new Map(),
     handles: new Map([['sess_a', { dispose: vi.fn(async () => { order.push('dispose') }) }]]),
     ...extra,

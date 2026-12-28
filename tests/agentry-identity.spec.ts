@@ -57,8 +57,8 @@ describe('Agentry identity patch', () => {
     const standardFile = read(resolve(process.env['DSH_ROOT']!, 'packages/bundle/web-app/presets/standard.patch.yml'))
     const standard = standardFile.flatMap(r => r.insert ?? [r]).find(r => r.id === 'preset-standard')
     const ours = flatten(preset()?.config?.plugins)
-    // Tool rows DSH's standard preset gained in 0.3.0-rc.4 that Agentry has not adopted (a product decision, not drift).
-    const NOT_ADOPTED = new Set(['tool-cordis', 'tool-document'])
+    // Rows DSH's standard preset gained in 0.3.0-rc.4 and 0.4 that Agentry has not adopted (a product decision, not drift).
+    const NOT_ADOPTED = new Set(['tool-cordis', 'tool-document', 'progress-updates'])
     const theirs = flatten(standard?.config?.plugins).filter(p => !NOT_ADOPTED.has(p.id ?? ''))
     expect(theirs.length).toBeGreaterThan(10)
     expect(ours.map(p => p.id)).toEqual(theirs.map(p => p.id))

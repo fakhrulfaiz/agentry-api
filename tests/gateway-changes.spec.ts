@@ -9,7 +9,8 @@ import { ownerId } from '../src/auth/authenticator.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
 import { ChangesApi } from '../src/history/changes-api.ts'
-import { SandboxChanges } from '../src/history/sandbox-changes.ts'
+import { ChangesRecorder } from '../src/history/changes-recorder.ts'
+import { sandboxShadow } from '../src/history/sandbox-changes.ts'
 import type { ChangesSummary, WorkspaceChangesLike } from '../src/history/turn-changes.ts'
 import { matchRoute } from '../src/http.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
@@ -89,7 +90,7 @@ describe('changes routes (local chats)', () => {
     const res = await fetch(`${base}/sess_a/turns/turn_1/changes`)
     expect(res.status).toBe(200)
     expect(await res.json()).toEqual({
-      object: 'agent.session.turn.changes', turn_id: 'turn_1', available: true, total: 2, added: 10, deleted: 4, outside: 1,
+      object: 'agent.session.turn.changes', turn_id: 'turn_1', available: true, total: 2, added: 10, deleted: 4, outside: 1, undo: null,
       files: [
         { index: 1, path: 'src/a.ts', display: 'src/a.ts', added: 10, deleted: 4 },
         { index: 2, path: 'logo.png', display: 'logo.png', added: 0, deleted: 0, binary: true },
@@ -132,19 +133,22 @@ describe('changes routes (sandbox chats)', () => {
     const T1 = '1'.repeat(40)
     const T2 = '2'.repeat(40)
     const trees = [T1, T2]
-    const exec = vi.fn(async (script: string) => script.includes('write-tree')
+    const exec = vi.fn(async (script: string) => script.endsWith('write-tree')
       ? { code: 0, stdout: `${trees.shift()!}\n`, stderr: '' }
-      : script.includes('diff-tree') ? { code: 0, stdout: '1\t0\tb.txt\0', stderr: '' } : { code: 0, stdout: '@@ -0,0 +1 @@\n+x\n', stderr: '' })
-    const sandbox = new SandboxChanges({ target: async () => ({ dir: '/workspace', exec }), warn: vi.fn() })
-    sandbox.start('sess_s', 'turn_1')
-    sandbox.end('sess_s')
+      : script.includes("'--numstat'") ? { code: 0, stdout: '1\t0\tb.txt\0', stderr: '' }
+        : script.includes("git 'diff' ") ? { code: 0, stdout: '@@ -0,0 +1 @@\n+x\n', stderr: '' } : { code: 0, stdout: '', stderr: '' })
+    const recorder = new ChangesRecorder({ target: async id => sandboxShadow(id, { dir: '/workspace', exec }, 'env_1'), warn: vi.fn() })
+    recorder.start('sess_s', 'turn_1')
+    await recorder.ready('sess_s')
+    recorder.end('sess_s')
     const dsh = fakeService().service
     const api = new ChangesApi({
       requireSession: async () => ({}),
       events: async () => [logEvent('turn/start', { turn: 1 }, 1), logEvent('workspace/changes', { turn: 1 }, 5)],
       workspaceChanges: () => dsh,
       isSandbox: async () => true,
-      sandbox,
+      isBusy: async () => false,
+      recorder,
     })
     const routes = api.routes()
     const base = await listen((req, res) => {

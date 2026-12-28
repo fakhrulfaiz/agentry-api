@@ -49,7 +49,7 @@ async function engine() {
   await ctx.plugin(dsh('packages/subagent/subagent-spawn-in-process'), { providerName: 'spawn' })
   const one = named(ctx, 'one', 'm1')
   const two = named(ctx, 'two', 'm2')
-  const parent = await (ctx as any).agentLoop.create('parent', { provider: 'one', model: 'm1' }, { cwd: root }) as Agent
+  const { agent: parent } = await ctx.agents.create({ sessionId: 'parent' as never, agentOptions: { provider: 'one', model: 'm1' } as never, meta: { cwd: root } }) as { agent: Agent }
   return { ctx, parent, one, two }
 }
 

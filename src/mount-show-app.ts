@@ -4,6 +4,7 @@
  * frame. Calling again with the same `app_id` replaces the earlier version. The tool only checks and echoes.
  * The arguments are also forwarded live while the model writes them (`history/tool-stream.ts`).
  */
+import { BRAIN_CALL } from './coding/agentry-tools.ts'
 import { deckSlides, editDeck, isBlankDeck, parseStoredDeck } from './deck-model.ts'
 import { DocError, docBlocks, editDoc, isBlankDoc, parseStoredDoc } from './doc-model.ts'
 import { randomBytes } from 'node:crypto'
@@ -134,14 +135,15 @@ export function showAppRunner(): (args: Args) => ShowAppResult {
 
 const NOTE_MAX_APPS = 5
 const NOTE_ORDER = 150
-const refreshers = new Map<string, () => Promise<void>>()
+const refreshers = new Map<string, (starting?: boolean, rewound?: boolean) => Promise<void>>()
 
 /**
  * A hand-made app was stored or saved, or a message is about to start a turn: rebuild that chat's live note.
  * @param sessionId - the chat.
+ * @param rewound - the chat went back: what the agent saw of its apps is forgotten.
  */
-export async function refreshCanvasNote(sessionId: string): Promise<void> {
-  await refreshers.get(sessionId)?.()
+export async function refreshCanvasNote(sessionId: string, rewound = false): Promise<void> {
+  await refreshers.get(sessionId)?.(false, rewound)
 }
 
 /** One canvas item of a chat, as the per-turn note lists it. */
@@ -221,16 +223,19 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
   // What this agent showed itself: the log may not hold the call yet when the note is rebuilt.
   const own = new Map<string, CanvasItem & { at: number }>()
   /** Every canvas item of the chat, newest first. Plain mini apps are listed only while a hand edit is unread. */
-  const refresh = async (starting = false): Promise<void> => {
+  const refresh = async (starting = false, rewound = false): Promise<void> => {
     if (edits === undefined) return
+    if (rewound) for (const memory of [own, read, covered, partial]) memory.clear()
     const rows = await edits.store.appEdits.list(edits.owner, edits.sessionId)
     // An agent just starting reads the log only for hand edits; a chat's next message rebuilds the note from all of it.
     if (starting && rows.length === 0) return
     const items = new Map<string, CanvasItem & { at: number }>()
-    for (const app of await edits.apps(edits.sessionId)) items.set(app.app_id, { appId: app.app_id, title: app.title, kind: app.kind, at: app.shown_ms, blank: isBlankApp(app.kind, app.html) })
+    const shown = await edits.apps(edits.sessionId)
+    const takenBack = new Set(shown.filter(app => app.taken_back === true).map(app => app.app_id))
+    for (const app of shown.filter(app => app.taken_back !== true)) items.set(app.app_id, { appId: app.app_id, title: app.title, kind: app.kind, at: app.shown_ms, blank: isBlankApp(app.kind, app.html) })
     for (const [id, item] of own) if (item.at > (items.get(id)?.at ?? 0)) items.set(id, item)
     for (const row of rows) {
-      if (row.createdAtMs <= (items.get(row.appId)?.at ?? 0)) continue
+      if (takenBack.has(row.appId) || row.createdAtMs <= (items.get(row.appId)?.at ?? 0)) continue
       items.set(row.appId, { appId: row.appId, title: row.title, kind: row.kind, at: row.createdAtMs, blank: isBlankApp(row.kind, row.html), unread: row.createdAtMs > (covered.get(row.appId) ?? 0) })
     }
     for (const item of items.values()) {
@@ -277,7 +282,7 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
    * Keep the changed app. A sheet or a large app is not sent back: the result limit would cut it, losing the change,
    * and it spends the model's context.
    */
-  const save = async (shown: ShownApp | undefined, before: AppEditRow | undefined, app: NonNullable<ReturnType<typeof appOf>>, html: string): Promise<Record<string, unknown>> => {
+  const save = async (shown: ShownApp | undefined, before: AppEditRow | undefined, app: Pick<NonNullable<ReturnType<typeof appOf>>, 'app_id' | 'title' | 'kind'>, html: string): Promise<Record<string, unknown>> => {
     const createdAtMs = Math.max(Date.now(), (shown?.shown_ms ?? 0) + 1, (before?.createdAtMs ?? 0) + 1)
     await edits!.store.appEdits.put({ owner: edits!.owner, sessionId: edits!.sessionId, appId: app.app_id, title: app.title, kind: app.kind, html, createdAtMs })
     read.set(app.app_id, createdAtMs)
@@ -304,8 +309,15 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       schema: { type: 'object' },
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
-    async execute(args: unknown) {
+    async execute(args: unknown, exec?: { callId?: unknown }) {
       const result = run(await replacing((args ?? {}) as Args))
+      // The log has no line of a call by an agent brain, so its app is kept as a saved one: the chat, the canvas and Publish read it there.
+      if (edits !== undefined && String(exec?.callId ?? '').startsWith(BRAIN_CALL)) {
+        const { shown, edit } = await lookup(result.app_id)
+        const given = (args as { html: string }).html
+        const html = result.kind === 'doc' ? storedDoc(given) : result.kind === 'deck' ? storedDeck(given) : given
+        await save(shown, edit, { app_id: result.app_id, title: String(result.title), kind: result.kind }, html)
+      }
       partial.delete(result.app_id)
       covered.set(result.app_id, Date.now())
       own.set(result.app_id, { appId: result.app_id, title: String(result.title), kind: result.kind, at: Date.now() })

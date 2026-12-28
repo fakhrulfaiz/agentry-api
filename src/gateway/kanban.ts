@@ -131,7 +131,14 @@ export class KanbanRoutes {
     const status = url.searchParams.get('status')
     const assignee = url.searchParams.get('assignee')
     const archived = url.searchParams.get('include_archived') === 'true'
-    const data = (await this.all(owner)).filter(c => (status ? c.status === status : archived || c.status !== 'archived') && (!assignee || c.assignee === assignee))
+    const label = url.searchParams.get('label')?.toLowerCase()
+    const words = (url.searchParams.get('q') ?? '').toLowerCase().split(/\s+/u).filter(Boolean)
+    const has = (c: KanbanCard) => {
+      if (words.length === 0) return true
+      const text = [c.title, c.body, ...(c.labels ?? []), ...c.comments.map(one => one.text), ...c.runs.map(run => run.summary ?? '')].join('\n').toLowerCase()
+      return words.every(word => text.includes(word))
+    }
+    const data = (await this.all(owner)).filter(c => (status ? c.status === status : archived || c.status !== 'archived') && (!assignee || c.assignee === assignee) && (!label || (c.labels ?? []).some(one => one.toLowerCase() === label)) && has(c))
     json(res, 200, { object: 'list', data: data.map(this.wire) })
   }
 
@@ -162,6 +169,8 @@ export class KanbanRoutes {
         title: parsed.value.title!,
         body: parsed.value.body ?? '',
         priority: parsed.value.priority ?? 0,
+        labels: parsed.value.labels ?? [],
+        due_on: parsed.value.due_on ?? null,
         status: 'todo',
         assignee: parsed.value.assignee ?? null,
         coding: parsed.value.coding ?? null,

@@ -1,5 +1,5 @@
 /**
- * Claude Code as the brain of a chat: in the chat's sandbox, or without one in a locked room on the server (`room.ts`). The plugin `@agentry/brains` asks and keeps the answer and every step
+ * Claude Code as the brain of a chat: in the chat's sandbox, or without one in a locked room on the server (`room.ts`). The plugin `dsh-cli-agents` asks and keeps the answer and every step
  * in the chat itself; this starts the agent the way every coding run starts. Without the plugin nothing here is used, and
  * a chat's brain answers in runs beside it (`direct.ts`).
  */
@@ -7,6 +7,7 @@ import type { OAIAgent } from '../types.ts'
 import type { CodingToolId, PlanWindow } from './adapter.ts'
 import { sandboxAdapter } from './acp-sandbox.ts'
 import { codingHost } from './host.ts'
+import type { LiveWords } from './live-words.ts'
 import type { Rooms } from './room.ts'
 import { answerInSandbox, codingProvider, CodingError, mountRunner, SandboxBusyError } from './run.ts'
 import type { CodingStep } from './runs.ts'
@@ -17,7 +18,7 @@ export const BRAIN_PROVIDER = 'brain'
 /** The agents that answer inside a chat; the others still answer in runs beside it. */
 export const CHAT_BRAINS: readonly CodingToolId[] = ['claude-code']
 
-/** The part of the plugin's contract used here (`@agentry/brains`, `src/types.ts`). */
+/** The part of the plugin's contract used here (`dsh-cli-agents`, `src/types.ts`). */
 export type BrainStep = (
   | { kind: 'call'; id: string; call: string; name: string; input: string; at: number }
   | { kind: 'result'; id: string; call: string; output: string; failed?: boolean; at: number }
@@ -36,6 +37,8 @@ export interface ChatBrainDeps {
   chatOf(chat: string): Promise<{ owner: string; cwd: string; sandboxId: string | undefined; agent: Pick<OAIAgent, 'instructions'>; about: readonly string[]; said?: string | undefined; /** A folder it may also read. */ readable?: string | undefined } | undefined>
   /** The server's rooms, for a chat without a sandbox. Absent: such a chat cannot have this brain. */
   rooms?: Pick<Rooms, 'works' | 'enter'> | undefined
+  /** Shows what it writes to whoever has the chat open. */
+  live?: Pick<LiveWords, 'open'> | undefined
   keepPlan(owner: string, tool: CodingToolId, plan: PlanWindow[]): Promise<void>
   warn(message: string): void
 }
@@ -49,7 +52,7 @@ export function brainRoute(agent: Pick<OAIAgent, 'brain'>): { provider: string; 
 export function stepOf(step: CodingStep): BrainStep {
   const parent = step.parent === undefined ? {} : { parent: step.parent }
   if (step.kind === 'tool_call') return { kind: 'call', id: step.id, call: step.call_id, name: step.name, input: step.arguments, at: step.at, ...parent }
-  if (step.kind === 'tool_output') return { kind: 'result', id: step.id, call: step.call_id, output: step.output, ...(step.failed === true ? { failed: true } : {}), at: step.at, ...parent }
+  if (step.kind === 'tool_output') return { kind: 'result', id: step.id, call: step.call_id, output: step.output, ...(step.failed === true ? { failed: true } : {}), ...(step.images === undefined ? {} : { images: step.images }), at: step.at, ...parent } as BrainStep
   return { kind: 'said', id: step.id, text: step.text, at: step.at, ...parent }
 }
 
@@ -81,11 +84,13 @@ export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
       const { rooms } = deps
       if (chat.sandboxId === undefined && await rooms?.works() !== true) return { ok: false, problem: `${name} needs a sandbox. Start a new chat with one.` }
       const model = question.model ?? await host.defaultModel(chat.owner, tool)
+      const live = deps.live?.open(question.chat)
+      let isAnswered = false
       try {
         const answer = (place: string) => answerInSandbox(place, {
           chat: question.chat, cwd: chat.cwd, tool, model, resume: question.resume, signal: question.signal,
           task: taskOf(question, chat.said), about: aboutOf(chat),
-        }, { step: (step) => { out.step(stepOf(step)) }, session: (id) => { out.session(id) } })
+        }, { step: (step) => { out.step(stepOf(step)); live?.step(step) }, live: (piece) => { live?.piece(piece) }, session: (id) => { out.session(id) } })
         const end = chat.sandboxId !== undefined ? await answer(chat.sandboxId) : await rooms!.enter(question.chat, tool, chat.cwd, question.signal, chat.readable, async (subprocess) => {
           const place = `room:${question.chat}`
           const leave = mountRunner(place, codingProvider({ name: place, owner: chat.owner, sandboxId: place, isRoom: true, subprocess, logger: { warn: deps.warn } }))
@@ -93,6 +98,7 @@ export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
         })
         if (end.plan.length > 0) await deps.keepPlan(chat.owner, tool, end.plan).catch((error: unknown) => { deps.warn(`coding: could not keep plan windows: ${error instanceof Error ? error.name : 'error'}`) })
         if (!end.ok) return { ok: false, problem: end.reason, ...(end.lost ? { lost: true } : {}) }
+        isAnswered = true
         const { usage } = end
         return { ok: true, answer: end.answer, ...(usage === undefined ? {} : { usage: { input: usage.input_tokens, output: usage.output_tokens, cached: usage.cached_tokens } }) }
       } catch (error: unknown) {
@@ -100,6 +106,8 @@ export function chatBrain(tool: CodingToolId, deps: ChatBrainDeps): Brain {
         if (error instanceof CodingError || error instanceof SandboxBusyError) return { ok: false, problem: error.message }
         deps.warn(`coding: ${tool} could not answer chat ${question.chat}: ${error instanceof Error ? error.message : 'error'}`)
         return { ok: false, problem: `${name} could not be started.` }
+      } finally {
+        live?.end(isAnswered)
       }
     },
   }

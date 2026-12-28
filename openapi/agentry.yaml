@@ -930,13 +930,13 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
       summary: List the owner's kanban cards
-      description: "Extension. Query: `status`, `assignee`, `include_archived=true`. `{ object: list, data: KanbanCard[] }`, oldest first."
+      description: "Extension. Query: `status`, `assignee`, `label`, `q` (every word must be in the title, text, labels, comments or results), `include_archived=true`. `{ object: list, data: KanbanCard[] }`, oldest first."
       tags: [Agents]
       responses:
         "200": { description: The cards. }
     post:
       summary: Create a kanban card
-      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), coding? ({ tool, environment_id }: a coding tool and one of the owner's sandboxes, or null), parents? (card ids), status? (triage, todo or ready) }`. A card made Ready starts at once. Every card answer carries `needs_you`: true while a running card's chat waits for the owner (an approval or a question). A card has an `assignee` or `coding`, not both. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`, `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`. Every card carries `coding` (`{ tool, environment_id }` or null) and `waiting_for` (the name of the sandbox a Ready coding card waits for while it is busy, else null); a run may carry `external_run_id`, `coding`, `changes` (`{ path, added, removed }[]`), `failure` (`limit`, `signed_out`, `lost_session`, `timeout`, `other`) and `sent_back`."
+      description: "Extension. `{ title, body?, priority?, labels? (at most 10, of at most 30 characters), due_on? (a day, YYYY-MM-DD, or null; between cards of one priority the earlier day starts first), assignee? (a saved agent id), coding? ({ tool, environment_id }: a coding tool and one of the owner's sandboxes, or null), parents? (card ids), status? (triage, todo or ready) }`. A card made Ready starts at once. Every card answer carries `needs_you`: true while a running card's chat waits for the owner (an approval or a question). A card has an `assignee` or `coding`, not both. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`, `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`. Every card carries `coding` (`{ tool, environment_id }` or null) and `waiting_for` (the name of the sandbox a Ready coding card waits for while it is busy, else null); a run may carry `external_run_id`, `coding`, `changes` (`{ path, added, removed }[]`), `failure` (`limit`, `signed_out`, `lost_session`, `timeout`, `other`) and `sent_back`."
       tags: [Agents]
       responses:
         "201": { description: The new card. }
@@ -952,7 +952,7 @@ paths:
         "404": { description: Missing or another owner's. }
     post:
       summary: Edit a kanban card
-      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `coding`, `parents`, plus the required `revision`. Changing `coding` clears `waiting_for`, and a different tool or sandbox starts a new coding session. 400 `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`; 409 `stale_revision` when the card changed."
+      description: "Extension. Any of `title`, `body`, `priority`, `labels` (replaces all), `due_on`, `assignee`, `coding`, `parents`, plus the required `revision`. Changing `coding` clears `waiting_for`, and a different tool or sandbox starts a new coding session. 400 `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`; 409 `stale_revision` when the card changed."
       tags: [Agents]
       responses:
         "200": { description: The card. }
@@ -2023,6 +2023,7 @@ paths:
                     properties:
                       binding_id: { type: string }
                       enabled: { type: boolean }
+                buttons: { type: boolean, description: "Buttons in a browser's notification." }
       responses:
         "200":
           description: The settings now in force.
@@ -2068,6 +2069,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/NotificationSettings" }
+  /v1/agents/notifications/press:
+    post:
+      summary: Press a button of a browser's notification
+      description: "Extension. `value` is the `action` of a button of the push message (`<verb>:<id>`, the values paired accounts have). Only the caller's own waiting requests and open problems are answered. A browser's notification gets Approve and Deny, up to two choices of a question, or the first two actions of a problem; nothing approves or answers a text that was cut."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string }
+      responses:
+        "200":
+          description: Whether it was done, and what to say.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, done, message]
+                properties:
+                  object: { const: agent.notification_press }
+                  done: { type: boolean }
+                  message: { type: string }
+        "400": { description: "`invalid_request` without a string `value`." }
   /v1/agents/notifications/test:
     post:
       summary: Send a test notification
@@ -2796,6 +2823,38 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { description: Room not found }
         "409": { description: A routine still posts into this chat }
+  /v1/rooms/{room_id}/rewind:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      summary: What going back to before a line would take
+      description: "Extension."
+      tags:
+        - Rooms
+      parameters:
+        - name: message_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RewindPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/rooms/{room_id}/messages:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -4456,6 +4515,52 @@ paths:
           $ref: "#/components/responses/Unauthenticated"
         "501":
           $ref: "#/components/responses/SecretsDisabled"
+  /v1/agents/side-model:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: The model for side jobs
+      description: Agentry extension. The server's model for chat titles and learning; `model` is null when each chat's own model does them.
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SideModel"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+    post:
+      summary: Choose the model for side jobs
+      description: Agentry extension. Admin only. A chat model one of the server's providers has, or null for each chat's own model.
+      tags:
+        - Agents
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [model]
+              properties:
+                model: { type: [string, "null"] }
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/SideModel"
+        "400":
+          description: No provider has this chat model
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "501":
+          description: This server cannot choose one
   /v1/agents/model-providers:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -5979,6 +6084,15 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/AgentNote"
+                  trouble:
+                    type: [object, "null"]
+                    description: Learning that fails now. Null when the last try worked or there was none.
+                    required: [failures, since, last, reason]
+                    properties:
+                      failures: { type: integer, description: "Failed tries in a row (at most 100)." }
+                      since: { type: integer, description: "Unix seconds of the first of them." }
+                      last: { type: integer }
+                      reason: { type: string, description: "Why the last one failed; may be empty." }
                   skills:
                     type: array
                     items:
@@ -8411,9 +8525,43 @@ paths:
 
         Ids. Every event derived from the Session log carries an `id:`. Session status, turn, assistant message and slash-command events are numbered `1, 2, 3, ...` (`agent.session.created` is always 1). Item frames for the rest of the item log (user messages, reasoning, tool calls and outputs; `agent.session.turn.item.added` for a call, `agent.session.turn.item.done` otherwise) are numbered after the frame before them: `<n>.1`, `<n>.2`, ... (a reasoning item comes before the assistant message it belongs to). So the item frames never moved an existing id, and an integer `Last-Event-ID` saved before they existed still resumes at the same place. Compare ids as (`n`, `sub`) pairs, not as decimals (`12.10` follows `12.9`). The sequence is a pure function of the Session log, so ids and the payload `event_id` (`evt_<session_id>_<id>`) survive server restarts. A user message item's attachments carry their file ids, as in `GET .../items`.
 
-        Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: `agent.session.tool_call.delta` (the arguments of a `show_app` call while the model writes them), the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
+        Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: `agent.session.tool_call.delta` (the arguments of a `show_app` call while the model writes them), the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), `agent.session.writing` (what the agent that answers the chat, such as Claude Code, is writing now: `text`, whole each time and empty once it is saved, and `doing`, `{kind: thinking}` or `{kind: tool, name}`; a client that connects meanwhile gets the newest one), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
+
+        A comment line (`: ping`) comes every 15 seconds, so a client that hears nothing for longer knows that the connection is gone and connects again.
 
         Resume. Send `Last-Event-ID: <n>` or `<n>.<sub>` to receive every event after it, derived from the Session log, then live events without gaps or duplicates. A value that is not an id replays the whole history. A `Last-Event-ID` connection to a session with pending approvals additionally receives one ephemeral `agent.session.requires_action` snapshot. Without the header the stream starts with one status snapshot (`idle`, `in_progress`, `requires_action`, or `failed`).
+  /v1/agents/sessions/{session_id}/rewind:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: What going back to before a message would take
+      description: "Extension."
+      tags:
+        - Sessions
+      parameters:
+        - name: item_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RewindPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/items:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -8514,7 +8662,7 @@ paths:
       - $ref: "#/components/parameters/SessionId"
     get:
       summary: List turns that changed workspace files
-      description: "Turns with a recorded summary, newest first. Local chats use the Host's workspace-changes recorder (git snapshots when the workspace is a repository, otherwise file-tool edits); sandbox chats use a shadow git repository inside the sandbox. Summaries are kept in memory only."
+      description: "Turns with a recorded summary, newest first. The API records a chat's folder in a shadow git repository (on this machine under `<DSH home>/agentry/undo`, in a sandbox chat inside the sandbox). For a chat on this machine whose turn it does not have (no git, a folder too big to copy, an older turn) the Host's workspace-changes recorder answers. Kept 14 days and across restarts on this machine; a sandbox chat's are kept in memory only."
       tags:
         - Sessions
       responses:
@@ -8569,7 +8717,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [object, turn_id, available, total, added, deleted, outside, files]
+                required: [object, turn_id, available, total, added, deleted, outside, files, undo]
                 properties:
                   object:
                     type: string
@@ -8578,7 +8726,7 @@ paths:
                     type: string
                   available:
                     type: boolean
-                    description: "False when nothing was recorded for the turn or the summary is gone (summaries are kept in memory only, so an API restart loses them)."
+                    description: "False when nothing was recorded for the turn or the summary is gone."
                   total:
                     type: integer
                     description: "Changed files inside the workspace, including any beyond the 500 listed."
@@ -8589,6 +8737,10 @@ paths:
                   outside:
                     type: integer
                     description: "Changed files outside the workspace: counted, never listed or served."
+                  undo:
+                    type: [string, "null"]
+                    enum: [ready, undone, null]
+                    description: "Extension. `ready`: the turn's files can be put back. `undone`: they were; they can be brought back with `redo`. `null`: neither."
                   files:
                     type: array
                     items:
@@ -8616,6 +8768,177 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/turns/{turn_id}/changes/undo:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - $ref: "#/components/parameters/TurnId"
+    post:
+      summary: Put back the files a turn changed
+      description: "Extension. Every file the turn changed gets the bytes it had when the turn started: a new one is removed, a deleted one comes back. Nothing else is touched, and never a repository inside the folder. A file that changed since is not overwritten unless `force` is true; without it nothing at all changes. The agent hears of it with the next message. 409 `turn_running` while the chat or an agent beside it works; 409 `files_changed` with `error.files` (their names); 409 `restore_blocked` when a file that is not in the copy is in the way; 404 when the turn cannot be put back or the copies are gone. When only later turns changed the files again, `error.answers` says how many turns one Undo with `later` would cover."
+      tags:
+        - Sessions
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force:
+                  type: boolean
+                  description: "Also the files that changed since."
+                later:
+                  type: boolean
+                  description: "Also what the later turns changed."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, turn_id, available, total, added, deleted, outside, files, undo]
+                properties:
+                  object:
+                    type: string
+                    enum: [agent.session.turn.changes]
+                  turn_id:
+                    type: string
+                  available:
+                    type: boolean
+                    description: "False when nothing was recorded for the turn or the summary is gone."
+                  total:
+                    type: integer
+                    description: "Changed files inside the workspace, including any beyond the 500 listed."
+                  added:
+                    type: integer
+                  deleted:
+                    type: integer
+                  outside:
+                    type: integer
+                    description: "Changed files outside the workspace: counted, never listed or served."
+                  undo:
+                    type: [string, "null"]
+                    enum: [ready, undone, null]
+                    description: "Extension. `ready`: the turn's files can be put back. `undone`: they were; they can be brought back with `redo`. `null`: neither."
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, path, display, added, deleted]
+                      properties:
+                        index:
+                          type: integer
+                          description: "The file's index for the diff route."
+                        path:
+                          type: string
+                        display:
+                          type: string
+                        added:
+                          type: integer
+                        deleted:
+                          type: integer
+                        binary:
+                          type: boolean
+                        oversized:
+                          type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/turns/{turn_id}/changes/redo:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - $ref: "#/components/parameters/TurnId"
+    post:
+      summary: Bring back what Undo took
+      description: "Extension. Puts the files back as they were just before the Undo, by the same rules. 409 `turn_running` while the chat or an agent beside it works; 409 `files_changed` with `error.files` (their names); 409 `restore_blocked` when a file that is not in the copy is in the way; 404 when the turn cannot be put back or the copies are gone."
+      tags:
+        - Sessions
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force:
+                  type: boolean
+                  description: "Also the files that changed since."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, turn_id, available, total, added, deleted, outside, files, undo]
+                properties:
+                  object:
+                    type: string
+                    enum: [agent.session.turn.changes]
+                  turn_id:
+                    type: string
+                  available:
+                    type: boolean
+                    description: "False when nothing was recorded for the turn or the summary is gone."
+                  total:
+                    type: integer
+                    description: "Changed files inside the workspace, including any beyond the 500 listed."
+                  added:
+                    type: integer
+                  deleted:
+                    type: integer
+                  outside:
+                    type: integer
+                    description: "Changed files outside the workspace: counted, never listed or served."
+                  undo:
+                    type: [string, "null"]
+                    enum: [ready, undone, null]
+                    description: "Extension. `ready`: the turn's files can be put back. `undone`: they were; they can be brought back with `redo`. `null`: neither."
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, path, display, added, deleted]
+                      properties:
+                        index:
+                          type: integer
+                          description: "The file's index for the diff route."
+                        path:
+                          type: string
+                        display:
+                          type: string
+                        added:
+                          type: integer
+                        deleted:
+                          type: integer
+                        binary:
+                          type: boolean
+                        oversized:
+                          type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/turns/{turn_id}/changes/{index}:
@@ -10392,7 +10715,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     Conflict:
-      description: "`session_setting_not_live` (model or effort change not applicable), `session_not_resumable`, `session_setup_failed` (the agent setup of a new session failed), `file_attached` (delete of an attached file), `file_already_attached`, `uploads_unsafe` (the workspace `uploads` entry is a symlink or not a directory), `memory_full` (an agent's notes are full), `no_patch_pending` (no learned-skill correction waits for review), or `skill_locked` (a learned skill is locked)."
+      description: "`session_setting_not_live` (model or effort change not applicable), `session_not_resumable`, `session_setup_failed` (the agent setup of a new session failed), `file_attached` (delete of an attached file), `file_already_attached`, `uploads_unsafe` (the workspace `uploads` entry is a symlink or not a directory), `memory_full` (an agent's notes are full), `no_patch_pending` (no learned-skill correction waits for review), `skill_locked` (a learned skill is locked), or `turn_running`, `files_changed` or `restore_blocked` (putting back a turn's files)."
       content:
         application/json:
           schema:
@@ -10484,6 +10807,13 @@ components:
     LogSettings: { type: object, properties: { level: { $ref: "#/components/schemas/LogLevel" }, keep_days: { type: integer, minimum: 1, maximum: 365 }, max_mb: { type: integer, minimum: 10, maximum: 5000 }, bytes: { type: integer, readOnly: true } } }
     Tracing: { type: object, required: [enabled, url, header_names, include_text, last_sent_at, last_error], properties: { enabled: { type: boolean }, url: { type: string }, header_names: { type: array, items: { type: string } }, include_text: { type: boolean }, last_sent_at: { type: [integer, "null"] }, last_error: { type: [string, "null"] } } }
     TracingUpdate: { type: object, properties: { enabled: { type: boolean }, url: { type: string }, include_text: { type: boolean }, headers: { type: object, writeOnly: true, additionalProperties: { type: string } } } }
+    SideModel:
+      type: object
+      properties:
+        object: { type: string, enum: [side_model] }
+        model: { type: [string, "null"] }
+        provider: { type: [string, "null"] }
+        can_configure: { type: boolean }
     ModelCheckResult:
       type: object
       properties:
@@ -10946,12 +11276,13 @@ components:
               name: { type: string }
               added_at: { type: integer }
         push_key: { type: string, description: "The public key a browser subscribes with." }
+        buttons: { type: boolean, description: "Buttons in a browser's notification; on by default." }
     Problem:
       type: object
       properties:
         id: { type: string }
         object: { const: agent.problem }
-        kind: { enum: [turn_failed, stalled, waiting_long, schedule_failed, limit_reached, limit_warning] }
+        kind: { enum: [turn_failed, stalled, waiting_long, schedule_failed, limit_reached, limit_warning, learning_failed] }
         state: { enum: [open, dismissed, resolved] }
         created_at: { type: integer }
         title: { type: string, description: Plain words naming the agent or task and the cause. }
@@ -12846,6 +13177,9 @@ components:
           description: On a user line, the files sent with it.
           items:
             $ref: "#/components/schemas/RoomFile"
+        taken_back:
+          type: boolean
+          description: "Extension. A rewind took the line back."
         page:
           $ref: "#/components/schemas/RoomPage"
         screen:
@@ -12903,6 +13237,18 @@ components:
           $ref: "#/components/schemas/RoomPage"
         screen:
           $ref: "#/components/schemas/RoomScreen"
+        rewind:
+          type: object
+          description: "Extension. Go back to before a line of yours, then write: the lines from it on are marked `taken_back` and the bot no longer has them. The line's files stay with the new one. The same refusals as a chat's `rewind`."
+          properties:
+            message_id:
+              type: string
+            restore_files:
+              type: boolean
+            force:
+              type: boolean
+          required:
+            - message_id
       required:
         - text
     RoomFile:
@@ -12916,6 +13262,9 @@ components:
           type: string
         bytes:
           type: integer
+        carried:
+          type: boolean
+          description: "Sent again with an edited line: the chat had it already."
       required:
         - id
         - name
@@ -14980,9 +15329,85 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/ReasoningEffort"
                 - type: "null"
+        rewind:
+          $ref: "#/components/schemas/Rewind"
       required:
         - type
         - input
+    Rewind:
+      type: object
+      description: "Extension. Go back to before the message `item_id` of yours, then send: what came after it is taken out of what the model has, and its items and turns are listed with `taken_back: true`. Refused before anything changes with 409 `turn_running`, `message_summarised`, `rewind_unsupported` or `files_changed` (with `error.files`), or 429 `usage_limit_reached`. The attachments of that message stay with the new one."
+      properties:
+        item_id:
+          type: string
+        restore_files:
+          type: boolean
+          description: "Put back the files the taken-back answers changed. Without it they stay, and the model is told."
+        force:
+          type: boolean
+          description: "Also the files that changed again since."
+      required:
+        - item_id
+    RewindPreview:
+      type: object
+      properties:
+        object:
+          type: string
+          enum: [agent.session.rewind, room.rewind]
+        item_id:
+          type: string
+          description: "Of a chat."
+        message_id:
+          type: string
+          description: "Of a room."
+        messages:
+          type: integer
+          description: "Messages of yours and of the agent that would be taken back."
+        files:
+          type: array
+          description: "Files the taken-back answers changed that can be put back."
+          items:
+            type: object
+            required: [path, display, added, deleted]
+            properties:
+              path:
+                type: string
+              display:
+                type: string
+              added:
+                type: integer
+              deleted:
+                type: integer
+        total:
+          type: integer
+        can_restore:
+          type: boolean
+        reason:
+          type: [string, "null"]
+          enum: [summarised, turn_running, not_supported, null]
+          description: "Why it cannot be done."
+      required: [object, messages, files, total, can_restore, reason]
+    SessionRewoundEvent:
+      type: object
+      description: "Extension. The chat went back to before the message `item_id`: the items and turns named were taken back."
+      properties:
+        type:
+          const: agent.session.rewound
+        event_id:
+          type: string
+        session_id:
+          type: string
+        item_id:
+          type: string
+        item_ids:
+          type: array
+          items:
+            type: string
+        turn_ids:
+          type: array
+          items:
+            type: string
+      required: [type, event_id, session_id, item_id, item_ids, turn_ids]
     CancelInputEvent:
       type: object
       properties:
@@ -15857,6 +16282,7 @@ components:
         - $ref: "#/components/schemas/LearningProposedEvent"
         - $ref: "#/components/schemas/ApprovalAutoEvent"
         - $ref: "#/components/schemas/ToolCallDeltaEvent"
+        - $ref: "#/components/schemas/SessionRewoundEvent"
       discriminator:
         propertyName: type
     ScheduleStatus:

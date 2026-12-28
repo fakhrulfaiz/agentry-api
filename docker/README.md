@@ -46,7 +46,7 @@ In a chat with a sandbox it works in the sandbox. Without one it works in a lock
 `compose.yaml` allows that: `seccomp.json` is Docker's default list plus `clone`, `unshare`, `mount`, `umount2` and
 `pivot_root`, AppArmor's Docker profile is off for this container, and all privileges are dropped. Ubuntu 23.10 and newer
 also forbid it for the whole machine until `sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Where the room cannot
-be made, such a chat gets a sandbox. Claude Code answering as the chat itself needs the plugin `@agentry/brains`; see the
+be made, such a chat gets a sandbox. Claude Code answering as the chat itself needs the plugin `dsh-cli-agents`; see the
 `Dockerfile` for building the image with it.
 
 The data volume (`/data`) holds the DSH home (`/data/dsh`: profile, settings, Session logs),
@@ -84,7 +84,7 @@ docker build --build-arg DSH_TAG=$(cat dsh.pin) -t agentry-api .
 The build clones DeepSeek Harness (public) at the tag and Agentry Sandbox (public, `SANDBOX_REF`,
 default `main`) for its client, and takes about 8–12 minutes the first time (the DSH layers are
 cached after, locally and in CI through the GitHub Actions cache). `dsh.pin` must name a version
-that is also published on npm (`dsh-v0.3.0-rc.4` → `@deepseek-ai/dsh@0.3.0-rc.4`).
+that is also published on npm (`dsh-v0.4.0-rc.1` → `@deepseek-ai/dsh@0.4.0-rc.1`).
 
 ## CI
 

@@ -31,6 +31,8 @@ export interface PushMessage {
   link?: string
   /** A later message with the same tag takes this one's place. */
   tag?: string
+  /** Buttons, at most two; `action` is what `POST /agents/notifications/press` takes. A browser without them shows none. */
+  actions?: Array<{ action: string; title: string }>
 }
 
 /** Only these get a request: the address comes from a browser, so any other would let a person make this server call it. */
@@ -72,6 +74,13 @@ export function encrypt(text: Buffer, device: Pick<PushDevice, 'p256dh' | 'auth'
   return Buffer.concat([salt, size, mine, cipher.update(Buffer.concat([text, Buffer.from([2])])), cipher.final(), cipher.getAuthTag()])
 }
 
+/** What goes into the record. A message that is too big loses its text, and with it every button that approves or answers. */
+export function payload(message: PushMessage): Buffer {
+  const whole = Buffer.from(JSON.stringify(message))
+  if (whole.length <= MAX_BYTES) return whole
+  return Buffer.from(JSON.stringify({ ...message, body: undefined, actions: message.actions?.filter(({ action }) => !/^(?:approve|answer):/u.test(action)) }))
+}
+
 interface Keys { public: string; private: string }
 
 export class PushSender {
@@ -107,8 +116,7 @@ export class PushSender {
     const point = bytes(keys.public)
     const key = createPrivateKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: point.subarray(1, 33).toString('base64url'), y: point.subarray(33).toString('base64url'), d: bytes(keys.private).toString('base64url') } })
     const token = await new SignJWT({}).setProtectedHeader({ alg: 'ES256', typ: 'JWT' }).setAudience(new URL(device.endpoint).origin).setSubject(this.contact).setExpirationTime('12h').sign(key)
-    let text = Buffer.from(JSON.stringify(message))
-    if (text.length > MAX_BYTES) text = Buffer.from(JSON.stringify({ ...message, body: undefined }))
+    const text = payload(message)
     const response = await this.request(device.endpoint, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(15_000),
       headers: { Authorization: `vapid t=${token}, k=${keys.public}`, 'Content-Encoding': 'aes128gcm', 'Content-Type': 'application/octet-stream', TTL: String(24 * HOUR), Urgency: urgent ? 'high' : 'normal' },

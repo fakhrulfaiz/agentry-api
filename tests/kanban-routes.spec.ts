@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ownerId, type Authenticator } from '../src/auth/authenticator.ts'
 import { createLocalProvider } from '../src/environment/local.ts'
 import { AgentsGateway } from '../src/gateway.ts'
+import { byUrgency, type KanbanCard } from '../src/kanban/card.ts'
 import { KanbanDispatcher } from '../src/kanban/dispatcher.ts'
 import { SessionRegistry } from '../src/session-registry.ts'
 import { fakeLlm } from './support/fake-model.ts'
@@ -155,5 +156,29 @@ describe('kanban routes', () => {
     await call('POST', `/agents/kanban/cards/${card.id}/move`, { status: 'archived', revision: 1 })
     expect((await call('GET', '/agents/kanban/cards')).body.data).toEqual([])
     expect((await call('GET', '/agents/kanban/cards?include_archived=true')).body.data).toHaveLength(1)
+  })
+
+  it('keeps labels and a due day, and finds cards by them', async () => {
+    const { call } = await start()
+    const made = (await call('POST', '/agents/kanban/cards', { title: 'Fix login', body: 'The cookie expires', labels: [' Bug ', 'bug', 'web  app'], due_on: '2027-01-31' })).body
+    expect(made).toMatchObject({ labels: ['Bug', 'web app'], due_on: '2027-01-31' })
+    expect((await call('POST', '/agents/kanban/cards', { title: 'Plain' })).body).toMatchObject({ labels: [], due_on: null })
+    const titles = async (query: string) => (await call('GET', `/agents/kanban/cards?${query}`)).body.data.map((c: { title: string }) => c.title)
+    expect(await titles('label=bug')).toEqual(['Fix login'])
+    expect(await titles('q=COOKIE+login')).toEqual(['Fix login'])
+    expect(await titles('q=cookie+plain')).toEqual([])
+    for (const bad of [{ labels: 'bug' }, { labels: [''] }, { labels: ['x'.repeat(31)] }, { due_on: '2027-02-30' }, { due_on: 'soon' }]) {
+      expect((await call('POST', '/agents/kanban/cards', { title: 'X', ...bad })).status).toBe(400)
+    }
+    const cleared = (await call('POST', `/agents/kanban/cards/${made.id}`, { labels: [], due_on: null, revision: 1 })).body
+    expect(cleared).toMatchObject({ labels: [], due_on: null, title: 'Fix login' })
+  })
+})
+
+describe('byUrgency', () => {
+  it('goes by priority, then the due day, then age', () => {
+    const one = (id: string, priority: number, due_on: string | null | undefined, created_at: number) => ({ id, priority, due_on, created_at }) as KanbanCard
+    const cards = [one('old', 0, undefined, 1), one('later', 0, '2027-03-01', 2), one('soon', 0, '2027-01-01', 3), one('first', 5, null, 4)]
+    expect(cards.sort(byUrgency).map(c => c.id)).toEqual(['first', 'soon', 'later', 'old'])
   })
 })

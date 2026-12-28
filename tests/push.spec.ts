@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ownerId } from '../src/auth/authenticator.ts'
-import { encrypt, PushSender, readDevice, type PushMessage } from '../src/notify/push.ts'
+import { encrypt, payload, PushSender, readDevice, type PushMessage } from '../src/notify/push.ts'
 import { Notifier } from '../src/notify/service.ts'
 import type { NotificationData } from '../src/notify/types.ts'
 
@@ -17,6 +17,11 @@ describe('Web Push', () => {
   it('encrypts like the example of RFC 8291', () => {
     const body = encrypt(Buffer.from('When I grow up, I want to be a watermelon'), KEYS, Buffer.from('DGv6ra1nlYgDCS1FRnbzlw', 'base64url'), Buffer.from('yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw', 'base64url'))
     expect(body.toString('base64url')).toBe('DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN')
+  })
+
+  it('leaves no Approve on a message that lost its text', () => {
+    const actions = [{ action: 'approve:a', title: 'Approve' }, { action: 'deny:a', title: 'Deny' }]
+    expect(JSON.parse(payload({ title: 'Wren', body: 'x'.repeat(4000), actions }).toString())).toEqual({ title: 'Wren', actions: [actions[1]] })
   })
 
   it('takes only addresses of push services', () => {

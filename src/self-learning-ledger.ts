@@ -6,7 +6,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { OwnerId } from './auth/authenticator.ts'
-import type { LearningPrincipal, SkillProposal } from './self-learning/contract.ts'
+import type { LearningPrincipal, SkillProposal } from 'dsh-self-learning'
 import {
   applyCounterUpdate,
   normalizeCounterFile,
@@ -21,7 +21,7 @@ import {
   type ReviewLogEntry,
   type ReviewUsage,
   type StoredProposal,
-} from './self-learning/store.ts'
+} from 'dsh-self-learning'
 import type { Store } from './store/store.ts'
 
 const seconds = (iso: string): number => {
@@ -29,8 +29,8 @@ const seconds = (iso: string): number => {
   return Math.floor((Number.isFinite(ms) ? ms : Date.now()) / 1000)
 }
 
-/** @param store - the API's store (read at use time, so a late-attached store works). */
-export function createLedgerLearningStore(store: () => Store): LearningStore {
+/** @param store - the API's store (read at use time, so a late-attached store works). `reviewed`: a review ended, well or not. */
+export function createLedgerLearningStore(store: () => Store, reviewed?: (owner: OwnerId, agentId: string) => void): LearningStore {
   const scope = (principal: LearningPrincipal): { owner: OwnerId; agent: string } => {
     if (principal.kind !== 'owner') throw new Error('self-learning: the API store needs an owner principal')
     return { owner: principal.id as OwnerId, agent: principal.agentId ?? '' }
@@ -87,6 +87,7 @@ export function createLedgerLearningStore(store: () => Store): LearningStore {
     async appendAudit(principal, entry) {
       const { owner, agent } = scope(principal)
       await ledger().appendAudit(owner, agent, { at: seconds(entry.at), action: entry.action, actor: entry.actor, proposal_id: entry.proposalId, detail: entry.detail })
+      if (entry.action === 'review-decision') reviewed?.(owner, agent)
     },
     writePendingSkill(_principal: LearningPrincipal, _proposal: SkillProposal) {
       return Promise.reject(new Error('self-learning: the API host stages skills through its sink, not the ledger'))

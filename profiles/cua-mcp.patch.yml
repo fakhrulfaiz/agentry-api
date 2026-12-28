@@ -1,0 +1,17 @@
+# The screen of an agent used as a brain (src/screen/brain-screen.ts), on top of DSH's `cua-mcp` profile: it never gets the
+# real mouse and keyboard. Agentry asks before the screen is used and lets DSH allow the apps by itself; since DSH 0.4 that
+# would also allow the mouse and keyboard without a question. A patch replaces a row's whole `config`, so the rest is DSH's.
+- id: cua-mcp-provider
+  config:
+    agentPreset: ptc
+    screenshotTarget:
+      longEdge: 2048
+      maxBytes: 2097152
+    blockSystemInput: true
+- id: cua-mcp-provider-windows
+  config:
+    agentPreset: ptc
+    screenshotTarget:
+      longEdge: 2048
+      maxBytes: 2097152
+    blockSystemInput: true

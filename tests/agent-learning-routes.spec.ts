@@ -131,7 +131,7 @@ describe('GET /agents/{id}/learning', () => {
     const row = await stage('alice', agent.id, 'release-notes', 'pending_review', 'Step one.\nStep two.')
     const res = await call('alice', 'GET', `/agents/${agent.id}/learning`)
     expect(res.status).toBe(200)
-    expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false } })
+    expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false }, note_limits: { user: 1375, work: 2200 } })
     expect(res.body.notes.map((n: { content: string }) => n.content)).toEqual(['note 2', 'note 1'])
     expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', replaces: null, created_at: 1_002, updated_at: 1_002 })
     expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, locked: false, pinned: false, lifecycle: 'active', last_used_at: null, created_at: row.created_at, updated_at: row.updated_at }])
@@ -557,6 +557,45 @@ describe('GET /agents/{id}/learning/activity', () => {
     expect(data[0]).toMatchObject({ decision: { kind: 'skill' }, proposals: 1, tools: ['learning_list'], input_tokens: 100, duration_ms: 900 })
     expect(spec.response('get', '/v1/agents/{agent_id}/learning/activity', 200, res.body)).toEqual([])
     expect((await call('bob', 'GET', `/agents/${agent.id}/learning/activity`)).status).toBe(404)
+  })
+})
+
+describe('learning that fails', () => {
+  it('is said on the agent and in the Inbox after three in a row, stays away once dismissed, and ends with a success', async () => {
+    const { call, store, api } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    let at = Math.floor(Date.now() / 1000) - 100
+    const review = async (outcome: 'failed' | 'decision') => {
+      const decision = outcome === 'failed' ? { kind: 'failed', reason: 'self-learning: review fork failed: self-learning: the reviewer model reported an error: 401 no key' } : { kind: 'none' }
+      await store.learningLedger.appendAudit(ownerId('alice'), agent.id, { at: at++, action: 'review-decision', detail: { outcome, decision } })
+      api.learningReviewed(ownerId('alice'), agent.id)
+      await vi.waitFor(async () => { await (api as unknown as { problems: { settled(): Promise<void> } }).problems.settled() })
+    }
+    const learning = async () => (await call('alice', 'GET', `/agents/${agent.id}/learning`)).body
+    const problems = async () => (await call('alice', 'GET', '/agents/problems')).body.data as Array<{ id: string; kind: string; title: string; agent_id: string; actions: string[] }>
+
+    expect((await learning()).trouble).toBeNull()
+    await review('decision')
+    await review('failed')
+    await review('failed')
+    expect((await learning()).trouble).toMatchObject({ failures: 2, last: at - 1, since: at - 2, reason: 'the reviewer model reported an error: 401 no key' })
+    expect(await problems()).toEqual([])
+    await review('failed')
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, await learning())).toEqual([])
+    const [problem, ...more] = await problems()
+    expect(more).toEqual([])
+    expect(problem).toMatchObject({ kind: 'learning_failed', agent_id: agent.id, title: 'Helper cannot learn from its chats: 3 tries in a row failed', actions: ['open', 'dismiss'] })
+
+    await call('alice', 'POST', `/agents/problems/${problem!.id}/dismiss`)
+    await review('failed')
+    expect(await problems()).toEqual([])
+    await review('decision')
+    expect((await learning()).trouble).toBeNull()
+    at += 200
+    for (let i = 0; i < 3; i++) await review('failed')
+    expect(await problems()).toHaveLength(1)
+    await review('decision')
+    expect(await problems()).toEqual([])
   })
 })
 

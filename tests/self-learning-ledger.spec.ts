@@ -1,7 +1,7 @@
 /** Task 7: counters, proposals, audit and the review log in the API store, keyed by owner + agent. */
 import { describe, expect, it } from 'vitest'
 import { createLedgerLearningStore } from '../src/self-learning-ledger.ts'
-import { resolveConfig } from '../src/self-learning/config.ts'
+import { resolveConfig } from 'dsh-self-learning'
 import { MemoryStore } from './support/memory-store.ts'
 
 const principal = (id: string, agentId?: string) => ({ kind: 'owner' as const, id, ...(agentId === undefined ? {} : { agentId }) })

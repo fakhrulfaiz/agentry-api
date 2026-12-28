@@ -3,6 +3,9 @@
  * while no agent or bot has "This computer's screen" on, and turns it on when one does, so an unused screen costs no
  * tool or prompt text in any chat. Checked at startup and whenever an agent or bot is created, updated or deleted.
  * The change goes through `ctx.settings.update`, as DSH's own Plugins switch does.
+ *
+ * The real mouse and keyboard are off until the person turns them on. DSH 0.4 offers them when nothing is saved, and an
+ * entry saved by an older version replaces the one of our patch, so that choice is saved here when it is missing.
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -11,6 +14,7 @@ import type { OAIAgent } from '../types.ts'
 
 const ENTRY = 'ui-cua'
 
+interface ConfigEditor { entries(): readonly { options: { id: string; config?: Record<string, unknown> | null } }[] }
 interface SettingsService { update(ns: string, patch: object): Promise<void> }
 
 /** @returns whether any saved agent or bot of `owners` has the screen switch on. */
@@ -59,12 +63,14 @@ export class HostComputerUse {
     const store = this.#store
     if (ctx === undefined || store === undefined || this.#broken) return
     // `ctx.settings` throws when the service is absent; `get` answers undefined.
-    const settings = (ctx as unknown as { get?: (name: string) => unknown }).get?.('settings') as SettingsService | undefined
+    const host = ctx as unknown as { get?: (name: string) => unknown }
+    const settings = host.get?.('settings') as SettingsService | undefined
     if (settings === undefined) return
     const wanted = await anyScreenOn(store, this.#owners)
     if (wanted === this.#applied) return
     try {
-      await settings.update(ENTRY, { enabled: wanted })
+      const saved = (host.get?.('configEditor') as ConfigEditor | undefined)?.entries().find(entry => entry.options.id === ENTRY)?.options.config
+      await settings.update(ENTRY, { enabled: wanted, ...(saved?.['blockSystemInput'] === undefined ? { blockSystemInput: true } : {}) })
       this.#applied = wanted
     } catch (error: unknown) {
       // No computer use in this host (server edition, or a profile without it): nothing to switch.

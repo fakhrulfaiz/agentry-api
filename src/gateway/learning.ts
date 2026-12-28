@@ -17,14 +17,15 @@ import { learningOf, NOTE_LIMITS, usageText, type AgentLearning, type NoteKind }
 import { usedChars } from '../learning-notes.ts'
 import { archiveMergeSources } from '../self-learning-adapter.ts'
 import { createAgentryRecallSource } from '../self-learning-recall.ts'
-import { runSessionSearch } from '../self-learning/recall.ts'
-import { buildLearnPrompt } from '../self-learning/learn.ts'
+import { runSessionSearch } from 'dsh-self-learning'
+import { buildLearnPrompt } from 'dsh-self-learning'
 import { skillDir } from '../skills/disk.ts'
 import { activateSkill, deleteSkill, editSkill, toWireInstalled, type InstallDeps } from '../skills/install.ts'
 import { applyLearnedSkillBody, recordSkillVersion } from '../skills/learned.ts'
 import { skillBody, SkillInvalidError } from '../skills/package.ts'
 import { answerInstallError } from '../skills/routes.ts'
 import type { AgentNoteKind, AgentNoteRow, SkillPatch, SkillRow, SkillVersionRow, SkillVersionSource, Store } from '../store/store.ts'
+import { learningTrouble } from '../usage/learning-trouble.ts'
 import type { Route } from './types.ts'
 
 /** A note as the API shows it. */
@@ -212,6 +213,8 @@ export class LearningApi {
       agent_id: agent.id,
       settings: agent.learning,
       notes: notes.map(wireNote),
+      note_limits: NOTE_LIMITS,
+      trouble: await learningTrouble(this.deps.store().learningLedger, owner, agent.id),
       skills: await Promise.all(skills.map(row => this.wireSkill(row))),
       archived: await Promise.all(archived.map(row => this.wireSkill(row))),
       curator: { last_run_at: curator.last_run_at, proposals: curator.proposals },

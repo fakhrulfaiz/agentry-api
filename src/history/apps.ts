@@ -22,7 +22,12 @@ export interface AppEntry {
 }
 
 /** An app as the session log has it (the agent's latest `show_app`), with the exact time. */
-export type ShownApp = Omit<AppEntry, 'edited'> & { /** Epoch milliseconds of the latest `show_app`. */ shown_ms: number }
+export type ShownApp = Omit<AppEntry, 'edited'> & {
+  /** Epoch milliseconds of the latest `show_app`. */
+  shown_ms: number
+  /** Made only by answers a rewind took back: not on the canvas, and neither are the person's edits of it. */
+  taken_back?: true
+}
 
 const TOOL_KEY = '__tool'
 
@@ -105,7 +110,8 @@ export function currentApp(shown: ShownApp, edit: AppEditRow | undefined): AppEn
 export function currentApps(shown: readonly ShownApp[], edits: readonly AppEditRow[]): AppEntry[] {
   const byApp = new Map(edits.map(edit => [edit.appId, edit]))
   const seen = new Set(shown.map(app => app.app_id))
+  const live = shown.filter(app => app.taken_back !== true)
   // Apps made by hand have no log line: they follow the logged ones, oldest first.
   const made = edits.filter(edit => !seen.has(edit.appId)).sort((a, b) => a.createdAtMs - b.createdAtMs).map(handMade)
-  return [...shown.map(app => currentApp(app, byApp.get(app.app_id))), ...made].map(asStored)
+  return [...live.map(app => currentApp(app, byApp.get(app.app_id))), ...made].map(asStored)
 }

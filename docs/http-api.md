@@ -16,7 +16,7 @@ Requests should send `OpenAI-Beta: agents=v1`. Paths below are relative to the c
 | `GET` | `/agents/projects/{id}/files` | The project's files: `name`, `bytes`, `modified_at` |
 | `POST` | `/agents/projects/{id}/files` | Add one: `file_id` (an upload, used up by it) or `session_id` and `path` (a file of a chat); `name` renames it. A taken name answers 409 `file_exists` unless `replace` is true. At most 25 MB each, 200 files, 500 MB together (409 `project_full`) |
 | `GET` `DELETE` | `/agents/projects/{id}/files/{name}` | Read or delete one |
-| `GET` | `/agents/search?q=&limit=` | Your chats with these words: titles first (any part of a word), then messages (whole words). Each `search.result` has `session_id`, `title`, `in` (`title`, `user` or `assistant`), `snippet`, `at`, `bot_id`, `room_id`, `project_id`. At most 50; the first search after a start takes longer, the index is brought up to date then |
+| `GET` | `/agents/search?q=&limit=&steps=` | Your chats with these words or parts of words: titles first, then messages; `"several words"` must stand together. `steps=true` also looks in what the agent did (its tool calls: commands, files, addresses). Each `search.result` has `session_id`, `title`, `in` (`title`, `user`, `assistant` or `step`), `snippet`, `at`, `bot_id`, `room_id`, `project_id`. At most 50; the first search after an update can take some seconds, the index is made then |
 | `GET` `PUT` | `/agents/notifications` | What Agentry tells you about (`kinds`), `quiet_hours`, the paired chats (`destinations`), the browsers (`devices`) and `push_key`. `POST …/test` sends a test |
 | `POST` | `/agents/notifications/devices` | Show notifications in this browser: `{ endpoint, keys: { p256dh, auth }, name }` of a Web Push subscription made with `push_key`. `DELETE …/devices/{id}` takes it away; `id` is the first 24 hex digits of the endpoint's SHA-256 |
 | `POST` | `/agents/sessions/{id}/commands/{name}` | Run one Host slash command in a session and answer its outcome. See [Slash commands](#slash-commands) |
@@ -109,7 +109,7 @@ It uses the program and sign-in a run would use: this computer's, or on a server
 
 ## Claude Code as the brain of a chat (`agent.brain`)
 
-`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `@agentry/brains` in the profile, and a sandbox or a server that can lock the agent in (below), the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
+`{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `dsh-cli-agents` in the profile, and a sandbox or a server that can lock the agent in (below), the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.
 
 Bots work the same way: set `brain` on the bot, and its chats take it with the next message. The tool says `in_chat: true` in `GET /agents/coding-tools` when it can do this. The instructions of the agent or bot go along with every message, so a change counts at once.
 

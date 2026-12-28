@@ -392,8 +392,8 @@ export async function startChannelRuntime(deps: ChannelRuntimeDeps): Promise<() 
       const provider = event.threadId.split(':', 1)[0] ?? ''
       const binding = await deps.store.channelBindings.find(provider, event.user.userId)
       if (!binding) return
-      const words = await deps.gateway.notifier.press(binding, event.value)
-      if (event.thread) await event.thread.post(words)
+      const { message } = await deps.gateway.notifier.press(binding.ownerId, event.value)
+      if (event.thread) await event.thread.post(message)
     })
     const detachNotifier = deps.gateway.notifier.attach({
       canSend: provider => enabled.some(adapter => adapter.id === provider && adapter.canReply),

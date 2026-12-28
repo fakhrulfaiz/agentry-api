@@ -15,15 +15,15 @@ import type { OwnerId } from './auth/authenticator.ts'
 import { strToU8 } from 'fflate'
 import { createLedgerLearningStore } from './self-learning-ledger.ts'
 import { runsOutside } from './self-contained.ts'
-import type { LearningStore } from './self-learning/store.ts'
+import type { LearningStore } from 'dsh-self-learning'
 import { skillDir } from './skills/disk.ts'
 import { applyLearnedSkillBody } from './skills/learned.ts'
 import { stageSkill, type InstallDeps } from './skills/install.ts'
 import { packageFromEditor, skillBody } from './skills/package.ts'
-import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningBackend, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningReviewRead, type LearningSkillSink, type LearningSkillView, type MemoryProposal, type QuarantineRecord, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult, type SkillVersionView, type StageProposal } from './self-learning/contract.ts'
+import { SELF_LEARNING_API_HOST, type AgentLearningTarget, type LearningAgents, type LearningBackend, type LearningIdentity, type LearningNoteSink, type LearningPrincipal, type LearningReviewRead, type LearningSkillSink, type LearningSkillView, type MemoryProposal, type QuarantineRecord, type SelfLearningApiHost, type SelfLearningService, type SkillProposal, type SkillSinkResult, type SkillVersionView, type StageProposal } from 'dsh-self-learning'
 import { learningOf } from './learning-settings.ts'
 import { createAgentryRecallSource } from './self-learning-recall.ts'
-import { redactSecrets } from './self-learning/reviewer.ts'
+import { redactSecrets } from 'dsh-self-learning'
 import { removeNote, writeNote } from './learning-notes.ts'
 import { SkillNameTakenError, type SkillRow, type Store } from './store/store.ts'
 import type { OAILearningProposedEvent } from './types.ts'
@@ -41,6 +41,8 @@ export interface SelfLearningAdapterDeps {
   installDeps(): InstallDeps
   /** Announce a stored proposal on its chat's live stream (ephemeral; nothing replays it). */
   emit?(sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>): void
+  /** A review of this agent's chat ended, well or not. */
+  reviewed?(owner: OwnerId, agentId: string): void
   /** Optional operational warning (a duplicate proposal is normal, not a chat error). */
   warn?(message: string): void
 }
@@ -540,7 +542,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
-  const ledgerStore = createLedgerLearningStore(() => deps.installDeps().store)
+  const ledgerStore = createLedgerLearningStore(() => deps.installDeps().store, deps.reviewed)
   return { identity, agents, sink, notes, reviewRead, backend, ledgerStore, rejected }
 }
 

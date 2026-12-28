@@ -1,8 +1,11 @@
+import { keepPictures, stepPictureSource } from './coding/step-pictures.ts'
+import { LiveWords } from './coding/live-words.ts'
+import { mintEventId } from './bridge.ts'
 import { stat } from 'node:fs/promises'
 import type { ActionOutcome } from './approvals/approval-bridge.ts'
 import { listRooms, recordRoomActionOutcome } from './room-routing.ts'
 import { hostname } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { randomBytes } from 'node:crypto'
 import type { Duplex } from 'node:stream'
@@ -53,6 +56,7 @@ import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
 import { refreshSessionAgent } from './gateway/session-agent.ts'
 import { ModelProvidersApi, type ModelProviderServices } from './model-providers/routes.ts'
+import { SideModelApi, type SideModelSettings } from './model-providers/side-model.ts'
 import { ExternalRunRecorder } from './coding/service.ts'
 import { isBotAgent } from './agent-kind.ts'
 import { browserCaller, resolveProgram, systemDetectDeps } from './coding/host-target.ts'
@@ -102,10 +106,14 @@ import type { SessionHistory } from './history/session-history.ts'
 import { configOf } from './session-resource.ts'
 import type { ArtifactS3Config } from './artifacts.ts'
 import { ChangesApi } from './history/changes-api.ts'
-import { SandboxChanges, type SandboxTarget } from './history/sandbox-changes.ts'
+import { hasOpenWork } from './delegation/busy.ts'
+import { ChangesRecorder } from './history/changes-recorder.ts'
+import type { Shadow } from './history/changes-shadow.ts'
+import { sandboxShadow, type SandboxTarget } from './history/sandbox-changes.ts'
+import { hostShadow, hostStore } from './history/host-shadow.ts'
 import { JobsApi } from './jobs.ts'
 import { renderOfficePdf, type SessionFile } from './render/office-api.ts'
-import { directorySegment } from './environment/local.ts'
+import { directorySegment, runsOnHost } from './environment/local.ts'
 import { DEFAULT_ALLOWED_MEDIA_TYPES } from './files/config.ts'
 import { stagingKey, type FileStore } from './files/file-store.ts'
 import { callServer } from './mcp-servers.ts'
@@ -184,7 +192,7 @@ import { MoveOut } from './move/out.ts'
 import type { LogStore } from './move/records.ts'
 import { moveRoutes } from './move/routes.ts'
 import { ComputerLink, fromDevice } from './computers/link.ts'
-import { OwnModels } from './computers/models.ts'
+import { OWN_MODELS, OwnModels } from './computers/models.ts'
 import { Addons } from './addons/addons.ts'
 import { runAddonStep, runToolStep } from './workflows/addon.ts'
 import { WorkflowFiles, type WorkflowFile } from './workflows/files.ts'
@@ -244,6 +252,7 @@ const METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])
  * `store_unavailable`.
  */
 export class AgentsGateway {
+  readonly liveWords: LiveWords
   private readonly handles = new Map<string, AgentHandle>()
   private readonly pendingBySession = new Map<string, PendingFunctionCalls>()
   /** Tail of each session's status writes, so writes land in the order the statuses were produced. */
@@ -266,7 +275,9 @@ export class AgentsGateway {
   private readonly schedule: () => ScheduleService | undefined
   private readonly officeRender: Parameters<typeof renderOfficePdf>[0]
   /** Per-turn changes of sandbox chats (DSH's recorder cannot see inside a sandbox). */
-  private readonly sandboxChanges: SandboxChanges
+  private readonly changes: ChangesRecorder
+  /** Where the copies of chats on this machine lie; unset: they are not recorded. */
+  private readonly undoDir: string | undefined
   private readonly artifacts: ArtifactS3Config | undefined
   private readonly keptFiles: KeptFiles
   private readonly routes: Route[]
@@ -327,7 +338,7 @@ export class AgentsGateway {
   private readonly outdated = new Map<string, () => Promise<boolean>>()
   private readonly rooms: Rooms
   private readonly chatSearch: ChatSearch | undefined
-  /** Offers the agents that can answer inside a chat to the plugin `@agentry/brains`. */
+  /** Offers the agents that can answer inside a chat to the plugin `dsh-cli-agents`. */
   readonly attachBrains: (brains: Brains) => () => void
   private readonly featureRoutes: FeatureRoutes
   readonly screenRoutes: ScreenRoutes
@@ -431,6 +442,7 @@ export class AgentsGateway {
   ) {
     // eslint-disable-next-line @typescript-eslint/no-this-alias
     const g = this
+    this.liveWords = new LiveWords((event) => { this.sessionRegistry.emitEphemeral(event.session_id, event) }, mintEventId)
     this.features = options.features ?? ALL_FEATURES
     this.featureRoutes = new FeatureRoutes(this.features)
     this.screenRoutes = new ScreenRoutes(this.ctx, undefined, () => this.store.opsSettings)
@@ -615,21 +627,18 @@ export class AgentsGateway {
     this.keptFiles = options.artifacts === undefined ? folderKeptFiles(join(options.workspacesRoot, '.kept')) : s3KeptFiles(options.artifacts)
     const { sessionSearch } = options
     this.chatSearch = sessionSearch === undefined ? undefined : new ChatSearch({
-      query: sessionSearch, store: () => this.store,
+      index: sessionSearch, store: () => this.store,
       roomTitles: async owner => new Map((await listRooms(this.store, owner)).flatMap(room => room.name == null ? [] : [[room.id, room.name] as const])),
     })
     this.ops = new Operations({
       store: () => this.store,
       attached: () => this.#store,
-      files: new SessionFiles({ logs: () => options.sessionLogs?.(), workspacesRoot: options.workspacesRoot, warn: message => this.ctx.logger.warn(message) }),
+      files: new SessionFiles({ logs: () => options.sessionLogs?.(), workspacesRoot: options.workspacesRoot, ...(options.undoDir === undefined ? {} : { undoDir: options.undoDir }), warn: message => this.ctx.logger.warn(message) }),
       keptRoot: options.artifacts === undefined ? join(options.workspacesRoot, '.kept') : undefined,
       workspacesRoot: options.workspacesRoot,
       scheduledSessions: async () => new Set((await this.schedule()?.catalog() ?? []).flatMap(entry => ['sessionId' in entry.target ? String(entry.target.sessionId) : '', ...entry.involvedSessionIds.map(String)])),
-      isBusy: (sessionId) => {
-        const live = this.sessionRegistry.get(sessionId)?.projector.status
-        const agent = (this.handles.get(sessionId)?.agent as { status?: string } | undefined)?.status
-        return live === 'in_progress' || live === 'requires_action' || (agent !== undefined && agent !== 'idle') || this.setups.has(sessionId) || this.openDelegations.isOpen(sessionId)
-      },
+      isBusy: sessionId => this.chatWorks(sessionId),
+      ...(options.undoDir === undefined ? {} : { undoDir: options.undoDir }),
       discard: (owner, sessionId) => this.discardSession(owner, sessionId),
       logs: options.logs,
       sandboxServices: this.sandboxServices,
@@ -899,6 +908,7 @@ export class AgentsGateway {
             return { owner: row.ownerId, cwd, agent, ...(row.projectId === null ? {} : { readable: this.projectFiles.dir(row.ownerId as OwnerId, row.projectId) }), sandboxId: await directDeps.sandboxIdOf(row.ownerId, chat), about: [...(project === undefined ? [] : [project]), ...bot?.about ?? [], ...(notes === undefined ? [] : [notes])], said: bot?.said }
           },
           rooms: this.hasRooms ? this.rooms : undefined,
+          live: this.liveWords,
           keepPlan: (owner, id, plan) => codingSettings.recordPlan(owner as OwnerId, id, plan, Math.floor(Date.now() / 1000)),
           warn: message => this.ctx.logger.warn(message),
         }))
@@ -987,6 +997,8 @@ export class AgentsGateway {
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
       setCodingHost({
         timeoutMs: coding.timeoutMs,
+        live: sessionId => this.liveWords.open(sessionId),
+        keepPictures: (sessionId, step) => keepPictures(step, sessionId, this.keptFiles, message => this.ctx.logger.warn(message)),
         chatTools: (sessionId, runId, signal) => this.chatTools(sessionId, runId, signal),
         credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
         saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
@@ -1091,16 +1103,19 @@ export class AgentsGateway {
     })
     const attachments = options.attachments ?? (() => undefined)
     this.attachments = attachments
-    this.sandboxChanges = new SandboxChanges({
-      target: sessionId => this.sandboxTarget(sessionId),
+    this.undoDir = options.undoDir
+    this.changes = new ChangesRecorder({
+      target: sessionId => this.changesTarget(sessionId),
       warn: message => this.ctx.logger.warn(message),
+      ...(options.undoDir === undefined ? {} : { saved: hostStore(options.undoDir) }),
     })
     const changesApi = new ChangesApi({
       requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
       events: sessionId => this.history.events(sessionId),
       workspaceChanges: options.workspaceChanges ?? (() => undefined),
       isSandbox: async (owner, sessionId) => await this.sandboxOfSession(owner, sessionId) !== undefined,
-      sandbox: this.sandboxChanges,
+      isBusy: (owner, sessionId) => this.isBusy(owner, sessionId),
+      recorder: this.changes,
     })
     const jobsApi = new JobsApi({
       requireSession: (res, owner, sessionId) => this.requireSession(res, owner, sessionId),
@@ -1135,7 +1150,7 @@ export class AgentsGateway {
           return logs.flat()
         },
         attachments,
-      })],
+      }), stepPictureSource({ owns: async (owner, sessionId) => await this.store.sessions.get(sessionId, owner) !== undefined, kept: () => this.keptFiles })],
       warn: message => this.ctx.logger.warn(message),
     })
     const table: Route[] = [
@@ -1185,6 +1200,7 @@ export class AgentsGateway {
       { method: 'PUT', pattern: '/agents/notifications', handler: (req, res, _url, _params, p) => this.notificationRoutes.put(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/notifications/devices', handler: (req, res, _url, _params, p) => this.notificationRoutes.addDevice(req, res, p.owner) },
       { method: 'DELETE', pattern: '/agents/notifications/devices/:id', handler: (_req, res, _url, params, p) => this.notificationRoutes.removeDevice(res, p.owner, routeParam(params, 'id')) },
+      { method: 'POST', pattern: '/agents/notifications/press', handler: (req, res, _url, _params, p) => this.notificationRoutes.press(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/notifications/test', handler: (_req, res, _url, _params, p) => this.notificationRoutes.test(res, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => need(this.replayRoutes).list(res, p.owner, params) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => need(this.replayRoutes).video(req, res, p.owner, params) },
@@ -1219,6 +1235,7 @@ export class AgentsGateway {
       { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).get(res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id', handler: (req, res, _url, params, p) => need(this.roomRoutes).rename(req, res, params, p.owner) },
       { feature: 'bots', method: 'DELETE', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).delete(res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id/rewind', handler: (_req, res, url, params, p) => need(this.roomRoutes).getRewind(res, url, params, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => need(this.roomRoutes).listMessages(res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => need(this.roomRoutes).postMessage(req, res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages/:message_id/send_now', handler: (_req, res, _url, params, p) => need(this.roomRoutes).sendNow(res, params, p.owner) },
@@ -1323,6 +1340,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/sessions/:session_id/commands/:name', handler: (req, res, _url, params, p) => this.sessionEvents.runCommand(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/events', handler: (req, res, _url, params, p) => this.sessionEvents.postEvents(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/events', handler: (req, res, _url, params, p) => this.sessionEvents.streamEvents(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/sessions/:session_id/rewind', handler: (_req, res, url, params, p) => this.sessionEvents.getRewind(res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/items', handler: (_req, res, url, params, p) => this.sessionEvents.listItems(res, url, params, p.owner) },
       ...changesApi.routes(),
       ...jobsApi.routes(),
@@ -1337,6 +1355,7 @@ export class AgentsGateway {
       ...this.codingToolsApi.routes(),
       ...this.harnessApi.routes(),
       ...this.modelProviders.routes(),
+      ...this.sideModel.routes(),
       ...importApi.routes(),
       ...libraryApi.routes(),
       ...this.builtinLibraryApi.routes(),
@@ -1390,6 +1409,7 @@ export class AgentsGateway {
       agentOptionsFor: ((...args: unknown[]) => Reflect.apply(g.agentOptionsFor, g, args)) as GatewayHost['agentOptionsFor'],
       get approvals() { return g.approvals },
       get artifacts() { return g.artifacts },
+      get liveWords() { return g.liveWords },
       get keptFiles() { return g.keptFiles },
       attachFiles: ((...args: unknown[]) => Reflect.apply(g.attachFiles, g, args)) as GatewayHost['attachFiles'],
       get attachedStore() { return g.#store },
@@ -1464,7 +1484,9 @@ export class AgentsGateway {
       requireSession: ((...args: unknown[]) => Reflect.apply(g.requireSession, g, args)) as GatewayHost['requireSession'],
       get resuming() { return g.resuming },
       routeAcceptsImages: ((...args: unknown[]) => Reflect.apply(g.routeAcceptsImages, g, args)) as GatewayHost['routeAcceptsImages'],
-      get sandboxChanges() { return g.sandboxChanges },
+      get changes() { return g.changes },
+      isBusy: (owner, sessionId) => g.isBusy(owner, sessionId),
+      get rewinds() { return g.sessionEvents.rewinds },
       sandboxEnvironmentOf: ((...args: unknown[]) => Reflect.apply(g.sandboxEnvironmentOf, g, args)) as GatewayHost['sandboxEnvironmentOf'],
       sandboxFailure: ((...args: unknown[]) => Reflect.apply(g.sandboxFailure, g, args)) as GatewayHost['sandboxFailure'],
       get sandboxHasBrowser() { return g.sandboxHasBrowser },
@@ -1955,7 +1977,21 @@ export class AgentsGateway {
     return this.#modelProviders ??= new ModelProvidersApi(() => {
       const [llm, settings, credentials] = ['llm', 'settings', 'credentials'].map(name => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.(name))
       return llm && settings && credentials ? { llm, settings, credentials } as ModelProviderServices : undefined
-    }, fetch, () => this.store.modelKinds, owner => this.ownModels.list(owner))
+    }, fetch, () => this.store.modelKinds, owner => this.ownModels.list(owner), provider => this.sideModel.providerRemoved(provider))
+  }
+
+  #sideModel: SideModelApi | undefined
+  /** The model for chat titles and learning. */
+  private get sideModel(): SideModelApi {
+    return this.#sideModel ??= new SideModelApi({
+      settings: () => (this.ctx as unknown as { get?: (name: string) => unknown }).get?.('settings') as SideModelSettings | undefined,
+      providerOf: async (model) => {
+        if (((await this.store.modelKinds.all())[model] ?? 'chat') !== 'chat') return undefined
+        const { provider, known } = await lookUpModel(this.ctx, model, String(this.ctx.agentDefaultModel.currentSelection().provider))
+        // A model on one person's computer is not for everybody's chats.
+        return known === false || provider === OWN_MODELS ? undefined : provider
+      },
+    })
   }
 
   private async agentOptionsFor(agent: OAIAgent): Promise<{ provider: string; model: string; reasoningEffort?: NonNullable<ReturnType<Context['agentDefaultModel']['currentSelection']>['reasoningEffort']> }> { return this.sessionCreate.agentOptionsFor(agent) }
@@ -2152,6 +2188,9 @@ export class AgentsGateway {
   /** Note an event of a session whose events do not pass through `applySessionEvent` (a subagent's), so a busy parent is not stalled. */
   touchSession(sessionId: string): void { this.problems.touch(sessionId) }
 
+  /** An agent looked back at a chat to learn from it, with success or not. */
+  learningReviewed(owner: OwnerId, agentId: string): void { this.problems.learningReviewed(owner, agentId) }
+
   /** `GET /p/<slug>/<path>`: a published Agentry-link site. Public, static, no cookies. */
   async servePublished(req: IncomingMessage, res: ServerResponse): Promise<void> {
     await this.publishedRoutes.serve(req, res)
@@ -2235,6 +2274,51 @@ export class AgentsGateway {
   changesSettled(sessionId: string): Promise<void> { return this.artifactRoutes.changesSettled(sessionId) }
 
   private async sandboxTarget(sessionId: string): Promise<SandboxTarget | undefined> { return this.artifactRoutes.sandboxTarget(sessionId) }
+
+  /** Whether the chat works, or one of its hand-overs does: its log and its folder are not to be changed under it. */
+  private async isBusy(owner: OwnerId, sessionId: string): Promise<boolean> {
+    return this.chatWorks(sessionId) || await hasOpenWork({ open: this.openDelegations, store: this.store }, owner, sessionId)
+  }
+
+  /** Whether the chat's own agent works, is being set up, or waits for work it handed over. */
+  private chatWorks(sessionId: string): boolean {
+    const live = this.sessionRegistry.get(sessionId)?.projector.status
+    const agent = (this.handles.get(sessionId)?.agent as { status?: string } | undefined)?.status
+    return live === 'in_progress' || live === 'requires_action' || (agent !== undefined && agent !== 'idle') || this.setups.has(sessionId) || this.openDelegations.isOpen(sessionId)
+  }
+
+  /** The shadow repository of the folder a chat works in: in its sandbox, else on this machine. */
+  private async changesTarget(sessionId: string): Promise<Shadow | undefined> {
+    const row = await this.store.sessions.get(sessionId, 'any')
+    if (row === undefined) return undefined
+    const { environment } = configOf(row)
+    if (environment?.type === 'sandbox' && environment.environment_id !== undefined) {
+      const record = await this.store.environments.get(row.ownerId, environment.environment_id)
+      if (record === undefined) return undefined
+      if (!runsOnHost(record.provider)) {
+        const target = await this.sandboxTarget(sessionId)
+        return target === undefined ? undefined : sandboxShadow(sessionId, target, record.id)
+      }
+    }
+    if (this.undoDir === undefined) return undefined
+    const original = this.sessionRegistry.get(sessionId)?.workspace ?? await this.history.workspace(sessionId)
+    if (original === undefined) return undefined
+    // The agent may have been moved to another folder (a worktree); a folder inside the chat's own is still the chat's.
+    const live = this.ctx.get('agents')?.get(SessionId(sessionId))
+    const now = live === undefined ? undefined : (this.ctx.get('workingDirectory') as { get(session: unknown): string } | undefined)?.get(live.session)
+    const inside = now === undefined ? '' : relative(original, now)
+    const folder = now === undefined || (inside !== '..' && !inside.startsWith(`..${sep}`) && !isAbsolute(inside)) ? original : now
+    return hostShadow(this.undoDir, sessionId, folder)
+  }
+
+  /** Copies of files kept longer than 14 days are removed. */
+  async sweepUndo(): Promise<void> {
+    try {
+      await this.changes.sweep()
+    } catch (error: unknown) {
+      this.ctx.logger.warn(`agents-api: could not remove old copies of files: ${errorMessage(error)}`)
+    }
+  }
 
   private async sessionFile(owner: OwnerId, sessionId: string, path: string): Promise<SessionFile | undefined> { return this.artifactRoutes.sessionFile(owner, sessionId, path) }
 

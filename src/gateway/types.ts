@@ -113,7 +113,7 @@ export interface GatewayOptions {
   /** DSH's stored sessions, read at call time, so a deleted chat's log goes too; absent leaves them. */
   sessionLogs?: () => import('../ops/session-files.ts').SessionLogs | undefined
   /** DSH's index of what was said in chats, for `GET /agents/search`. */
-  sessionSearch?: () => Promise<Pick<import('@deepseek-ai/dsh-session-query').SessionQueryEngine, 'searchSessions'>>
+  sessionSearch?: () => Pick<import('@deepseek-ai/dsh-session-search').SessionSearchService, 'stream'>
   /** Root of `<owner>/<session>/` default session workspaces. */
   workspacesRoot: string
   /** Where a chat's brain works without a sandbox (tests). */
@@ -185,6 +185,8 @@ export interface GatewayOptions {
   officeToPdf?: () => OfficeToPdfLike | undefined
   /** DSH's workspace-changes service when the profile provides one, read at call time (absent: local chats list no changes). */
   workspaceChanges?: () => WorkspaceChangesLike | undefined
+  /** `<DSH home>/agentry/undo`: the copies that let a person put back what an answer changed on this machine. */
+  undoDir?: string
   /** DSH's background job registry (`ctx.jobs`), read at call time. */
   jobs?: () => JobRegistryLike | undefined
   /** Whether the self-learning plugin is loaded and enabled (`GET /agents/learning`); absent means no. */

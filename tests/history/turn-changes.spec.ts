@@ -32,7 +32,7 @@ describe('toWireSummary', () => {
       ],
     })
     expect(wire).toEqual({
-      object: 'agent.session.turn.changes', turn_id: 'turn_1', available: true, total: 2, added: 9, deleted: 3, outside: 1,
+      object: 'agent.session.turn.changes', turn_id: 'turn_1', available: true, total: 2, added: 9, deleted: 3, outside: 1, undo: null,
       files: [
         { index: 1, path: 'src/a.ts', display: 'src/a.ts', added: 8, deleted: 3 },
         { index: 2, path: 'img.png', display: 'img.png', added: 0, deleted: 0, binary: true },

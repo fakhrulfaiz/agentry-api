@@ -19,10 +19,13 @@ import * as runtime from '../src/sandbox/remote/plugin.ts'
 import { EnvdSshConnection, EXPECTED_HELPER_VERSION } from '../src/sandbox/remote/envd-ssh.ts'
 import { MemorySessionDataService } from './support/live-session.ts'
 
+/** `AGENTRY_TEST_HELPER` runs these tests with an older helper that `WORKING_HELPER_VERSIONS` accepts. */
+const HELPER = `ghcr.io/fakhrulfaiz/agentry-dsh-runtime:${process.env['AGENTRY_TEST_HELPER'] ?? EXPECTED_HELPER_VERSION}`
+
 function haveImages(): boolean {
   try {
     // The images the sandbox service's defaults name (agentry-sandbox src/config.ts); the helper is DSH's pinned version.
-    execFileSync('docker', ['image', 'inspect', `ghcr.io/fakhrulfaiz/agentry-dsh-runtime:${EXPECTED_HELPER_VERSION}`, 'ghcr.io/fakhrulfaiz/agentry-envd:envd-v0.6.13', 'ghcr.io/fakhrulfaiz/agentry-sandbox:1'], { stdio: 'pipe', timeout: 15_000 })
+    execFileSync('docker', ['image', 'inspect', HELPER, 'ghcr.io/fakhrulfaiz/agentry-envd:envd-v0.6.13', 'ghcr.io/fakhrulfaiz/agentry-sandbox:1'], { stdio: 'pipe', timeout: 15_000 })
     return true
   } catch {
     return false
@@ -67,7 +70,7 @@ const ready = (c: Context, names: string[], ms = 240_000) => new Promise<Context
 
 describe.skipIf(!haveImages())('DSH remote providers over Agentry Sandbox', () => {
   beforeAll(async () => {
-    svc = await startDockerTestService()
+    svc = await startDockerTestService({ AGENTRY_SANDBOX_DSH_RUNTIME_IMAGE: HELPER })
     await sweepLeftovers(svc)
     workspace = await mkdtemp(join(tmpdir(), 'agentry-remote-'))
     const sbx = await svc.service.create(OWNER, { name: 'remote-spec', template: { workspacePath: workspace } } as never)

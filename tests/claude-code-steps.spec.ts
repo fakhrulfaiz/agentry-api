@@ -104,12 +104,12 @@ describe('ClaudeCodeStdoutParser', () => {
     expect(steps.at(-1)?.id).toBe(`item_run-1_step_${String(MAX_CLAUDE_STEPS)}`)
   })
 
-  it('stops at the total text cap', () => {
+  it('past the total text cap keeps every step, cut short', () => {
     const lines = Array.from({ length: 40 }, () => assistant([{ type: 'text', text: 'x'.repeat(MAX_CLAUDE_TEXT + 500) }]))
     const steps = new ClaudeCodeStdoutParser('run-1').write(`${lines.join('\n')}\n`)
     const bytes = steps.reduce((sum, step) => sum + Buffer.byteLength(step.kind === 'message' ? step.text : step.kind === 'tool_output' ? step.output : step.arguments, 'utf8'), 0)
-    expect(bytes).toBeLessThanOrEqual(MAX_CLAUDE_TOTAL)
-    expect(steps.length).toBeLessThan(40)
+    expect(steps).toHaveLength(40)
+    expect(bytes).toBeLessThanOrEqual(MAX_CLAUDE_TOTAL + MAX_CLAUDE_TEXT + 40 * 250)
   })
 
   it('reports malformed lines through onError', () => {

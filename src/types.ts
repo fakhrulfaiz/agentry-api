@@ -442,6 +442,8 @@ export interface RoomFile {
   name: string
   media_type: string
   bytes: number
+  /** Sent again with an edited line: the chat already has it, so it is not attached twice. */
+  carried?: true
 }
 
 /** The Agentry page a room line was sent from; `path` is the address inside the app. */
@@ -452,9 +454,9 @@ export interface RoomPage {
 
 /**
  * The screen the person has open beside the chat, chosen for the bot to work on: the bot's own desktop, or a window that
- * they share from their own computer.
+ * they share from their own computer. `computer`: that computer itself, all of it.
  */
-export type RoomScreen = { kind: 'desktop' } | { kind: 'window'; window: string; title?: string; computer?: string }
+export type RoomScreen = { kind: 'desktop' } | { kind: 'computer'; computer: string } | { kind: 'window'; window: string; title?: string; computer?: string }
 
 /** One durable line in a room transcript. */
 export interface RoomMessage {
@@ -482,6 +484,8 @@ export interface RoomMessage {
   page?: RoomPage
   /** On a user line: the screen that was chosen when it was sent. */
   screen?: RoomScreen
+  /** A rewind took it back. */
+  taken_back?: true
   /** Read-time annotation: the line is waiting in the room queue (never stored on the record). */
   queued?: boolean
   created_at: string
@@ -776,6 +780,8 @@ export interface OAITurn {
   subagent_id?: string | null
   error?: { code: string; message: string } | null
   usage?: OAITokenUsage | null
+  /** Agentry extension: a rewind took this turn back. */
+  taken_back?: true
 }
 
 /** Text part on a message item. */
@@ -805,6 +811,8 @@ export interface OAIInputFilePart {
 
 /** Saved user or assistant message. */
 export interface OAIMessageItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   id: string
   type: 'message'
   role: 'user' | 'assistant'
@@ -842,6 +850,8 @@ export interface OAIItemTiming {
 
 /** Saved function call. */
 export interface OAIFunctionCallItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   id: string
   type: 'function_call'
   name: string
@@ -859,6 +869,8 @@ export interface OAIFunctionCallItem {
 
 /** Saved function-call result. */
 export interface OAIFunctionCallOutputItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   id: string
   type: 'function_call_output'
   call_id: string
@@ -892,6 +904,8 @@ export interface OAIOutputImagePart {
 
 /** Saved MCP tool call. */
 export interface OAIMcpCallItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   id: string
   type: 'mcp_call'
   server_label: string
@@ -905,6 +919,8 @@ export interface OAIMcpCallItem {
 
 /** Saved shell or terminal command. */
 export interface OAICommandExecutionItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   id: string
   type: 'command_execution'
   command: string
@@ -926,6 +942,8 @@ export interface OAICommandExecutionItem {
  * `turn_id: null`.
  */
 export interface OAISlashCommandItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   /** `item_cmd_<seq of the command's run event>`. */
   id: string
   type: 'slash_command'
@@ -945,6 +963,8 @@ export interface OAISlashCommandItem {
 
 /** Saved reasoning summary. */
 export interface OAIReasoningItem {
+  /** Agentry extension: a rewind took it back; the model no longer has it. */
+  taken_back?: true
   id: string
   type: 'reasoning'
   summary?: Array<{ type: 'summary_text'; text: string }>
@@ -1001,6 +1021,17 @@ export interface OAISendMessageInputEvent {
   model?: string
   /** Switch the reasoning effort from the next model step; with `model` omitted the current model is kept. */
   reasoning?: { effort?: ReasoningEffort | null }
+  /** Agentry extension: go back to before this message of yours, then send. */
+  rewind?: OAIRewind
+}
+
+/** Agentry extension: which message to go back to, and what happens to the files changed since. */
+export interface OAIRewind {
+  item_id: string
+  /** Put back the files the taken-back answers changed. */
+  restore_files?: boolean
+  /** Also the files that changed again since. */
+  force?: boolean
 }
 
 /** Answer a pending `approval` required action. */
@@ -1093,17 +1124,30 @@ export type OAISessionEvent =
   | { type: 'agent.session.item.done'; event_id: string; session_id: string; turn_id: string | null; item: OAISlashCommandItem }
   | { type: 'agent.session.turn.output_text.delta'; event_id: string; item_id: string; output_index: number; content_index: number; session_id: string; turn_id: string; delta: string }
   | { type: 'agent.session.turn.output_text.done'; event_id: string; item_id: string; output_index: number; content_index: number; session_id: string; turn_id: string; text: string }
+  | OAIRewoundEvent
   | { type: 'error'; event_id: string; session_id?: string; error: { message: string; type?: string; code?: string } }
   | { type: 'agent.session.subagent.created'; event_id: string; session_id: string; subagent: OAISubagent }
   | { type: 'agent.session.subagent.updated'; event_id: string; session_id: string; subagent: OAISubagent; turn: OAITurn }
   | { type: 'agent.session.subagent.closed'; event_id: string; session_id: string; subagent: OAISubagent }
   | { type: 'agent.session.subagent.item.added'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
   | { type: 'agent.session.subagent.item.done'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
+  /** Live only: what the agent that answers the chat is writing now, whole each time; empty when it is saved. `doing`: what it does before that is a step. */
+  | { type: 'agent.session.writing'; event_id: string; session_id: string; text: string; doing?: { kind: 'thinking' } | { kind: 'tool'; name: string } }
   | { type: 'agent.session.job.updated'; event_id: string; session_id: string; job: OAIJob }
   | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }
   | OAIApprovalAutoEvent
   | OAIToolCallDeltaEvent
+
+/** Agentry extension: the chat went back to before the message `item_id`; `item_ids` and `turn_ids` are what was taken back. */
+export interface OAIRewoundEvent {
+  type: 'agent.session.rewound'
+  event_id: string
+  session_id: string
+  item_id: string
+  item_ids: string[]
+  turn_ids: string[]
+}
 
 /**
  * Ephemeral: a piece of the raw JSON arguments of a `show_app` call while the model writes it. `offset` is the string
@@ -1192,6 +1236,8 @@ export interface OAISubagent {
   plan?: Array<{ window: 'five_hour' | 'weekly' | 'other'; label: string; used: number | null; resets_at: number | null; status: 'ok' | 'warning' | 'reached' }>
   /** Agentry extension, coding runs only: files the run changed, with lines added and removed. */
   changes?: Array<{ path: string; added: number; removed: number }>
+  /** Agentry extension, coding runs only: web pages (HTML files) the run wrote and did not hand over itself, relative to the workspace. */
+  pages?: string[]
 }
 
 /** Local calendar time of an `at` timing. */

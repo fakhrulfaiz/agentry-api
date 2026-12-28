@@ -1,5 +1,6 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { LiveWords } from '../coding/live-words.ts'
 import type { FileStore } from '../files/file-store.ts'
 import type { ProjectChat, ProjectContext } from '../project-context.ts'
 import type { ProjectFiles } from '../project-files.ts'
@@ -46,7 +47,8 @@ import { SessionRegistry } from '../session-registry.ts'
 import { type ProjectionBase } from '../history/projector.ts'
 import type { SessionHistory } from '../history/session-history.ts'
 import type { ArtifactS3Config } from '../artifacts.ts'
-import { SandboxChanges } from '../history/sandbox-changes.ts'
+import type { ChangesRecorder } from '../history/changes-recorder.ts'
+import type { Rewinds } from './rewinds.ts'
 import { type SdkEnvironment } from '../environment/environment-compat.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { SandboxRegistry } from '../sandbox/registry.ts'
@@ -119,7 +121,7 @@ export interface GatewayHost {
   readonly defaultModelName: () => string
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   readonly outside: SelfContained
-  /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `@agentry/brains`. */
+  /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `dsh-cli-agents`. */
   readonly chatBrains: ReadonlySet<string>
   /** Whether such an agent has a place to work in this environment: a sandbox, or a room on the server for a chat without one. */
   readonly brainPlace: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, isBotChat?: boolean) => Promise<boolean>
@@ -174,7 +176,10 @@ export interface GatewayHost {
   readonly requireSession: (res: ServerResponse, owner: OwnerId, sessionId: string) => Promise<SessionIndexRow | undefined>
   readonly resuming: Map<string, Promise<void>>
   readonly routeAcceptsImages: (agent: OAIAgent) => Promise<boolean>
-  readonly sandboxChanges: SandboxChanges
+  readonly changes: ChangesRecorder
+  /** Whether the chat works, or one of its hand-overs does. */
+  readonly isBusy: (owner: OwnerId, sessionId: string) => Promise<boolean>
+  readonly rewinds: Rewinds
   readonly sandboxEnvironmentOf: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined) => Promise<boolean>
   readonly sandboxFailure: (res: ServerResponse, e: unknown) => void
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
@@ -191,6 +196,8 @@ export interface GatewayHost {
   readonly createRoomSchedule: (owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>
   readonly sessionPayload: (session: OAIAgentSession, base: ProjectionBase, owner: OwnerId) => Promise<OAIAgentSession & { session: OAIAgentSession; items: unknown[]; turns: unknown[]; }>
   readonly sessionRegistry: SessionRegistry
+  /** What the agents that answer a chat are writing now. */
+  readonly liveWords: LiveWords
   readonly setupFailures: Map<string, string>
   readonly setups: Map<string, SetupJob>
   readonly skillInvalidations: SkillInvalidations

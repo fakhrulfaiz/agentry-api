@@ -16,11 +16,12 @@ import type {
   OAIFunctionCallOutputItem,
   OAIMessageItem,
   OAIReasoningItem,
+  OAIOutputImagePart,
   OAISessionItem,
   OAISlashCommandItem,
 } from './types.ts'
 
-/** The record `@agentry/brains` keeps for each step of a whole agent that answers the chat. */
+/** The record `dsh-cli-agents` keeps for each step of a whole agent that answers the chat. */
 export const BRAIN_STEP = 'plugin:brains/step'
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'terminal'])
@@ -30,7 +31,7 @@ const OWN_TOOL = /^mcp__agentry__/u
 
 /** A step of the chat's brain, as the items a step of Agentry's own loop has. */
 function brainItems(event: SessionEvent, turnId: string): OAISessionItem[] {
-  const step = (event.data as { step?: Partial<Record<'kind' | 'call' | 'name' | 'input' | 'output' | 'text' | 'parent', unknown>> & { failed?: unknown } } | null)?.step
+  const step = (event.data as { step?: Partial<Record<'kind' | 'call' | 'name' | 'input' | 'output' | 'text' | 'parent', unknown>> & { failed?: unknown; images?: OAIOutputImagePart[] } } | null)?.step
   const text = (value: unknown): string => typeof value === 'string' ? value : ''
   const common = { turn_id: turnId, ...(typeof step?.parent === 'string' ? { parent_call_id: step.parent } : {}) }
   const seq = String(event.seq)
@@ -40,7 +41,7 @@ function brainItems(event: SessionEvent, turnId: string): OAISessionItem[] {
   if (step?.kind === 'result') {
     const output = text(step.output)
     const failed = step.failed === true
-    return [{ id: `item_fn_out_${seq}`, type: 'function_call_output', call_id: text(step.call), output, status: failed ? 'failed' : 'completed', ...(failed ? { error: output || 'tool failed' } : {}), ...common, timing: { completed_at_ms: event.time } }]
+    return [{ id: `item_fn_out_${seq}`, type: 'function_call_output', call_id: text(step.call), output, status: failed ? 'failed' : 'completed', ...(failed ? { error: output || 'tool failed' } : {}), ...(Array.isArray(step.images) ? { images: step.images } : {}), ...common, timing: { completed_at_ms: event.time } }]
   }
   if (step?.kind === 'said') {
     return [{ id: `item_msg_${seq}`, type: 'message', role: 'assistant', content: [{ type: 'output_text', text: text(step.text) }], status: 'completed', ...common, timing: { completed_at_ms: event.time } }]

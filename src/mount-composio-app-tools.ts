@@ -11,6 +11,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { AppToolError, buildArguments, inputProperties, type AppToolRecord } from './app-tools.ts'
 import { checkComposioCall, type AgentAppGrants } from './composio-grants.ts'
+import { excerpt } from './excerpt.ts'
 
 const OUT_MAX = 24_000
 
@@ -335,8 +336,8 @@ export function mountComposioAppTools(agentCtx: Context, deps: AppToolsMountDeps
   if (askNames.size > 0 && deps.sendPolicy !== 'auto' && typeof (agentCtx as { on?: unknown }).on === 'function') {
     const approve = async (exec: { name: string; arguments: unknown }, next: () => Promise<unknown>): Promise<unknown> => {
       if (!askNames.has(exec.name)) return next()
-      const excerpt = JSON.stringify(exec.arguments ?? {}).replace(/\s+/gu, ' ').slice(0, 200)
-      const text = `Run ${exec.name} on your behalf? ${excerpt}`
+      const given = excerpt(JSON.stringify(exec.arguments ?? {}), 200)
+      const text = `Run ${exec.name} on your behalf? ${given}`
       return { kind: 'ask' as const, reason: text, displayReason: { en: text } }
     }
     agentCtx.on('tools/pre-execute', approve as never)

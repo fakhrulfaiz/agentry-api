@@ -45,6 +45,32 @@ create index addons_owner_idx on addons (owner_id, created_at);`,
 );
 create index sessions_owner_updated_idx on sessions (owner_id, updated_at);`,
   },
+  {
+    // SQLite cannot change a check, so the table is made again with the kind `learning_failed`.
+    version: 5,
+    sql: `create table problems_next (
+  id text primary key,
+  owner_id text not null references owners (id),
+  kind text not null check (kind in ('turn_failed', 'stalled', 'waiting_long', 'schedule_failed', 'limit_reached', 'limit_warning', 'learning_failed')),
+  key text not null,
+  created_at timestamptz not null,
+  session_id text,
+  agent_id text,
+  bot_id text,
+  task_id text,
+  title text not null,
+  detail text not null default '',
+  data jsonb,
+  dismissed_at timestamptz,
+  resolved_at timestamptz
+);
+insert into problems_next (id, owner_id, kind, key, created_at, session_id, agent_id, bot_id, task_id, title, detail, data, dismissed_at, resolved_at)
+  select id, owner_id, kind, key, created_at, session_id, agent_id, bot_id, task_id, title, detail, data, dismissed_at, resolved_at from problems;
+drop table problems;
+alter table problems_next rename to problems;
+create unique index problems_open_idx on problems (owner_id, kind, key) where dismissed_at is null and resolved_at is null;
+create index problems_owner_idx on problems (owner_id, created_at desc);`,
+  },
 ]
 
 /** The schema version this build writes and understands. */

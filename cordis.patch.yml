@@ -57,6 +57,12 @@
   config:
     enabled: false
 
+# Side jobs (chat titles, learning) run on each chat's own model until an admin picks one (Settings, Models). DSH's own
+# list of candidates would send the text to DeepSeek whenever it has a key, also from a chat on another provider.
+- id: auxiliary-model
+  config:
+    candidates: []
+
 # Composio Connect, profile-wide fallback for single-user setups: one MCP server,
 # tools appear as mcp__composio__*. The consumer key stays in the harness
 # environment (COMPOSIO_API_KEY), never in agent records or session config.
@@ -73,6 +79,12 @@
         failOnStartupError: false
         headers:
           x-consumer-api-key: !!js process.env.COMPOSIO_API_KEY
+
+# The real mouse and keyboard stay off until the person turns them on (desktop app, an agent's Computer settings, which
+# saves over this row). DSH 0.4 offers them to agents by default.
+- id: ui-cua
+  config:
+    blockSystemInput: true
 
 # Cap per-call shell timeouts at the default (2 min) so one slow command
 # (e.g. a filesystem-wide find over /mnt on WSL) cannot hold a turn for 10 min.
@@ -118,6 +130,8 @@
       name: '@agentry/api/private-fs'
 
 - insert:
+    - id: auxiliary-model-self-learning
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
     - id: self-learning
       name: '@agentry/api/self-learning'
       config:
@@ -236,32 +250,20 @@
                   thresholdChars: 8192
                   headChars: 4096
                   tailChars: 1024
-          - id: delegation
-            name: cordis:group
-            group: true
-            isolate:
-              workflowEngine: true
+          - id: tool-subagent-control
+            name: '@deepseek-ai/dsh-tool-subagent-control'
+          - id: tool-subagent
+            name: '@deepseek-ai/dsh-tool-subagent'
             config:
-              - id: tool-subagent-control
-                name: '@deepseek-ai/dsh-tool-subagent-control'
-              - id: tool-subagent
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: spawn
-                  toolName: subagent
-                  modelSelection: true
-                  modelDiscovery: true
-              - id: tool-subagent-fork
-                name: '@deepseek-ai/dsh-tool-subagent'
-                config:
-                  provider: fork
-                  toolName: subagent_fork
-              - id: workflow-ptc
-                name: '@deepseek-ai/dsh-workflow-ptc'
-                config:
-                  provider: spawn
-              - id: tool-workflow
-                name: '@deepseek-ai/dsh-tool-workflow'
+              provider: spawn
+              toolName: subagent
+              modelSelection: true
+              modelDiscovery: true
+          - id: tool-subagent-fork
+            name: '@deepseek-ai/dsh-tool-subagent'
+            config:
+              provider: fork
+              toolName: subagent_fork
           - id: tool-ask-user
             name: '@deepseek-ai/dsh-tool-ask-user'
           - id: tool-todo

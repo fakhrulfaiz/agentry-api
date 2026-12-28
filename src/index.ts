@@ -23,6 +23,7 @@ import { screenActivity } from './screen/computer-use.ts'
 import { hostComputerUse } from './screen/host-switch.ts'
 import { fileURLToPath } from 'node:url'
 import { existsSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { createHostBrowserProvider, resolvePlaywrightMcp } from './browser/host-browser.ts'
@@ -47,6 +48,7 @@ import type {} from '@deepseek-ai/dsh-llm'
 import type {} from '@deepseek-ai/dsh-user-approval'
 import type {} from '@deepseek-ai/dsh-user-questions'
 import type {} from '@deepseek-ai/dsh-session-query'
+import type { SessionSearchService } from '@deepseek-ai/dsh-session-search'
 import type {} from '@deepseek-ai/dsh-session-persistence'
 import type { Session, SessionEvent } from '@deepseek-ai/dsh-session'
 import { firstThen, type Authenticator, type OwnerId } from './auth/authenticator.ts'
@@ -85,7 +87,6 @@ import type { OfficeToPdfLike } from './render/office-api.ts'
 import type { WorkspaceChangesLike } from './history/turn-changes.ts'
 import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
-import { searchIndex } from './history/search-index.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
 import { ToolCallStreamer } from './history/tool-stream.ts'
@@ -777,12 +778,17 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     speech: () => ctx.get('speechToText') as unknown as SpeechLike | undefined,
     officeToPdf: () => ctx.get('officeKit') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
+    undoDir: join(process.env['DSH_HOME']?.trim() || join(homedir(), '.dsh'), 'agentry', 'undo'),
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
     learningLimits: () => selfLearningLimits(ctx),
     logs,
     sessionLogs: () => ctx.sessionPersistence as unknown as SessionLogs | undefined,
-    sessionSearch: searchIndex(ctx),
+    sessionSearch: () => {
+      const index = ctx.get('sessionSearch') as unknown as SessionSearchService | undefined
+      if (index === undefined) throw new Error('this host has no index of its chats (dsh-session-search-sqlite)')
+      return index
+    },
   })
 
   ctx.effect(() => () => {
@@ -798,7 +804,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
   )
 
-  // The plugin `@agentry/brains`, where it is installed: Claude Code then answers inside its chats.
+  // The plugin `dsh-cli-agents`, where it is installed: Claude Code then answers inside its chats.
+  // Before DSH 0.4 had an index that skips broken chats, Agentry kept its own.
+  ctx.inject(['sessionSearch'], (child) => {
+    const old = (child.get('dshHomePath') as unknown as (...parts: string[]) => string)('agentry', 'search.db')
+    for (const end of ['', '-wal', '-shm']) void rm(old + end, { force: true }).catch(() => undefined)
+  })
   ctx.inject(['brains'], (child) => {
     child.effect(() => gateway.attachBrains((child as unknown as { brains: Brains }).brains), 'agents-api: agents that answer chats')
   })
@@ -925,7 +936,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
   ctx.effect(() => {
     // Chats and workflow runs past the days their owner chose, and old log files.
-    const run = () => { void gateway.ops.sweep() }
+    const run = () => { void gateway.ops.sweep(); void gateway.sweepUndo() }
     const first = setTimeout(run, 300_000)
     const timer = setInterval(run, 3_600_000)
     first.unref()
@@ -959,6 +970,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     },
     learningFor: sessionId => learningTargetFor(sessionStore, sessionId),
     installDeps: () => gateway.installDeps(),
+    reviewed: (owner, agentId) => { gateway.learningReviewed(owner, agentId) },
     emit: (sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
     warn: message => ctx.logger.warn(message),
   })
@@ -973,7 +985,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     calls.record(typeof exec.callId === 'string' ? exec.callId : undefined, exec.name, exec.arguments)
     return next()
   }) as never, { prepend: true })
-  // A sandbox session's tools wait for its turn-start snapshot (src/history/sandbox-changes.ts), as DSH's recorder does for local ones.
+  // A chat's tools wait for its turn-start snapshot (src/history/changes-recorder.ts), as DSH's recorder does for its own.
+  // So does each model request: an agent that answers the chat itself (Claude Code, Codex) changes files inside one.
+  ctx.on('agent/request', (async (payload: { agent: { session: { id: unknown } } }, next: () => Promise<unknown>) => {
+    await gateway.changesSettled(String(payload.agent.session.id))
+    return next()
+  }) as never, { global: true })
   ctx.on('tools/pre-execute', (async (exec: { agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
     const id = exec.agent?.session?.id
     if (id !== undefined) await gateway.changesSettled(String(id))

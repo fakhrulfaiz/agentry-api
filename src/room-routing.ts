@@ -125,12 +125,35 @@ export async function deleteRoom(store: Store, owner: OwnerId, id: string): Prom
   await store.rooms.delete(owner, id)
 }
 
+function titleFrom(text: string): string {
+  const title = text.replace(/\s+/gu, ' ').trim()
+  return title.length > 60 ? `${title.slice(0, 59)}…` : title
+}
+
 /** Titles a still-unnamed chat after its first line, so a bot's chats can be told apart. */
 export async function titleRoom(store: Store, owner: OwnerId, id: string, text: string): Promise<void> {
   const room = await getRoom(store, owner, id)
-  const title = text.replace(/\s+/gu, ' ').trim()
+  const title = titleFrom(text)
   if (room === undefined || room.name !== null || title === '') return
-  await store.rooms.update(owner, id, { ...room, name: title.length > 60 ? `${title.slice(0, 59)}…` : title })
+  await store.rooms.update(owner, id, { ...room, name: title })
+}
+
+/**
+ * Takes a chat's lines from `messageId` on back. A chat named after that first line is named after what replaces it.
+ * @param lines - the chat's lines in conversation order.
+ */
+export async function takeBackRoomLines(store: Store, owner: OwnerId, roomId: string, lines: readonly RoomMessage[], messageId: string, text: string): Promise<void> {
+  const at = lines.findIndex(line => line.id === messageId)
+  const first = lines.findIndex(line => line.role === 'user' && line.taken_back !== true) === at
+  const room = await getRoom(store, owner, roomId)
+  for (const { queued: _queued, ...line } of lines.slice(at)) {
+    await store.roomQueue.delete(owner, `queue_${line.id}`)
+    await store.roomMessages.update(owner, line.id, { ...line, taken_back: true })
+  }
+  if (first && room !== undefined && room.name === titleFrom(lines[at]!.text)) {
+    await store.rooms.update(owner, roomId, { ...room, name: null })
+    await titleRoom(store, owner, roomId, text)
+  }
 }
 
 /** @returns the bot's latest chat in Bot mode, creating it when there is none; chats of the Ask Agentry button are left alone. */

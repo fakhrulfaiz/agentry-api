@@ -10,12 +10,12 @@ cp /opt/agentry/profile/package.json /opt/agentry/profile/cordis.yml /opt/agentr
 ln -sfn /opt/agentry-plugin/node_modules/@agentry/api "$profile/node_modules/@agentry/api"
 # The brain plugin, in an image that was built with it. Only its core, by a row of our own: as a bundle it would also bring
 # its own Claude Code, with one sign-in for everybody.
-brains=/opt/agentry-plugin/node_modules/@agentry/brains
-rm -f "$profile/node_modules/@agentry/brains" "$profile/brains.patch.yml"
+brains=/opt/agentry-plugin/node_modules/dsh-cli-agents
+rm -f "$profile/node_modules/dsh-cli-agents" "$profile/node_modules/dsh-brains" "$profile/node_modules/@agentry/brains" "$profile/brains.patch.yml"
 if [ -d "$brains" ]; then
-  ln -s "$brains" "$profile/node_modules/@agentry/brains"
-  node -e 'const f = process.argv[1], p = JSON.parse(fs.readFileSync(f)); p.dependencies["@agentry/brains"] = "link:" + process.argv[2]; fs.writeFileSync(f, JSON.stringify(p, null, 2))' "$profile/package.json" "$brains"
-  printf -- "- insert:\n    - id: brains\n      name: '@agentry/brains'\n" > "$profile/brains.patch.yml"
+  ln -s "$brains" "$profile/node_modules/dsh-cli-agents"
+  node -e 'const f = process.argv[1], p = JSON.parse(fs.readFileSync(f)); p.dependencies["dsh-cli-agents"] = "link:" + process.argv[2]; fs.writeFileSync(f, JSON.stringify(p, null, 2))' "$profile/package.json" "$brains"
+  printf -- "- insert:\n    - id: cli-agents\n      name: 'dsh-cli-agents'\n" > "$profile/brains.patch.yml"
 fi
 
 # The bundled Postgres (docker/compose.yaml): build the URL from its parts unless one is given.

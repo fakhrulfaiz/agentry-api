@@ -8,8 +8,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { OwnerId } from './auth/authenticator.ts'
-import { LEARN_TOOL, LEARN_TOOL_DESCRIPTION, LEARN_TOOL_PARAMETERS } from './self-learning/learn.ts'
-import type { SelfLearningService } from './self-learning/contract.ts'
+import { LEARN_TOOL, LEARN_TOOL_DESCRIPTION, LEARN_TOOL_PARAMETERS } from 'dsh-self-learning'
+import type { SelfLearningService } from 'dsh-self-learning'
 
 /** Chats the learn route started and that have not saved a skill yet. */
 const learnSessions = new Set<string>()

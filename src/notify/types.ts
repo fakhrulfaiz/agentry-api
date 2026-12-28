@@ -26,6 +26,8 @@ export interface NotifyItem {
   link?: string
   /** Set on an item that asks a free-text or choice question: a reply to the message answers it. */
   question?: { actionId: string }
+  /** `detail` is not the whole text: a browser gets no button that approves or answers it. */
+  cut?: boolean
 }
 
 /** The message a transport posts. Button `value` is already `<verb>:<id>`. */
@@ -48,6 +50,8 @@ export interface NotificationSettings {
   /** Browsers that show notifications, and the key to subscribe one with. */
   devices: Array<{ id: string; name: string; added_at: number }>
   push_key: string
+  /** Whether a browser's notification has buttons. */
+  buttons: boolean
 }
 
 /** Stored per owner. Absent fields take their defaults. */
@@ -59,6 +63,7 @@ export interface NotificationData {
   /** Task ids marked "tell me when done". */
   tasks?: Record<string, true>
   devices?: PushDevice[]
+  buttons?: boolean
 }
 
 export interface NotificationCollection {

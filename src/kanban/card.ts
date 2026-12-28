@@ -45,6 +45,10 @@ export interface KanbanCard {
   title: string
   body: string
   priority: number
+  /** Words to group cards by; absent on a record from before labels. */
+  labels?: string[]
+  /** The day it should be done, `YYYY-MM-DD`: a day and no time, so it is the same day in every time zone. */
+  due_on?: string | null
   status: KanbanStatus
   /** Saved agent id that runs the card. Exclusive with `coding`. */
   assignee: string | null
@@ -64,7 +68,34 @@ export interface KanbanCard {
 }
 
 /** Card fields a caller may set. */
-export type CardInput = Partial<Pick<KanbanCard, 'title' | 'body' | 'priority' | 'assignee' | 'parents' | 'coding'>>
+export type CardInput = Partial<Pick<KanbanCard, 'title' | 'body' | 'priority' | 'assignee' | 'parents' | 'coding' | 'labels' | 'due_on'>>
+
+export const MAX_LABELS = 10
+export const MAX_LABEL_LENGTH = 30
+
+/** Trimmed labels, each once whatever its capitals; `undefined` when they are not labels. */
+function parseLabels(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const found = new Map<string, string>()
+  for (const one of raw) {
+    const label = typeof one === 'string' ? one.trim().replace(/\s+/gu, ' ') : ''
+    if (label === '' || label.length > MAX_LABEL_LENGTH) return undefined
+    if (!found.has(label.toLowerCase())) found.set(label.toLowerCase(), label)
+  }
+  return found.size > MAX_LABELS ? undefined : [...found.values()]
+}
+
+function isDay(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return false
+  const at = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(at.getTime()) && at.toISOString().startsWith(value)
+}
+
+/** What the dispatcher starts first: higher priority, then the earlier due day (none is last), then the older card. */
+export function byUrgency(a: KanbanCard, b: KanbanCard): number {
+  const days = [a.due_on ?? '9999', b.due_on ?? '9999'] as const
+  return b.priority - a.priority || (days[0] < days[1] ? -1 : days[0] > days[1] ? 1 : a.created_at - b.created_at)
+}
 
 /** A refused kanban operation; `http` is the response status and `code` the stable error code. */
 export class KanbanError extends Error {
@@ -98,6 +129,15 @@ export function parseCardInput(raw: Record<string, unknown>, partial: boolean): 
     if (typeof raw.priority !== 'number' || !Number.isInteger(raw.priority)) return { error: 'Field "priority" must be an integer' }
     value.priority = raw.priority
   }
+  if (raw.labels !== undefined) {
+    const labels = parseLabels(raw.labels)
+    if (labels === undefined) return { error: `Field "labels" must be at most ${String(MAX_LABELS)} words or short names of at most ${String(MAX_LABEL_LENGTH)} characters` }
+    value.labels = labels
+  }
+  if (raw.due_on !== undefined) {
+    if (raw.due_on !== null && !isDay(raw.due_on)) return { error: 'Field "due_on" must be a day such as 2027-01-31, or null' }
+    value.due_on = raw.due_on
+  }
   if (raw.assignee !== undefined) {
     if (raw.assignee !== null && (typeof raw.assignee !== 'string' || raw.assignee === '')) return { error: 'Field "assignee" must be an agent id or null' }
     value.assignee = raw.assignee
@@ -123,5 +163,5 @@ export function parseCardInput(raw: Record<string, unknown>, partial: boolean): 
 /** @returns the card as it goes over the wire: a record written before coding cards has no `coding` or `waiting_for`. */
 export function cardWire(card: KanbanCard, isWaiting: (sessionId: string) => boolean = () => false): KanbanCard & { needs_you: boolean } {
   const session = card.status === 'running' ? card.runs.at(-1)?.session_id : undefined
-  return { ...card, coding: card.coding ?? null, waiting_for: card.waiting_for ?? null, needs_you: session !== undefined && session !== '' && isWaiting(session) }
+  return { ...card, labels: card.labels ?? [], due_on: card.due_on ?? null, coding: card.coding ?? null, waiting_for: card.waiting_for ?? null, needs_you: session !== undefined && session !== '' && isWaiting(session) }
 }

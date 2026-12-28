@@ -2,6 +2,7 @@
  * The Claude Code adapter: `claude -p --output-format stream-json`, the task on stdin, the owner's sign-in token in
  * `CLAUDE_CODE_OAUTH_TOKEN` for this one process.
  */
+import type { LivePiece } from './live-words.ts'
 import type { CodingAdapter, RunIo, RunInput, RunOutcome } from './adapter.ts'
 import { readKey, type KeyName } from './keys.ts'
 import { BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines, sdkArgs, sdkServers } from './claude-control.ts'
@@ -65,6 +66,19 @@ function outcomeOfResult(frame: Record<string, unknown>, rejected?: { resetsAt: 
   return { ok: false, answer: text, failure: 'other' }
 }
 
+/** What a partial message says of the agent itself; a helper's is not shown. */
+export function pieceOf(frame: Record<string, unknown>): LivePiece | undefined {
+  if (typeof frame['parent_tool_use_id'] === 'string') return undefined
+  const event = object(frame['event'])
+  if (event?.['type'] === 'content_block_delta') {
+    const delta = object(event['delta'])
+    return delta?.['type'] === 'text_delta' && typeof delta['text'] === 'string' ? { kind: 'text', text: delta['text'] } : undefined
+  }
+  const block = event?.['type'] === 'content_block_start' ? object(event['content_block']) : undefined
+  if (block?.['type'] === 'thinking') return { kind: 'thinking' }
+  return block?.['type'] === 'tool_use' && typeof block['name'] === 'string' ? { kind: 'tool', name: block['name'] } : undefined
+}
+
 /** @returns the adapter; its command and version honour `AGENTRY_CLAUDE_CODE_COMMAND` and `AGENTRY_CLAUDE_CODE_VERSION` when read. */
 export function claudeCodeAdapter(): CodingAdapter {
   return {
@@ -76,7 +90,7 @@ export function claudeCodeAdapter(): CodingAdapter {
     get version() { return process.env['AGENTRY_CLAUDE_CODE_VERSION'] ?? DEFAULT_CLAUDE_CODE_VERSION },
     argv(input: RunInput): string[] {
       return [
-        '-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions',
+        '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions',
         // No AI attribution in the commits and pull requests it writes (the owner's rule).
         '--settings', NO_ATTRIBUTION,
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
@@ -129,6 +143,11 @@ export function claudeCodeAdapter(): CodingAdapter {
       for await (const line of io.lines) {
         const frame = frameOf(line)
         if (frame !== undefined && control?.handle(frame) === true) continue
+        if (frame?.['type'] === 'stream_event') {
+          const piece = pieceOf(frame)
+          if (piece !== undefined) io.live(piece)
+          continue
+        }
         parser.write(`${line}\n`)
         if (frame?.['type'] === 'system' && frame['subtype'] === 'init' && typeof frame['session_id'] === 'string') io.session(frame['session_id'])
         else if (frame?.['type'] === 'rate_limit_event') {

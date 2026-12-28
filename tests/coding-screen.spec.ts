@@ -91,9 +91,9 @@ describe('Claude Code on a Desktop', () => {
     await (await begin('claude-code', true)).result
     const [call] = calls()
     const argv = call!.argv
-    expect(argv.slice(0, 9)).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--settings', NO_ATTRIBUTION_CLAUDE, '--session-id'])
+    expect(argv.slice(0, 10)).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions', '--settings', NO_ATTRIBUTION_CLAUDE, '--session-id'])
     // The note beside the task's system prompt, then the two variadic flags at the very end.
-    expect(argv.slice(10)).toEqual([
+    expect(argv.slice(11)).toEqual([
       '--append-system-prompt', SCREEN_NOTE,
       '--disallowedTools', 'mcp__desktop__type_secret',
       '--mcp-config', expect.any(String),
@@ -109,8 +109,8 @@ describe('Claude Code on a Desktop', () => {
   it('is unchanged on a plain sandbox: no flags, no note', async () => {
     await (await begin('claude-code', false)).result
     const [call] = calls()
-    expect(call!.argv.slice(0, 9)).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions', '--settings', NO_ATTRIBUTION_CLAUDE, '--session-id'])
-    expect(call!.argv).toHaveLength(10)
+    expect(call!.argv.slice(0, 10)).toEqual(['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions', '--settings', NO_ATTRIBUTION_CLAUDE, '--session-id'])
+    expect(call!.argv).toHaveLength(11)
     expect(call!.argv.join(' ')).not.toMatch(/mcp|desktop|disallowed|append-system-prompt|screen/iu)
   })
 
@@ -120,7 +120,7 @@ describe('Claude Code on a Desktop', () => {
     reserve('sbx_1', { tool: 'claude-code' })
     const run = await codingProvider({ name: 'coding-sbx_1', owner: 'o1', sandboxId: 'sbx_1', subprocess, logger: { warn } }).start!({ cwd: work, signal: new AbortController().signal, prompt: [{ type: 'text', text: 'x' }], parent: { session: { id: 's' } } } as never)
     await run.result
-    expect(calls()[0]!.argv).toHaveLength(10)
+    expect(calls()[0]!.argv).toHaveLength(11)
   })
 })
 

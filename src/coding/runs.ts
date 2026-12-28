@@ -4,7 +4,8 @@
  * and shown as a synthetic subagent: one turn, the task as its user message, the final answer (or the failure reason)
  * as its assistant message. Live changes reach the parent's stream as `agent.session.subagent.*` events.
  */
-import type { OAIItemTiming, OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
+import type { StepPicture } from './step-pictures.ts'
+import type { OAIItemTiming, OAIOutputImagePart, OAISessionItem, OAISubagent, OAITurn } from '../types.ts'
 import type { CodingToolId, PlanWindow, RunUsage } from './adapter.ts'
 import { settleWindows } from './usage.ts'
 
@@ -14,7 +15,7 @@ export const LEGACY_CODING_TOOL = 'subagent_claude_code'
 /** A bounded step parsed from a coding tool's output. */
 export type CodingStep = (
   | { id: string; kind: 'tool_call'; call_id: string; name: string; arguments: string; at: number }
-  | { id: string; kind: 'tool_output'; call_id: string; output: string; failed?: boolean; at: number }
+  | { id: string; kind: 'tool_output'; call_id: string; output: string; failed?: boolean; at: number; /** Only between the program and `keepPictures`. */ pictures?: StepPicture[]; images?: OAIOutputImagePart[] }
   | { kind: 'message'; id: string; text: string; at: number }
 ) & {
   /** The call that started the tool's own helper this step belongs to; absent for the tool's own steps. */
@@ -63,6 +64,8 @@ export interface ExternalRun {
   parent_subagent_id?: string
   /** Files the run changed, per repository under the workspace; absent without a repository. */
   changes?: ChangedFile[]
+  /** Web pages (HTML files) it wrote, relative to the workspace. */
+  pages?: string[]
   /** The result has not yet been told to the model (a run the user started directly). */
   unreported?: boolean
   /** The user sent the task straight to the tool (not a delegation by the model). */
@@ -100,6 +103,7 @@ export function runResource(run: ExternalRun, now: number = Math.floor(Date.now(
     usage: run.usage ?? null,
     plan: settleWindows(run.plan ?? [], now),
     changes: run.changes ?? [],
+    ...(run.pages === undefined ? {} : { pages: run.pages }),
   }
 }
 
@@ -216,6 +220,7 @@ export function runItems(run: ExternalRun): Array<OAISessionItem & { subagent_id
             output: step.output,
             status: step.failed === true ? 'failed' : 'completed',
             ...(step.failed === true ? { error: step.output } : {}),
+            ...(step.images === undefined ? {} : { images: step.images }),
             turn_id: turn,
             subagent_id: run.id,
           }

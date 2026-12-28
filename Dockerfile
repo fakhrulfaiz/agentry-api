@@ -4,7 +4,7 @@
 # No configuration is baked in: keys, the database URL and the model credentials come from the
 # environment when the container starts.
 
-ARG DSH_TAG=dsh-v0.3.0-rc.4
+ARG DSH_TAG=dsh-v0.4.0-rc.1
 ARG SANDBOX_REF=main
 
 FROM node:24.19.0-bookworm AS build
@@ -37,9 +37,9 @@ RUN cd dsh-agents-api && npm pack --pack-destination /opt >/dev/null && mv /opt/
 # without channels needs none), so npm skips them; the image must carry them for Settings > Channels.
 RUN cd dsh-agents-api && node -p "Object.entries(require('./package.json').peerDependencies).filter(([n]) => n === 'chat' || n.startsWith('@chat-adapter/')).map(([n, v]) => n + '@' + v).join(' ')" > /opt/channel-packages
 
-# The plugin that lets Claude Code answer a chat itself (`@agentry/brains`), when it is given:
-#   (cd ../agentry-brains && pnpm build && npm pack --pack-destination dist)
-#   docker build --build-context brains=../agentry-brains/dist ...
+# The plugin that lets Claude Code answer a chat itself (`dsh-cli-agents`), when it is given:
+#   (cd ../dsh-cli-agents && pnpm build && npm pack --pack-destination dist)
+#   docker build --build-context brains=../dsh-cli-agents/dist ...
 # Without it the image is the same but for that. Claude Code is never in the image: an admin installs it from Agentry.
 FROM scratch AS brains
 
@@ -49,7 +49,7 @@ ARG DSH_TAG
 RUN apt-get update \
  && apt-get install -y --no-install-recommends bubblewrap ca-certificates git tini procps \
  && rm -rf /var/lib/apt/lists/*
-# DeepSeek Harness as published on npm at the pinned version (dsh-v0.3.0-rc.4 -> 0.3.0-rc.4): the
+# DeepSeek Harness as published on npm at the pinned version (dsh-v0.4.0-rc.1 -> 0.4.0-rc.1): the
 # built packages only, without the source tree, its dev dependencies and the build toolchain.
 RUN npm install -g "@deepseek-ai/dsh@${DSH_TAG#dsh-v}" --no-fund --no-audit && npm cache clean --force
 # The sandbox runtime (`@agentry/api/sandbox-runtime`) drives DSH's SSH-family providers. They are
@@ -71,8 +71,8 @@ RUN mkdir -p /opt/agentry-plugin && cd /opt/agentry-plugin \
 # node_modules: point that at DSH's tree so there is one copy of cordis and the providers.
 RUN ln -s /usr/local/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai /opt/agentry-plugin/node_modules/@deepseek-ai
 COPY --from=brains / /tmp/brains/
-RUN set -eu; for f in /tmp/brains/agentry-brains-*.tgz; do [ -f "$f" ] || continue; \
-   to=/opt/agentry-plugin/node_modules/@agentry/brains; mkdir -p "$to"; tar xzf "$f" -C "$to" --strip-components=1; \
+RUN set -eu; for f in /tmp/brains/dsh-cli-agents-*.tgz; do [ -f "$f" ] || continue; \
+   to=/opt/agentry-plugin/node_modules/dsh-cli-agents; mkdir -p "$to"; tar xzf "$f" -C "$to" --strip-components=1; \
  done; rm -rf /tmp/brains
 COPY --from=build --chown=node:node /opt/office-runtime /opt/office-runtime
 COPY --chown=node:node docker/profile /opt/agentry/profile

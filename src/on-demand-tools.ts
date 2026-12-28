@@ -7,6 +7,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
+import { excerpt } from './excerpt.ts'
 
 /** A REST call as the owner. */
 export type Call = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>
@@ -99,7 +100,7 @@ export function mountOnDemandTool(agentCtx: Context, spec: OnDemandTool, call: C
     const args = (typeof given === 'object' && given !== null ? given : {}) as Record<string, unknown>
     // A call that only lists, reads or will be refused for its input does nothing to approve.
     if (tool === undefined || tool.reads === true || (tool.required ?? []).some(key => args[key] === undefined)) return next()
-    const reason = await tool.says?.(args, call).catch(() => undefined) ?? `${String(name).replaceAll('_', ' ')}: ${JSON.stringify(args).slice(0, 200)}`
+    const reason = await tool.says?.(args, call).catch(() => undefined) ?? `${String(name).replaceAll('_', ' ')}: ${excerpt(JSON.stringify(args), 200)}`
     return { kind: 'ask' as const, reason, displayReason: { en: reason } }
   }) as never)
 }
