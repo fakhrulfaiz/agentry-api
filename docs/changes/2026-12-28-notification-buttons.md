@@ -15,9 +15,8 @@ Paired accounts already had buttons under a notification. A browser's push messa
 - A problem: its first two actions.
 - A sign-in, a key, a summary of several things, a finished answer, a test: none.
 
-Nothing approves or answers what cannot be read whole: a text over 300 characters, no text, or a text dropped because the message was too big leaves Deny only (none for a question). Paired accounts are as before.
+Nothing approves or answers what cannot be read whole: a text over 300 characters, no text, a text dropped because the message was too big, a text a tool had shortened (it ends in "…", see `src/excerpt.ts`), or a question to leave the sandbox (its text does not name the command) leaves Deny only (none for a question). Paired accounts are as before.
 
 ## Limits
 
 - The check is on the text Agentry sends. A device may still shorten what it shows.
-- Some tools shorten their own approval sentence before it gets here (long arguments); the chat's card shows the same sentence.

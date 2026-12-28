@@ -26,6 +26,7 @@ import type { Store } from './store/store.ts'
 import { AGENT_COLOR_NAMES, AGENT_ICON_NAMES } from './agent-avatar.ts'
 import { clampGrants, effectiveGrants } from './composio-grants.ts'
 import type { AgentAppGrants, AgentDelegation, OAIAgent } from './types.ts'
+import { excerpt } from './excerpt.ts'
 
 export interface AgentToolsDeps {
   owner: OwnerId
@@ -269,10 +270,10 @@ export function mountAgentTools(agentCtx: Context, deps: AgentToolsDeps): void {
     if (!WRITE_TOOLS.has(exec.name)) return next()
     const args = (exec.arguments ?? {}) as Args
     const label = exec.name === 'agent_create' ? 'Create agent' : 'Update agent'
-    const excerpt = (str(args.instructions) ?? '').replace(/\s+/g, ' ').slice(0, 200)
+    const told = excerpt(str(args.instructions) ?? '', 200)
     const apps = Array.isArray(args.apps) ? args.apps.map(String).filter(Boolean) : undefined
     const appsNote = apps === undefined ? '' : apps.length > 0 ? ` (apps: ${apps.join(', ')})` : ' (no apps)'
-    const text = `${label} "${str(args.name) ?? str(args.id) ?? ''}"${appsNote}${excerpt ? `: ${excerpt}` : ''}`
+    const text = `${label} "${str(args.name) ?? str(args.id) ?? ''}"${appsNote}${told ? `: ${told}` : ''}`
     return { kind: 'ask' as const, reason: text, displayReason: { en: text } }
   }
   agentCtx.on('tools/pre-execute', approve as never)

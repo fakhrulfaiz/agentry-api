@@ -7,6 +7,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import { checkComposioCall, filterSearchResult, isWriteSlug, slugsInCall, type AgentAppGrants } from './composio-grants.ts'
+import { excerpt } from './excerpt.ts'
 
 export const COMPOSIO_GUIDANCE_SECTION = 'agents-api:composio-guidance'
 export const COMPOSIO_GUIDANCE_ORDER = 12
@@ -41,8 +42,8 @@ export function mountComposio(agentCtx: Context, deps: ComposioMountDeps): void 
       const slugs = slugsInCall(exec.name.slice(prefix.length), exec.arguments)
       const writes = slugs === 'malformed' ? [] : slugs.filter(slug => isWriteSlug(slug, deps.approvalVerbs, deps.approvalSlugs))
       if (writes.length === 0) return next()
-      const excerpt = JSON.stringify(exec.arguments ?? {}).replace(/\s+/gu, ' ').slice(0, 200)
-      const text = `Send on your behalf? ${writes.join(', ')}: ${excerpt}`
+      const given = excerpt(JSON.stringify(exec.arguments ?? {}), 200)
+      const text = `Send on your behalf? ${writes.join(', ')}: ${given}`
       return { kind: 'ask' as const, reason: text, displayReason: { en: text } }
     }
     agentCtx.on('tools/pre-execute', approve as never)

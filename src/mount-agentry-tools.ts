@@ -36,6 +36,7 @@ import { BROWSER_SANDBOX_IMAGE } from './environment/browser-image.ts'
 import { descriptionOf } from './agent-description.ts'
 import type { LibrarySource, Store } from './store/store.ts'
 import type { AgentAppGrants, CreateAgentParams, OAIProject } from './types.ts'
+import { excerpt } from './excerpt.ts'
 
 export interface AgentryToolsDeps {
   owner: OwnerId
@@ -429,7 +430,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
         typeof args.environment_id === 'string' ? `environment "${String(await envName(args.environment_id))}"` : args.environment_id === null ? 'no environment' : undefined,
         str(args.directory) ? `folder ${String(str(args.directory))}` : undefined,
         args.pinned === true ? 'pinned' : undefined,
-        args.instructions === null ? 'no instructions' : str(args.instructions) ? `instructions "${str(args.instructions)!.replace(/\s+/gu, ' ').slice(0, 400)}${str(args.instructions)!.length > 400 ? '…' : ''}"` : undefined,
+        args.instructions === null ? 'no instructions' : str(args.instructions) ? `instructions "${excerpt(str(args.instructions)!, 400)}"` : undefined,
       ].filter(Boolean)
       const label = name === 'project_create' ? `Create project "${str(args.name) ?? ''}"` : `Update project "${String(await projectName(args.id))}"${str(args.name) ? ` (rename to "${String(str(args.name))}")` : ''}`
       return parts.length > 0 ? `${label}: ${parts.join(', ')}` : label
@@ -440,7 +441,7 @@ export function mountAgentryTools(agentCtx: Context, deps: AgentryToolsDeps): vo
     }
     if (name === 'schedule_create') {
       const when = str(args.rrule)?.split('\n').find(line => line.startsWith('RRULE:'))?.slice(6) ?? str(args.at) ?? str(args.scheduledAt) ?? ''
-      const prompt = (str(args.prompt) ?? '').replace(/\s+/gu, ' ').slice(0, 160)
+      const prompt = excerpt(str(args.prompt) ?? '', 160)
       return `Create schedule "${str(args.title) ?? 'Scheduled task'}"${when ? ` (${when})` : ''}${prompt ? `: ${prompt}` : ''}`
     }
     if (name === 'bot_new') return `Create bot ${str(args.name) ? `"${String(str(args.name))}"` : '(new)'}${str(args.description) ? `: ${String(str(args.description))}` : ''}`

@@ -164,6 +164,8 @@ describe('Notifier', () => {
     }
     expect(await actions(action('a1', { can_remember: true }))).toEqual([['approve:a1', 'Approve'], ['deny:a1', 'Deny']])
     expect(await actions(action('a2', { prompt: `Run: ${'x'.repeat(300)}` }))).toEqual([['deny:a2', 'Deny']])
+    expect(await actions(action('a4', { prompt: 'Run on your behalf? {"to":…' }))).toEqual([['deny:a4', 'Deny']])
+    expect(await actions(action('a5', { kind: 'sandbox_escalation' }))).toEqual([['deny:a5', 'Deny']])
     const question = (key: string, extra: Partial<ApprovalAction>) => action(key, { kind: 'user_question', tool_name: 'ask_user_question', prompt: 'Which?', ...extra })
     expect(await actions(question('q1', { options: ['main', 'dev'] }))).toEqual([['answer:q1:0', 'main'], ['answer:q1:1', 'dev']])
     expect(await actions(question('q2', { options: ['a', 'b', 'c'] }))).toBeUndefined()

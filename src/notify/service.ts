@@ -440,7 +440,9 @@ export class Notifier {
       }
     }
     return {
-      kind: 'needs_you', key, title: `${info.name} is waiting for your approval`, detail: brief(action.prompt), cut: oneLine(action.prompt).length > DETAIL_MAX,
+      kind: 'needs_you', key, title: `${info.name} is waiting for your approval`, detail: brief(action.prompt),
+      // A tool may have shortened its text itself, and one that asks to leave the sandbox does not name the command.
+      cut: action.kind === 'sandbox_escalation' || oneLine(action.prompt).length > DETAIL_MAX || /…|\.\.\./u.test(action.prompt),
       buttons: [
         { verb: 'approve', label: 'Approve', value: action.id },
         ...(action.can_remember === true ? [{ verb: 'always' as const, label: 'Always allow', value: action.id }] : []),
