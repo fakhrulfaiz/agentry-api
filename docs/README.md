@@ -82,3 +82,4 @@ Package-local reference and change notes for `@agentry/api`.
 | [2026-12-12-coding-usage-skills.md](changes/2026-12-12-coding-usage-skills.md) | Usage and plan windows of coding runs, the extra subagent fields, and the agent's skills for coding tools |
 | [2026-12-28-undo-files.md](changes/2026-12-28-undo-files.md) | Putting back the files an answer changed, and bringing them again; the recorder now covers chats on this machine |
 | [2026-12-28-rewind.md](changes/2026-12-28-rewind.md) | Editing or retrying a message takes back what came after it, from the agent's memory and, if wanted, the files |
+| [2026-12-28-notification-buttons.md](changes/2026-12-28-notification-buttons.md) | Buttons in a browser's notification, and the route that presses them |

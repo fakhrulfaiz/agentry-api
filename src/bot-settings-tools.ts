@@ -3,6 +3,7 @@
  * included. How much a bot may do without asking (`approval_mode`, `always_allow`) is not here: that is the owner's to give.
  */
 import { ok, RestToolError, text, type Call, type OnDemandTool } from './on-demand-tools.ts'
+import { excerpt } from './excerpt.ts'
 
 const ID = { bot_id: text('Bot id, from list_bots') }
 const at = (id: unknown): string => `/bots/${encodeURIComponent(String(id))}`
@@ -61,7 +62,7 @@ export const BOT_SETTINGS: OnDemandTool = {
         presence: { type: 'string', enum: ['available', 'paused'] },
       },
       required: ['bot_id'],
-      says: async ({ bot_id, ...rest }, call) => `Change ${await named(call, bot_id)}: ${Object.entries(rest).map(([key, value]) => `${key.replaceAll('_', ' ')} ${(typeof value === 'string' ? value : JSON.stringify(value)).slice(0, 120)}`).join(', ')}`,
+      says: async ({ bot_id, ...rest }, call) => `Change ${await named(call, bot_id)}: ${Object.entries(rest).map(([key, value]) => `${key.replaceAll('_', ' ')} ${excerpt(typeof value === 'string' ? value : JSON.stringify(value), 120)}`).join(', ')}`,
       run: async ({ bot_id, ...args }, call) => {
         const pick = (keys: readonly string[]) => Object.fromEntries(keys.flatMap(key => args[key] === undefined ? [] : [[key, args[key]]]))
         const unknown = Object.keys(args).filter(key => ![...AGENT_FIELDS, ...BOT_FIELDS].includes(key as never))

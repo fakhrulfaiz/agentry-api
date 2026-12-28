@@ -1192,6 +1192,7 @@ export class AgentsGateway {
       { method: 'PUT', pattern: '/agents/notifications', handler: (req, res, _url, _params, p) => this.notificationRoutes.put(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/notifications/devices', handler: (req, res, _url, _params, p) => this.notificationRoutes.addDevice(req, res, p.owner) },
       { method: 'DELETE', pattern: '/agents/notifications/devices/:id', handler: (_req, res, _url, params, p) => this.notificationRoutes.removeDevice(res, p.owner, routeParam(params, 'id')) },
+      { method: 'POST', pattern: '/agents/notifications/press', handler: (req, res, _url, _params, p) => this.notificationRoutes.press(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/notifications/test', handler: (_req, res, _url, _params, p) => this.notificationRoutes.test(res, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays', handler: (_req, res, _url, params, p) => need(this.replayRoutes).list(res, p.owner, params) },
       { feature: 'bots', method: 'GET', pattern: '/agents/bots/:bot_id/replays/:replay_id/video', handler: (req, res, _url, params, p) => need(this.replayRoutes).video(req, res, p.owner, params) },

@@ -1,4 +1,4 @@
-/** `/agents/notifications`: the owner's Notifier settings, the browsers that show notifications, and a test message. */
+/** `/agents/notifications`: the owner's Notifier settings, the browsers that show notifications, a press of one of their buttons, and a test message. */
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -34,6 +34,13 @@ export class NotificationRoutes {
       if (error instanceof AgentsApiRequestError) writeRequestError(res, error)
       else throw error
     }
+  }
+
+  /** A button that did nothing is still a 200: `message` says why. */
+  async press(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
+    const { value } = await readBody(req)
+    if (typeof value !== 'string') { writeRequestError(res, new AgentsApiRequestError('Field "value" must be a string', 400, 'invalid_request')); return }
+    json(res, 200, { object: 'agent.notification_press', ...await this.notifier.press(owner, value) })
   }
 
   async test(res: ServerResponse, owner: OwnerId): Promise<void> {

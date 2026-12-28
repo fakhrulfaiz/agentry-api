@@ -2023,6 +2023,7 @@ paths:
                     properties:
                       binding_id: { type: string }
                       enabled: { type: boolean }
+                buttons: { type: boolean, description: "Buttons in a browser's notification." }
       responses:
         "200":
           description: The settings now in force.
@@ -2068,6 +2069,32 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/NotificationSettings" }
+  /v1/agents/notifications/press:
+    post:
+      summary: Press a button of a browser's notification
+      description: "Extension. `value` is the `action` of a button of the push message (`<verb>:<id>`, the values paired accounts have). Only the caller's own waiting requests and open problems are answered. A browser's notification gets Approve and Deny, up to two choices of a question, or the first two actions of a problem; nothing approves or answers a text that was cut."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [value]
+              properties:
+                value: { type: string }
+      responses:
+        "200":
+          description: Whether it was done, and what to say.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, done, message]
+                properties:
+                  object: { const: agent.notification_press }
+                  done: { type: boolean }
+                  message: { type: string }
+        "400": { description: "`invalid_request` without a string `value`." }
   /v1/agents/notifications/test:
     post:
       summary: Send a test notification
@@ -11247,6 +11274,7 @@ components:
               name: { type: string }
               added_at: { type: integer }
         push_key: { type: string, description: "The public key a browser subscribes with." }
+        buttons: { type: boolean, description: "Buttons in a browser's notification; on by default." }
     Problem:
       type: object
       properties:

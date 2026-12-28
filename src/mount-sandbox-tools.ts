@@ -304,9 +304,11 @@ export function mountSandboxTools(agentCtx: Context, deps: SandboxToolsDeps): vo
     const args = (exec.arguments ?? {}) as Args
     let text: string
     if (exec.name === 'sandbox_create') {
+      const packages = [...strs(args.python_packages), ...strs(args.system_packages), ...strs(args.npm_packages)]
       const setup = [
         str(args.template_id) ? `template ${String(args.template_id)}` : str(args.image) ? `image ${String(args.image)}` : 'standard image',
-        ...[...strs(args.python_packages), ...strs(args.system_packages), ...strs(args.npm_packages)].slice(0, 6),
+        ...packages.slice(0, 6),
+        ...(packages.length > 6 ? ['…'] : []),
         ...(args.internet === false ? ['no internet'] : []),
       ]
       text = `Create sandbox "${str(args.name) ?? 'Sandbox'}" (${setup.join(', ')})`

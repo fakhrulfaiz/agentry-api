@@ -25,6 +25,7 @@ import { connectRequestFrom } from './connect-request.ts'
 import { APP_TOOLS } from './mount-composio-app-tools.ts'
 import type { Store } from './store/store.ts'
 import type { AgentAppGrants } from './types.ts'
+import { excerpt } from './excerpt.ts'
 
 export const AGENTRY_APP_TOOL_NAMES = ['apps_list', 'apps_tools_search', 'apps_connect', 'app_tool_create', 'app_tool_list', 'app_tool_delete'] as const
 const ASK_TOOLS = new Set<string>(['app_tool_create', 'app_tool_delete'])
@@ -319,12 +320,12 @@ export function mountAgentryAppTools(agentCtx: Context, deps: AgentryAppsDeps): 
 function approvalText(name: string, args: Args): string {
   if (name === 'app_tool_delete') return `Delete app tool "${str(args.name) ?? ''}"`
   const inputs = Object.keys(record(args.inputs) ?? {})
-  const fixed = Object.entries(record(args.fixed) ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`.slice(0, 60))
+  const fixed = Object.entries(record(args.fixed) ?? {}).map(([k, v]) => excerpt(`${k}=${JSON.stringify(v)}`, 60))
   const parts = [
     `runs ${str(args.slug) ?? '?'}`,
     inputs.length > 0 ? `inputs: ${inputs.join(', ')}` : 'no inputs',
     fixed.length > 0 ? `fixed: ${fixed.join(', ')}` : undefined,
     args.write === true ? 'asks before each run' : undefined,
   ].filter(Boolean)
-  return `Create app tool "${str(args.name) ?? ''}" (${str(args.app) ?? ''}): ${parts.join('; ')}`.slice(0, 500)
+  return excerpt(`Create app tool "${str(args.name) ?? ''}" (${str(args.app) ?? ''}): ${parts.join('; ')}`, 500)
 }
