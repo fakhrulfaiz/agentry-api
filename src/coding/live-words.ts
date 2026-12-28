@@ -6,7 +6,7 @@ import type { OAISessionEvent } from '../types.ts'
 import type { CodingStep } from './runs.ts'
 
 /** A piece of what the agent does before it is a step. */
-export type LivePiece = { kind: 'text'; text: string } | { kind: 'thinking' } | { kind: 'tool'; name: string }
+export type LivePiece = { kind: 'text'; text: string } | { kind: 'thinking'; line?: string } | { kind: 'tool'; name: string }
 export type WritingEvent = Extract<OAISessionEvent, { type: 'agent.session.writing' }>
 type Doing = NonNullable<WritingEvent['doing']>
 
@@ -56,7 +56,7 @@ export class LiveWords {
     }
     return {
       piece: (piece) => {
-        if (piece.kind === 'text') { writing += piece.text; doing = undefined } else doing = piece.kind === 'thinking' ? { kind: 'thinking' } : { kind: 'tool', name: piece.name }
+        if (piece.kind === 'text') { writing += piece.text; doing = undefined } else doing = piece.kind === 'thinking' ? { kind: 'thinking', ...(piece.line === undefined ? {} : { line: piece.line }) } : { kind: 'tool', name: piece.name }
         show()
       },
       step: (step) => {

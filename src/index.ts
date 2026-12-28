@@ -89,6 +89,7 @@ import { watchJobs, type JobRegistryLike } from './jobs.ts'
 import { errorMessage } from './http.ts'
 import { createSessionHistory } from './history/session-history.ts'
 import { speedUpSessionLookup } from './history/session-lookup.ts'
+import { LiveStream } from './history/live-stream.ts'
 import { ToolCallStreamer } from './history/tool-stream.ts'
 import { recoverSessions, recoveryUnavailable } from './recovery.ts'
 import { resetStalePresence } from './bot-records.ts'
@@ -925,8 +926,9 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
   // `show_app` arguments reach the session's stream while the model writes them (live only, never replayed).
   const toolStream = new ToolCallStreamer((sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) })
-  ctx.on('agent/assistant-stream', ({ agent, frame }) => { toolStream.accept(agent.session.id, frame) }, { global: true })
-  ctx.effect(() => () => { toolStream.dispose() }, 'agents-api: tool call stream')
+  const liveStream = new LiveStream(gateway.liveWords)
+  ctx.on('agent/assistant-stream', ({ agent, frame }) => { toolStream.accept(agent.session.id, frame); liveStream.accept(agent.session.id, frame) }, { global: true })
+  ctx.effect(() => () => { toolStream.dispose(); liveStream.dispose() }, 'agents-api: tool call stream')
 
   ctx.effect(() => {
     // Stalled sessions and long-waiting requests become Problems.
