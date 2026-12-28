@@ -18,6 +18,7 @@ import {
   setRoomBusy,
 } from './room-routing.ts'
 import type { Store } from './store/store.ts'
+import { BRIDGE_NAME } from './coding/agentry-tools.ts'
 import type {
   CreateSessionParams,
   OAIAgentSession,
@@ -184,11 +185,17 @@ function assistantItem(event: RoomTurnEvent): { text: string; itemId?: string } 
   }
 }
 
+/** Agentry's own tools as an agent brain names them. */
+const BRIDGED = `mcp__${BRIDGE_NAME}__`
+
 /** Remember a `show_app` call, and its result's id, so the turn can leave the app in the transcript. */
 function collectApp(result: Settled, event: RoomTurnEvent): void {
   const item = event.item
   if (item === undefined || typeof item.call_id !== 'string') return
-  if (item.type === 'function_call' && item.name === SHOW_APP_TOOL) {
+  if (item.type === 'function_call' && item.name === `${BRIDGED}${SHOW_APP_TOOL}`) {
+    // By an agent brain: its arguments are cut short here, and the app itself is saved with the chat.
+    if (!result.apps.some(entry => entry.callId === item.call_id)) result.apps.push({ callId: item.call_id, title: '', kind: 'app', html: '', ...(typeof item.id === 'string' && item.id !== '' ? { itemId: item.id } : {}) })
+  } else if (item.type === 'function_call' && item.name === SHOW_APP_TOOL) {
     let args: unknown = item.arguments
     if (typeof args === 'string') { try { args = JSON.parse(args) } catch { return } }
     try {
@@ -218,9 +225,10 @@ function collectApp(result: Settled, event: RoomTurnEvent): void {
 function collectDelivery(result: Settled, event: RoomTurnEvent): void {
   const item = event.item
   if (item === undefined || typeof item.call_id !== 'string') return
-  if (item.type === 'function_call' && (item.name === 'present' || item.name === 'publish_site')) {
+  const name = item.name?.startsWith(BRIDGED) === true ? item.name.slice(BRIDGED.length) : item.name
+  if (item.type === 'function_call' && (name === 'present' || name === 'publish_site')) {
     if (!result.deliveries.some(entry => entry.callId === item.call_id)) {
-      result.deliveries.push({ callId: item.call_id, tool: item.name, args: parsed(item.arguments) })
+      result.deliveries.push({ callId: item.call_id, tool: name, args: parsed(item.arguments) })
     }
   } else if (item.type === 'function_call_output' && typeof item.output === 'string') {
     const delivery = result.deliveries.find(entry => entry.callId === item.call_id)
@@ -811,6 +819,11 @@ export class RoomTurns implements RoomTurnsLike {
     // Mini apps the bot showed stay in the chat: one `app` line each, before the reply.
     for (const app of result.apps) {
       if (app.appId === undefined) continue
+      if (app.html === '') {
+        const saved = await this.#deps.store.appEdits.get(owner, sessionId, app.appId)
+        if (saved === undefined) continue
+        Object.assign(app, { title: saved.title, kind: saved.kind, html: saved.html })
+      }
       await appendRoomMessage(this.#deps.store, owner, roomId, {
         author: { kind: 'bot', bot_id: botId },
         role: 'app',
