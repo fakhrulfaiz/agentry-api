@@ -212,9 +212,9 @@ export class RoomRoutes {
       let kept: RoomFile[] = []
       if (rewind != null) {
         if (this.turns.isRunning(id)) throw new AgentsApiRequestError('Wait until the chat has finished.', 409, 'turn_running')
+        kept = await rewindRoom(this.host, owner, room, rewind as { item_id: string; message_id: string; restore_files?: boolean; force?: boolean }, body.text)
         // Work the bot handed over before must not answer into what follows.
         this.turns.forget?.(id)
-        kept = await rewindRoom(this.host, owner, room, rewind as { item_id: string; message_id: string; restore_files?: boolean; force?: boolean }, body.text)
       }
       const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text, files: [...kept, ...files], ...(page === undefined ? {} : { page }), ...(screen === undefined ? {} : { screen }) })
       if (message === undefined) {
