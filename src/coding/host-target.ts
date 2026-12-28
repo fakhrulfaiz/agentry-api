@@ -25,6 +25,7 @@ import { gitEnv } from './git-identity.ts'
 import { hostFence, type HostFence } from './host-fence.ts'
 import { codingHost } from './host.ts'
 import type { AgentryCall } from './agentry-tools.ts'
+import { pagesOf } from './pages.ts'
 import { openBrowserRelay, RELAY_NAME, RELAY_TOKEN_ENV, SCREEN_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { appScreen, gatedScreen, SCREEN_NAME, type GatedScreen } from '../screen/brain-screen.ts'
 import { boundedLines, CodingError, explainFailure, resultText } from './run.ts'
@@ -492,7 +493,8 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
         busy.delete(input.workspace)
         const aborted = abort.signal.aborted && !timedOut
         const reason = outcome.ok ? undefined : explainFailure(name, { signedIn: true, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) })
-        const closed: ExternalRun = { ...run, status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed', closed_at: now(), steps: [...steps], ...(reason === undefined ? {} : { error: reason }), ...(usage === undefined ? {} : { usage }), ...(windows.size === 0 ? {} : { plan: [...windows.values()] }) }
+        const pages = pagesOf(steps, input.workspace)
+        const closed: ExternalRun = { ...run, status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed', closed_at: now(), steps: [...steps], ...(pages.length === 0 ? {} : { pages }), ...(reason === undefined ? {} : { error: reason }), ...(usage === undefined ? {} : { usage }), ...(windows.size === 0 ? {} : { plan: [...windows.values()] }) }
         await chain
         record(outcome.ok ? finalizeRun(closed, answerText(outcome), undefined) : closed)
         await chain

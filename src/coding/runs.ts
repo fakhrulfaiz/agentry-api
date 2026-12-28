@@ -64,6 +64,8 @@ export interface ExternalRun {
   parent_subagent_id?: string
   /** Files the run changed, per repository under the workspace; absent without a repository. */
   changes?: ChangedFile[]
+  /** Web pages (HTML files) it wrote, relative to the workspace. */
+  pages?: string[]
   /** The result has not yet been told to the model (a run the user started directly). */
   unreported?: boolean
   /** The user sent the task straight to the tool (not a delegation by the model). */
@@ -101,6 +103,7 @@ export function runResource(run: ExternalRun, now: number = Math.floor(Date.now(
     usage: run.usage ?? null,
     plan: settleWindows(run.plan ?? [], now),
     changes: run.changes ?? [],
+    ...(run.pages === undefined ? {} : { pages: run.pages }),
   }
 }
 

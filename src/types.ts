@@ -1236,6 +1236,8 @@ export interface OAISubagent {
   plan?: Array<{ window: 'five_hour' | 'weekly' | 'other'; label: string; used: number | null; resets_at: number | null; status: 'ok' | 'warning' | 'reached' }>
   /** Agentry extension, coding runs only: files the run changed, with lines added and removed. */
   changes?: Array<{ path: string; added: number; removed: number }>
+  /** Agentry extension, coding runs only: web pages (HTML files) the run wrote and did not hand over itself, relative to the workspace. */
+  pages?: string[]
 }
 
 /** Local calendar time of an `at` timing. */

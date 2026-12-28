@@ -11,7 +11,7 @@ import type { ExternalApproval } from '../approvals/approval-bridge.ts'
 export const BRIDGE_NAME = 'agentry'
 
 /** One line: it goes into a command line a `claude.cmd` must carry. */
-export const BRIDGE_NOTE = 'The mcp__agentry__ tools are the person\'s Agentry tools and connected apps. Use them for those apps and for what Agentry stores; some of them ask the person first.'
+export const BRIDGE_NOTE = 'The mcp__agentry__ tools are the person\'s Agentry tools and connected apps. Use them for those apps and for what Agentry stores; some of them ask the person first. The person sees your work only in this chat. When you make something to look at, show it in the same answer: a page, app, chart, slides or document of one file with mcp__agentry__show_app if you have it, files you wrote (an HTML page too) with mcp__agentry__present. Never start a web server to show something, as the person cannot open an address on this machine, and publish only when they ask to put it online.'
 
 const AGENT_OWN = new Set([
   'read', 'write', 'edit', 'bash', 'pwsh', 'glob', 'grep', 'read_image', 'ask_user_question', 'todo_write', 'web_search', 'web_fetch',
@@ -22,6 +22,9 @@ const AGENT_OWN_PREFIXES = ['team_task_', 'mcp__browser__', 'mcp__cua-driver-mcp
 
 /** Whether the agent has this itself (files, terminal, web, browser, screen, plan, questions, delegation). */
 export const isAgentOwnTool = (name: string): boolean => AGENT_OWN.has(name) || AGENT_OWN_PREFIXES.some(prefix => name.startsWith(prefix))
+
+/** How the id of a call starts that an agent brain made: such a call is not in the chat's log. */
+export const BRAIN_CALL = 'brain:'
 
 type Message = Record<string, unknown>
 
@@ -59,7 +62,7 @@ const NAME_LIMIT = 64 - `mcp__${BRIDGE_NAME}__`.length
 
 export function agentryTools(input: AgentryToolsInput): AgentryCall {
   const tools = input.ctx.tools as unknown as Registry
-  const prefix = `brain:${input.runId}:`
+  const prefix = `${BRAIN_CALL}${input.runId}:`
   let calls = 0
   const scope = input.ctx as unknown as { on(event: string, fn: unknown, options: { prepend: boolean }): () => void }
   // First in line, so it sees what the gates after it decided.

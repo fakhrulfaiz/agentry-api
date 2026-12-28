@@ -42,6 +42,7 @@ export const AGENTS_API_GUIDANCE_TEXT = [
   'Do not search the whole filesystem (`/`, `/mnt`, or a home-wide `find`); stay inside the workspace.',
   "For office files (docx, pptx, xlsx), use the matching office skill's own scripts instead of looking for Python or Node libraries.",
   'When a task creates more than one file, put them in one folder named for the task (for example `sales-report/`), not loose in the workspace root, unless the user names a place or the files belong in an existing project\'s structure. The folder stays in the workspace, so later chats can find and reuse it; mention the folder in your answer.',
+  'When you make something to look at (a web page, a picture, a document), show it in the same answer: with `show_app` when you have it, or hand over the file with `present`. An HTML file you hand over shows as a page in the chat. Never start a web server to show something, as the person cannot open an address on this machine, and publish only when they ask to put it online.',
 ].join('\n')
 
 /**

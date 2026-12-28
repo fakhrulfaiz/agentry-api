@@ -17,6 +17,7 @@ import { SANDBOX_ACP, sandboxAdapter, sandboxSpawn, type SandboxAcpAdapter } fro
 import { readKey } from './keys.ts'
 import { type CodingAdapter, type CodingToolId, type PlanWindow, type RunIo, type RunOutcome, type RunUsage } from './adapter.ts'
 import { BRIDGE_NAME, type AgentryCall } from './agentry-tools.ts'
+import { pagesOf } from './pages.ts'
 import { TOOLS_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
 import { gitEnv } from './git-identity.ts'
 import { codingHost, type CodingHost } from './host.ts'
@@ -631,12 +632,14 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         const aborted = abort.signal.aborted && !timedOut
         const failed = !outcome.ok
         const reason = failed ? explainFailure(adapter.name, { signedIn: credential !== undefined, timedOut, timeoutMs: host.timeoutMs, aborted, exitCode, ...(outcome.detail === undefined ? {} : { detail: outcome.detail }) }) : undefined
+        const pages = pagesOf(steps, request.cwd)
         const closed: ExternalRun = {
           ...run,
           status: outcome.ok ? 'completed' : aborted ? 'cancelled' : 'failed',
           closed_at: now(),
           steps: [...steps],
           ...(changed.length === 0 ? {} : { changes: changed }),
+          ...(pages.length === 0 ? {} : { pages }),
           ...(reason === undefined ? {} : { error: reason }),
           ...(failed && !aborted ? { failure: timedOut ? 'timeout' as const : outcome.failure === undefined || outcome.failure === 'old_program' ? 'other' as const : outcome.failure } : {}),
           ...(usage === undefined ? {} : { usage }),

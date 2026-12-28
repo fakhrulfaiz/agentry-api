@@ -4,6 +4,7 @@
  * frame. Calling again with the same `app_id` replaces the earlier version. The tool only checks and echoes.
  * The arguments are also forwarded live while the model writes them (`history/tool-stream.ts`).
  */
+import { BRAIN_CALL } from './coding/agentry-tools.ts'
 import { deckSlides, editDeck, isBlankDeck, parseStoredDeck } from './deck-model.ts'
 import { DocError, docBlocks, editDoc, isBlankDoc, parseStoredDoc } from './doc-model.ts'
 import { randomBytes } from 'node:crypto'
@@ -281,7 +282,7 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
    * Keep the changed app. A sheet or a large app is not sent back: the result limit would cut it, losing the change,
    * and it spends the model's context.
    */
-  const save = async (shown: ShownApp | undefined, before: AppEditRow | undefined, app: NonNullable<ReturnType<typeof appOf>>, html: string): Promise<Record<string, unknown>> => {
+  const save = async (shown: ShownApp | undefined, before: AppEditRow | undefined, app: Pick<NonNullable<ReturnType<typeof appOf>>, 'app_id' | 'title' | 'kind'>, html: string): Promise<Record<string, unknown>> => {
     const createdAtMs = Math.max(Date.now(), (shown?.shown_ms ?? 0) + 1, (before?.createdAtMs ?? 0) + 1)
     await edits!.store.appEdits.put({ owner: edits!.owner, sessionId: edits!.sessionId, appId: app.app_id, title: app.title, kind: app.kind, html, createdAtMs })
     read.set(app.app_id, createdAtMs)
@@ -308,8 +309,15 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
       schema: { type: 'object' },
       render: (_args: unknown, value: unknown) => [{ type: 'text' as const, text: JSON.stringify(value) }],
     },
-    async execute(args: unknown) {
+    async execute(args: unknown, exec?: { callId?: unknown }) {
       const result = run(await replacing((args ?? {}) as Args))
+      // The log has no line of a call by an agent brain, so its app is kept as a saved one: the chat, the canvas and Publish read it there.
+      if (edits !== undefined && String(exec?.callId ?? '').startsWith(BRAIN_CALL)) {
+        const { shown, edit } = await lookup(result.app_id)
+        const given = (args as { html: string }).html
+        const html = result.kind === 'doc' ? storedDoc(given) : result.kind === 'deck' ? storedDeck(given) : given
+        await save(shown, edit, { app_id: result.app_id, title: String(result.title), kind: result.kind }, html)
+      }
       partial.delete(result.app_id)
       covered.set(result.app_id, Date.now())
       own.set(result.app_id, { appId: result.app_id, title: String(result.title), kind: result.kind, at: Date.now() })
