@@ -22,6 +22,8 @@ export interface TurnRecord {
   undo: UndoState
   /** Listed changes that are never put back. */
   skip?: string[]
+  /** Written after the answer had ended, before it was recorded: somebody else's work, which only a forced Undo takes away. */
+  late?: string[]
   /** While undone: the folder just before the Undo, and after it. */
   undone?: { from: string; to: string } | undefined
 }
@@ -96,6 +98,8 @@ interface OpenTurn {
 }
 
 interface SessionState {
+  /** When the last file that an ended answer still wrote was there. */
+  heldUntil?: number
   chain: Promise<unknown>
   open?: OpenTurn | undefined
   /** An Undo or Redo is running: a turn's tools wait for all of it. */
@@ -231,7 +235,10 @@ export class ChangesRecorder {
   /** Queues a wait for `work` (a file still being written, such as a browser recording) before the next recording. */
   hold(sessionId: string, work: Promise<unknown>): void {
     if (!this.sessions.has(sessionId)) return
-    void this.enqueue(sessionId, async () => { await work.catch(() => {}) })
+    void this.enqueue(sessionId, async () => {
+      await work.catch(() => {})
+      this.state(sessionId).heldUntil = Date.now()
+    })
   }
 
   /** The open turn ended: record the folder again and keep a summary when anything changed. */
@@ -240,6 +247,7 @@ export class ChangesRecorder {
     const open = state?.open
     if (state === undefined || open === undefined) return
     state.open = undefined
+    const endedAt = Date.now()
     void this.enqueue(sessionId, async () => {
       const { shadow, before } = open
       if (shadow === undefined || before === undefined || open.late === true) return
@@ -260,10 +268,12 @@ export class ChangesRecorder {
         || (!shadow.keepsLinks && (entry.oldMode === LINK || entry.newMode === LINK))).map(entry => entry.path)
       // A name that is not text cannot be handed back to git as it was.
       const can = !partial && open.partial !== true && open.shared !== true && changed.length > skip.length && !changed.some(entry => entry.path.includes('\uFFFD'))
+      const late = await shadow.writtenSince?.(changed.filter(entry => entry.newMode !== ABSENT && !skip.includes(entry.path)).map(entry => entry.path), Math.max(endedAt, state.heldUntil ?? 0)) ?? []
       const data = await this.data(sessionId)
       data.turns[open.turnId] = {
         place: shadow.place, dir: shadow.dir, before, after, at: this.now(), undo: can ? 'ready' : null,
         ...(skip.length === 0 ? {} : { skip }),
+        ...(late.length === 0 ? {} : { late }),
         summary: {
           turn: open.turn,
           files: entries.slice(0, this.maxFiles).map(entry => ({ path: entry.path, display: entry.path, added: entry.added, deleted: entry.deleted, ...(entry.binary ? { binary: true as const } : {}) })),
@@ -457,6 +467,7 @@ export class ChangesRecorder {
       const changedSince = new Set<string>()
       const newer = new Map<string, string>()
       for (const step of steps) {
+        if (direction === 'undo') for (const path of step.record.late ?? []) changedSince.add(path)
         const after = new Map<string, Set<string>>()
         for (const path of step.paths) {
           const next = newer.get(path) ?? current

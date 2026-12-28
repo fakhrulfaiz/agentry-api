@@ -173,6 +173,13 @@ export async function hostShadow(undoDir: string, sessionId: string, folder: str
       return { tree, partial: added.code !== 0 }
     },
     git: call,
+    async writtenSince(paths, ms) {
+      const times = await Promise.all(paths.map(async (path) => {
+        const info = await lstat(join(dir, path)).catch(() => undefined)
+        return info === undefined ? 0 : Math.max(info.mtimeMs, info.ctimeMs)
+      }))
+      return paths.filter((_, at) => times[at]! > ms)
+    },
     async keepModes(paths) {
       const before = await Promise.all(paths.map(async (path) => {
         const info = await lstat(join(dir, path)).catch(() => undefined)
