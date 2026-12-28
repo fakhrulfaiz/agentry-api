@@ -930,13 +930,13 @@ paths:
       - $ref: "#/components/parameters/OpenAIBeta"
     get:
       summary: List the owner's kanban cards
-      description: "Extension. Query: `status`, `assignee`, `include_archived=true`. `{ object: list, data: KanbanCard[] }`, oldest first."
+      description: "Extension. Query: `status`, `assignee`, `label`, `q` (every word must be in the title, text, labels, comments or results), `include_archived=true`. `{ object: list, data: KanbanCard[] }`, oldest first."
       tags: [Agents]
       responses:
         "200": { description: The cards. }
     post:
       summary: Create a kanban card
-      description: "Extension. `{ title, body?, priority?, assignee? (a saved agent id), coding? ({ tool, environment_id }: a coding tool and one of the owner's sandboxes, or null), parents? (card ids), status? (triage, todo or ready) }`. A card made Ready starts at once. Every card answer carries `needs_you`: true while a running card's chat waits for the owner (an approval or a question). A card has an `assignee` or `coding`, not both. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`, `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`. Every card carries `coding` (`{ tool, environment_id }` or null) and `waiting_for` (the name of the sandbox a Ready coding card waits for while it is busy, else null); a run may carry `external_run_id`, `coding`, `changes` (`{ path, added, removed }[]`), `failure` (`limit`, `signed_out`, `lost_session`, `timeout`, `other`) and `sent_back`."
+      description: "Extension. `{ title, body?, priority?, labels? (at most 10, of at most 30 characters), due_on? (a day, YYYY-MM-DD, or null; between cards of one priority the earlier day starts first), assignee? (a saved agent id), coding? ({ tool, environment_id }: a coding tool and one of the owner's sandboxes, or null), parents? (card ids), status? (triage, todo or ready) }`. A card made Ready starts at once. Every card answer carries `needs_you`: true while a running card's chat waits for the owner (an approval or a question). A card has an `assignee` or `coding`, not both. 400 `parent_missing`, `parent_cycle`, `parent_duplicate`, `assignee_missing`, `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`. Every card carries `coding` (`{ tool, environment_id }` or null) and `waiting_for` (the name of the sandbox a Ready coding card waits for while it is busy, else null); a run may carry `external_run_id`, `coding`, `changes` (`{ path, added, removed }[]`), `failure` (`limit`, `signed_out`, `lost_session`, `timeout`, `other`) and `sent_back`."
       tags: [Agents]
       responses:
         "201": { description: The new card. }
@@ -952,7 +952,7 @@ paths:
         "404": { description: Missing or another owner's. }
     post:
       summary: Edit a kanban card
-      description: "Extension. Any of `title`, `body`, `priority`, `assignee`, `coding`, `parents`, plus the required `revision`. Changing `coding` clears `waiting_for`, and a different tool or sandbox starts a new coding session. 400 `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`; 409 `stale_revision` when the card changed."
+      description: "Extension. Any of `title`, `body`, `priority`, `labels` (replaces all), `due_on`, `assignee`, `coding`, `parents`, plus the required `revision`. Changing `coding` clears `waiting_for`, and a different tool or sandbox starts a new coding session. 400 `coding_and_assignee`, `coding_tool_unknown`, `sandbox_not_found`; 409 `stale_revision` when the card changed."
       tags: [Agents]
       responses:
         "200": { description: The card. }

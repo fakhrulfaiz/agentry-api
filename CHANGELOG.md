@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: **Kanban labels, due days and search.** A card takes `labels` and `due_on` (a day); `GET /agents/kanban/cards` takes `label` and `q`. Between cards of the same priority the one due first starts first. The board's tools have them too.
 - 2026-12-28: An approval whose text a tool had shortened now ends in "…", so it is clear that there is more.
 - 2026-12-28: **Answer from the notification.** A browser's push message carries buttons (Approve and Deny, up to two choices of a question, a problem's first two actions), and `POST /agents/notifications/press { value }` does what was pressed for the signed-in owner. Nothing approves or answers a text that was cut. New setting `buttons`, on by default. [Note](docs/changes/2026-12-28-notification-buttons.md).
 - 2026-12-28: **Go back in a chat.** `agent.session.input.message` takes `rewind` `{ item_id, restore_files, force }`: what came after that message of yours is taken out of the agent's memory, its items and turns are marked `taken_back`, and the files the taken-back answers changed can go back with it. `GET /agents/sessions/{id}/rewind` says what it would take; bot chats have the same under `/rooms`. A chat summarised past that message, a running one and an outside agent's cannot. [Note](docs/changes/2026-12-28-rewind.md).

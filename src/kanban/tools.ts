@@ -9,11 +9,14 @@ const FIELDS = {
   assignee: { type: ['string', 'null'], description: 'Id of the saved agent or bot that works on it (list_assignees); null for nobody' },
   parents: { type: 'array', items: { type: 'string' }, description: 'Ids of cards that must be done first; their summaries are handed on' },
   priority: { type: 'integer', description: 'Higher goes first; default 0' },
+  labels: { type: 'array', items: { type: 'string' }, description: 'Short words to group cards by; use the ones on the board where they fit. Replaces all labels of the card' },
+  due_on: { type: ['string', 'null'], description: 'The day it should be done, YYYY-MM-DD; null for none. It does not start the card' },
 }
 
 /** A card without its long parts. */
 const brief = (card: KanbanCard & { needs_you?: boolean }) => ({
   id: card.id, title: card.title, status: card.status, assignee: card.assignee, ...(card.coding ? { coding: card.coding } : {}),
+  ...(card.labels?.length ? { labels: card.labels } : {}), ...(card.due_on ? { due_on: card.due_on } : {}),
   ...(card.parents.length > 0 ? { parents: card.parents } : {}), ...(card.needs_you === true ? { needs_you: true } : {}),
   ...(card.blocked_reason === null ? {} : { blocked_reason: card.blocked_reason }), ...(card.runs.at(-1)?.summary ? { summary: card.runs.at(-1)!.summary } : {}),
 })
@@ -35,7 +38,10 @@ export const KANBAN_BOARD: OnDemandTool = {
   description: 'The user\'s Kanban board: cards that saved agents, bots, Claude Code or Codex work on by themselves.',
   guide: 'A card runs by itself once it is "ready" and has someone to do it; "todo" waits for the cards it depends on. Split a big job into cards that each have one outcome, and join them with parents. The board is at /kanban.',
   tools: {
-    list_cards: { description: 'The cards, newest work included; archived ones only when asked for.', properties: { status: text('Only this status: triage, todo, scheduled, ready, running, blocked, review, done, archived') }, reads: true, run: async ({ status }, call) => (await ok(call, 'GET', `/agents/kanban/cards${status === undefined ? '' : `?status=${encodeURIComponent(String(status))}`}`)).data.map(brief) },
+    list_cards: { description: 'The cards, newest work included; archived ones only when asked for.', properties: { status: text('Only this status: triage, todo, scheduled, ready, running, blocked, review, done, archived'), label: text('Only cards with this label'), search: text('Only cards with all these words in their title, text, labels, comments or results') }, reads: true, run: async ({ status, label, search }, call) => {
+      const asked = new URLSearchParams(Object.entries({ status, label, q: search }).filter(([, value]) => value !== undefined).map(([key, value]) => [key, String(value)]))
+      return (await ok(call, 'GET', `/agents/kanban/cards${asked.size === 0 ? '' : `?${asked.toString()}`}`)).data.map(brief)
+    } },
     get_card: { description: 'One card with its text, comments and runs.', properties: CARD, required: ['card_id'], reads: true, run: ({ card_id }, call) => ok(call, 'GET', at(card_id)) },
     list_assignees: {
       description: 'Who can work on a card: saved agents, bots and the user\'s sandboxes (for a coding card).',

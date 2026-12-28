@@ -6,7 +6,7 @@
 import type { OwnerId } from '../auth/authenticator.ts'
 import { pausedBotName } from '../bot-records.ts'
 import type { Store } from '../store/store.ts'
-import { FAILURE_LIMIT, KanbanError, type KanbanCard } from './card.ts'
+import { byUrgency, FAILURE_LIMIT, KanbanError, type KanbanCard } from './card.ts'
 import { codingTask, continuedRun, keepsRun, readyOrWait, settleCoding, type CodingCardDeps, type CodingCardResult } from './coding.ts'
 import type { OwnerLock } from './lock.ts'
 import { moveCard } from './machine.ts'
@@ -157,7 +157,7 @@ export class KanbanDispatcher {
     const sandboxes = new Set(cards.filter(c => c.status === 'running' && (c.coding ?? null) !== null).map(c => c.coding!.environment_id))
     const ready = cards
       .filter(c => c.status === 'ready' && !skip.has(c.id) && (c.assignee !== null || (c.coding ?? null) !== null))
-      .sort((a, b) => b.priority - a.priority || a.created_at - b.created_at)
+      .sort(byUrgency)
     const claimed: { card: KanbanCard; parents: KanbanCard[]; runId: string }[] = []
     for (let card of ready) {
       const coding = card.coding ?? null
