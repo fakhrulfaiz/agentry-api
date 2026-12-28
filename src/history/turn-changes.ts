@@ -28,6 +28,9 @@ export interface ChangesSummary {
   deleted: number
 }
 
+/** Whether a turn's files can be put back (`ready`), were put back (`undone`), or cannot be (`null`). */
+export type UndoState = 'ready' | 'undone' | null
+
 export interface DiffHunk {
   oldStart: number
   oldLines: number
@@ -68,6 +71,7 @@ export interface TurnChanges {
   /** Changed files outside the workspace; counted, never listed. */
   outside: number
   files: TurnChangesFile[]
+  undo: UndoState
 }
 
 export interface TurnChange {
@@ -115,9 +119,9 @@ export function turnIds(events: readonly SessionEvent[]): Set<string> {
  * @param summary - the recorder's summary, or `undefined` when there is none (never recorded, or lost on restart).
  * @returns the wire summary; outside files are counted, not listed.
  */
-export function toWireSummary(turnId: string, summary: ChangesSummary | undefined): TurnChanges {
+export function toWireSummary(turnId: string, summary: ChangesSummary | undefined, undo: UndoState = null): TurnChanges {
   if (summary === undefined) {
-    return { object: 'agent.session.turn.changes', turn_id: turnId, available: false, total: 0, added: 0, deleted: 0, outside: 0, files: [] }
+    return { object: 'agent.session.turn.changes', turn_id: turnId, available: false, total: 0, added: 0, deleted: 0, outside: 0, files: [], undo: null }
   }
   const files: TurnChangesFile[] = []
   let outside = 0
@@ -145,6 +149,7 @@ export function toWireSummary(turnId: string, summary: ChangesSummary | undefine
     deleted: Math.max(0, summary.deleted - outsideDeleted),
     outside,
     files,
+    undo,
   }
 }
 

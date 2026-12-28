@@ -8569,7 +8569,7 @@ paths:
       - $ref: "#/components/parameters/SessionId"
     get:
       summary: List turns that changed workspace files
-      description: "Turns with a recorded summary, newest first. Local chats use the Host's workspace-changes recorder (git snapshots when the workspace is a repository, otherwise file-tool edits); sandbox chats use a shadow git repository inside the sandbox. Summaries are kept in memory only."
+      description: "Turns with a recorded summary, newest first. The API records a chat's folder in a shadow git repository (on this machine under `<DSH home>/agentry/undo`, in a sandbox chat inside the sandbox). For a chat on this machine whose turn it does not have (no git, a folder too big to copy, an older turn) the Host's workspace-changes recorder answers. Kept 14 days and across restarts on this machine; a sandbox chat's are kept in memory only."
       tags:
         - Sessions
       responses:
@@ -8624,7 +8624,7 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [object, turn_id, available, total, added, deleted, outside, files]
+                required: [object, turn_id, available, total, added, deleted, outside, files, undo]
                 properties:
                   object:
                     type: string
@@ -8633,7 +8633,7 @@ paths:
                     type: string
                   available:
                     type: boolean
-                    description: "False when nothing was recorded for the turn or the summary is gone (summaries are kept in memory only, so an API restart loses them)."
+                    description: "False when nothing was recorded for the turn or the summary is gone."
                   total:
                     type: integer
                     description: "Changed files inside the workspace, including any beyond the 500 listed."
@@ -8644,6 +8644,10 @@ paths:
                   outside:
                     type: integer
                     description: "Changed files outside the workspace: counted, never listed or served."
+                  undo:
+                    type: [string, "null"]
+                    enum: [ready, undone, null]
+                    description: "Extension. `ready`: the turn's files can be put back. `undone`: they were; they can be brought back with `redo`. `null`: neither."
                   files:
                     type: array
                     items:
@@ -8671,6 +8675,174 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/turns/{turn_id}/changes/undo:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - $ref: "#/components/parameters/TurnId"
+    post:
+      summary: Put back the files a turn changed
+      description: "Extension. Every file the turn changed gets the bytes it had when the turn started: a new one is removed, a deleted one comes back. Nothing else is touched, and never a repository inside the folder. A file that changed since is not overwritten unless `force` is true; without it nothing at all changes. The agent hears of it with the next message. 409 `turn_running` while the chat or an agent beside it works; 409 `files_changed` with `error.files` (their names); 409 `restore_blocked` when a file that is not in the copy is in the way; 404 when the turn cannot be put back or the copies are gone."
+      tags:
+        - Sessions
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force:
+                  type: boolean
+                  description: "Also the files that changed since."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, turn_id, available, total, added, deleted, outside, files, undo]
+                properties:
+                  object:
+                    type: string
+                    enum: [agent.session.turn.changes]
+                  turn_id:
+                    type: string
+                  available:
+                    type: boolean
+                    description: "False when nothing was recorded for the turn or the summary is gone."
+                  total:
+                    type: integer
+                    description: "Changed files inside the workspace, including any beyond the 500 listed."
+                  added:
+                    type: integer
+                  deleted:
+                    type: integer
+                  outside:
+                    type: integer
+                    description: "Changed files outside the workspace: counted, never listed or served."
+                  undo:
+                    type: [string, "null"]
+                    enum: [ready, undone, null]
+                    description: "Extension. `ready`: the turn's files can be put back. `undone`: they were; they can be brought back with `redo`. `null`: neither."
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, path, display, added, deleted]
+                      properties:
+                        index:
+                          type: integer
+                          description: "The file's index for the diff route."
+                        path:
+                          type: string
+                        display:
+                          type: string
+                        added:
+                          type: integer
+                        deleted:
+                          type: integer
+                        binary:
+                          type: boolean
+                        oversized:
+                          type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/sessions/{session_id}/turns/{turn_id}/changes/redo:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+      - $ref: "#/components/parameters/TurnId"
+    post:
+      summary: Bring back what Undo took
+      description: "Extension. Puts the files back as they were just before the Undo, by the same rules. 409 `turn_running` while the chat or an agent beside it works; 409 `files_changed` with `error.files` (their names); 409 `restore_blocked` when a file that is not in the copy is in the way; 404 when the turn cannot be put back or the copies are gone."
+      tags:
+        - Sessions
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                force:
+                  type: boolean
+                  description: "Also the files that changed since."
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [object, turn_id, available, total, added, deleted, outside, files, undo]
+                properties:
+                  object:
+                    type: string
+                    enum: [agent.session.turn.changes]
+                  turn_id:
+                    type: string
+                  available:
+                    type: boolean
+                    description: "False when nothing was recorded for the turn or the summary is gone."
+                  total:
+                    type: integer
+                    description: "Changed files inside the workspace, including any beyond the 500 listed."
+                  added:
+                    type: integer
+                  deleted:
+                    type: integer
+                  outside:
+                    type: integer
+                    description: "Changed files outside the workspace: counted, never listed or served."
+                  undo:
+                    type: [string, "null"]
+                    enum: [ready, undone, null]
+                    description: "Extension. `ready`: the turn's files can be put back. `undone`: they were; they can be brought back with `redo`. `null`: neither."
+                  files:
+                    type: array
+                    items:
+                      type: object
+                      required: [index, path, display, added, deleted]
+                      properties:
+                        index:
+                          type: integer
+                          description: "The file's index for the diff route."
+                        path:
+                          type: string
+                        display:
+                          type: string
+                        added:
+                          type: integer
+                        deleted:
+                          type: integer
+                        binary:
+                          type: boolean
+                        oversized:
+                          type: boolean
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/turns/{turn_id}/changes/{index}:
@@ -10447,7 +10619,7 @@ components:
           schema:
             $ref: "#/components/schemas/ErrorResponse"
     Conflict:
-      description: "`session_setting_not_live` (model or effort change not applicable), `session_not_resumable`, `session_setup_failed` (the agent setup of a new session failed), `file_attached` (delete of an attached file), `file_already_attached`, `uploads_unsafe` (the workspace `uploads` entry is a symlink or not a directory), `memory_full` (an agent's notes are full), `no_patch_pending` (no learned-skill correction waits for review), or `skill_locked` (a learned skill is locked)."
+      description: "`session_setting_not_live` (model or effort change not applicable), `session_not_resumable`, `session_setup_failed` (the agent setup of a new session failed), `file_attached` (delete of an attached file), `file_already_attached`, `uploads_unsafe` (the workspace `uploads` entry is a symlink or not a directory), `memory_full` (an agent's notes are full), `no_patch_pending` (no learned-skill correction waits for review), `skill_locked` (a learned skill is locked), or `turn_running`, `files_changed` or `restore_blocked` (putting back a turn's files)."
       content:
         application/json:
           schema:

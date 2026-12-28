@@ -185,6 +185,8 @@ export interface GatewayOptions {
   officeToPdf?: () => OfficeToPdfLike | undefined
   /** DSH's workspace-changes service when the profile provides one, read at call time (absent: local chats list no changes). */
   workspaceChanges?: () => WorkspaceChangesLike | undefined
+  /** `<DSH home>/agentry/undo`: the copies that let a person put back what an answer changed on this machine. */
+  undoDir?: string
   /** DSH's background job registry (`ctx.jobs`), read at call time. */
   jobs?: () => JobRegistryLike | undefined
   /** Whether the self-learning plugin is loaded and enabled (`GET /agents/learning`); absent means no. */

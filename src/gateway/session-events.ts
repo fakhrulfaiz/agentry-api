@@ -7,7 +7,7 @@
 import { noteTyped } from '../computers/link.ts'
 import { refreshCanvasNote } from '../mount-show-app.ts'
 import { settleCodingCalls } from '../coding/runs.ts'
-import { NOTE_FLAG } from '../coding/note-block.ts'
+import { HEARD_FLAG, NOTE_FLAG } from '../coding/note-block.ts'
 import { codingHost } from '../coding/host.ts'
 import { takeNote } from '../coding/notes.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -74,7 +74,7 @@ export class SessionEvents {
   /** Per session, the message requests still waiting for its agent; a cancel marks them, and they are then refused. */
   readonly #waiting = new Map<string, Set<{ cancelled: boolean }>>()
 
-  constructor(private readonly host: Pick<GatewayHost, 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'changes' | 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -556,6 +556,11 @@ export class SessionEvents {
       this.host.ctx.logger.warn(`agents-api: could not read the coding note of ${sessionId}: ${errorMessage(error)}`)
       return undefined
     })
+    // So does what the person did with the files of an answer (Undo, Redo).
+    const heard = await this.host.changes.takeHeard(sessionId).catch((error: unknown) => {
+      this.host.ctx.logger.warn(`agents-api: could not read what was undone in ${sessionId}: ${errorMessage(error)}`)
+      return undefined
+    })
     // The model is told what is on the canvas before each new turn of a chat that already has some.
     if ((this.host.sessionRegistry.get(sessionId)?.projector.turns.length ?? 0) > 0) {
       await refreshCanvasNote(sessionId).catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not read the canvas of ${sessionId}: ${errorMessage(error)}`) })
@@ -568,6 +573,7 @@ export class SessionEvents {
           content: [
             // Our own block, first and flagged: the item list hides it, and a typed tag is never taken for it.
             ...(note === undefined ? [] : [{ type: 'text' as const, text: note.text, [NOTE_FLAG]: true }]),
+            ...(heard === undefined ? [] : [{ type: 'text' as const, text: heard.text, [HEARD_FLAG]: true }]),
             ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
             ...(attached === undefined ? [] : [...attached.blocks, { type: 'text' as const, text: attached.note }]),
           ],
@@ -587,7 +593,7 @@ export class SessionEvents {
         })
         return
       }
-      void Promise.all([attached?.commit(), note?.commit().catch(() => undefined)]).then(() => {
+      void Promise.all([attached?.commit(), note?.commit().catch(() => undefined), heard?.commit().catch(() => undefined)]).then(() => {
         resolve()
       })
     })

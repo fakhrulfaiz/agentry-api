@@ -6,6 +6,7 @@
  * Two rules keep this from taking anything else: only `<workspaces>/<owner>/<session id>` and a folder named after the
  * session are ever removed, and a working folder that another session works in stays.
  */
+import { removeHostShadow } from '../history/host-shadow.ts'
 import { lstat, opendir, readdir, rm, rmdir } from 'node:fs/promises'
 import { basename, dirname, join, sep } from 'node:path'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -63,11 +64,11 @@ export async function sizeOf(path: string): Promise<{ bytes: number; files: numb
 }
 
 export class SessionFiles {
-  readonly #options: { logs: () => SessionLogs | undefined; workspacesRoot: string; warn: (message: string) => void }
+  readonly #options: { logs: () => SessionLogs | undefined; workspacesRoot: string; undoDir?: string; warn: (message: string) => void }
   #waiting: Array<{ owner: OwnerId; id: string }> = []
   #running: Promise<void> | undefined
 
-  constructor(options: { logs: () => SessionLogs | undefined; workspacesRoot: string; warn: (message: string) => void }) {
+  constructor(options: { logs: () => SessionLogs | undefined; workspacesRoot: string; undoDir?: string; warn: (message: string) => void }) {
     this.#options = options
   }
 
@@ -144,6 +145,7 @@ export class SessionFiles {
         const shared = entries.some(entry => !gone.has(entry.root) && entry.cwd !== undefined && within(folder, entry.cwd))
         if (!shared) await rm(folder, { recursive: true, force: true, maxRetries: 3 })
         await rm(roomState(this.#options.workspacesRoot, id), { recursive: true, force: true, maxRetries: 3 })
+        if (this.#options.undoDir !== undefined) await removeHostShadow(this.#options.undoDir, id)
         for (const entry of entries) if (entry.root === id) await this.#removeLog(entry, id)
       } catch (error: unknown) {
         failed += 1

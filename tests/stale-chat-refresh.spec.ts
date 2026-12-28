@@ -25,7 +25,7 @@ async function world(over: { current?: string; status?: string; agent?: string; 
   const registry = new Map([['sess_1', { projector: { status: over.status ?? 'idle' } }]])
   const routes = new SessionRoutes({
     ctx: { agents: { get: () => undefined }, logger: { warn: vi.fn() }, get: () => undefined },
-    setups: new Map(), setupFailures: new Map(), connectWatcher: { stop: vi.fn() }, browserRecorder: { forget: vi.fn() }, sandboxChanges: { forget: vi.fn() },
+    setups: new Map(), setupFailures: new Map(), connectWatcher: { stop: vi.fn() }, browserRecorder: { forget: vi.fn() }, changes: { forget: vi.fn(), abandon: vi.fn() },
     approvals: { cancelAll: vi.fn() }, pendingBySession: new Map(),
     handles: new Map([['sess_1', { dispose, agent: { status: over.agent ?? 'idle' } }]]),
     sessionRegistry: { get: (id: string) => registry.get(id), unload: (id: string) => { registry.delete(id) } },

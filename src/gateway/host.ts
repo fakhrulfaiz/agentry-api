@@ -46,7 +46,7 @@ import { SessionRegistry } from '../session-registry.ts'
 import { type ProjectionBase } from '../history/projector.ts'
 import type { SessionHistory } from '../history/session-history.ts'
 import type { ArtifactS3Config } from '../artifacts.ts'
-import { SandboxChanges } from '../history/sandbox-changes.ts'
+import type { ChangesRecorder } from '../history/changes-recorder.ts'
 import { type SdkEnvironment } from '../environment/environment-compat.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { SandboxRegistry } from '../sandbox/registry.ts'
@@ -174,7 +174,7 @@ export interface GatewayHost {
   readonly requireSession: (res: ServerResponse, owner: OwnerId, sessionId: string) => Promise<SessionIndexRow | undefined>
   readonly resuming: Map<string, Promise<void>>
   readonly routeAcceptsImages: (agent: OAIAgent) => Promise<boolean>
-  readonly sandboxChanges: SandboxChanges
+  readonly changes: ChangesRecorder
   readonly sandboxEnvironmentOf: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined) => Promise<boolean>
   readonly sandboxFailure: (res: ServerResponse, e: unknown) => void
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>

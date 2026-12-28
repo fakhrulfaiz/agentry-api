@@ -52,7 +52,7 @@ export class ArtifactRoutes {
   /** Copies still being made, so shutdown and tests can wait for them. */
   private readonly keeping = new Set<Promise<void>>()
 
-  constructor(private readonly host: Pick<GatewayHost, 'appsCache' | 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'publish' | 'requireSession' | 'sandboxChanges' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'appsCache' | 'artifacts' | 'ctx' | 'deliverablesCache' | 'keptFiles' | 'history' | 'publish' | 'requireSession' | 'changes' | 'sandboxOfSession' | 'sessionRegistry' | 'store' | 'watchHub'>) {}
 
   /**
    * The agent handed files over: copy them aside, in the background, so they outlive the
@@ -456,11 +456,11 @@ export class ArtifactRoutes {
   }
 
   /**
-   * Resolves once the session's queued sandbox snapshots settled, so a tool never races the turn-start snapshot.
+   * Resolves once the turn-start snapshot is made or given up, so a tool never races it.
    * @param sessionId - session id.
    */
   changesSettled(sessionId: string): Promise<void> {
-    return this.host.sandboxChanges.settled(sessionId)
+    return this.host.changes.ready(sessionId)
   }
 
   /** Where a sandbox session's git commands run; `undefined` for other sessions or when the lookup fails. */

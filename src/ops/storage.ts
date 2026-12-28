@@ -1,4 +1,5 @@
 /** Storage: what the owner's chats use, leftovers of deleted chats, and deleting old chats and workflow runs by itself. */
+import { hostRepository } from '../history/host-shadow.ts'
 import { statfs } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { OwnerId } from '../auth/authenticator.ts'
@@ -36,6 +37,8 @@ export interface StorageDeps {
   /** Folder with the kept copies of handed-over files; undefined when they are in S3. */
   keptRoot: string | undefined
   workspacesRoot: string
+  /** The copies behind Undo, counted with the chats' folders. */
+  undoDir?: string
   /** Chats a scheduled task delivers to or involves. */
   scheduledSessions: () => Promise<ReadonlySet<string>>
   /** Whether the chat works or waits right now, whatever its row says. */
@@ -117,6 +120,10 @@ export class StorageService {
       total.folders.bytes += bytes
       total.folders.count += 1
       add(id, bytes)
+      if (this.#deps.undoDir === undefined) continue
+      const copies = (await sizeOf(hostRepository(this.#deps.undoDir, id))).bytes
+      total.folders.bytes += copies
+      add(id, copies)
     }
     for (const entry of logs) {
       if (owners.get(entry.root) !== owner) continue

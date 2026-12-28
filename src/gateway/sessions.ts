@@ -37,7 +37,7 @@ import type { RecordTurnInput } from '../usage/service.ts'
 
 /** Listing, reading, updating and deleting sessions, and their status bookkeeping. */
 export class SessionRoutes {
-  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'projectContext' | 'brainPlace' | 'outdated' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'sandboxChanges' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'ops' | 'projectContext' | 'brainPlace' | 'outdated' | 'activeProject' | 'approvals' | 'attachedStore' | 'browserRecorder' | 'commandsApi' | 'connectWatcher' | 'ctx' | 'deleteEnvironmentsForSession' | 'appsCache' | 'deliverablesCache' | 'keptFiles' | 'ensureLive' | 'handles' | 'openDelegations' | 'pendingBySession' | 'changes' | 'schedule' | 'sessionRegistry' | 'setupFailures' | 'setups' | 'statusWrites' | 'store' | 'vault' | 'usage' | 'problems' | 'notifier' | 'replays' | 'agentOptionsFor' | 'defaultModelName' | 'outside' | 'chatBrains' | 'sandboxEnvironmentOf' | 'approvalLevels' | 'toolRoutes' | 'features'>) {}
 
   /** Newest first, from index rows only. `after` names the last session of the previous page. */
   async listSessions(res: ServerResponse, url: URL, owner: OwnerId): Promise<void> {
@@ -307,6 +307,7 @@ export class SessionRoutes {
     this.host.vault.clearTemp(sessionId)
     this.host.projectContext.forget(sessionId)
     await this.stopLiveAgent(sessionId)
+    this.host.changes.forget(sessionId)
     this.host.deliverablesCache.delete(sessionId)
     this.host.appsCache.delete(sessionId)
     // Its working folder and DSH's log of it, once nothing writes to them.
@@ -352,7 +353,7 @@ export class SessionRoutes {
     this.host.connectWatcher.stop(sessionId)
     browserPorts.releaseSession(sessionId)
     this.host.browserRecorder.forget(sessionId)
-    this.host.sandboxChanges.forget(sessionId)
+    this.host.changes.abandon(sessionId)
     this.host.approvals.cancelAll(sessionId)
     this.host.pendingBySession.get(sessionId)?.rejectAll(new Error(`Session "${sessionId}" was deleted`))
     this.host.pendingBySession.delete(sessionId)
@@ -458,13 +459,13 @@ export class SessionRoutes {
     // The projector clears its open turn on `turn/end`; capture it for the schedule hook first.
     const turnId = event.type === 'turn/end' ? this.host.sessionRegistry.getCurrentTurnId(sessionId) : undefined
     if ((event.type as string) === 'agent-preset/selected') this.host.commandsApi.invalidate()
-    if (event.type === 'turn/start') this.host.sandboxChanges.start(sessionId, `turn_${String(event.seq)}`)
+    if (event.type === 'turn/start') this.host.changes.start(sessionId, `turn_${String(event.seq)}`)
     else if (event.type === 'turn/end') {
       // A recording still running stops with the turn; the end snapshot waits for its file.
       this.host.replays.turnEnded(sessionId)
       const recording = this.host.browserRecorder.turnEnded(sessionId)
-      if (recording !== undefined) this.host.sandboxChanges.hold(sessionId, recording)
-      this.host.sandboxChanges.end(sessionId)
+      if (recording !== undefined) this.host.changes.hold(sessionId, recording)
+      this.host.changes.end(sessionId)
     }
     const step = this.host.sessionRegistry.apply(sessionId, event)
     if (step?.status) this.recordStatus(sessionId, step.status.status, step.status.error)

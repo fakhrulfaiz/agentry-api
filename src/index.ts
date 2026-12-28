@@ -778,6 +778,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     speech: () => ctx.get('speechToText') as unknown as SpeechLike | undefined,
     officeToPdf: () => ctx.get('officeKit') as OfficeToPdfLike | undefined,
     workspaceChanges: () => ctx.get('workspaceChanges') as WorkspaceChangesLike | undefined,
+    undoDir: join(process.env['DSH_HOME']?.trim() || join(homedir(), '.dsh'), 'agentry', 'undo'),
     jobs: () => ctx.get('jobs') as JobRegistryLike | undefined,
     learningAvailable: () => selfLearningAvailable(ctx),
     learningLimits: () => selfLearningLimits(ctx),
@@ -935,7 +936,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
 
   ctx.effect(() => {
     // Chats and workflow runs past the days their owner chose, and old log files.
-    const run = () => { void gateway.ops.sweep() }
+    const run = () => { void gateway.ops.sweep(); void gateway.sweepUndo() }
     const first = setTimeout(run, 300_000)
     const timer = setInterval(run, 3_600_000)
     first.unref()
@@ -984,7 +985,12 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     calls.record(typeof exec.callId === 'string' ? exec.callId : undefined, exec.name, exec.arguments)
     return next()
   }) as never, { prepend: true })
-  // A sandbox session's tools wait for its turn-start snapshot (src/history/sandbox-changes.ts), as DSH's recorder does for local ones.
+  // A chat's tools wait for its turn-start snapshot (src/history/changes-recorder.ts), as DSH's recorder does for its own.
+  // So does each model request: an agent that answers the chat itself (Claude Code, Codex) changes files inside one.
+  ctx.on('agent/request', (async (payload: { agent: { session: { id: unknown } } }, next: () => Promise<unknown>) => {
+    await gateway.changesSettled(String(payload.agent.session.id))
+    return next()
+  }) as never, { global: true })
   ctx.on('tools/pre-execute', (async (exec: { agent?: { session?: { id?: unknown } } }, next: () => Promise<unknown>) => {
     const id = exec.agent?.session?.id
     if (id !== undefined) await gateway.changesSettled(String(id))

@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: **Undo for files.** `POST …/turns/{turn_id}/changes/undo` puts the files an answer changed back as they were before it, and `…/redo` brings the answer's files again; `GET …/changes` says which is possible in `undo`. A file that changed since is named and left alone unless you say `force`. Works for a chat's own folder, a project's, a folder on This computer and a sandbox, also without git in the folder; the agent hears of it with your next message. Changed files of chats on this machine are now recorded by Agentry itself and survive a restart; the copies lie in `<DSH home>/agentry/undo` for 14 days, and a home folder or one over 20,000 files or 500 MB is not copied. [Note](docs/changes/2026-12-28-undo-files.md).
 - 2026-12-28: **Learning that keeps failing is no longer silent.** `GET /agents/{id}/learning` says so in `trouble` `{ failures, since, last, reason }`, and three failures in a row are a problem (`learning_failed`) in the Inbox and a notification. The next success closes it. Migration `0041`.
 - 2026-12-28: `GET /agents/{id}/learning` says how much the notes may hold: `note_limits` `{ user, work }`, in characters.
 - 2026-12-28: Fixed: learning failed every time for a model from OpenRouter (`deepseek/…`): the review went to the wrong provider. The learning activity now also says what the provider answered.
