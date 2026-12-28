@@ -5,6 +5,7 @@
  * - `GET /agents/sessions/:session_id/turns/:turn_id/changes`: one turn's files.
  * - `GET /agents/sessions/:session_id/turns/:turn_id/changes/:index`: one file's diff.
  * - `POST /agents/sessions/:session_id/turns/:turn_id/changes/undo` and `.../redo`: put the turn's files back, or back again.
+ *   Undo with `later` also puts back what the later answers changed.
  *
  * The API's own recorder (`changes-recorder.ts`) answers for the turns it has. For the others, a chat on this machine
  * reads DSH's `workspaceChanges` service (summaries announced by `workspace/changes` log events), which keeps them in
@@ -122,12 +123,18 @@ export class ChangesApi {
       badRequest(res, 'Field "force" must be a boolean')
       return
     }
+    if (body['later'] !== undefined && (typeof body['later'] !== 'boolean' || direction === 'redo')) {
+      badRequest(res, 'Field "later" must be a boolean, and only an Undo takes it')
+      return
+    }
     const events = await this.deps.events(sessionId)
     if (!turnIds(events).has(turnId)) {
       notFound(res, 'turn not found')
       return
     }
-    const result = await this.deps.recorder.restore(sessionId, turnId, direction, body['force'] === true, () => this.deps.isBusy(owner, sessionId))
+    const all = [...turnIds(events)]
+    const onwards = all.slice(all.indexOf(turnId))
+    const result = await this.deps.recorder.restore(sessionId, body['later'] === true ? onwards : turnId, direction, body['force'] === true, () => this.deps.isBusy(owner, sessionId))
     const refused = (code: string, message: string, more: object = {}): void => {
       json(res, 409, { error: { type: 'invalid_request_error', code, message, ...more } })
     }
@@ -135,7 +142,11 @@ export class ChangesApi {
       const source = await this.source(owner, sessionId, events, turnId)
       json(res, 200, toWireSummary(turnId, source.summary, source.undo))
     } else if (result.code === 'turn_running') refused(result.code, 'The chat is working. Try again when it is done.')
-    else if (result.code === 'files_changed') refused(result.code, 'Files changed again after this.', { files: result.files })
+    else if (result.code === 'files_changed') {
+      // When only later answers changed them, one Undo of them all is offered.
+      const answers = direction === 'undo' && body['later'] !== true ? await this.deps.recorder.onlyAnswers(sessionId, onwards) : 0
+      refused(result.code, 'Files changed again after this.', { files: result.files, ...(answers > 1 ? { answers } : {}) })
+    }
     else if (result.code === 'blocked') refused('restore_blocked', result.reason)
     else notFound(res, 'These changes can no longer be put back.')
   }

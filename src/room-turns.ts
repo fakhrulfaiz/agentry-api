@@ -560,7 +560,7 @@ export class RoomTurns implements RoomTurnsLike {
     // Only the newest page and screen count: the notes go before all the lines, so the prompt still ends with what was typed.
     // A slash command must stay first in its message.
     const text = `${lines[0]?.trimStart().startsWith('/') === true ? '' : messageNotes(sent.at(-1))}${lines.join('\n')}`
-    const files = sent.flatMap(message => (message.files ?? []).map(file => file.id))
+    const files = sent.flatMap(message => (message.files ?? []).filter(file => file.carried !== true).map(file => file.id))
     const botId = (await getRoom(this.#deps.store, owner, roomId))?.member_bot_ids[0]
     return { text: botId === undefined ? text : `${await this.#mentionNote(owner, botId, lines.at(-1) ?? '')}${text}`, files }
   }

@@ -2,7 +2,7 @@
  * Per-turn changed files, and putting them back. A chat's folder is recorded in a shadow repository (`changes-shadow.ts`)
  * when a turn starts and when it ends; what differs is what the answer changed. Undo puts exactly those files back as they
  * were at the start, Redo as they were just before the Undo, and neither touches a file that changed since without being
- * told to. Records of a chat on this machine are saved beside its repository; those of a sandbox chat live in memory.
+ * told to. Several answers can be undone at once (all from one on, or those a rewind takes back). Records of a chat on this machine are saved beside its repository; those of a sandbox chat live in memory.
  *
  * Everything about one chat runs one after the other in its queue. A failure logs one line and leaves the turn without a
  * summary.
@@ -29,9 +29,18 @@ export interface TurnRecord {
 /** What the agent has not heard yet, by turn. */
 type Heard = Record<string, { did: 'undone' | 'redone'; names: string[] }>
 
+/** What some answers changed and can still be put back. */
+export interface AnswerChanges {
+  files: Array<{ path: string; display: string; added: number; deleted: number }>
+  total: number
+  canRestore: boolean
+}
+
 export interface ChatRecords {
   turns: Record<string, TurnRecord>
   heard: Heard
+  /** The files were left as taken-back messages made them, and the agent has not heard of it. */
+  left?: true | undefined
   /** Turn numbers handed out to records (the wire does not use them). */
   counter: number
   /** The folder has been recorded before, so the next time is quick. */
@@ -95,6 +104,9 @@ interface SessionState {
   persistent?: boolean
   refusedUntil?: number
 }
+
+/** One answer's part of a restore: `source` is what its files become, `expected` how they are if nothing touched them since. */
+interface Step { turnId: string; record: TurnRecord; source: string; expected: string; paths: Set<string>; from: string; to: string }
 
 interface Entry { oldMode: string; newMode: string; oldId: string; newId: string; path: string }
 
@@ -325,18 +337,55 @@ export class ChangesRecorder {
     return { kind: 'text', path: file.path, display: file.display, before: parsed.before, after: parsed.after, hunks: parsed.hunks, coarse: false }
   }
 
+  /** The answers among `turnIds` whose files can still be put back, oldest first, with the folder's repository. */
+  private async restorable(sessionId: string, turnIds: readonly string[]): Promise<{ records: Array<[string, TurnRecord]>; shadow: Shadow | undefined }> {
+    const data = await this.data(sessionId)
+    const found = turnIds.flatMap((turnId): Array<[string, TurnRecord]> => {
+      const record = data.turns[turnId]
+      return record === undefined || record.undo !== 'ready' || this.now() - record.at > KEPT_MS ? [] : [[turnId, record]]
+    }).sort((a, b) => a[1].summary.turn - b[1].summary.turn)
+    const shadow = found.length === 0 ? undefined : await this.shadowOf(sessionId, found.at(-1)![1])
+    return { records: shadow === undefined ? found : found.filter(([, record]) => record.place === shadow.place && record.dir === shadow.dir), shadow }
+  }
+
+  /** @returns what the answers of these turns changed, without those already undone or without a copy. */
+  async changed(sessionId: string, turnIds: readonly string[]): Promise<AnswerChanges> {
+    await this.settled(sessionId)
+    const { records, shadow } = await this.restorable(sessionId, turnIds)
+    const files = new Map<string, AnswerChanges['files'][number]>()
+    for (const [, record] of records) {
+      for (const file of record.summary.files) {
+        if (record.skip?.includes(file.path) === true) continue
+        const known = files.get(file.path)
+        files.set(file.path, { path: file.path, display: file.display, added: (known?.added ?? 0) + file.added, deleted: (known?.deleted ?? 0) + file.deleted })
+      }
+    }
+    return { files: [...files.values()].sort((a, b) => (a.path < b.path ? -1 : 1)), total: files.size, canRestore: shadow !== undefined && files.size > 0 }
+  }
+
+  /** @returns how many answers one Undo of all of `turnIds` would cover when nobody else changed their files, else 0. */
+  async onlyAnswers(sessionId: string, turnIds: readonly string[]): Promise<number> {
+    return await this.enqueue(sessionId, async () => {
+      const result = await this.apply(sessionId, turnIds, { direction: 'undo', force: false, several: true, dry: true })
+      return result.ok ? (await this.restorable(sessionId, turnIds)).records.length : 0
+    }) ?? 0
+  }
+
   /**
    * Put a turn's files back (`undo`), or back again (`redo`). All or nothing.
+   * @param turns - one turn; several (undo only) puts back what they all changed, leaving out those that cannot be.
    * @param force - also the files that changed since.
    * @param isBusy - whether the chat works now.
    */
-  async restore(sessionId: string, turnId: string, direction: 'undo' | 'redo', force: boolean, isBusy: () => Promise<boolean>): Promise<RestoreResult> {
+  async restore(sessionId: string, turns: string | readonly string[], direction: 'undo' | 'redo', force: boolean, isBusy: () => Promise<boolean>): Promise<RestoreResult> {
     const state = this.state(sessionId)
     if (state.open !== undefined || await isBusy()) return { ok: false, code: 'turn_running' }
     let result: RestoreResult = { ok: false, code: 'blocked', reason: 'The files could not be put back.' }
     const job = this.enqueue(sessionId, async () => {
       try {
-        result = state.open !== undefined || await isBusy() ? { ok: false, code: 'turn_running' } : await this.apply(sessionId, turnId, direction, force)
+        const several = typeof turns !== 'string'
+        result = state.open !== undefined || await isBusy() ? { ok: false, code: 'turn_running' }
+          : await this.apply(sessionId, several ? turns : [turns], { direction, force, several })
       } catch (error: unknown) {
         if (error instanceof TooBigError) result = { ok: false, code: 'blocked', reason: 'The folder is too big now.' }
         throw error
@@ -348,18 +397,28 @@ export class ChangesRecorder {
     return result
   }
 
-  private async apply(sessionId: string, turnId: string, direction: 'undo' | 'redo', force: boolean): Promise<RestoreResult> {
+  private async apply(sessionId: string, turnIds: readonly string[], { direction, force, several, dry = false }: { direction: 'undo' | 'redo'; force: boolean; several: boolean; dry?: boolean }): Promise<RestoreResult> {
     const data = await this.data(sessionId)
-    const record = data.turns[turnId]
-    if (record === undefined || record.undo === null || this.now() - record.at > KEPT_MS) return { ok: false, code: 'gone' }
-    // Asked twice: it is as wanted already.
-    if (record.undo === (direction === 'undo' ? 'undone' : 'ready')) return { ok: true }
-    const shadow = await this.shadowOf(sessionId, record)
+    let records: Array<[string, TurnRecord]>
+    let shadow: Shadow | undefined
+    if (several) {
+      ({ records, shadow } = await this.restorable(sessionId, turnIds))
+      if (records.length === 0) return { ok: true }
+    } else {
+      const record = data.turns[turnIds[0]!]
+      if (record === undefined || record.undo === null || this.now() - record.at > KEPT_MS) return { ok: false, code: 'gone' }
+      // Asked twice: it is as wanted already.
+      if (record.undo === (direction === 'undo' ? 'undone' : 'ready')) return { ok: true }
+      records = [[turnIds[0]!, record]]
+      shadow = await this.shadowOf(sessionId, record)
+    }
     if (shadow === undefined) return { ok: false, code: 'gone' }
-    const [first, second] = direction === 'undo' ? [record.before, record.after] : [record.undone!.from, record.undone!.to]
-    for (const tree of [first, second]) if ((await shadow.git(['cat-file', '-e', tree])).code !== 0) return { ok: false, code: 'gone' }
-    // `source` is what the files become, `expected` how they are if nothing touched them since.
-    const [source, expected] = [first, second]
+    // Newest first.
+    const steps: Step[] = records.map(([turnId, record]): Step => {
+      const [source, expected] = direction === 'undo' ? [record.before, record.after] : [record.undone!.from, record.undone!.to]
+      return { turnId, record, source, expected, paths: new Set(), from: '', to: '' }
+    }).reverse()
+    for (const step of steps) for (const tree of [step.source, step.expected]) if ((await shadow.git(['cat-file', '-e', tree])).code !== 0) return { ok: false, code: 'gone' }
     const now = await shadow.snapshot()
     if (now.partial) return { ok: false, code: 'blocked', reason: 'A file in the folder could not be read.' }
     const current = now.tree
@@ -368,31 +427,56 @@ export class ChangesRecorder {
       if (out.code !== 0 || out.truncated) throw new Error(`diff-tree failed (exit ${String(out.code)})`)
       return parseRaw(out.stdout)
     }
-    const skip = new Set(record.skip ?? [])
-    const set = new Set((await diff(source, expected)).map(entry => entry.path).filter(path => !skip.has(path)))
-    const differs = (await diff(source, current)).filter(entry => set.has(entry.path) && entry.oldMode !== REPOSITORY && entry.newMode !== REPOSITORY)
-    const since = new Set((await diff(expected, current)).map(entry => entry.path))
-    if (!force) {
-      const folders = new Set([...set].flatMap(parents))
-      const conflicts = new Set(differs.map(entry => entry.path).filter(path => since.has(path)))
-      // A file that became a folder, or a folder that became a file, since.
-      for (const path of since) if (!set.has(path) && (folders.has(path) || parents(path).some(parent => set.has(parent)))) conflicts.add(path)
-      if (conflicts.size > 0) return { ok: false, code: 'files_changed', files: [...conflicts].sort() }
+    for (const step of steps) {
+      const skip = new Set(step.record.skip ?? [])
+      step.paths = new Set((await diff(step.source, step.expected)).map(entry => entry.path).filter(path => !skip.has(path)))
+    }
+    const build = async (args: string[], input?: string): Promise<string> => {
+      const out = await shadow.git(args, { index: 'restore', ...(input === undefined ? {} : { input }) })
+      if (out.code !== 0) throw new Error(`${args[0]!} failed: ${out.stderr.trim().slice(0, 200)}`)
+      return out.stdout.trim()
     }
     const zero = '0'.repeat(current.length)
-    // Removals first, so that a file can take a folder's place and the other way round.
-    const lines = [...differs].sort((a, b) => Number(a.oldMode !== ABSENT) - Number(b.oldMode !== ABSENT))
-      .map(entry => entry.oldMode === ABSENT ? `0 ${zero}\t${entry.path}\0` : `${entry.oldMode} ${entry.oldId}\t${entry.path}\0`)
     let target = current
-    if (lines.length > 0) {
-      const build = async (args: string[], input?: string): Promise<string> => {
-        const out = await shadow.git(args, { index: 'restore', ...(input === undefined ? {} : { input }) })
-        if (out.code !== 0) throw new Error(`${args[0]!} failed: ${out.stderr.trim().slice(0, 200)}`)
-        return out.stdout.trim()
+    for (const step of steps) {
+      step.from = target
+      const entries = (await diff(step.source, target)).filter(entry => step.paths.has(entry.path) && entry.oldMode !== REPOSITORY && entry.newMode !== REPOSITORY)
+      // Removals first, so that a file can take a folder's place and the other way round.
+      const lines = entries.sort((a, b) => Number(a.oldMode !== ABSENT) - Number(b.oldMode !== ABSENT))
+        .map(entry => entry.oldMode === ABSENT ? `0 ${zero}\t${entry.path}\0` : `${entry.oldMode} ${entry.oldId}\t${entry.path}\0`)
+      if (lines.length > 0) {
+        await build(['read-tree', target])
+        await build(['update-index', '-z', '--index-info'], lines.join(''))
+        target = await build(['write-tree'])
       }
-      await build(['read-tree', current])
-      await build(['update-index', '-z', '--index-info'], lines.join(''))
-      target = await build(['write-tree'])
+      step.to = target
+    }
+    const differs = target === current ? [] : await diff(target, current)
+    if (!force) {
+      // Changed by someone else: since the newest answer that touched it, or between two of them.
+      const changedSince = new Set<string>()
+      const newer = new Map<string, string>()
+      for (const step of steps) {
+        const after = new Map<string, Set<string>>()
+        for (const path of step.paths) {
+          const next = newer.get(path) ?? current
+          let since = after.get(next)
+          if (since === undefined) after.set(next, since = new Set((await diff(step.expected, next)).map(entry => entry.path)))
+          if (since.has(path)) changedSince.add(path)
+          newer.set(path, step.source)
+        }
+      }
+      const set = new Set(newer.keys())
+      const folders = new Set([...set].flatMap(parents))
+      const conflicts = new Set(differs.map(entry => entry.path).filter(path => changedSince.has(path)))
+      // A file that became a folder, or a folder that became a file, since.
+      for (const path of (await diff(steps[0]!.expected, current)).map(entry => entry.path)) {
+        if (!set.has(path) && (folders.has(path) || parents(path).some(parent => set.has(parent)))) conflicts.add(path)
+      }
+      if (conflicts.size > 0) return { ok: false, code: 'files_changed', files: [...conflicts].sort() }
+    }
+    if (dry) return { ok: true }
+    if (target !== current) {
       const giveBack = await shadow.keepModes?.(differs.map(entry => entry.path))
       // Git checks every file before it writes the first: a file in the way stops all of it.
       const moved = await shadow.git(['read-tree', '-m', '-u', current, target], { timeoutMs: 120_000 })
@@ -402,15 +486,30 @@ export class ChangesRecorder {
       }
       await giveBack?.()
     }
-    record.undo = direction === 'undo' ? 'undone' : 'ready'
-    record.undone = direction === 'undo' ? { from: current, to: target } : undefined
-    const names = differs.map(entry => entry.path)
-    // Undone and done again before the agent heard of it: nothing happened, as far as it goes.
     const did = direction === 'undo' ? 'undone' : 'redone'
-    if (data.heard[turnId] !== undefined && data.heard[turnId].did !== did) delete data.heard[turnId]
-    else if (names.length > 0) data.heard[turnId] = { did, names }
+    for (const { turnId, record, from, to } of steps) {
+      record.undo = direction === 'undo' ? 'undone' : 'ready'
+      record.undone = direction === 'undo' ? { from, to } : undefined
+      const names = from === to ? [] : (await diff(from, to)).map(entry => entry.path)
+      // Undone and done again before the agent heard of it: nothing happened, as far as it goes.
+      if (data.heard[turnId] !== undefined && data.heard[turnId].did !== did) delete data.heard[turnId]
+      else if (names.length > 0) data.heard[turnId] = { did, names }
+    }
     await this.save(sessionId)
     return { ok: true }
+  }
+
+  /**
+   * The chat went back to before these turns: what was done with their files is no news any more.
+   * @param left - their files were left as they are, which the agent is to hear.
+   */
+  async rewound(sessionId: string, turnIds: readonly string[], left: boolean): Promise<void> {
+    await this.enqueue(sessionId, async () => {
+      const data = await this.data(sessionId)
+      for (const turnId of turnIds) delete data.heard[turnId]
+      if (left) data.left = true
+      await this.save(sessionId)
+    })
   }
 
   /**
@@ -420,7 +519,8 @@ export class ChangesRecorder {
   async takeHeard(sessionId: string): Promise<{ text: string; commit(): Promise<void> } | undefined> {
     const data = await this.data(sessionId)
     const told = Object.entries(data.heard)
-    if (told.length === 0) return undefined
+    const left = data.left === true
+    if (told.length === 0 && !left) return undefined
     const list = (did: 'undone' | 'redone'): string | undefined => {
       const names = [...new Set(told.flatMap(([, one]) => one.did === did ? one.names : []))]
       if (names.length === 0) return undefined
@@ -433,9 +533,11 @@ export class ChangesRecorder {
       text: [
         ...(undone === undefined ? [] : [`The person put back the files that your answer changed: ${undone}.`]),
         ...(redone === undefined ? [] : [`The person brought your answer's changes back to these files: ${redone}.`]),
+        ...(left ? ['The files may still hold changes from messages that were taken back.'] : []),
       ].join(' '),
       commit: async () => {
         for (const [turnId, one] of told) if (data.heard[turnId] === one) delete data.heard[turnId]
+        if (left) delete data.left
         await this.save(sessionId)
       },
     }

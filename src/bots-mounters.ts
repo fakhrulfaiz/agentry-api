@@ -40,7 +40,7 @@ function describeDelivery(role: 'files' | 'site', text: string): string {
 async function roomContextFor(host: BotMountersHost, owner: OwnerId, roomId: string): Promise<Parameters<typeof mountRoomInstructions>[1] | undefined> {
   const room = await getRoom(host.store, owner, roomId)
   if (room === undefined) return undefined
-  const messages = await listRoomMessages(host.store, owner, roomId)
+  const messages = (await listRoomMessages(host.store, owner, roomId)).filter(message => message.taken_back !== true)
   const transcript = messages.map((message) => {
     if (message.author.kind === 'you') return `You: ${message.text}`
     // A mini app's HTML is not words to the model: name it.

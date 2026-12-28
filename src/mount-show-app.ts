@@ -134,14 +134,15 @@ export function showAppRunner(): (args: Args) => ShowAppResult {
 
 const NOTE_MAX_APPS = 5
 const NOTE_ORDER = 150
-const refreshers = new Map<string, () => Promise<void>>()
+const refreshers = new Map<string, (starting?: boolean, rewound?: boolean) => Promise<void>>()
 
 /**
  * A hand-made app was stored or saved, or a message is about to start a turn: rebuild that chat's live note.
  * @param sessionId - the chat.
+ * @param rewound - the chat went back: what the agent saw of its apps is forgotten.
  */
-export async function refreshCanvasNote(sessionId: string): Promise<void> {
-  await refreshers.get(sessionId)?.()
+export async function refreshCanvasNote(sessionId: string, rewound = false): Promise<void> {
+  await refreshers.get(sessionId)?.(false, rewound)
 }
 
 /** One canvas item of a chat, as the per-turn note lists it. */
@@ -221,16 +222,19 @@ export function mountShowApp(agentCtx: Context, edits?: ShowAppEdits): void {
   // What this agent showed itself: the log may not hold the call yet when the note is rebuilt.
   const own = new Map<string, CanvasItem & { at: number }>()
   /** Every canvas item of the chat, newest first. Plain mini apps are listed only while a hand edit is unread. */
-  const refresh = async (starting = false): Promise<void> => {
+  const refresh = async (starting = false, rewound = false): Promise<void> => {
     if (edits === undefined) return
+    if (rewound) for (const memory of [own, read, covered, partial]) memory.clear()
     const rows = await edits.store.appEdits.list(edits.owner, edits.sessionId)
     // An agent just starting reads the log only for hand edits; a chat's next message rebuilds the note from all of it.
     if (starting && rows.length === 0) return
     const items = new Map<string, CanvasItem & { at: number }>()
-    for (const app of await edits.apps(edits.sessionId)) items.set(app.app_id, { appId: app.app_id, title: app.title, kind: app.kind, at: app.shown_ms, blank: isBlankApp(app.kind, app.html) })
+    const shown = await edits.apps(edits.sessionId)
+    const takenBack = new Set(shown.filter(app => app.taken_back === true).map(app => app.app_id))
+    for (const app of shown.filter(app => app.taken_back !== true)) items.set(app.app_id, { appId: app.app_id, title: app.title, kind: app.kind, at: app.shown_ms, blank: isBlankApp(app.kind, app.html) })
     for (const [id, item] of own) if (item.at > (items.get(id)?.at ?? 0)) items.set(id, item)
     for (const row of rows) {
-      if (row.createdAtMs <= (items.get(row.appId)?.at ?? 0)) continue
+      if (takenBack.has(row.appId) || row.createdAtMs <= (items.get(row.appId)?.at ?? 0)) continue
       items.set(row.appId, { appId: row.appId, title: row.title, kind: row.kind, at: row.createdAtMs, blank: isBlankApp(row.kind, row.html), unread: row.createdAtMs > (covered.get(row.appId) ?? 0) })
     }
     for (const item of items.values()) {
