@@ -3,6 +3,7 @@
  * The parser only reads the lines it is given; it never changes or owns the run.
  */
 import type { CodingStep } from './runs.ts'
+import type { StepPicture } from './step-pictures.ts'
 
 /** A long job must not look as if it stopped: past {@link MAX_CLAUDE_TOTAL} its steps go on, with only the start of what they hold. */
 export const MAX_CLAUDE_STEPS = 1_000
@@ -42,6 +43,15 @@ const text = (value: unknown): string => typeof value === 'string' ? value : ''
 function contentText(value: unknown): string {
   if (typeof value === 'string') return value
   return Array.isArray(value) ? value.map(part => typeof part === 'string' ? part : text(object(part)?.['text'])).join('') : ''
+}
+
+/** The pictures of a result: what the program saw. */
+function picturesOf(value: unknown): { pictures?: StepPicture[] } {
+  const pictures = !Array.isArray(value) ? [] : value.flatMap((part): StepPicture[] => {
+    const source = object(part)?.['type'] === 'image' ? object(object(part)?.['source']) : undefined
+    return typeof source?.['data'] === 'string' && typeof source['media_type'] === 'string' ? [{ media_type: source['media_type'], data: source['data'] }] : []
+  })
+  return pictures.length === 0 ? {} : { pictures }
 }
 
 /** Incremental NDJSON parser. `write` returns the steps added by that chunk; `onSteps` sees the same batches. */
@@ -159,6 +169,7 @@ export class ClaudeCodeStdoutParser {
           call_id: this.calls.get(useId) ?? useId,
           output: contentText(block['content']),
           failed: block['is_error'] === true,
+          ...picturesOf(block['content']),
           at: this.now(),
           ...parent,
         }, emitted)

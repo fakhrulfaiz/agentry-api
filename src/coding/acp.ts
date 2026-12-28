@@ -299,7 +299,8 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
   }
   const finishCall = (call: Call, update: { status?: string | null | undefined; content?: readonly ToolCallContent[] | null | undefined; rawOutput?: unknown }): void => {
     materialize(call)
-    emit({ id: nextId(), kind: 'tool_output', call_id: call.stepId, output: bound(outputOf(update.content, update.rawOutput)), failed: update.status === 'failed', at: now() })
+    const pictures = (update.content ?? []).flatMap(item => item.type === 'content' && item.content.type === 'image' ? [{ media_type: item.content.mimeType, data: item.content.data }] : [])
+    emit({ id: nextId(), kind: 'tool_output', call_id: call.stepId, output: bound(outputOf(update.content, update.rawOutput)), failed: update.status === 'failed', at: now(), ...(pictures.length === 0 ? {} : { pictures }) })
   }
   let loading = false
   let sessionId: string | undefined

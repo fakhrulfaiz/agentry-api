@@ -543,6 +543,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
       let exitCode: number | null = null
       let agentry: AgentryCall | undefined
       let relay: BrowserRelay | undefined
+      // An answer inside the chat (`into`) shows its words itself.
+      const live = options.brain === true && options.into === undefined ? host.live?.(rootId) : undefined
       try {
         // The chat's own tools, for the chat's brain: Claude Code asks for them over its open pipes, Codex calls a server beside it.
         agentry = options.brain === true ? host.chatTools?.(rootId, id, abort.signal) : undefined
@@ -571,8 +573,8 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
           const attemptRun = await (acp === undefined
             ? (sink: RunSink) => runOnce(deps, adapter, input, credential, relay === undefined ? {} : { [TOOLS_TOKEN_ENV]: relay.token }, abort.signal, sink)
             : (sink: RunSink) => runAcpOnce(deps, acp, { ...input, runId: id }, credential, relay, abort.signal, sink))({
-            step: (step) => { options.into?.step(step); steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
-            live: (piece) => { options.into?.live?.(piece) },
+            step: (told) => { const step = host.keepPictures?.(rootId, told) ?? told; options.into?.step(step); steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }); live?.step(step) },
+            live: (piece) => { options.into?.live?.(piece); live?.piece(piece) },
             session: (session) => { options.into?.session(session); if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
             usage: (value) => { usage = value },
             plan: (window) => {
@@ -596,6 +598,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
         deps.logger.warn(`coding: run ${id} failed: ${error instanceof Error ? error.name : 'error'}`)
         outcome = { ok: false, answer: '', failure: 'other' }
       }
+      live?.end(false)
       agentry?.close()
       await relay?.close().catch(() => undefined)
       try {

@@ -1,3 +1,4 @@
+import { keepPictures, stepPictureSource } from './coding/step-pictures.ts'
 import { LiveWords } from './coding/live-words.ts'
 import { mintEventId } from './bridge.ts'
 import { stat } from 'node:fs/promises'
@@ -996,6 +997,8 @@ export class AgentsGateway {
       const recorder = new ExternalRunRecorder({ store: () => this.store, registry: this.sessionRegistry, agentId: id => this.sessionRegistry.get(id)?.projector.base.agent.id ?? '' })
       setCodingHost({
         timeoutMs: coding.timeoutMs,
+        live: sessionId => this.liveWords.open(sessionId),
+        keepPictures: (sessionId, step) => keepPictures(step, sessionId, this.keptFiles, message => this.ctx.logger.warn(message)),
         chatTools: (sessionId, runId, signal) => this.chatTools(sessionId, runId, signal),
         credential: (owner, tool) => this.ownerSecrets.get(owner as OwnerId, codingSecret(tool)),
         saveCredential: async (owner, tool, value) => { await this.ownerSecrets.set(owner as OwnerId, codingSecret(tool), value) },
@@ -1147,7 +1150,7 @@ export class AgentsGateway {
           return logs.flat()
         },
         attachments,
-      })],
+      }), stepPictureSource({ owns: async (owner, sessionId) => await this.store.sessions.get(sessionId, owner) !== undefined, kept: () => this.keptFiles })],
       warn: message => this.ctx.logger.warn(message),
     })
     const table: Route[] = [

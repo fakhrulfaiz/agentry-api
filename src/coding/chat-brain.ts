@@ -52,7 +52,7 @@ export function brainRoute(agent: Pick<OAIAgent, 'brain'>): { provider: string; 
 export function stepOf(step: CodingStep): BrainStep {
   const parent = step.parent === undefined ? {} : { parent: step.parent }
   if (step.kind === 'tool_call') return { kind: 'call', id: step.id, call: step.call_id, name: step.name, input: step.arguments, at: step.at, ...parent }
-  if (step.kind === 'tool_output') return { kind: 'result', id: step.id, call: step.call_id, output: step.output, ...(step.failed === true ? { failed: true } : {}), at: step.at, ...parent }
+  if (step.kind === 'tool_output') return { kind: 'result', id: step.id, call: step.call_id, output: step.output, ...(step.failed === true ? { failed: true } : {}), ...(step.images === undefined ? {} : { images: step.images }), at: step.at, ...parent } as BrainStep
   return { kind: 'said', id: step.id, text: step.text, at: step.at, ...parent }
 }
 
