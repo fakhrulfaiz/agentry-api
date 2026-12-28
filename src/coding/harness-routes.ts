@@ -55,9 +55,9 @@ export interface HarnessDeps {
   checkOptions?: Partial<AcpCheckInput>
 }
 
-/** Whose list it is: the tool's on this computer, or the one of an owner's stored sign-in as it is now. */
+/** Whose list it is: the tool's on this computer, or the one of an owner's stored sign-in as it is now, for the version that is installed. */
 function sourceOf(tool: CodingTool, owner: OwnerId): string {
-  return isCliTool(tool.id) && tool.signed_in_here !== true ? `${tool.id} ${owner} ${String(tool.updated_at)}` : tool.id
+  return isCliTool(tool.id) && tool.signed_in_here !== true ? `${tool.id} ${owner} ${String(tool.updated_at)} ${tool.server_program?.version ?? ''}` : tool.id
 }
 
 export class HarnessApi {

@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: Claude Code on a server can be updated from the app: `server_program` has `version`, `latest` and `updating`, and `POST /agents/coding-tools/claude-code/install` takes the newest version. An updated one is not put back by the next run.
+
 ## 0.11.0 - 2026-12-28
 
 - 2026-12-28: Agents, and Claude Code or Codex as a brain, are told to show a page they made in the chat (`show_app` or `present`), never by starting a web server, and to publish only when asked.

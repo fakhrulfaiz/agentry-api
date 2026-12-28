@@ -204,7 +204,7 @@ export class CodingToolsApi {
       ...(keys === undefined ? {} : { keys }),
       ...(keyed === undefined ? {} : { needs_model: keyed.acp.needsModel === true }),
       ...(hasKey ? { has_key: true as const } : {}),
-      ...(tool !== SERVER_PROGRAM || this.deps.programs === undefined ? {} : { server_program: { ...this.deps.programs.state(tool), can_install: this.deps.programs.mayChange(owner) } }),
+      ...(tool !== SERVER_PROGRAM || this.deps.programs === undefined ? {} : { server_program: { ...await this.deps.programs.state(tool), can_install: this.deps.programs.mayChange(owner) } }),
       updated_at: status.updated_at,
       model: prefs.models[tool] ?? null,
       ...(hasKey ? { plan: [], plan_seen_at: null } : planOf(prefs, tool)),

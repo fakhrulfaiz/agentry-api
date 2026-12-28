@@ -129,6 +129,8 @@ export interface CodingAdapter {
   install?: string
   /** Version installed when the CLI is missing in a sandbox. */
   version: string
+  /** The operator chose that version: it is not changed from the app. */
+  isPinned?: boolean
   /** Arguments of a command that exits 0 when the sandbox user is signed in; used only when no credential is stored. */
   authCheck?: string
   /** The command's arguments for this run (the task is never among them). */

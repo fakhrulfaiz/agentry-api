@@ -262,7 +262,7 @@ describe('Claude Code on a server', () => {
 
   it('is installed and removed by an admin only', async () => {
     let state: 'absent' | 'installed' = 'absent'
-    const programs = { state: () => ({ state }), install: () => { state = 'installed' }, remove: async () => { state = 'absent' }, mayChange: (who: OwnerId) => who === owner }
+    const programs = { state: async () => ({ state }), install: () => { state = 'installed' }, remove: async () => { state = 'absent' }, mayChange: (who: OwnerId) => who === owner }
     const h = await harness({ programs, tools: ['claude-code', 'codex'] })
     const path = '/agents/coding-tools/claude-code/install'
     expect((await h.call('POST', path, undefined, 'other')).status).toBe(403)
