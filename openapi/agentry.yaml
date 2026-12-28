@@ -2796,6 +2796,38 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { description: Room not found }
         "409": { description: A routine still posts into this chat }
+  /v1/rooms/{room_id}/rewind:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/RoomId"
+    get:
+      summary: What going back to before a line would take
+      description: "Extension."
+      tags:
+        - Rooms
+      parameters:
+        - name: message_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RewindPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/rooms/{room_id}/messages:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -8469,6 +8501,38 @@ paths:
         Ephemeral frames have no `id:` line, are never replayed, and do not shift later ids: `agent.session.tool_call.delta` (the arguments of a `show_app` call while the model writes them), the status snapshot written when a stream connects, the `idle` event that closes a streamed create without input, `error` events for a failed input dispatch, and the `requires_action`/`in_progress` events raised by approvals, and the `agent.session.subagent.*` events (subagent created, turn opened or ended, item saved, closed; they are not in this session's log, so re-read `/subagents`, which is rebuilt from the child logs, on open and on reconnect), and the `agent.session.job.*` events (a background job started, changed, settled or left the list; re-read `/jobs` on open and on reconnect).
 
         Resume. Send `Last-Event-ID: <n>` or `<n>.<sub>` to receive every event after it, derived from the Session log, then live events without gaps or duplicates. A value that is not an id replays the whole history. A `Last-Event-ID` connection to a session with pending approvals additionally receives one ephemeral `agent.session.requires_action` snapshot. Without the header the stream starts with one status snapshot (`idle`, `in_progress`, `requires_action`, or `failed`).
+  /v1/agents/sessions/{session_id}/rewind:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - $ref: "#/components/parameters/SessionId"
+    get:
+      summary: What going back to before a message would take
+      description: "Extension."
+      tags:
+        - Sessions
+      parameters:
+        - name: item_id
+          in: query
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RewindPreview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "503":
+          $ref: "#/components/responses/StoreUnavailable"
   /v1/agents/sessions/{session_id}/items:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -8684,7 +8748,7 @@ paths:
       - $ref: "#/components/parameters/TurnId"
     post:
       summary: Put back the files a turn changed
-      description: "Extension. Every file the turn changed gets the bytes it had when the turn started: a new one is removed, a deleted one comes back. Nothing else is touched, and never a repository inside the folder. A file that changed since is not overwritten unless `force` is true; without it nothing at all changes. The agent hears of it with the next message. 409 `turn_running` while the chat or an agent beside it works; 409 `files_changed` with `error.files` (their names); 409 `restore_blocked` when a file that is not in the copy is in the way; 404 when the turn cannot be put back or the copies are gone."
+      description: "Extension. Every file the turn changed gets the bytes it had when the turn started: a new one is removed, a deleted one comes back. Nothing else is touched, and never a repository inside the folder. A file that changed since is not overwritten unless `force` is true; without it nothing at all changes. The agent hears of it with the next message. 409 `turn_running` while the chat or an agent beside it works; 409 `files_changed` with `error.files` (their names); 409 `restore_blocked` when a file that is not in the copy is in the way; 404 when the turn cannot be put back or the copies are gone. When only later turns changed the files again, `error.answers` says how many turns one Undo with `later` would cover."
       tags:
         - Sessions
       requestBody:
@@ -8697,6 +8761,9 @@ paths:
                 force:
                   type: boolean
                   description: "Also the files that changed since."
+                later:
+                  type: boolean
+                  description: "Also what the later turns changed."
       responses:
         "200":
           description: OK
@@ -13080,6 +13147,9 @@ components:
           description: On a user line, the files sent with it.
           items:
             $ref: "#/components/schemas/RoomFile"
+        taken_back:
+          type: boolean
+          description: "Extension. A rewind took the line back."
         page:
           $ref: "#/components/schemas/RoomPage"
         screen:
@@ -13137,6 +13207,18 @@ components:
           $ref: "#/components/schemas/RoomPage"
         screen:
           $ref: "#/components/schemas/RoomScreen"
+        rewind:
+          type: object
+          description: "Extension. Go back to before a line of yours, then write: the lines from it on are marked `taken_back` and the bot no longer has them. The line's files stay with the new one. The same refusals as a chat's `rewind`."
+          properties:
+            message_id:
+              type: string
+            restore_files:
+              type: boolean
+            force:
+              type: boolean
+          required:
+            - message_id
       required:
         - text
     RoomFile:
@@ -13150,6 +13232,9 @@ components:
           type: string
         bytes:
           type: integer
+        carried:
+          type: boolean
+          description: "Sent again with an edited line: the chat had it already."
       required:
         - id
         - name
@@ -15214,9 +15299,85 @@ components:
               oneOf:
                 - $ref: "#/components/schemas/ReasoningEffort"
                 - type: "null"
+        rewind:
+          $ref: "#/components/schemas/Rewind"
       required:
         - type
         - input
+    Rewind:
+      type: object
+      description: "Extension. Go back to before the message `item_id` of yours, then send: what came after it is taken out of what the model has, and its items and turns are listed with `taken_back: true`. Refused before anything changes with 409 `turn_running`, `message_summarised`, `rewind_unsupported` or `files_changed` (with `error.files`), or 429 `usage_limit_reached`. The attachments of that message stay with the new one."
+      properties:
+        item_id:
+          type: string
+        restore_files:
+          type: boolean
+          description: "Put back the files the taken-back answers changed. Without it they stay, and the model is told."
+        force:
+          type: boolean
+          description: "Also the files that changed again since."
+      required:
+        - item_id
+    RewindPreview:
+      type: object
+      properties:
+        object:
+          type: string
+          enum: [agent.session.rewind, room.rewind]
+        item_id:
+          type: string
+          description: "Of a chat."
+        message_id:
+          type: string
+          description: "Of a room."
+        messages:
+          type: integer
+          description: "Messages of yours and of the agent that would be taken back."
+        files:
+          type: array
+          description: "Files the taken-back answers changed that can be put back."
+          items:
+            type: object
+            required: [path, display, added, deleted]
+            properties:
+              path:
+                type: string
+              display:
+                type: string
+              added:
+                type: integer
+              deleted:
+                type: integer
+        total:
+          type: integer
+        can_restore:
+          type: boolean
+        reason:
+          type: [string, "null"]
+          enum: [summarised, turn_running, not_supported, null]
+          description: "Why it cannot be done."
+      required: [object, messages, files, total, can_restore, reason]
+    SessionRewoundEvent:
+      type: object
+      description: "Extension. The chat went back to before the message `item_id`: the items and turns named were taken back."
+      properties:
+        type:
+          const: agent.session.rewound
+        event_id:
+          type: string
+        session_id:
+          type: string
+        item_id:
+          type: string
+        item_ids:
+          type: array
+          items:
+            type: string
+        turn_ids:
+          type: array
+          items:
+            type: string
+      required: [type, event_id, session_id, item_id, item_ids, turn_ids]
     CancelInputEvent:
       type: object
       properties:
@@ -16091,6 +16252,7 @@ components:
         - $ref: "#/components/schemas/LearningProposedEvent"
         - $ref: "#/components/schemas/ApprovalAutoEvent"
         - $ref: "#/components/schemas/ToolCallDeltaEvent"
+        - $ref: "#/components/schemas/SessionRewoundEvent"
       discriminator:
         propertyName: type
     ScheduleStatus:

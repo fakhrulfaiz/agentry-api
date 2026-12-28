@@ -29,9 +29,10 @@ import { compareFramePositions, framePosition, frameSseId, parseFrameId, type Fr
 import { baseOf, configOf, sessionFromRow } from '../session-resource.ts'
 import { writeEvent, writeSSEHeaders } from '../sse.ts'
 import { type SessionIndexRow } from '../store/store.ts'
-import type { OAIAgent, OAIAgentSession, OAIInputEvent, OAISessionEvent, OAIToolResultInputEvent } from '../types.ts'
+import type { OAIAgent, OAIAgentSession, OAIInputEvent, OAIRewind, OAISessionEvent, OAIToolResultInputEvent } from '../types.ts'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { GatewayHost } from './host.ts'
+import { Rewinds } from './rewinds.ts'
 import { brainRoute } from '../coding/chat-brain.ts'
 
 /**
@@ -48,6 +49,16 @@ function inputEventsFromBody(body: Record<string, unknown>): OAIInputEvent[] {
     return [{ type: 'agent.session.input.message', input: body['input'] } as OAIInputEvent]
   }
   return []
+}
+
+/** @returns the `rewind` of a message event, checked. */
+function parseRewind(value: unknown): OAIRewind | undefined {
+  if (value === undefined || value === null) return undefined
+  const rewind = value as Partial<OAIRewind>
+  if (typeof value !== 'object' || typeof rewind.item_id !== 'string' || [rewind.restore_files, rewind.force].some(flag => flag !== undefined && typeof flag !== 'boolean')) {
+    throw new AgentsApiRequestError('Field "rewind" needs "item_id", with "restore_files" and "force" as booleans')
+  }
+  return rewind as OAIRewind
 }
 
 /** Thrown when a chat's agent is still not live after `startWaitMs`. */
@@ -74,7 +85,11 @@ export class SessionEvents {
   /** Per session, the message requests still waiting for its agent; a cancel marks them, and they are then refused. */
   readonly #waiting = new Map<string, Set<{ cancelled: boolean }>>()
 
-  constructor(private readonly host: Pick<GatewayHost, 'changes' | 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {}
+  constructor(private readonly host: Pick<GatewayHost, 'changes' | 'approvals' | 'changeSettings' | 'commands' | 'commandsAllow' | 'commandsRunning' | 'ctx' | 'ensureLive' | 'history' | 'ingest' | 'isBusy' | 'outside' | 'pendingBySession' | 'recordStatus' | 'requireSession' | 'resuming' | 'routeAcceptsImages' | 'sandboxOfSession' | 'sessionRegistry' | 'setups' | 'skillInvalidations' | 'store' | 'usage'>) {
+    this.rewinds = new Rewinds(host)
+  }
+
+  readonly rewinds: Rewinds
 
   /**
    * `POST /agents/sessions/:session_id/commands/:name`: run one Host slash
@@ -331,6 +346,19 @@ export class SessionEvents {
     replaying = false
   }
 
+  /** `GET .../rewind?item_id=`: what going back to before that message would take. */
+  async getRewind(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const sessionId = routeParam(params, 'session_id')
+    const row = await this.host.store.sessions.get(sessionId, owner)
+    if (row === undefined) return notFound(res, `Session "${sessionId}" not found`)
+    const itemId = url.searchParams.get('item_id')
+    if (itemId === null || itemId === '') return badRequest(res, 'Parameter "item_id" is needed')
+    const preview = await this.rewinds.preview(owner, row, itemId)
+    if (preview === undefined) return notFound(res, 'There is no such message to go back to.')
+    // A bot's chat goes back from its room, so that the room's own lines go too.
+    json(res, 200, row.body?.metadata['room_id'] === undefined ? preview : { ...preview, reason: 'not_supported' })
+  }
+
   /**
    * A stream event as the client receives it: a user message item's
    * attachments are named by their file ids, as in `GET .../items`.
@@ -378,7 +406,8 @@ export class SessionEvents {
   async applyInputEvent(owner: OwnerId, row: SessionIndexRow, evt: OAIInputEvent): Promise<void> {
     const sessionId = row.id
     switch (evt.type) {
-      case 'agent.session.input.message': {
+      case 'agent.session.input.message': return this.rewinds.locked(sessionId, async () => {
+        const rewind = parseRewind(evt.rewind)
         const text = userTextFromInput(evt.input)
         const fileIds = fileIdsFromInput(evt.input)
         await this.host.ingest.validate(owner, fileIds)
@@ -395,9 +424,21 @@ export class SessionEvents {
         const attached = fileIds.length === 0
           ? undefined
           : await this.attachFiles(owner, sessionId, fileIds, configOf((await this.host.store.sessions.get(sessionId, owner)) ?? row).agent)
+        if (rewind !== undefined) {
+          if (!text && attached === undefined) throw new AgentsApiRequestError('A rewind needs the message that follows it')
+          if (row.body?.metadata['room_id'] !== undefined) throw new AgentsApiRequestError('A bot chat goes back from its room.', 409, 'rewind_unsupported')
+          try {
+            await this.rewinds.goBack(owner, (await this.host.store.sessions.get(sessionId, owner)) ?? row, rewind)
+          } catch (error: unknown) {
+            await attached?.rollback()
+            throw error
+          }
+          // The spending limit was asked before anything changed.
+          await this.#send(sessionId, text ?? '', attached)
+          return
+        }
         if (text || attached !== undefined) await this.triggerTurn(SessionId(sessionId), text ?? '', attached)
-        return
-      }
+      })
       case 'agent.session.input.approval_response': {
         const response = parseApprovalResponse(evt)
         if (this.host.approvals.answer(sessionId, response.id, response.decision, response.payload, { remember: response.remember === true }) === 'not_found') {
@@ -565,6 +606,7 @@ export class SessionEvents {
     if ((this.host.sessionRegistry.get(sessionId)?.projector.turns.length ?? 0) > 0) {
       await refreshCanvasNote(sessionId).catch((error: unknown) => { this.host.ctx.logger.warn(`agents-api: could not read the canvas of ${sessionId}: ${errorMessage(error)}`) })
     }
+    const carried = this.rewinds.take(sessionId)
     return new Promise((resolve, reject) => {
       try {
         const agent = this.host.ctx.agents.get(SessionId(sessionId))
@@ -574,7 +616,9 @@ export class SessionEvents {
             // Our own block, first and flagged: the item list hides it, and a typed tag is never taken for it.
             ...(note === undefined ? [] : [{ type: 'text' as const, text: note.text, [NOTE_FLAG]: true }]),
             ...(heard === undefined ? [] : [{ type: 'text' as const, text: heard.text, [HEARD_FLAG]: true }]),
+            ...(carried?.notes ?? []),
             ...(userText === '' ? [] : [{ type: 'text' as const, text: userText }]),
+            ...(carried?.files ?? []),
             ...(attached === undefined ? [] : [...attached.blocks, { type: 'text' as const, text: attached.note }]),
           ],
           source: { kind: 'user' },

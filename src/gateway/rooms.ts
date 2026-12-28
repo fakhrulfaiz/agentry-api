@@ -28,8 +28,9 @@ import type { RoomDirect } from '../room-direct.ts'
 import { parsePage, parseScreen } from '../room-page.ts'
 import type { RoomTurnsLike } from '../room-turns.ts'
 import type { Store } from '../store/store.ts'
-import type { OAISessionItem, Room, RoomMessage } from '../types.ts'
+import type { OAISessionItem, Room, RoomFile, RoomMessage } from '../types.ts'
 import type { GatewayHost } from './host.ts'
+import { previewRoomRewind, rewindRoom, type RoomRewindHost } from './room-rewind.ts'
 
 /** @returns a 400 for room input errors, else false. */
 function rejectInput(res: ServerResponse, error: unknown): boolean {
@@ -53,7 +54,7 @@ function roomWire(room: Room): Omit<Room, 'owner_id'> {
 /** Rooms and room turns. */
 export class RoomRoutes {
   constructor(
-    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'schedule' | 'ingest' | 'outside'>,
+    private readonly host: Pick<GatewayHost, 'store' | 'ctx' | 'schedule' | 'ingest' | 'outside'> & RoomRewindHost,
     private readonly turns: RoomTurnsLike,
     private readonly discardSession: (owner: OwnerId, sessionId: string) => Promise<void>,
   ) {}
@@ -165,6 +166,19 @@ export class RoomRoutes {
     json(res, 200, { object: 'list', data: await listRoomMessages(this.host.store, owner, id) })
   }
 
+  /** `GET /rooms/{id}/rewind?message_id=`: what going back to before that line would take. */
+  async getRewind(res: ServerResponse, url: URL, params: Record<string, string>, owner: OwnerId): Promise<void> {
+    const room = await getRoom(this.host.store, owner, routeParam(params, 'room_id'))
+    if (room === undefined) return notFound(res, 'Room not found')
+    const messageId = url.searchParams.get('message_id')
+    if (messageId === null || messageId === '') return badRequest(res, 'Parameter "message_id" is needed')
+    const botId = room.member_bot_ids[0]
+    const agent = botId === undefined ? undefined : await this.host.store.agents.get(owner, botId)
+    const preview = await previewRoomRewind(this.host, owner, room, messageId, { isRunning: this.turns.isRunning(room.id), isSupported: agent === undefined || this.host.outside.refusal(agent, 'files') === undefined })
+    if (preview === undefined) return notFound(res, 'There is no such message to go back to.')
+    json(res, 200, preview)
+  }
+
   async postMessage(req: IncomingMessage, res: ServerResponse, params: Record<string, string>, owner: OwnerId): Promise<void> {
     const id = routeParam(params, 'room_id')
     const room = await getRoom(this.host.store, owner, id)
@@ -182,6 +196,11 @@ export class RoomRoutes {
       badRequest(res, 'Field "files" must be a list of file ids')
       return
     }
+    const rewind = body.rewind as { message_id?: unknown; restore_files?: unknown; force?: unknown } | undefined | null
+    if (rewind != null && (typeof rewind !== 'object' || typeof rewind.message_id !== 'string' || [rewind.restore_files, rewind.force].some(flag => flag !== undefined && typeof flag !== 'boolean'))) {
+      badRequest(res, 'Field "rewind" needs "message_id", with "restore_files" and "force" as booleans')
+      return
+    }
     const botId = room.member_bot_ids[0]
     const agent = ids.length === 0 || botId === undefined ? undefined : await this.host.store.agents.get(owner, botId)
     const refusal = agent === undefined ? undefined : this.host.outside.refusal(agent, 'files')
@@ -190,7 +209,14 @@ export class RoomRoutes {
       const files = (await this.host.ingest.validate(owner, ids)).map(row => ({ id: row.id, name: row.name, media_type: row.mediaType, bytes: row.bytes }))
       const page = parsePage(body.page)
       const screen = parseScreen(body.screen)
-      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text, files, ...(page === undefined ? {} : { page }), ...(screen === undefined ? {} : { screen }) })
+      let kept: RoomFile[] = []
+      if (rewind != null) {
+        if (this.turns.isRunning(id)) throw new AgentsApiRequestError('Wait until the chat has finished.', 409, 'turn_running')
+        kept = await rewindRoom(this.host, owner, room, rewind as { item_id: string; message_id: string; restore_files?: boolean; force?: boolean }, body.text)
+        // Work the bot handed over before must not answer into what follows.
+        this.turns.forget?.(id)
+      }
+      const message = await appendRoomMessage(this.host.store, owner, id, { author: { kind: 'you' }, text: body.text, files: [...kept, ...files], ...(page === undefined ? {} : { page }), ...(screen === undefined ? {} : { screen }) })
       if (message === undefined) {
         notFound(res, 'Room not found')
         return

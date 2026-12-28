@@ -15,6 +15,7 @@ import { textFromContent, toOAIUsage, turnUsageOf, parseToolArguments } from '..
 import { redactAgentSecrets } from '../redact.ts'
 import { itemsFromEvent, slashCommandItem, type CommandRun } from '../items.ts'
 import { ItemTimer } from './item-timer.ts'
+import { rewindStartOf } from './rewind.ts'
 import type {
   OAIAgent,
   OAIAgentSession,
@@ -86,6 +87,16 @@ export function compareFramePositions(a: FramePosition, b: FramePosition): numbe
  */
 export function framePosition(frame: Pick<ReplayFrame, 'id' | 'sub'>): FramePosition {
   return { id: frame.id, sub: frame.sub ?? 0 }
+}
+
+/** What a rewind to one message would take back. */
+export interface TakenBack {
+  /** Position of the chosen message in the log. */
+  seq: number
+  itemIds: string[]
+  turnIds: string[]
+  /** Messages of the person and of the agent among them. */
+  messages: number
 }
 
 /** One saved item, with the child id when it belongs to a subagent. */
@@ -168,6 +179,8 @@ export class WireProjector {
   #nextId = 1
   /** Item frames already numbered after frame `#nextId - 1`. */
   #nextSub = 1
+  /** Where in the log each item comes from. */
+  readonly #itemSeqs = new WeakMap<StoredSessionItem, number>()
   /** `command/run` records whose `command/done` has not arrived, by command id. */
   readonly #commandRuns = new Map<string, CommandRun>()
 
@@ -268,6 +281,9 @@ export class WireProjector {
     }
     if (event.type === 'command/done') return this.#commandDone(event, at, frames)
 
+    const from = rewindStartOf(event)
+    if (from !== undefined) return this.#rewound(from, at, frames)
+
     if (this.#timer.note(event)) return { frames }
 
     const turnId = this.currentTurnId ?? NO_TURN_ID
@@ -275,6 +291,7 @@ export class WireProjector {
     this.#timer.settle(event, projected)
     const known = projected.length > 0 || event.type === 'turn/end' || event.type === 'assistant/message'
     if (!known) return { frames }
+    for (const item of projected) this.#itemSeqs.set(item, event.seq)
     this.items.push(...projected)
     this.lastActiveAt = at
     this.#itemFrames(event, projected, turnId, frames)
@@ -302,6 +319,40 @@ export class WireProjector {
     return { frames }
   }
 
+  /**
+   * @param itemId - a message of the person that was not taken back.
+   * @returns what going back to before it takes back, or `undefined` when there is no such message.
+   */
+  takenFrom(itemId: string): TakenBack | undefined {
+    const chosen = this.items.find(item => item.id === itemId)
+    if (chosen?.type !== 'message' || chosen.role !== 'user' || chosen.source !== undefined || chosen.taken_back === true) return undefined
+    return this.#takenSince(this.#itemSeqs.get(chosen)!)
+  }
+
+  #takenSince(seq: number): TakenBack {
+    const after = (item: StoredSessionItem): boolean => this.#itemSeqs.get(item)! >= seq
+    const items = this.items.filter(item => item.taken_back !== true && after(item))
+    const turnIds = this.turns.filter((turn) => {
+      if (turn.taken_back === true) return false
+      if (Number(turn.id.slice('turn_'.length)) >= seq) return true
+      // The turn the message is in goes when the message was its first: nothing of it stays.
+      const own = this.items.filter(item => item.turn_id === turn.id)
+      return own.length > 0 && own.every(after)
+    }).map(turn => turn.id)
+    const messages = items.filter(item => item.type === 'message' && item.parent_call_id === undefined && item.content.some(part => !('text' in part) || part.text !== '')).length
+    return { seq, itemIds: items.map(item => item.id), turnIds, messages }
+  }
+
+  /** A rewind marker: mark what it took back and say so. */
+  #rewound(seq: number, at: number, frames: ReplayFrame[]): WireStep {
+    const taken = this.#takenSince(seq)
+    for (const item of this.items) if (taken.itemIds.includes(item.id)) item.taken_back = true
+    for (const turn of this.turns) if (taken.turnIds.includes(turn.id)) turn.taken_back = true
+    this.lastActiveAt = at
+    this.#emit(frames, { type: 'agent.session.rewound', session_id: this.base.sessionId, item_id: `item_msg_${String(seq)}`, item_ids: taken.itemIds, turn_ids: taken.turnIds })
+    return { frames }
+  }
+
   /** Settle a command: one `slash_command` item and one `agent.session.item.done` frame. */
   #commandDone(event: SessionEvent<'command/done'>, at: number, frames: ReplayFrame[]): WireStep {
     const data = event.data
@@ -309,6 +360,7 @@ export class WireProjector {
     if (run === undefined) return { frames }
     this.#commandRuns.delete(data.commandId)
     const item = slashCommandItem(run, data, this.currentTurnId ?? null)
+    this.#itemSeqs.set(item, run.seq)
     this.items.push(item)
     this.lastActiveAt = at
     this.#emit(frames, { type: 'agent.session.item.done', session_id: this.base.sessionId, turn_id: item.turn_id, item })

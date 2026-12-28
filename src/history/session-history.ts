@@ -21,6 +21,7 @@ import { toolResultImageRefs } from '../files/tool-images.ts'
 import { foldChild } from './child-projector.ts'
 import { deliverablesFromEvents, type DeliverableEntry } from './deliverables.ts'
 import { appsFromEvents, type ShownApp } from './apps.ts'
+import { liveEvents } from './rewind.ts'
 import { compareFramePositions, foldSession, framePosition, type FramePosition, type ProjectionBase, type ReplayFrame, type StoredSessionItem, type WireProjector } from './projector.ts'
 
 /** A subagent rebuilt from its own Session log. */
@@ -200,10 +201,13 @@ export function createSessionHistory(
       return (await fold(base)).frames.filter(frame => compareFramePositions(framePosition(frame), last) > 0)
     },
     async deliverables(sessionId) {
-      return deliverablesFromEvents((await read(sessionId))?.events ?? [])
+      return deliverablesFromEvents(liveEvents((await read(sessionId))?.events ?? []))
     },
     async apps(sessionId) {
-      return appsFromEvents((await read(sessionId))?.events ?? [])
+      const events = (await read(sessionId))?.events ?? []
+      const live = appsFromEvents(liveEvents(events))
+      const kept = new Set(live.map(app => app.app_id))
+      return [...live, ...appsFromEvents(events).filter(app => !kept.has(app.app_id)).map(app => ({ ...app, taken_back: true as const }))]
     },
     async toolImages(sessionId) {
       const refs: ImageAttachmentRef[] = []

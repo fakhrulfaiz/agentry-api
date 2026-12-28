@@ -1106,7 +1106,7 @@ export class AgentsGateway {
       events: sessionId => this.history.events(sessionId),
       workspaceChanges: options.workspaceChanges ?? (() => undefined),
       isSandbox: async (owner, sessionId) => await this.sandboxOfSession(owner, sessionId) !== undefined,
-      isBusy: async (owner, sessionId) => this.chatWorks(sessionId) || await hasOpenWork({ open: this.openDelegations, store: this.store }, owner, sessionId),
+      isBusy: (owner, sessionId) => this.isBusy(owner, sessionId),
       recorder: this.changes,
     })
     const jobsApi = new JobsApi({
@@ -1226,6 +1226,7 @@ export class AgentsGateway {
       { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).get(res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id', handler: (req, res, _url, params, p) => need(this.roomRoutes).rename(req, res, params, p.owner) },
       { feature: 'bots', method: 'DELETE', pattern: '/rooms/:room_id', handler: (_req, res, _url, params, p) => need(this.roomRoutes).delete(res, params, p.owner) },
+      { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id/rewind', handler: (_req, res, url, params, p) => need(this.roomRoutes).getRewind(res, url, params, p.owner) },
       { feature: 'bots', method: 'GET', pattern: '/rooms/:room_id/messages', handler: (_req, res, _url, params, p) => need(this.roomRoutes).listMessages(res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages', handler: (req, res, _url, params, p) => need(this.roomRoutes).postMessage(req, res, params, p.owner) },
       { feature: 'bots', method: 'POST', pattern: '/rooms/:room_id/messages/:message_id/send_now', handler: (_req, res, _url, params, p) => need(this.roomRoutes).sendNow(res, params, p.owner) },
@@ -1330,6 +1331,7 @@ export class AgentsGateway {
       { method: 'POST', pattern: '/agents/sessions/:session_id/commands/:name', handler: (req, res, _url, params, p) => this.sessionEvents.runCommand(req, res, params, p.owner) },
       { method: 'POST', pattern: '/agents/sessions/:session_id/events', handler: (req, res, _url, params, p) => this.sessionEvents.postEvents(req, res, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/events', handler: (req, res, _url, params, p) => this.sessionEvents.streamEvents(req, res, params, p.owner) },
+      { method: 'GET', pattern: '/agents/sessions/:session_id/rewind', handler: (_req, res, url, params, p) => this.sessionEvents.getRewind(res, url, params, p.owner) },
       { method: 'GET', pattern: '/agents/sessions/:session_id/items', handler: (_req, res, url, params, p) => this.sessionEvents.listItems(res, url, params, p.owner) },
       ...changesApi.routes(),
       ...jobsApi.routes(),
@@ -1473,6 +1475,8 @@ export class AgentsGateway {
       get resuming() { return g.resuming },
       routeAcceptsImages: ((...args: unknown[]) => Reflect.apply(g.routeAcceptsImages, g, args)) as GatewayHost['routeAcceptsImages'],
       get changes() { return g.changes },
+      isBusy: (owner, sessionId) => g.isBusy(owner, sessionId),
+      get rewinds() { return g.sessionEvents.rewinds },
       sandboxEnvironmentOf: ((...args: unknown[]) => Reflect.apply(g.sandboxEnvironmentOf, g, args)) as GatewayHost['sandboxEnvironmentOf'],
       sandboxFailure: ((...args: unknown[]) => Reflect.apply(g.sandboxFailure, g, args)) as GatewayHost['sandboxFailure'],
       get sandboxHasBrowser() { return g.sandboxHasBrowser },
@@ -2260,6 +2264,11 @@ export class AgentsGateway {
   changesSettled(sessionId: string): Promise<void> { return this.artifactRoutes.changesSettled(sessionId) }
 
   private async sandboxTarget(sessionId: string): Promise<SandboxTarget | undefined> { return this.artifactRoutes.sandboxTarget(sessionId) }
+
+  /** Whether the chat works, or one of its hand-overs does: its log and its folder are not to be changed under it. */
+  private async isBusy(owner: OwnerId, sessionId: string): Promise<boolean> {
+    return this.chatWorks(sessionId) || await hasOpenWork({ open: this.openDelegations, store: this.store }, owner, sessionId)
+  }
 
   /** Whether the chat's own agent works, is being set up, or waits for work it handed over. */
   private chatWorks(sessionId: string): boolean {

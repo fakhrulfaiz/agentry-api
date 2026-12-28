@@ -47,6 +47,7 @@ import { type ProjectionBase } from '../history/projector.ts'
 import type { SessionHistory } from '../history/session-history.ts'
 import type { ArtifactS3Config } from '../artifacts.ts'
 import type { ChangesRecorder } from '../history/changes-recorder.ts'
+import type { Rewinds } from './rewinds.ts'
 import { type SdkEnvironment } from '../environment/environment-compat.ts'
 import type { SandboxProvider } from '../sandbox/contract.ts'
 import type { SandboxRegistry } from '../sandbox/registry.ts'
@@ -175,6 +176,9 @@ export interface GatewayHost {
   readonly resuming: Map<string, Promise<void>>
   readonly routeAcceptsImages: (agent: OAIAgent) => Promise<boolean>
   readonly changes: ChangesRecorder
+  /** Whether the chat works, or one of its hand-overs does. */
+  readonly isBusy: (owner: OwnerId, sessionId: string) => Promise<boolean>
+  readonly rewinds: Rewinds
   readonly sandboxEnvironmentOf: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined) => Promise<boolean>
   readonly sandboxFailure: (res: ServerResponse, e: unknown) => void
   readonly sandboxHasBrowser: (envd: EnvdClient) => Promise<boolean>
