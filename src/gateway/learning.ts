@@ -212,6 +212,7 @@ export class LearningApi {
       agent_id: agent.id,
       settings: agent.learning,
       notes: notes.map(wireNote),
+      note_limits: NOTE_LIMITS,
       skills: await Promise.all(skills.map(row => this.wireSkill(row))),
       archived: await Promise.all(archived.map(row => this.wireSkill(row))),
       curator: { last_run_at: curator.last_run_at, proposals: curator.proposals },

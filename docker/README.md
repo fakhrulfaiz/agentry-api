@@ -46,7 +46,7 @@ In a chat with a sandbox it works in the sandbox. Without one it works in a lock
 `compose.yaml` allows that: `seccomp.json` is Docker's default list plus `clone`, `unshare`, `mount`, `umount2` and
 `pivot_root`, AppArmor's Docker profile is off for this container, and all privileges are dropped. Ubuntu 23.10 and newer
 also forbid it for the whole machine until `sysctl kernel.apparmor_restrict_unprivileged_userns=0`. Where the room cannot
-be made, such a chat gets a sandbox. Claude Code answering as the chat itself needs the plugin `dsh-brains`; see the
+be made, such a chat gets a sandbox. Claude Code answering as the chat itself needs the plugin `dsh-cli-agents`; see the
 `Dockerfile` for building the image with it.
 
 The data volume (`/data`) holds the DSH home (`/data/dsh`: profile, settings, Session logs),

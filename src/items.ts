@@ -20,7 +20,7 @@ import type {
   OAISlashCommandItem,
 } from './types.ts'
 
-/** The record `dsh-brains` keeps for each step of a whole agent that answers the chat. */
+/** The record `dsh-cli-agents` keeps for each step of a whole agent that answers the chat. */
 export const BRAIN_STEP = 'plugin:brains/step'
 
 const SHELL_TOOLS = new Set(['bash', 'pwsh', 'terminal'])

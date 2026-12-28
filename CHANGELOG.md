@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: `GET /agents/{id}/learning` says how much the notes may hold: `note_limits` `{ user, work }`, in characters.
 - 2026-12-28: Fixed: learning failed every time for a model from OpenRouter (`deepseek/…`): the review went to the wrong provider. The learning activity now also says what the provider answered.
 - 2026-12-28: Self-learning's core is now its own plugin, [`dsh-self-learning`](https://github.com/fakhrulfaiz/dsh-self-learning), pinned to a commit and bundled into this package: nobody installs anything new, and saved lessons load as before. `src/self-learning/` and its tests moved there. A lesson may now keep a short quote from its chat, and the reviewer reads the newest text of a skill.
 - 2026-12-28: A program that another one opened on a person's computer (a game from its launcher) is a question of its own, which names both. Not open? The agent hears which program opens it, and nobody is asked for nothing.
@@ -16,7 +17,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 - 2026-12-28: **DeepSeek Harness 0.4** (`dsh.pin`: `dsh-v0.4.0-rc.1`, before `0.3.0-rc.4`). Make a backup first (`scripts/backup.sh`): 0.4 rewrites `storages/schedule.json` and `storages/workspace.json` at its first start, and 0.3 cannot read them after that. Chats keep their format. Sandboxes made before keep working. DSH's `workflow` tool is gone from an agent's tools; Agentry's own Workflows are not changed. DSH does not start any more when its `.credentials.yaml` cannot be read.
 - 2026-12-28: The real mouse and keyboard stay off until you turn them on, also for an agent used as a brain. DSH 0.4 offers them to every agent that may use the screen, and hands them to a brain without a question.
 - 2026-12-28: The title of a chat comes from the chat's own model. DSH 0.4 would send the first message to DeepSeek whenever it has a key.
-- 2026-12-27: The brain plugin is called `dsh-brains` now (before: `@agentry/brains`). In a profile that loads it, change the row to `{ id: brains, name: 'dsh-brains' }`; an image is built with `--build-context brains=../dsh-brains/dist`.
+- 2026-12-28: The plugin with which Claude Code answers a chat itself is called [`dsh-cli-agents`](https://github.com/fakhrulfaiz/dsh-cli-agents) now (before: `@agentry/brains`, then `dsh-brains`). In a profile that loads it, change the row to `{ id: cli-agents, name: 'dsh-cli-agents' }` and the link in its `package.json`; the container does it by itself. An image is built with `--build-context brains=../dsh-cli-agents/dist`. Saved chats and settings stay as they are.
 
 ## 0.10.0 - 2026-12-27
 

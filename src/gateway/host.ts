@@ -119,7 +119,7 @@ export interface GatewayHost {
   readonly defaultModelName: () => string
   /** Providers whose models are whole agents running outside Agentry (`runs_on`). */
   readonly outside: SelfContained
-  /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `dsh-brains`. */
+  /** The agents that can answer inside a chat now (`coding/chat-brain.ts`); empty without the plugin `dsh-cli-agents`. */
   readonly chatBrains: ReadonlySet<string>
   /** Whether such an agent has a place to work in this environment: a sandbox, or a room on the server for a chat without one. */
   readonly brainPlace: (owner: OwnerId, environment: OAIEnvironmentConfig | undefined, isBotChat?: boolean) => Promise<boolean>

@@ -131,7 +131,7 @@ describe('GET /agents/{id}/learning', () => {
     const row = await stage('alice', agent.id, 'release-notes', 'pending_review', 'Step one.\nStep two.')
     const res = await call('alice', 'GET', `/agents/${agent.id}/learning`)
     expect(res.status).toBe(200)
-    expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false } })
+    expect(res.body).toMatchObject({ object: 'agent.learning', agent_id: agent.id, settings: { enabled: true, memory: true, auto_approve: false }, note_limits: { user: 1375, work: 2200 } })
     expect(res.body.notes.map((n: { content: string }) => n.content)).toEqual(['note 2', 'note 1'])
     expect(res.body.notes[0]).toEqual({ id: `note_${'2'.padStart(32, '0')}`, kind: 'work', content: 'note 2', status: 'active', source_session_id: 'sess_1', replaces: null, created_at: 1_002, updated_at: 1_002 })
     expect(res.body.skills).toEqual([{ id: row.id, name: 'release-notes', description: 'release-notes skill', body: 'Step one.\nStep two.', status: 'pending_review', source_session_id: null, used_count: 0, locked: false, pinned: false, lifecycle: 'active', last_used_at: null, created_at: row.created_at, updated_at: row.updated_at }])

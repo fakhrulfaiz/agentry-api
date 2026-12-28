@@ -803,7 +803,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     'llm-pi-ai/request-headers', (call, headers, next) => { gateway.ownModels.sign(call, headers); return next() },
   )
 
-  // The plugin `dsh-brains`, where it is installed: Claude Code then answers inside its chats.
+  // The plugin `dsh-cli-agents`, where it is installed: Claude Code then answers inside its chats.
   // Before DSH 0.4 had an index that skips broken chats, Agentry kept its own.
   ctx.inject(['sessionSearch'], (child) => {
     const old = (child.get('dshHomePath') as unknown as (...parts: string[]) => string)('agentry', 'search.db')
