@@ -52,7 +52,7 @@ export function createHostBrowserProvider(deps: HostBrowserDeps): BrowserProvide
       // The desktop app's own browser (its address and token reach the API on its start-up line): nothing to install, one profile per bot and one page per chat.
       const app = appBrowser(deps.env)
       if (app !== undefined) {
-        const mcp: OAIMcpTool = { type: 'mcp', server_label: BROWSER_SERVER_LABEL, required: false, transport: { type: 'http', server_url: `${app.url}/${directorySegment(input.botOrChatId, 'browser id')}/${directorySegment(input.chatId ?? input.botOrChatId, 'browser id')}`, headers: { authorization: `Bearer ${app.token}` } } }
+        const mcp: OAIMcpTool = { type: 'mcp', server_label: BROWSER_SERVER_LABEL, required: false, transport: { type: 'http', server_url: `${app.url}/${directorySegment(input.botOrChatId, 'browser id')}/${directorySegment(input.chatId ?? input.botOrChatId, 'browser id')}`, headers: { authorization: `Bearer ${app.token}`, ...(input.folder === undefined ? {} : { 'x-agentry-folder': encodeURIComponent(input.folder) }) } } }
         return { mcp, stop: async () => { /* the app keeps the pages for the next turn */ } }
       }
       const browser = find()

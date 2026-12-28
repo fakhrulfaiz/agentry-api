@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: An agent's browser opens files: in a sandbox any file there, in the desktop app pages, pictures and PDFs of the chat's folder (sent as `x-agentry-folder`).
 - 2026-12-28: Claude Code on a server can be updated from the app: `server_program` has `version`, `latest` and `updating`, and `POST /agents/coding-tools/claude-code/install` takes the newest version. An updated one is not put back by the next run.
 
 ## 0.11.0 - 2026-12-28

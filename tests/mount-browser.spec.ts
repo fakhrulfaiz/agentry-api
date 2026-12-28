@@ -46,7 +46,7 @@ describe('browserMcpTool', () => {
         PLAYWRIGHT_BROWSERS_PATH: '/opt/ms-playwright',
         AGENTRY_MCP_CONFIG_PATH: `/tmp/agentry-browser-${String(port)}.json`,
         AGENTRY_MCP_PORT: String(port),
-        AGENTRY_MCP_CONFIG: JSON.stringify({ browser: { launchOptions: { args: [`--remote-debugging-port=${String(port)}`] } } }),
+        AGENTRY_MCP_CONFIG: JSON.stringify({ allowUnrestrictedFileAccess: true, browser: { launchOptions: { args: [`--remote-debugging-port=${String(port)}`] } } }),
       },
     })
   })

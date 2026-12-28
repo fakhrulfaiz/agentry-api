@@ -206,7 +206,7 @@ export function runBrowserServer(input: { runId: string; port: number; desktop: 
     args: ['-c', START_FOR_RUN, 'sh'],
     env: {
       AGENTRY_MCP_PORT: String(input.port),
-      AGENTRY_MCP_CONFIG: JSON.stringify({ browser: { launchOptions: { args: [`--remote-debugging-port=${String(input.port)}`] } } }),
+      AGENTRY_MCP_CONFIG: JSON.stringify({ allowUnrestrictedFileAccess: true, browser: { launchOptions: { args: [`--remote-debugging-port=${String(input.port)}`] } } }),
       AGENTRY_MCP_CONFIG_PATH: `/tmp/agentry-run-browser-${input.runId.replace(/[^A-Za-z0-9-]/gu, '')}.json`,
       AGENTRY_MCP_OUTPUT: `${input.workspace.replace(/\/+$/u, '')}/.browser`,
       PLAYWRIGHT_BROWSERS_PATH: SANDBOX_BROWSERS_PATH,
@@ -235,7 +235,8 @@ export function browserMcpTool(sandbox: BrowserSandbox, credentials: { url: stri
   const command = desktop
     ? ['/bin/sh', '-c', START_ATTACHED, 'sh', ...desktopBrowserArgs(sandbox.workspace)]
     : ['/bin/sh', '-c', START_WITH_CONFIG, 'sh', '--browser', 'chromium', '--isolated', '--headless', '--output-dir', `${sandbox.workspace.replace(/\/+$/, '')}/.browser`]
-  const mcpConfig = desktop ? {} : { browser: { launchOptions: { args: [`--remote-debugging-port=${String(port)}`] } } }
+  // Files are the sandbox's own, which the agent can read anyway; so it can look at a page it made.
+  const mcpConfig = desktop ? { allowUnrestrictedFileAccess: true } : { allowUnrestrictedFileAccess: true, browser: { launchOptions: { args: [`--remote-debugging-port=${String(port)}`] } } }
   // One config file per session on a desktop (the port is shared, so it cannot name the file).
   const configPath = desktop ? `/tmp/agentry-browser-${createHash('sha256').update(sandbox.sessionId).digest('hex').slice(0, 12)}.json` : `/tmp/agentry-browser-${String(port)}.json`
   return {
@@ -297,7 +298,7 @@ const hostGuidance = (which: string): string => [
 ].join('\n')
 export const BROWSER_HOST_GUIDANCE = hostGuidance('a headless browser on the user\'s computer (their installed Edge or Chrome)')
 /** The desktop app's own browser: no files, no page dialogs, and the user can watch or take over. */
-export const BROWSER_APP_GUIDANCE = `${hostGuidance('the Agentry app\'s own browser')}\n- It does not download files, and a page\'s pop-up questions are answered with Cancel. The user can watch it in the chat\'s Browser tab and take control there, so ask them to when a page needs a person (a sign-in, a captcha).`
+export const BROWSER_APP_GUIDANCE = `${hostGuidance('the Agentry app\'s own browser')}\n- It also opens HTML files, pictures and PDFs in the working folder by their full path, so you can look at a page you made. It does not download files, and a page\'s pop-up questions are answered with Cancel. The user can watch it in the chat\'s Browser tab and take control there, so ask them to when a page needs a person (a sign-in, a captcha).`
 
 /** Shown when the browser on this computer did not start. */
 export const BROWSER_HOST_FAILED_NOTICE = 'The web browser is turned on for this agent, but it did not start on this computer, so you have no browser tools. Say so if the user needs a browser, and carry on without it.'
