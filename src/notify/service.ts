@@ -51,9 +51,16 @@ const HHMM = /^([01]\d|2[0-3]):([0-5]\d)$/u
 const DEFAULT_KINDS: NotificationSettings['kinds'] = { needs_you: true, problems: true, schedule_done: true, usage: true, workflow: true, finished: true }
 const KIND_FIELD: Record<NotifyKind, keyof NotificationSettings['kinds']> = { needs_you: 'needs_you', problem: 'problems', schedule_done: 'schedule_done', usage: 'usage', workflow: 'workflow', finished: 'finished' }
 
+const DETAIL_MAX = 300
+/** Chrome shows two buttons, and a longer title does not fit on one. */
+const MAX_ACTIONS = 2
+const ACTION_TITLE_MAX = 24
+
+const oneLine = (text: string): string => text.trim().replace(/\s+/gu, ' ')
+
 /** Cut `text` to one short plain piece of at most `max` characters. */
-export function brief(text: string, max = 300): string {
-  const clean = text.trim().replace(/\s+/gu, ' ')
+export function brief(text: string, max = DETAIL_MAX): string {
+  const clean = oneLine(text)
   return clean.length > max ? `${clean.slice(0, max - 3)}...` : clean
 }
 
@@ -87,8 +94,17 @@ function validZone(tz: string): boolean {
   try { new Intl.DateTimeFormat('en-GB', { timeZone: tz }); return true } catch { return false }
 }
 
-/** Where a message goes: paired accounts and browsers. */
-interface Places { accounts: ChannelBinding[]; devices: PushDevice[] }
+/** The buttons of `item` in a browser's notification. Nothing there approves or answers what cannot be read whole. */
+function pushActions(item: Pick<NotifyItem, 'detail' | 'buttons' | 'cut'>): NonNullable<PushMessage['actions']> {
+  const unread = item.cut === true || item.detail === undefined || item.detail === ''
+  const buttons = item.buttons.filter(({ verb }) => verb !== 'always' && !(unread && (verb === 'approve' || verb === 'answer')))
+  // Choices of a question go all together or not at all.
+  if (buttons.some(({ verb }) => verb === 'answer') && (buttons.length > MAX_ACTIONS || buttons.some(({ label }) => label.length > ACTION_TITLE_MAX))) return []
+  return buttons.slice(0, MAX_ACTIONS).map(({ verb, value, label }) => ({ action: `${verb}:${value ?? ''}`, title: brief(label, ACTION_TITLE_MAX) }))
+}
+
+/** Where a message goes: paired accounts and browsers, and whether the browsers get buttons. */
+interface Places { accounts: ChannelBinding[]; devices: PushDevice[]; buttons: boolean }
 
 interface OwnerState {
   /** Send times (ms) within the last minute. */
@@ -165,6 +181,7 @@ export class Notifier {
       })),
       devices: (data.devices ?? []).map(({ id, name, added_at }) => ({ id, name, added_at })),
       push_key: await this.#deps.push.publicKey(),
+      buttons: data.buttons !== false,
     }
   }
 
@@ -210,6 +227,10 @@ export class Notifier {
       }
       next.destinations = destinations
     }
+    if (body['buttons'] !== undefined) {
+      if (typeof body['buttons'] !== 'boolean') throw bad('Field "buttons" must be true or false')
+      next.buttons = body['buttons']
+    }
     await this.#deps.store().notifications.put(owner, next)
     return this.settings(owner)
   }
@@ -250,7 +271,7 @@ export class Notifier {
     const transport = this.#transport
     const accounts = transport === undefined ? [] : (await this.#deps.store().channelBindings.list(owner)).filter(binding => data.destinations?.[binding.id] !== false && transport.canSend(binding.provider))
     const devices = data.devices ?? []
-    return accounts.length === 0 && devices.length === 0 ? undefined : { accounts, devices }
+    return accounts.length === 0 && devices.length === 0 ? undefined : { accounts, devices, buttons: data.buttons !== false }
   }
 
   async #toDevices(owner: OwnerId, devices: readonly PushDevice[], message: PushMessage, urgent: boolean): Promise<number> {
@@ -286,9 +307,10 @@ export class Notifier {
   }
 
   /** Post to every destination. @returns how many accepted it. */
-  async #deliver(owner: OwnerId, places: Places, message: NotifyMessage, item?: Pick<NotifyItem, 'kind' | 'key' | 'link' | 'question'>): Promise<number> {
+  async #deliver(owner: OwnerId, places: Places, message: NotifyMessage, item?: Pick<NotifyItem, 'kind' | 'key' | 'link' | 'question'> & Partial<Pick<NotifyItem, 'detail' | 'buttons' | 'cut'>>): Promise<number> {
     const { question } = item ?? {}
-    let sent = await this.#toDevices(owner, places.devices, { title: message.title, ...(message.detail === undefined ? {} : { body: message.detail }), link: item?.link ?? '/', ...(item === undefined ? {} : { tag: item.key }) }, item?.kind === 'needs_you')
+    const actions = places.buttons && item?.buttons !== undefined ? pushActions({ ...item, buttons: item.buttons }) : []
+    let sent = await this.#toDevices(owner, places.devices, { title: message.title, ...(message.detail === undefined ? {} : { body: message.detail }), link: item?.link ?? '/', ...(item === undefined ? {} : { tag: item.key }), ...(actions.length === 0 ? {} : { actions }) }, item?.kind === 'needs_you')
     const transport = this.#transport
     // An answer that is ready is on its way in a paired chat already, and for the others it would be noise.
     for (const binding of transport === undefined || item?.kind === 'finished' ? [] : places.accounts) {
@@ -412,13 +434,13 @@ export class Notifier {
       const single = action.questions === undefined
       const choices = single ? action.options.slice(0, 6) : []
       return {
-        kind: 'needs_you', key, title: `${info.name} has a question`, detail: brief(action.prompt),
+        kind: 'needs_you', key, title: `${info.name} has a question`, detail: brief(action.prompt), cut: oneLine(action.prompt).length > DETAIL_MAX,
         buttons: choices.map((label, index) => ({ verb: 'answer' as const, label: brief(label, 40), value: `${action.id}:${String(index)}` })),
         link, ...(single ? { question: { actionId: action.id } } : {}),
       }
     }
     return {
-      kind: 'needs_you', key, title: `${info.name} is waiting for your approval`, detail: brief(action.prompt),
+      kind: 'needs_you', key, title: `${info.name} is waiting for your approval`, detail: brief(action.prompt), cut: oneLine(action.prompt).length > DETAIL_MAX,
       buttons: [
         { verb: 'approve', label: 'Approve', value: action.id },
         ...(action.can_remember === true ? [{ verb: 'always' as const, label: 'Always allow', value: action.id }] : []),
@@ -446,44 +468,46 @@ export class Notifier {
   // ---- answers --------------------------------------------------------------------------------------------------
 
   /**
-   * A button of an `agentry_notify` card was pressed by the account `binding`.
+   * A button was pressed: of an `agentry_notify` card in a paired account, or of a browser's notification.
+   * @param owner - whose button it is; only their requests and problems can be answered.
    * @param value - the button value, `<verb>:<id>` (`answer:<actionId>:<choiceIndex>`).
-   * @returns the words to reply with.
+   * @returns whether it was done, and the words to reply with.
    */
-  async press(binding: ChannelBinding, value: string): Promise<string> {
-    const owner = binding.ownerId
+  async press(owner: OwnerId, value: string): Promise<{ done: boolean; message: string }> {
+    const done = (message: string): { done: boolean; message: string } => ({ done: true, message })
+    const not = (message: string): { done: boolean; message: string } => ({ done: false, message })
     const colon = value.indexOf(':')
     const verb = value.slice(0, colon)
     const rest = value.slice(colon + 1)
     try {
       if (verb === 'approve' || verb === 'deny' || verb === 'always') {
+        const gone = 'That request is no longer waiting.'
         const found = await this.#ownedAction(owner, rest)
-        if (found === undefined) return 'That request is no longer waiting.'
-        if (verb === 'always') {
-          if (found.action.can_remember !== true) return 'This one cannot be remembered. Open Agentry to approve it.'
-          this.#deps.approvals.answer(found.sessionId, rest, 'approve', undefined, { remember: true })
-          return 'Approved, and remembered.'
-        }
-        this.#deps.approvals.answer(found.sessionId, rest, verb)
-        return verb === 'approve' ? 'Approved.' : 'Denied.'
+        if (found === undefined) return not(gone)
+        if (verb === 'always' && found.action.can_remember !== true) return not('This one cannot be remembered. Open Agentry to approve it.')
+        // It may have been answered while the owner was looked up.
+        const result = this.#deps.approvals.answer(found.sessionId, rest, verb === 'deny' ? 'deny' : 'approve', undefined, verb === 'always' ? { remember: true } : undefined)
+        if (result === 'not_found') return not(gone)
+        return done(verb === 'always' ? 'Approved, and remembered.' : verb === 'approve' ? 'Approved.' : 'Denied.')
       }
       if (verb === 'answer') {
         const cut = rest.lastIndexOf(':')
         const actionId = rest.slice(0, cut)
         const index = Number(rest.slice(cut + 1))
+        const gone = 'That question is no longer waiting.'
         const found = await this.#ownedAction(owner, actionId)
-        if (found === undefined) return 'That question is no longer waiting.'
+        if (found === undefined) return not(gone)
         const choice = found.action.questions === undefined ? found.action.options[index] : undefined
-        if (choice === undefined) return 'Open Agentry to answer this one.'
-        this.#deps.approvals.answer(found.sessionId, actionId, 'answer', { selected: [choice] })
-        return `Answered: ${brief(choice, 60)}.`
+        if (choice === undefined) return not('Open Agentry to answer this one.')
+        if (this.#deps.approvals.answer(found.sessionId, actionId, 'answer', { selected: [choice] }) === 'not_found') return not(gone)
+        return done(`Answered: ${brief(choice, 60)}.`)
       }
-      if (verb === 'retry' || verb === 'run_now' || verb === 'dismiss') return await this.#deps.problemAction(owner, verb, rest)
+      if (verb === 'retry' || verb === 'run_now' || verb === 'dismiss') return done(await this.#deps.problemAction(owner, verb, rest))
     } catch (error: unknown) {
-      if (error instanceof AgentsApiRequestError) return error.message
+      if (error instanceof AgentsApiRequestError) return not(error.message)
       throw error
     }
-    return 'I did not understand that button.'
+    return not('I did not understand that button.')
   }
 
   async #ownedAction(owner: OwnerId, actionId: string): Promise<{ sessionId: string; action: ApprovalAction } | undefined> {
