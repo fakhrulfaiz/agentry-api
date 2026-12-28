@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-29: Agents tell what they found and what they do next while they work: DSH's `progress-updates` is on in the `agentry` preset, also in sandboxes. It was in DSH's own presets since 0.4 and had not been adopted.
 - 2026-12-29: Fix: a file that the person saved in the moment after an answer ended counted as the answer's, so Undo took it away without asking. It now says that the file changed. For chats in a sandbox the moment is still there.
 - 2026-12-28: An agent's browser opens files: in a sandbox any file there, in the desktop app pages, pictures and PDFs of the chat's folder (sent as `x-agentry-folder`).
 - 2026-12-28: Claude Code on a server can be updated from the app: `server_program` has `version`, `latest` and `updating`, and `POST /agents/coding-tools/claude-code/install` takes the newest version. An updated one is not put back by the next run.
