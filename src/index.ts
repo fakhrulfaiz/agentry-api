@@ -969,6 +969,7 @@ export function apply(ctx: Context, config: ResolvedConfig): void {
     },
     learningFor: sessionId => learningTargetFor(sessionStore, sessionId),
     installDeps: () => gateway.installDeps(),
+    reviewed: (owner, agentId) => { gateway.learningReviewed(owner, agentId) },
     emit: (sessionId, event) => { sessionRegistry.emitEphemeral(sessionId, { ...event, event_id: mintEventId() }) },
     warn: message => ctx.logger.warn(message),
   })

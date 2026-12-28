@@ -49,7 +49,7 @@ export interface PriceOverride {
   cachedInput: number | null
 }
 
-export type ProblemKind = 'turn_failed' | 'stalled' | 'waiting_long' | 'schedule_failed' | 'limit_reached' | 'limit_warning'
+export type ProblemKind = 'turn_failed' | 'stalled' | 'waiting_long' | 'schedule_failed' | 'limit_reached' | 'limit_warning' | 'learning_failed'
 
 /** A thing that needs the owner's attention. One open row per (owner, kind, key). */
 export interface ProblemRow {

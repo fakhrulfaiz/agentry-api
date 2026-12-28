@@ -436,6 +436,7 @@ export class Notifier {
     })
     const usage = row.kind === 'limit_reached' || row.kind === 'limit_warning'
     const link = usage ? '/overview?settings=usage'
+      : row.kind === 'learning_failed' ? `${row.botId === null ? '' : '/bots'}/memory?agent=${encodeURIComponent(row.agentId ?? '')}`
       : row.botId !== null ? `/bots/${row.botId}`
       : row.sessionId !== null ? `/c/${row.sessionId}`
       : row.taskId !== null ? `/scheduled/${row.taskId}` : '/overview'

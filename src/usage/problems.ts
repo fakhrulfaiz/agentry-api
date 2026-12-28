@@ -9,6 +9,7 @@ import type { OwnerId } from '../auth/authenticator.ts'
 import { textFromContent } from '../input.ts'
 import type { Store } from '../store/store.ts'
 import type { OAISessionItem, OAITurn, SessionStatus } from '../types.ts'
+import { learningTrouble } from './learning-trouble.ts'
 import type { ProblemInput, ProblemKind, ProblemMatch, ProblemRow } from './types.ts'
 
 /** Actions the web can offer on a problem. */
@@ -46,6 +47,9 @@ export interface ProblemsDeps {
   answered?: (info: SessionInfo, done: { sessionId: string; turnId: string; seconds: number; result: string }) => void
   warn: (message: string) => void
 }
+
+/** A single failed try can be a short break of the connection. */
+const LEARNING_FAILURES = 3
 
 const SECOND_LINE = /\r?\n[\s\S]*$/u
 
@@ -136,7 +140,8 @@ export class ProblemsService {
     switch (row.kind) {
       case 'turn_failed': return [...(row.data?.retry_text === undefined || row.botId !== null ? [] : ['retry' as const]), 'open', 'dismiss']
       case 'stalled': return ['open', 'stop', 'dismiss']
-      case 'waiting_long': return ['open', 'dismiss']
+      case 'waiting_long':
+      case 'learning_failed': return ['open', 'dismiss']
       case 'schedule_failed': return [...(row.taskId === null ? [] : ['run_now' as const]), 'open', 'dismiss']
       case 'limit_reached':
       case 'limit_warning': return ['change_limit', 'dismiss']
@@ -231,6 +236,27 @@ export class ProblemsService {
       await this.raise(info.owner, {
         kind: 'schedule_failed', key: sessionId, sessionId, agentId: info.agentId, botId: info.botId, detail: message,
         title: `${info.name}'s scheduled run failed: ${plainError(message)}`,
+      })
+    })())
+  }
+
+  /**
+   * An agent looked back at a chat to learn from it. Several failures in a row are a problem, a success ends it.
+   * One that the person put away stays away until learning worked again.
+   */
+  learningReviewed(owner: OwnerId, agentId: string): void {
+    this.#background((async () => {
+      const store = this.#deps.store()
+      const trouble = await learningTrouble(store.learningLedger, owner, agentId)
+      if (trouble === null) return void await this.resolve(owner, { kinds: ['learning_failed'], key: agentId })
+      if (trouble.failures < LEARNING_FAILURES) return
+      const told = (await this.list(owner, 'all')).some(row => row.kind === 'learning_failed' && row.key === agentId && row.dismissedAt !== null && row.createdAt >= trouble.since)
+      if (told) return
+      const agent = await store.agents.get(owner, agentId)
+      const bot = await store.bots.get(owner, agentId)
+      await this.raise(owner, {
+        kind: 'learning_failed', key: agentId, agentId, botId: bot?.id ?? null, detail: trouble.reason,
+        title: `${bot?.name ?? agent?.name ?? 'An agent'} cannot learn from its chats: ${String(trouble.failures)} tries in a row failed`,
       })
     })())
   }

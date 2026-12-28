@@ -41,6 +41,8 @@ export interface SelfLearningAdapterDeps {
   installDeps(): InstallDeps
   /** Announce a stored proposal on its chat's live stream (ephemeral; nothing replays it). */
   emit?(sessionId: string, event: Omit<OAILearningProposedEvent, 'event_id'>): void
+  /** A review of this agent's chat ended, well or not. */
+  reviewed?(owner: OwnerId, agentId: string): void
   /** Optional operational warning (a duplicate proposal is normal, not a chat error). */
   warn?(message: string): void
 }
@@ -540,7 +542,7 @@ export function createSelfLearningAdapter(ctx: Context, deps: SelfLearningAdapte
     },
   }
 
-  const ledgerStore = createLedgerLearningStore(() => deps.installDeps().store)
+  const ledgerStore = createLedgerLearningStore(() => deps.installDeps().store, deps.reviewed)
   return { identity, agents, sink, notes, reviewRead, backend, ledgerStore, rejected }
 }
 

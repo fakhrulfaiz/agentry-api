@@ -5,6 +5,7 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: **Learning that keeps failing is no longer silent.** `GET /agents/{id}/learning` says so in `trouble` `{ failures, since, last, reason }`, and three failures in a row are a problem (`learning_failed`) in the Inbox and a notification. The next success closes it. Migration `0041`.
 - 2026-12-28: `GET /agents/{id}/learning` says how much the notes may hold: `note_limits` `{ user, work }`, in characters.
 - 2026-12-28: Fixed: learning failed every time for a model from OpenRouter (`deepseek/…`): the review went to the wrong provider. The learning activity now also says what the provider answered.
 - 2026-12-28: Self-learning's core is now its own plugin, [`dsh-self-learning`](https://github.com/fakhrulfaiz/dsh-self-learning), pinned to a commit and bundled into this package: nobody installs anything new, and saved lessons load as before. `src/self-learning/` and its tests moved there. A lesson may now keep a short quote from its chat, and the reviewer reads the newest text of a skill.

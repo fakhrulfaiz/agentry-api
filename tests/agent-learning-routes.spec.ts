@@ -560,6 +560,45 @@ describe('GET /agents/{id}/learning/activity', () => {
   })
 })
 
+describe('learning that fails', () => {
+  it('is said on the agent and in the Inbox after three in a row, stays away once dismissed, and ends with a success', async () => {
+    const { call, store, api } = await start()
+    const agent = await agentFor(call, 'alice', { enabled: true })
+    let at = Math.floor(Date.now() / 1000) - 100
+    const review = async (outcome: 'failed' | 'decision') => {
+      const decision = outcome === 'failed' ? { kind: 'failed', reason: 'self-learning: review fork failed: self-learning: the reviewer model reported an error: 401 no key' } : { kind: 'none' }
+      await store.learningLedger.appendAudit(ownerId('alice'), agent.id, { at: at++, action: 'review-decision', detail: { outcome, decision } })
+      api.learningReviewed(ownerId('alice'), agent.id)
+      await vi.waitFor(async () => { await (api as unknown as { problems: { settled(): Promise<void> } }).problems.settled() })
+    }
+    const learning = async () => (await call('alice', 'GET', `/agents/${agent.id}/learning`)).body
+    const problems = async () => (await call('alice', 'GET', '/agents/problems')).body.data as Array<{ id: string; kind: string; title: string; agent_id: string; actions: string[] }>
+
+    expect((await learning()).trouble).toBeNull()
+    await review('decision')
+    await review('failed')
+    await review('failed')
+    expect((await learning()).trouble).toMatchObject({ failures: 2, last: at - 1, since: at - 2, reason: 'the reviewer model reported an error: 401 no key' })
+    expect(await problems()).toEqual([])
+    await review('failed')
+    expect(spec.response('get', '/v1/agents/{agent_id}/learning', 200, await learning())).toEqual([])
+    const [problem, ...more] = await problems()
+    expect(more).toEqual([])
+    expect(problem).toMatchObject({ kind: 'learning_failed', agent_id: agent.id, title: 'Helper cannot learn from its chats: 3 tries in a row failed', actions: ['open', 'dismiss'] })
+
+    await call('alice', 'POST', `/agents/problems/${problem!.id}/dismiss`)
+    await review('failed')
+    expect(await problems()).toEqual([])
+    await review('decision')
+    expect((await learning()).trouble).toBeNull()
+    at += 200
+    for (let i = 0; i < 3; i++) await review('failed')
+    expect(await problems()).toHaveLength(1)
+    await review('decision')
+    expect(await problems()).toEqual([])
+  })
+})
+
 describe('GET /agents/learning/usage', () => {
   it('totals this month per agent for the caller only', async () => {
     const { call, store } = await start()

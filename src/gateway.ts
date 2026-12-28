@@ -2168,6 +2168,9 @@ export class AgentsGateway {
   /** Note an event of a session whose events do not pass through `applySessionEvent` (a subagent's), so a busy parent is not stalled. */
   touchSession(sessionId: string): void { this.problems.touch(sessionId) }
 
+  /** An agent looked back at a chat to learn from it, with success or not. */
+  learningReviewed(owner: OwnerId, agentId: string): void { this.problems.learningReviewed(owner, agentId) }
+
   /** `GET /p/<slug>/<path>`: a published Agentry-link site. Public, static, no cookies. */
   async servePublished(req: IncomingMessage, res: ServerResponse): Promise<void> {
     await this.publishedRoutes.serve(req, res)

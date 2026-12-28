@@ -6025,6 +6025,15 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/AgentNote"
+                  trouble:
+                    type: [object, "null"]
+                    description: Learning that fails now. Null when the last try worked or there was none.
+                    required: [failures, since, last, reason]
+                    properties:
+                      failures: { type: integer, description: "Failed tries in a row (at most 100)." }
+                      since: { type: integer, description: "Unix seconds of the first of them." }
+                      last: { type: integer }
+                      reason: { type: string, description: "Why the last one failed; may be empty." }
                   skills:
                     type: array
                     items:
@@ -11004,7 +11013,7 @@ components:
       properties:
         id: { type: string }
         object: { const: agent.problem }
-        kind: { enum: [turn_failed, stalled, waiting_long, schedule_failed, limit_reached, limit_warning] }
+        kind: { enum: [turn_failed, stalled, waiting_long, schedule_failed, limit_reached, limit_warning, learning_failed] }
         state: { enum: [open, dismissed, resolved] }
         created_at: { type: integer }
         title: { type: string, description: Plain words naming the agent or task and the cause. }
