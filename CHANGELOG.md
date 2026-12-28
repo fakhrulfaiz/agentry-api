@@ -5,6 +5,8 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-28: A chat that Claude Code answers shows what it writes while it writes it (`agent.session.writing` on the stream), not only once the next step is saved. A long job no longer looks as if it stopped: steps go on past 200 (up to 1,000) and past 256 KB (their text is then cut short), and a step with a very long output, such as a big file it read, is no longer lost.
+- 2026-12-28: The event stream of a chat sends a sign of life (`: ping`) every 15 seconds, so an app notices a connection that died without a word.
 - 2026-12-28: **Kanban labels, due days and search.** A card takes `labels` and `due_on` (a day); `GET /agents/kanban/cards` takes `label` and `q`. Between cards of the same priority the one due first starts first. The board's tools have them too.
 - 2026-12-28: An approval whose text a tool had shortened now ends in "…", so it is clear that there is more.
 - 2026-12-28: **Answer from the notification.** A browser's push message carries buttons (Approve and Deny, up to two choices of a question, a problem's first two actions), and `POST /agents/notifications/press { value }` does what was pressed for the signed-in owner. Nothing approves or answers a text that was cut. New setting `buttons`, on by default. [Note](docs/changes/2026-12-28-notification-buttons.md).

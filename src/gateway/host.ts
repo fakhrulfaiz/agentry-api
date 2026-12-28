@@ -1,5 +1,6 @@
 /** The services of `AgentsGateway` that its modules use. */
 
+import type { LiveWords } from '../coding/live-words.ts'
 import type { FileStore } from '../files/file-store.ts'
 import type { ProjectChat, ProjectContext } from '../project-context.ts'
 import type { ProjectFiles } from '../project-files.ts'
@@ -195,6 +196,8 @@ export interface GatewayHost {
   readonly createRoomSchedule: (owner: OwnerId, input: RoomScheduleInput) => Promise<{ id: string }>
   readonly sessionPayload: (session: OAIAgentSession, base: ProjectionBase, owner: OwnerId) => Promise<OAIAgentSession & { session: OAIAgentSession; items: unknown[]; turns: unknown[]; }>
   readonly sessionRegistry: SessionRegistry
+  /** What the agents that answer a chat are writing now. */
+  readonly liveWords: LiveWords
   readonly setupFailures: Map<string, string>
   readonly setups: Map<string, SetupJob>
   readonly skillInvalidations: SkillInvalidations

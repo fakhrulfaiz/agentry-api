@@ -219,6 +219,7 @@ export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutc
       await stderrEnded
     })(),
     step: input.sink.step,
+    live: () => undefined,
     session: input.sink.session,
     usage: input.sink.usage,
     plan: input.sink.plan,

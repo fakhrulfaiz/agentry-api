@@ -3,6 +3,7 @@
  * line, the environment, how to read the tool's output into steps and an answer, and how it signs in. Adding a tool
  * means adding one adapter here, not another model-facing tool.
  */
+import type { LivePiece } from './live-words.ts'
 import type { KeyName } from './keys.ts'
 import { ACP_AGENTS, type AcpToolId, type CustomToolId } from './acp-agents.ts'
 import { claudeCodeAdapter } from './claude-code.ts'
@@ -97,6 +98,8 @@ export interface RunIo {
   /** The tool's stdout, line by line, each line bounded; ends when the process has exited and its streams closed. */
   lines: AsyncIterable<string>
   step(step: CodingStep): void
+  /** What it writes or does before that is a step, where the tool tells. */
+  live(piece: LivePiece): void
   /** The tool's own session id, once known. */
   session(id: string): void
   /** The tail of the process's stderr (bounded); complete once {@link lines} has ended. */

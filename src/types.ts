@@ -1131,6 +1131,8 @@ export type OAISessionEvent =
   | { type: 'agent.session.subagent.closed'; event_id: string; session_id: string; subagent: OAISubagent }
   | { type: 'agent.session.subagent.item.added'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
   | { type: 'agent.session.subagent.item.done'; event_id: string; session_id: string; subagent_id: string; turn_id: string; item: OAISessionItem & { subagent_id: string } }
+  /** Live only: what the agent that answers the chat is writing now, whole each time; empty when it is saved. `doing`: what it does before that is a step. */
+  | { type: 'agent.session.writing'; event_id: string; session_id: string; text: string; doing?: { kind: 'thinking' } | { kind: 'tool'; name: string } }
   | { type: 'agent.session.job.updated'; event_id: string; session_id: string; job: OAIJob }
   | OAILearningProposedEvent
   | { type: 'agent.session.job.removed'; event_id: string; session_id: string; job_id: string }

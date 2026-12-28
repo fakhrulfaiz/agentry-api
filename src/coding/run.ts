@@ -7,6 +7,7 @@
  * The task goes to the CLI on stdin and the credential in the one process's environment: neither is ever in argv,
  * in the sandbox's persistent environment, in a log or in a response.
  */
+import type { LivePiece } from './live-words.ts'
 import { randomUUID } from 'node:crypto'
 import { StringDecoder } from 'node:string_decoder'
 import type { ResolvedSubagentStartRequest, SubagentProvider, SubagentResult, SubagentRun } from '@deepseek-ai/dsh-subagent'
@@ -74,6 +75,7 @@ export interface CodingRunOptions {
 
 export interface RunListener {
   step(step: CodingStep): void
+  live?(piece: LivePiece): void
   session(id: string): void
   /** Once, when nothing of the run is left. */
   end(end: RunEnd): void
@@ -152,7 +154,7 @@ export function mountRunner(sandboxId: string, provider: SubagentProvider): () =
 export async function answerInSandbox(
   sandboxId: string,
   input: { chat: string; cwd: string; tool: CodingToolId; model?: string | undefined; task: string; resume?: string | undefined; about?: string | undefined; signal: AbortSignal },
-  out: Pick<RunListener, 'step' | 'session'>,
+  out: Pick<RunListener, 'step' | 'live' | 'session'>,
 ): Promise<RunEnd> {
   const provider = mounted().get(sandboxId)
   if (provider === undefined) throw new CodingError('The sandbox of this chat is not running.')
@@ -570,6 +572,7 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
             ? (sink: RunSink) => runOnce(deps, adapter, input, credential, relay === undefined ? {} : { [TOOLS_TOKEN_ENV]: relay.token }, abort.signal, sink)
             : (sink: RunSink) => runAcpOnce(deps, acp, { ...input, runId: id }, credential, relay, abort.signal, sink))({
             step: (step) => { options.into?.step(step); steps.push(step); if (run.status === 'running') void record({ ...run, steps: [...steps] }) },
+            live: (piece) => { options.into?.live?.(piece) },
             session: (session) => { options.into?.session(session); if (run.transcript_id !== session) void record({ ...run, transcript_id: session, steps: [...steps] }) },
             usage: (value) => { usage = value },
             plan: (window) => {
@@ -689,7 +692,7 @@ function joinNotes(a: string | undefined, b: string): string {
   return a === undefined ? b : `${a} ${b}`
 }
 
-interface RunSink { step(step: CodingStep): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
+interface RunSink { step(step: CodingStep): void; live(piece: LivePiece): void; session(id: string): void; usage(usage: RunUsage): void; plan(window: PlanWindow): void }
 
 const noEntry = (name: string): string => `${name} did not get in with the key. Check it under Plugins, then Connect agents.`
 
@@ -775,10 +778,11 @@ async function runOnce(
     write: (text) => { child.stdin?.write(text) },
     endInput: () => { child.stdin?.end() },
     lines: (async function* () {
-      if (child.stdout !== undefined) yield* boundedLines(child.stdout, input.host === undefined ? MAX_LINE : MAX_TOOL_LINE)
+      if (child.stdout !== undefined) yield* boundedLines(child.stdout, MAX_TOOL_LINE)
       await stderrEnded
     })(),
     step: sink.step,
+    live: sink.live,
     session: sink.session,
     usage: sink.usage,
     plan: sink.plan,

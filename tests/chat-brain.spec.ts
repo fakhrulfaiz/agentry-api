@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { brainRoute, chatBrain, settleChatBrain, taskOf, type BrainStep } from '../src/coding/chat-brain.ts'
 import { setCodingHost } from '../src/coding/host.ts'
 import { answerInSandbox, codingProvider, mountRunner, reservationOf } from '../src/coding/run.ts'
+import { LiveWords, type WritingEvent } from '../src/coding/live-words.ts'
 import type { ExternalRun } from '../src/coding/runs.ts'
 import { ItemTimer } from '../src/history/item-timer.ts'
 import { itemsFromEvent } from '../src/items.ts'
@@ -16,6 +17,7 @@ import { localSubprocess as subprocess } from './support/local-subprocess.ts'
 const FAKE = `
 const fs = require('fs')
 const argv = process.argv.slice(2)
+const part = (event, parent = null) => out({ type: 'stream_event', parent_tool_use_id: parent, event })
 const out = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n')
 let stdin = ''
 process.stdin.on('data', (chunk) => { stdin += chunk })
@@ -25,6 +27,16 @@ process.stdin.on('end', () => {
   if (argv.includes('gone')) { process.stderr.write('No conversation found with session ID: gone\\n'); process.exit(1) }
   out({ type: 'system', subtype: 'init', session_id: 'own-1' })
   if (stdin.includes('wait')) { setInterval(() => undefined, 1000); return }
+  if (stdin.includes('slowly')) {
+    part({ type: 'content_block_start', content_block: { type: 'thinking' } })
+    part({ type: 'content_block_start', content_block: { type: 'text', text: '' } })
+    part({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'I look ' } })
+    part({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'first.' } })
+    part({ type: 'content_block_delta', delta: { type: 'text_delta', text: 'Not mine' } }, 'toolu_0')
+    out({ type: 'assistant', message: { content: [{ type: 'text', text: 'I look first.' }] } })
+    part({ type: 'content_block_start', content_block: { type: 'tool_use', id: 'toolu_1', name: 'Bash' } })
+  }
+  if (stdin.includes('big')) out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_0', content: 'x'.repeat(200000) }] } })
   out({ type: 'assistant', message: { content: [{ type: 'tool_use', id: 'toolu_1', name: 'Bash', input: { command: 'ls' } }] } })
   out({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'a.txt' }] } })
   out({ type: 'assistant', message: { content: [{ type: 'text', text: 'One file.' }] } })
@@ -58,9 +70,11 @@ afterEach(() => {
   delete process.env['FAKE_OUT']
 })
 
+let shown: WritingEvent[] = []
+const live = new LiveWords((event) => { shown.push(event) }, () => 'evt')
 const brain = (sandboxId: string | undefined = 'sbx_b') => chatBrain('claude-code', {
   chatOf: async () => ({ owner: 'o1', cwd, sandboxId, agent: { instructions: 'Be short.' }, about: ['You are Ada.'], said: undefined }),
-  keepPlan: async () => undefined, warn: () => undefined,
+  live, keepPlan: async () => undefined, warn: () => undefined,
 })
 async function ask(question: { text: string; resume?: string; earlier?: string; signal?: AbortSignal }, from = brain()) {
   const steps: BrainStep[] = []
@@ -73,6 +87,24 @@ const sent = (): { argv: string[]; stdin: string } => JSON.parse(readFileSync(ou
 const told = (): string | undefined => { const { argv } = sent(); return argv[argv.indexOf('--append-system-prompt') + 1] }
 
 describe('Claude Code answers in the chat', () => {
+  it('shows what it writes before that is a step, and lets go of it at the end', async () => {
+    shown = []
+    const { steps } = await ask({ text: 'slowly' })
+    const seen = shown.map(({ text, doing }) => [text, doing?.kind])
+    expect(seen[0]).toEqual(['', 'thinking'])
+    // The words stay until the call after them saves them; a helper's are left out.
+    expect(seen).toContainEqual(['I look first.', undefined])
+    expect(shown.some(one => one.text.includes('Not mine'))).toBe(false)
+    expect(seen.at(-1)).toEqual(['One file.', undefined])
+    expect(steps.map(step => step.kind)).toEqual(['said', 'call', 'result', 'said'])
+    expect(live.of('sess_1')).toBeUndefined()
+  })
+
+  it('keeps a step whose output is a very long line', async () => {
+    const { steps } = await ask({ text: 'big' })
+    expect(steps[0]).toMatchObject({ kind: 'result', call: 'toolu_0' })
+  })
+
   it('gives its steps, its session and the answer to the chat, and stores no run beside it', async () => {
     const { end, steps, sessions } = await ask({ text: 'What is here?', earlier: 'You: hi' })
     expect(end).toEqual({ ok: true, answer: 'One file.', usage: { input: 5, output: 2, cached: 9 } })

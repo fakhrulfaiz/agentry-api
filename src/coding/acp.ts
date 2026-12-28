@@ -15,7 +15,7 @@ import { client, methods, ndJsonStream, PROTOCOL_VERSION, type ContentBlock, typ
 import { hostProcessEnv } from '../local/host-env.ts'
 import type { AcpAgent } from './acp-agents.ts'
 import type { PlanWindow, RunOutcome, RunUsage } from './adapter.ts'
-import { bound, MAX_CLAUDE_STEPS, MAX_CLAUDE_TOTAL } from './claude-steps.ts'
+import { bound, MAX_CLAUDE_STEPS, sizeOf, fitted } from './claude-steps.ts'
 import type { CodingStep } from './runs.ts'
 import { batchCommandLine, isBatchLauncher } from './windows-cmd.ts'
 
@@ -268,10 +268,10 @@ export async function runAcp(input: AcpRunInput): Promise<AcpRunResult> {
   let message = ''
   let lastAnswer = ''
   const emit = (step: CodingStep): void => {
-    if (counter >= MAX_CLAUDE_STEPS || bytes >= MAX_CLAUDE_TOTAL) return
-    const size = Buffer.byteLength(step.kind === 'message' ? step.text : step.kind === 'tool_output' ? step.output : step.arguments, 'utf8')
-    bytes += size
-    input.sink.step(step)
+    if (counter >= MAX_CLAUDE_STEPS) return
+    const kept = fitted(step, bytes)
+    bytes += sizeOf(kept)
+    input.sink.step(kept)
   }
   const flushMessage = (): void => {
     const body = message.trim()
