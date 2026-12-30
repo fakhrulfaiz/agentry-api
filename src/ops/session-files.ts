@@ -64,11 +64,11 @@ export async function sizeOf(path: string): Promise<{ bytes: number; files: numb
 }
 
 export class SessionFiles {
-  readonly #options: { logs: () => SessionLogs | undefined; workspacesRoot: string; undoDir?: string; warn: (message: string) => void }
+  readonly #options: { logs: () => SessionLogs | undefined; workspacesRoot: string; undoDir?: string; /** Holds a folder of skills for each chat with an agent on this computer. */ brainSkills?: string; warn: (message: string) => void }
   #waiting: Array<{ owner: OwnerId; id: string }> = []
   #running: Promise<void> | undefined
 
-  constructor(options: { logs: () => SessionLogs | undefined; workspacesRoot: string; undoDir?: string; warn: (message: string) => void }) {
+  constructor(options: { logs: () => SessionLogs | undefined; workspacesRoot: string; undoDir?: string; brainSkills?: string; warn: (message: string) => void }) {
     this.#options = options
   }
 
@@ -145,6 +145,7 @@ export class SessionFiles {
         const shared = entries.some(entry => !gone.has(entry.root) && entry.cwd !== undefined && within(folder, entry.cwd))
         if (!shared) await rm(folder, { recursive: true, force: true, maxRetries: 3 })
         await rm(roomState(this.#options.workspacesRoot, id), { recursive: true, force: true, maxRetries: 3 })
+        if (this.#options.brainSkills !== undefined) await rm(join(this.#options.brainSkills, id), { recursive: true, force: true, maxRetries: 3 })
         if (this.#options.undoDir !== undefined) await removeHostShadow(this.#options.undoDir, id)
         for (const entry of entries) if (entry.root === id) await this.#removeLog(entry, id)
       } catch (error: unknown) {

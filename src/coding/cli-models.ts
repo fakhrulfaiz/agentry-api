@@ -15,6 +15,7 @@ import { hostProcessEnv } from '../local/host-env.ts'
 import { killGroup, type AcpCheckResult } from './acp-check.ts'
 import { realAcpSpawn, type AcpSpawn } from './acp.ts'
 import { ADAPTERS } from './adapter.ts'
+import { claudeCommands, type BrainCommand } from './brain-commands.ts'
 import type { HarnessModel } from './harness.ts'
 
 /** The tools whose program lists its models this way. */
@@ -45,7 +46,7 @@ const CLAUDE_ARGS = ['-p', '--input-format', 'stream-json', '--output-format', '
 // MCP servers and session files belong to a thread, and none is started.
 const CODEX_ARGS = ['-c', 'cli_auth_credentials_store="file"', 'app-server']
 
-interface Found { models: HarnessModel[]; default_model?: string; signedOut?: boolean }
+interface Found { models: HarnessModel[]; commands?: BrainCommand[]; default_model?: string; signedOut?: boolean }
 type Ask = (id: number, message: Json) => Promise<Json>
 
 /** "Opus 5.6 · For complex work": the words before the dot name the model in full where the name alone says only "Opus". */
@@ -86,7 +87,7 @@ async function askClaude(ask: Ask): Promise<Found> {
     // Older versions do not know it; the row `default` then says which model that is.
     ask(2, { type: 'control_request', request_id: '2', request: { subtype: 'get_settings' } }).catch(() => ({})),
   ])
-  return claudeModels(answer, text(object(object(settings)['applied'])['model']))
+  return { ...claudeModels(answer, text(object(object(settings)['applied'])['model'])), commands: claudeCommands(answer) }
 }
 
 async function askCodex(ask: Ask, tell: (message: Json) => void): Promise<Found> {
@@ -172,10 +173,10 @@ export async function readCliModels(input: CliModelsInput): Promise<AcpCheckResu
       waiting.set(String(id), { resolve, reject })
       tell(message)
     })
-    const { models, default_model, signedOut } = input.tool === 'claude-code' ? await askClaude(ask) : await askCodex(ask, tell)
+    const { models, commands, default_model, signedOut } = input.tool === 'claude-code' ? await askClaude(ask) : await askCodex(ask, tell)
     if (signedOut === true) return { ok: false, models, models_state: 'signedOut', needs_sign_in: true, error: `${adapter.name} needs you to sign in again.` }
     if (models.length === 0) return failed(`${adapter.name} did not say which models it offers. A newer version may.`)
-    return { ok: true, models, models_state: 'confirmed', ...(default_model === undefined ? {} : { default_model }) }
+    return { ok: true, models, models_state: 'confirmed', ...(commands === undefined ? {} : { commands }), ...(default_model === undefined ? {} : { default_model }) }
   } catch (error: unknown) {
     if (error instanceof TimedOut) return { ok: false, models_state: 'timedOut', error: `${adapter.name} did not answer within ${String(Math.round(timeoutMs / 1000))} seconds.` }
     return failed(error instanceof Error && error.message.startsWith(adapter.name) ? error.message : `${adapter.name} could not be started.`)

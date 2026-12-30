@@ -26,6 +26,7 @@ import { HIDDEN_SCREEN_TOOLS, SANDBOX_BROWSER_NOTE, SCREEN_NOTE, SCREEN_SERVER }
 import { openSandboxRelay } from './sandbox-relay.ts'
 import { BROWSER_SERVER_LABEL, runBrowserServer } from '../mount-browser.ts'
 import { placeSkills, type SkillShell } from './skills.ts'
+import { namedSkill } from './slash.ts'
 import { planNote, resetWords, settleWindows, windowKey } from './usage.ts'
 
 /** The answer handed to the parent is cut here; the card keeps the whole of it. */
@@ -464,14 +465,16 @@ async function startRun(deps: ProviderDeps, request: StartRequest, options: Codi
   const credential = await host.credential(owner, options.tool)
   const installNote = await preflight(subprocess, { name: adapter.name, command: adapter.command, npmPackage: adapter.npmPackage, version: adapter.version, install: adapter.install, authCheck: adapter.authCheck, setup: adapter.setup, cwd: request.cwd, hasToken: credential !== undefined, ...(deps.isRoom === true ? {} : { shared: async () => host.sharedProgram?.(owner, deps.sandboxId, options.tool, adapter.version) }) })
   if (acp !== undefined && readKey(acp.acp.keys, credential) === undefined) throw new CodingError(`${adapter.name} has no key. Add one under Plugins, then Connect agents.`)
-  const task = textOf(request.prompt)
+  let task = textOf(request.prompt)
   const parentId = callerId
   const rootId = host.rootSession(parentId)
   // The agent's skills, rebuilt for every run (outside the workspace and the user's own tool settings).
   let skillsDir: string | undefined
   if (adapter.skills !== undefined) {
     try {
-      skillsDir = await placeSkills(skillShell(subprocess), adapter.skills, await host.skills(owner, rootId, parentId), request.cwd, message => { deps.logger.warn(message) })
+      const folders = await host.skills(owner, rootId, parentId)
+      const placed = skillsDir = await placeSkills(skillShell(subprocess), adapter.skills, folders, request.cwd, message => { deps.logger.warn(message) })
+      if (placed !== undefined && adapter.id !== 'claude-code') task = namedSkill(task, folders, folder => `${placed}/${folder.name}`)
     } catch (error: unknown) {
       deps.logger.warn(`coding: skills were not placed: ${error instanceof Error ? error.name : 'error'}`)
     }

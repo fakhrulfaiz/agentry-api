@@ -8,6 +8,7 @@ import { readKey, type KeyName } from './keys.ts'
 import { BROWSER_NOTE, ClaudeControl, CONTROL_ARGS, openingLines, sdkArgs, sdkServers } from './claude-control.ts'
 import { SCREEN_NOTE } from '../screen/brain-screen.ts'
 import { BRIDGE_NOTE } from './agentry-tools.ts'
+import { planOf } from './slash.ts'
 import { SCREEN_SERVER_NAME } from './screen.ts'
 import { ClaudeCodeStdoutParser } from './claude-steps.ts'
 import { resetWords, usageOfResult, windowOfRateLimit } from './usage.ts'
@@ -91,7 +92,7 @@ export function claudeCodeAdapter(): CodingAdapter {
     get isPinned() { return process.env['AGENTRY_CLAUDE_CODE_VERSION'] !== undefined },
     argv(input: RunInput): string[] {
       return [
-        '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', 'bypassPermissions',
+        '-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages', '--permission-mode', planOf(input.task) === undefined ? 'bypassPermissions' : 'plan',
         // No AI attribution in the commits and pull requests it writes (the owner's rule).
         '--settings', NO_ATTRIBUTION,
         ...(input.resume === undefined ? ['--session-id', input.sessionId] : ['--resume', input.resume]),
@@ -132,13 +133,15 @@ export function claudeCodeAdapter(): CodingAdapter {
     },
     async drive(io: RunIo, input: RunInput): Promise<RunOutcome> {
       io.session(input.resume ?? input.sessionId)
+      const task = planOf(input.task) ?? input.task
+      let isShortened = false
       // With a host the input stays open for its answers until the run reports its result.
       const parser = new ClaudeCodeStdoutParser(input.sessionId, (steps) => { for (const step of steps) io.step(step) })
       const control = input.host === undefined ? undefined : new ClaudeControl(input.host, text => { io.write(text) }, id => parser.stepOf(id))
       if (control === undefined) {
-        io.write(input.task)
+        io.write(task)
         io.endInput()
-      } else io.write(openingLines(input.task, sdkServers(input.host)))
+      } else io.write(openingLines(task, sdkServers(input.host)))
       let result: Record<string, unknown> | undefined
       let rejected: { resetsAt: number | null } | undefined
       for await (const line of io.lines) {
@@ -150,6 +153,7 @@ export function claudeCodeAdapter(): CodingAdapter {
           continue
         }
         parser.write(`${line}\n`)
+        if (frame?.['type'] === 'system' && frame['subtype'] === 'compact_boundary') isShortened = true
         if (frame?.['type'] === 'system' && frame['subtype'] === 'init' && typeof frame['session_id'] === 'string') io.session(frame['session_id'])
         else if (frame?.['type'] === 'rate_limit_event') {
           const window = windowOfRateLimit(object(frame['rate_limit_info']) ?? {})
@@ -167,7 +171,11 @@ export function claudeCodeAdapter(): CodingAdapter {
       control?.close()
       parser.end()
       // A window the tool rejected is the reason only when the run did not finish.
-      if (result !== undefined) return outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)
+      if (result !== undefined) {
+        const outcome = outcomeOfResult(result, result['subtype'] === 'success' && result['is_error'] !== true ? undefined : rejected)
+        // `/compact` ends without a word.
+        return outcome.ok && outcome.answer.trim() === '' && isShortened ? { ...outcome, answer: 'The conversation is summarized. Claude Code goes on from the summary.' } : outcome
+      }
       if (rejected !== undefined) return { ok: false, answer: '', failure: 'limit', detail: `Claude Code stopped: the plan's usage limit was reached${rejected.resetsAt === null ? '' : `, ${resetWords(rejected.resetsAt)}`}.` }
       if (input.isOldProgram !== true && /unknown option '--system-prompt-snapshot'/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'old_program' }
       if (/No conversation found with session ID/iu.test(io.stderr())) return { ok: false, answer: '', failure: 'lost_session' }

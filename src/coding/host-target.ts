@@ -23,7 +23,8 @@ import { ADAPTERS, type CodingAdapter, type CodingToolId, type HostAsk, type Pla
 import { MODEL_RUN_LIMIT } from './budget.ts'
 import { gitEnv } from './git-identity.ts'
 import { hostFence, type HostFence } from './host-fence.ts'
-import { codingHost } from './host.ts'
+import { codingHost, type CodingHost } from './host.ts'
+import { placeHostSkills, skillList } from './host-skills.ts'
 import type { AgentryCall } from './agentry-tools.ts'
 import { pagesOf } from './pages.ts'
 import { openBrowserRelay, RELAY_NAME, RELAY_TOKEN_ENV, SCREEN_TOKEN_ENV, type BrowserRelay } from './browser-relay.ts'
@@ -33,6 +34,7 @@ import type { LivePiece } from './live-words.ts'
 import { finalizeRun, type CodingStep, type ExternalRun } from './runs.ts'
 import { allowedCoding } from './targets.ts'
 import { batchCommandLine, isBatchLauncher } from './windows-cmd.ts'
+import { namedSkill, withContext } from './slash.ts'
 import { settleWindows, windowKey } from './usage.ts'
 
 /** What the host knows about one coding tool on this computer. */
@@ -119,7 +121,7 @@ export function hostArguments(tool: CodingToolId, args: readonly string[], fence
   const out: string[] = tool === 'codex' ? [...(fence?.codex ?? [])] : []
   for (let i = 0; i < args.length; i += 1) {
     const arg = args[i]!
-    if (tool === 'claude-code' && arg === '--permission-mode') { out.push(arg, 'acceptEdits'); i += 1; continue }
+    if (tool === 'claude-code' && arg === '--permission-mode') { out.push(arg, args[i + 1] === 'plan' ? 'plan' : 'acceptEdits'); i += 1; continue }
     if (tool === 'claude-code' && arg === '--settings' && fence?.settings !== undefined) { out.push(arg, JSON.stringify({ ...JSON.parse(args[i + 1]!) as object, ...fence.settings })); i += 1; continue }
     if (tool === 'codex' && arg === '-c' && args[i + 1] === 'cli_auth_credentials_store="file"') { i += 1; continue }
     if (tool === 'codex' && arg === '--dangerously-bypass-approvals-and-sandbox') { if (fence?.codex === undefined) out.push('--sandbox', 'workspace-write'); continue }
@@ -181,6 +183,8 @@ export interface HostRunInput {
   browserServer?: { url: string; token: string } | undefined
   /** This computer's screen the same way. */
   screenServer?: { url: string; token: string } | undefined
+  /** The chat's skills, laid out for this tool (`host-skills.ts`). */
+  skillsDir?: string | undefined
   /** Overrides the fence of this machine (tests); a real run always looks. */
   fence?: HostFence | undefined
 }
@@ -191,7 +195,7 @@ export async function runOnHost(input: HostRunInput): Promise<{ outcome: RunOutc
   if (!insideFolder(input.cwd, input.workspace, input.platform)) throw new CodingError(`${adapter.name} may only work inside the chosen folder.`)
   const runInput = { task: input.task, cwd: input.cwd, sessionId: randomUUID(), ...(input.model === undefined ? {} : { model: input.model }), ...(input.resume === undefined ? {} : { resume: input.resume }), ...(input.host === undefined ? {} : { host: input.host }), ...(input.browserServer === undefined ? {} : { browserServer: { url: input.browserServer.url, tokenEnv: RELAY_TOKEN_ENV } }), ...(input.screenServer === undefined ? {} : { screenServer: { url: input.screenServer.url, tokenEnv: SCREEN_TOKEN_ENV } }) }
   const fence = input.fence ?? (input.spawn === undefined ? await hostFence({ tool: adapter.id, path: input.path, workspace: input.workspace, platform: input.platform, source: input.source }) : undefined)
-  const args = hostArguments(adapter.id, adapter.argv(runInput), fence)
+  const args = [...hostArguments(adapter.id, adapter.argv(runInput), fence), ...(input.skillsDir === undefined ? [] : adapter.skills?.argv(input.skillsDir) ?? [])]
   // The person's own login is used: nothing is passed in to sign the tool in.
   const env = hostProcessEnv(input.platform, input.source, { ...adapter.env(undefined), ...(input.git ?? {}), ...(input.browserServer === undefined ? {} : { [RELAY_TOKEN_ENV]: input.browserServer.token }), ...(input.screenServer === undefined ? {} : { [SCREEN_TOKEN_ENV]: input.screenServer.token }) })
   const child = (input.spawn ?? realSpawn)(input.path, args, { cwd: input.cwd, env, shell: input.platform === 'win32' && isBatchLauncher(input.path) })
@@ -347,6 +351,24 @@ async function askAboutTool(approve: NonNullable<NonNullable<ReturnType<typeof c
   return outcome === 'allowed-once' ? 'allowed' : outcome === 'rejected' ? 'rejected' : 'cancelled'
 }
 
+/** The run's task and skills folder. A chat whose skills cannot be placed goes on without them. */
+async function withHostSkills(host: CodingHost, input: { owner: string; chat: string; caller: string; adapter: CodingAdapter | undefined; task: string; isNew: boolean }): Promise<{ task: string; skillsDir?: string }> {
+  const { adapter, task } = input
+  if (host.hostSkills === undefined) return { task }
+  try {
+    const layout = adapter?.id === 'claude-code' ? adapter.skills : undefined
+    const placed = await placeHostSkills(host.hostSkills.root, input.chat, layout, await host.skills(input.owner, input.chat, input.caller), host.hostSkills.warn)
+    if (placed === undefined) return { task }
+    if (layout !== undefined) return { task, skillsDir: placed.dir }
+    const named = namedSkill(task, placed.folders, placed.dirOf)
+    // A command of the agent's own stays first in its message.
+    return { task: input.isNew ? withContext(named, `${await skillList(placed)}\n\n`) : named }
+  } catch (error: unknown) {
+    host.hostSkills.warn(`coding: skills were not placed: ${error instanceof Error ? error.name : 'error'}`)
+    return { task }
+  }
+}
+
 /** One run per folder at a time. */
 const busy = new Set<string>()
 
@@ -455,9 +477,10 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
           if (agentry !== undefined) runHost!.agentry = agentry
           screenRelay = screenCall === undefined || !relayed ? undefined : await openBrowserRelay(screenCall).catch(() => undefined)
           const screenServer = screenRelay === undefined ? undefined : { url: screenRelay.url, token: screenRelay.token }
+          const { task, skillsDir } = await withHostSkills(host, { owner: input.owner, chat: root, caller: parent, adapter, task: request.task, isNew: continueRun?.transcript_id === undefined })
           const ownEnv = acp?.loadEnv === undefined ? undefined : await acp.loadEnv()
           const result = acp !== undefined ? await runAcpOnHost({
-            agent: acp, path: found.path!, runId: id, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
+            agent: acp, path: found.path!, runId: id, task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
             source: input.source ?? process.env, signal: abort.signal, ...(input.acpSpawn === undefined ? {} : { spawn: input.acpSpawn }),
             confine: input.confine ?? (input.agentCtx.get('sandbox') as AcpConfiner | undefined),
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)), ownEnv,
@@ -468,7 +491,7 @@ export function hostCodingTargets(input: HostCodingTargetsInput): Target[] {
               session: (session) => { if (run.transcript_id !== session) record({ ...run, transcript_id: session, steps: [...steps] }) },
             },
           }) : await runOnHost({
-            adapter: adapter!, path: found.path!, task: request.task, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
+            adapter: adapter!, path: found.path!, task, skillsDir, cwd: input.workspace, workspace: input.workspace, model, resume: continueRun?.transcript_id, platform,
             source: input.source ?? process.env, signal: abort.signal, ...(input.spawn === undefined ? {} : { spawn: input.spawn }), host: runHost, browserServer, screenServer,
             git: gitEnv(await host.gitIdentity(input.owner).catch(() => undefined)),
             sink: {

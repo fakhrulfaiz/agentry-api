@@ -3820,6 +3820,68 @@ paths:
           $ref: "#/components/responses/NotFound"
         "503":
           $ref: "#/components/responses/StoreUnavailable"
+  /v1/agents/skills/computer:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+    get:
+      summary: List the person's own skills on this computer
+      description: "Agentry extension. The skills in `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`, where Agentry runs on the person's own computer; an empty list anywhere else. `in_library`: the library or Agentry itself has one with this name."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The skills
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        description: { type: string }
+                        folder: { type: string }
+                        in_library: { type: boolean }
+                      required: [name, description, folder, in_library]
+                required: [object, data]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+  /v1/agents/skills/computer/{name}:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: name
+        in: path
+        required: true
+        schema:
+          type: string
+    post:
+      summary: Copy one of the person's own skills into the library
+      description: Agentry extension. Copies the whole folder as it is now; it is active at once, for every agent and brain that uses the library.
+      tags:
+        - Agents
+      responses:
+        "201":
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/InstalledSkill"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "`skill_name_taken`: the library has a skill with this name."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /v1/agents/skills/import:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"
@@ -10525,6 +10587,43 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
+  /v1/agents/coding-tools/{tool}/commands:
+    parameters:
+      - $ref: "#/components/parameters/OpenAIBeta"
+      - name: tool
+        in: path
+        required: true
+        schema:
+          type: string
+    get:
+      summary: List the commands of an agent's own program
+      description: "Agentry extension. For the `/` menu of a chat whose brain is this agent: `/name` as the start of a message runs one. Found by the same look as the models, without a prompt; read again after five minutes. Commands that Agentry has its own way for (model, sign-in, servers, plugins) are left out. On a server only what comes with the program (`source: builtin`), on the person's computer also their own skills and commands (`user`). Empty when the program tells none or cannot be asked."
+      tags:
+        - Agents
+      responses:
+        "200":
+          description: The commands
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  object: { const: list }
+                  data:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        name: { type: string }
+                        description: { type: string }
+                        input_hint: { type: string }
+                        source: { type: string, enum: [builtin, user] }
+                      required: [name, description, source]
+                required: [object, data]
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "404":
+          $ref: "#/components/responses/NotFound"
   /v1/agents/coding-tools/{tool}/models:
     parameters:
       - $ref: "#/components/parameters/OpenAIBeta"

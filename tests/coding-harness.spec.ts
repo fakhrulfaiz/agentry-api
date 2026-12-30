@@ -267,6 +267,21 @@ describe('models of Claude Code and Codex', () => {
     expect(listed.body.data.find((entry: { id: string }) => entry.id === 'coding:claude-code')).toMatchObject({ default_model: 'Haiku 9', models: [{ id: 'opus' }, { id: 'claude-haiku-9[1m]' }] })
   })
 
+  it('lists the commands of the program from the same look, without those Agentry has its own way for', async () => {
+    const seen: CliModelsInput[] = []
+    const h = await harness(new MemoryStore(), { tools: signedInHere, cli, cliModels: fakeCli('ok', seen) })
+    const [commands] = await Promise.all([h.call('GET', '/agents/coding-tools/claude-code/commands'), h.call('POST', '/agents/coding-tools/claude-code/models')])
+    matches('GET', '/v1/agents/coding-tools/{tool}/commands', commands)
+    expect(commands.body.data).toEqual([
+      expect.objectContaining({ name: 'plan', input_hint: 'task', source: 'builtin' }),
+      { name: 'compact', description: 'Free up context', input_hint: '<instructions>', source: 'builtin' },
+      { name: 'my-notes', description: 'Tidies notes', source: 'user' },
+    ])
+    expect(seen).toHaveLength(1)
+    expect((await h.call('GET', '/agents/coding-tools/codex/commands')).body).toEqual({ object: 'list', data: [] })
+    expect((await h.call('GET', '/agents/coding-tools/nothing/commands')).status).toBe(404)
+  })
+
   it('uses the stored sign-in on a server, in a home that is gone afterwards, and never gives Codex its refresh token', async () => {
     const stored = [{ ...tools[0]! }, { ...tools[1]!, signed_in: true, updated_at: 5 }]
     const credential = JSON.stringify({ tokens: { access_token: 'access', refresh_token: 'REFRESH_MUST_STAY' } })

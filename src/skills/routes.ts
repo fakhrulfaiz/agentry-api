@@ -11,6 +11,7 @@ import { json, notFound, readBody } from '../http.ts'
 import { SkillNameTakenError } from '../store/store.ts'
 import { readFile, stat } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
+import type { ComputerSkills } from './computer-skills.ts'
 import { skillDir } from './disk.ts'
 import { activateSkill, listFolder, deleteSkill, editSkill, type InstallDeps, parseTarget, replaceSkill, skillManifest, SkillTargetNotFoundError, stageSkill, toWireInstalled, usedBy } from './install.ts'
 import { DEFAULT_GITHUB, fetchSkillFromGithub, SkillImportError, type GithubDeps } from './github.ts'
@@ -87,13 +88,16 @@ export class SkillInstallApi {
   /**
    * @param deps - store, skills folder, reserved names, invalidation.
    * @param github - GitHub endpoints for imports.
+   * @param computer - the person's own skills, where this is their computer.
    */
-  constructor(private readonly deps: InstallDeps, private readonly github: GithubDeps = DEFAULT_GITHUB) {}
+  constructor(private readonly deps: InstallDeps, private readonly github: GithubDeps = DEFAULT_GITHUB, private readonly computer: () => ComputerSkills | undefined = () => undefined) {}
 
   /** @returns routes to place before `GET /agents/skills` and `/agents/:agent_id`. */
   routes(): Route[] {
     return [
       { method: 'GET', pattern: '/agents/skills/installed', handler: (_req, res, url, _params, p) => this.list(res, url, p.owner) },
+      { method: 'GET', pattern: '/agents/skills/computer', handler: (_req, res, _url, _params, p) => this.onComputer(res, p.owner) },
+      { method: 'POST', pattern: '/agents/skills/computer/:name', handler: (_req, res, _url, params, p) => this.addFromComputer(res, params['name'] ?? '', p.owner) },
       { method: 'GET', pattern: '/agents/skills/view/:name', handler: (_req, res, _url, params, p) => this.view(res, params['name'] ?? '', p.owner) },
       { method: 'GET', pattern: '/agents/skills/view/:name/files/*path', handler: (_req, res, _url, params, p) => this.viewFile(res, params['name'] ?? '', params['path'] ?? '', p.owner) },
       { method: 'POST', pattern: '/agents/skills', handler: (req, res, _url, _params, p) => this.create(req, res, p.owner) },
@@ -212,6 +216,26 @@ export class SkillInstallApi {
     try {
       const { pkg, origin } = await fetchSkillFromGithub(this.github, { repo: body['repo'], path: body['path'], ...(typeof body['ref'] === 'string' ? { ref: body['ref'] } : {}) }, this.deps.reserved())
       const row = await stageSkill(this.deps, owner, pkg, target, 'github', origin)
+      json(res, 201, toWireInstalled(row, await usedBy(this.deps.store, owner, row)))
+    } catch (error: unknown) {
+      if (!answerInstallError(res, error)) throw error
+    }
+  }
+
+  private async onComputer(res: ServerResponse, owner: OwnerId): Promise<void> {
+    const [found, library] = await Promise.all([this.computer()?.list() ?? [], this.deps.store.skills.list(owner, { scope: 'library' })])
+    const taken = new Set([...this.deps.reserved(), ...library.map(row => row.name)])
+    json(res, 200, { object: 'list', data: found.map(skill => ({ ...skill, in_library: taken.has(skill.name) })) })
+  }
+
+  /** The person's own files: they are used at once, without the review that something from elsewhere gets. */
+  private async addFromComputer(res: ServerResponse, name: string, owner: OwnerId): Promise<void> {
+    try {
+      const pkg = await this.computer()?.read(name, this.deps.reserved()).catch((error: unknown) => {
+        throw error instanceof SkillInvalidError ? error : new SkillInvalidError(`"${name}" cannot be added: ${error instanceof Error ? error.message : 'it could not be read'}`)
+      })
+      if (pkg === undefined) { notFound(res, `No skill "${name}" on this computer`); return }
+      const row = await stageSkill(this.deps, owner, pkg, { scope: 'library' }, 'upload', null, 'active')
       json(res, 201, toWireInstalled(row, await usedBy(this.deps.store, owner, row)))
     } catch (error: unknown) {
       if (!answerInstallError(res, error)) throw error

@@ -70,6 +70,8 @@ export interface CodingHost {
    * @param callerSessionId - the session that made the call (the chat itself, or a helper under it).
    */
   skills(owner: string, rootSessionId: string, callerSessionId?: string): Promise<SkillFolder[]>
+  /** Where those skills are put for a run on "This computer" (`host-skills.ts`); absent: such a run gets none. */
+  hostSkills?: { root: string; warn(message: string): void }
   /** The saved agent a helper session runs as, by its session id (absent for a plain helper or fork). */
   callerAgents: Map<string, string>
   /** Work still running per chat. */

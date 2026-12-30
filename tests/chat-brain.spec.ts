@@ -156,6 +156,9 @@ describe('what it reads', () => {
     expect(taskOf({ text: 'now', earlier: 'from the log' }, 'You: hi\nBot: hello')).toBe('Said in this chat before, without you:\nYou: hi\nBot: hello\n\nThe new message:\nnow')
     expect(taskOf({ text: 'now', resume: 'own-1' }, 'You: hi\nBot: hello')).toBe('now')
     expect(taskOf({ text: 'now', resume: 'own-1', earlier: 'missed' }, 'You: hi')).toContain('missed')
+    // A program reads a skill or command only as the first thing in the message.
+    expect(taskOf({ text: '/tidy my list', resume: 'own-1', earlier: 'missed' })).toBe('/tidy my list\n\nSaid in this chat before, without you:\nmissed')
+    expect(taskOf({ text: '/home/me is full', resume: 'own-1', earlier: 'missed' })).toMatch(/^Said in this chat/u)
   })
 })
 

@@ -233,3 +233,11 @@ describe('skill view routes', () => {
     expect((await get('/view/notes', 'other')).status).toBe(404)
   })
 })
+
+describe('the skills of the person\'s own computer', () => {
+  it('are not there on a server: it has none to list, and does not read its own', async () => {
+    const { get, post } = await start()
+    expect((await (await get('/computer')).json() as { data: unknown[] }).data).toEqual([])
+    expect((await post('/computer/anything', {})).status).toBe(404)
+  })
+})

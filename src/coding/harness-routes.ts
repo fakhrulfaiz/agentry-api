@@ -9,6 +9,7 @@
  * - `DELETE /agents/coding-agents/{id}`.
  * - `POST /agents/coding-agents/{id}/check`: start it on This computer, `initialize`, open one promptless session, answer `{ ok, name?, version?, models?, models_state?, needs_sign_in?, error? }` and keep the answer with the agent.
  * - `POST /agents/coding-tools/{tool}/models` (`?refresh=1`): the models of a tool this server offers, found without a prompt: an ACP tool like a Check (initialize + promptless session, under the write fence), Claude Code and Codex by asking the program (`cli-models.ts`) with the login of this computer or else the owner's stored sign-in. A successful look is kept in memory (per tool and sign-in), a failed one is not. Answers `{ ok, models, models_state, default_model?, needs_sign_in?, error? }` (404 for another tool; one that is not installed or not signed in answers `ok: false`). A successful answer also feeds `models`, `models_state` and `default_model` of `GET /agents/harnesses`.
+ * - `GET /agents/coding-tools/{tool}/commands`: the commands of the tool's own program (`brain-commands.ts`), found by the same look; `{ object: 'list', data }`, empty when it tells none or cannot be asked.
  * - `POST /agents/coding-agents/check` `{ command, args?, env?, id? }`: the same for an agent not saved yet (`id` lets a `null` value take the stored one).
  *
  * Custom agents are offered on This computer only. Each is in `GET /agents/coding-tools` for its owner (`source: 'custom'`, `protocol: 'acp'`, id `custom:<id>`) and runs from a chat like Gemini CLI or OpenCode, under the same write fence; the Check runs under it too.
@@ -25,9 +26,13 @@ import { acpAgent } from './acp-agents.ts'
 import { CustomAgents, TooManyAgents, validateCustomAgent } from './custom-agents.ts'
 import { buildHarnesses, type CustomHarness, type FoundModels } from './harness.ts'
 import { isCliTool, readCliModels, type CliModelsInput, type CliTool } from './cli-models.ts'
+import type { BrainCommand } from './brain-commands.ts'
 import type { OutsideInside } from '../outside-inside.ts'
 import type { OutsideAgent } from '../self-contained.ts'
 import type { CodingTool } from './routes.ts'
+
+/** How long a tool's commands are shown without asking its program again. */
+const COMMANDS_MS = 5 * 60_000
 
 const AGENT_REFUSED = 'Only an admin can start a program on this server.'
 
@@ -60,9 +65,18 @@ function sourceOf(tool: CodingTool, owner: OwnerId): string {
   return isCliTool(tool.id) && tool.signed_in_here !== true ? `${tool.id} ${owner} ${String(tool.updated_at)} ${tool.server_program?.version ?? ''}` : tool.id
 }
 
+const CUSTOM = 'custom:'
+
+const modelsIn = (result: AcpCheckResult): FoundModels => ({ models: result.models ?? [], models_state: result.models_state ?? (result.ok ? 'confirmed' : 'failed'), ...(result.default_model === undefined ? {} : { default_model: result.default_model }) })
+
+/** Commands have a route of their own. */
+const withoutCommands = ({ commands: _commands, ...rest }: AcpCheckResult): AcpCheckResult => rest
+
 export class HarnessApi {
   constructor(private readonly deps: HarnessDeps) {}
 
+  /** Commands by {@link sourceOf}, with when they were read: the person adds skills to their own program. */
+  readonly #commands = new Map<string, { at: number; list: BrainCommand[] }>()
   /** Models found for the tools by {@link sourceOf}, kept for the process (only a successful look is kept). */
   readonly #toolModels = new Map<string, FoundModels>()
   readonly #looking = new Map<string, Promise<AcpCheckResult>>()
@@ -75,6 +89,7 @@ export class HarnessApi {
       { method: 'GET', pattern: '/agents/external/:provider/:agent_id/inside', handler: (_req, res, url, params) => this.inside(res, `${routeParam(params, 'provider')}/${routeParam(params, 'agent_id')}`, url.searchParams.get('refresh') === '1') },
       { method: 'GET', pattern: '/agents/coding-agents', handler: (_req, res, _url, _params, p) => this.list(res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-tools/:tool/models', handler: (_req, res, url, params, p) => this.toolModels(res, routeParam(params, 'tool'), url.searchParams.get('refresh') === '1', p.owner) },
+      { method: 'GET', pattern: '/agents/coding-tools/:tool/commands', handler: (_req, res, _url, params, p) => this.toolCommands(res, routeParam(params, 'tool'), p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents/check', handler: (req, res, _url, _params, p) => this.checkDraft(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents', handler: (req, res, _url, _params, p) => this.create(req, res, p.owner) },
       { method: 'POST', pattern: '/agents/coding-agents/:agent_id/check', handler: (_req, res, _url, params, p) => this.checkSaved(res, routeParam(params, 'agent_id'), p.owner) },
@@ -126,18 +141,47 @@ export class HarnessApi {
     const source = sourceOf(tool, owner)
     const cached = this.#toolModels.get(source)
     if (cached !== undefined && !refresh) { json(res, 200, { ok: true, ...cached }); return }
+    const result = await this.#look(tool, agent, owner, source)
+    json(res, 200, { ...withoutCommands(result), ...modelsIn(result) })
+  }
+
+  async toolCommands(res: ServerResponse, toolId: string, owner: OwnerId): Promise<void> {
+    const answer = (list: readonly BrainCommand[]): void => { json(res, 200, { object: 'list', data: list }) }
+    // One the person added is started only by a Check; its commands are known from the last one.
+    if (toolId.startsWith(CUSTOM) && await this.deps.customAgents.get(owner, toolId.slice(CUSTOM.length)) !== undefined) { answer(this.#commands.get(toolId)?.list ?? []); return }
+    const agent = acpAgent(toolId)
+    const tool = agent === undefined && !isCliTool(toolId) ? undefined : (await this.deps.tools(owner)).find(entry => entry.id === toolId)
+    if (tool === undefined) { notFound(res, `Tool "${toolId}" not found`); return }
+    // One with a key runs in a sandbox only, where it is not asked.
+    if (tool.sign_in === 'key') { answer([]); return }
+    const source = sourceOf(tool, owner)
+    const known = this.#commands.get(source)
+    if (known !== undefined) {
+      // What is known shows at once; an old list is read again for the next time.
+      if (Date.now() - known.at > COMMANDS_MS) void this.#look(tool, agent, owner, source).catch(() => undefined)
+      answer(known.list)
+      return
+    }
+    await this.#look(tool, agent, owner, source)
+    answer(this.#commands.get(source)?.list ?? [])
+  }
+
+  /** Start the program once for its models and commands; looks at the same time share one. */
+  async #look(tool: CodingTool, agent: ReturnType<typeof acpAgent>, owner: OwnerId, source: string): Promise<AcpCheckResult> {
     let looking = this.#looking.get(source)
     if (looking === undefined) {
-      const before = this.#lastLook.get(toolId)
+      const before = this.#lastLook.get(tool.id)
       looking = (async () => { await before?.catch(() => undefined); return await (agent === undefined ? this.#askCli(tool, owner) : this.#askAcp(tool, agent)) })()
       this.#looking.set(source, looking)
-      this.#lastLook.set(toolId, looking)
+      this.#lastLook.set(tool.id, looking)
       void looking.then(() => undefined, () => undefined).finally(() => { this.#looking.delete(source) })
     }
     const result = await looking
-    const answer = { models: result.models ?? [], models_state: result.models_state ?? (result.ok ? 'confirmed' as const : 'failed' as const), ...(result.default_model === undefined ? {} : { default_model: result.default_model }) }
-    if (result.ok) this.#toolModels.set(source, answer)
-    json(res, 200, { ...result, ...answer })
+    if (result.ok) {
+      this.#toolModels.set(source, modelsIn(result))
+      this.#commands.set(source, { at: Date.now(), list: result.commands ?? [] })
+    }
+    return result
   }
 
   async #askAcp(tool: CodingTool, agent: { name: string; command: string; args: readonly string[] }): Promise<AcpCheckResult> {
@@ -209,8 +253,9 @@ export class HarnessApi {
     const agent = await this.deps.customAgents.get(owner, id)
     if (agent === undefined) { notFound(res, `Agent "${id}" not found`); return }
     const result = this.deps.mayRunHere(owner) ? await this.#run(agent.command, agent.args, await this.deps.customAgents.env(owner, id)) : { ok: false, error: AGENT_REFUSED }
-    await this.deps.customAgents.recordCheck(owner, id, result)
-    json(res, 200, result)
+    await this.deps.customAgents.recordCheck(owner, id, withoutCommands(result))
+    if (result.ok) this.#commands.set(`${CUSTOM}${id}`, { at: Date.now(), list: result.commands ?? [] })
+    json(res, 200, withoutCommands(result))
   }
 
   async checkDraft(req: IncomingMessage, res: ServerResponse, owner: OwnerId): Promise<void> {
@@ -224,6 +269,6 @@ export class HarnessApi {
       const kept = value ?? stored[key]
       if (kept !== undefined) env[key] = kept
     }
-    json(res, 200, await this.#run(checked.input.command, checked.input.args, env))
+    json(res, 200, withoutCommands(await this.#run(checked.input.command, checked.input.args, env)))
   }
 }

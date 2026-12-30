@@ -27,6 +27,7 @@ import { runInEnvd, type EnvdClient } from '@agentry/sandbox/client'
 import { SkillInvalidations } from './skills/provider.ts'
 import { type InstallDeps } from './skills/install.ts'
 import { SkillInstallApi } from './skills/routes.ts'
+import { ComputerSkills } from './skills/computer-skills.ts'
 import { TerminalHub } from './sandbox/terminals.ts'
 import { HostTerminalHub } from './local/host-terminals.ts'
 import { BrowserLiveHub, startRelay, type RelayProcess } from './sandbox/browser-live.ts'
@@ -52,6 +53,7 @@ import { RunBudget } from './coding/budget.ts'
 import { codingRevision } from './coding/revision.ts'
 import { DESKTOP_BROWSER_CDP_PORT, isDesktopEnvironment } from './environment/browser-image.ts'
 import { enabledSkillFolders } from './coding/skill-folders.ts'
+import { hostSkillsRoot } from './coding/host-skills.ts'
 import { OpenDelegations } from './delegation/open.ts'
 import { watchCardTurn } from './kanban/watch.ts'
 import { refreshSessionAgent } from './gateway/session-agent.ts'
@@ -633,7 +635,7 @@ export class AgentsGateway {
     this.ops = new Operations({
       store: () => this.store,
       attached: () => this.#store,
-      files: new SessionFiles({ logs: () => options.sessionLogs?.(), workspacesRoot: options.workspacesRoot, ...(options.undoDir === undefined ? {} : { undoDir: options.undoDir }), warn: message => this.ctx.logger.warn(message) }),
+      files: new SessionFiles({ logs: () => options.sessionLogs?.(), workspacesRoot: options.workspacesRoot, ...((options.skillsRoot ?? '') === '' ? {} : { brainSkills: hostSkillsRoot(options.skillsRoot!) }), ...(options.undoDir === undefined ? {} : { undoDir: options.undoDir }), warn: message => this.ctx.logger.warn(message) }),
       keptRoot: options.artifacts === undefined ? join(options.workspacesRoot, '.kept') : undefined,
       workspacesRoot: options.workspacesRoot,
       scheduledSessions: async () => new Set((await this.schedule()?.catalog() ?? []).flatMap(entry => ['sessionId' in entry.target ? String(entry.target.sessionId) : '', ...entry.involvedSessionIds.map(String)])),
@@ -675,7 +677,7 @@ export class AgentsGateway {
     this.browserLive = new BrowserLiveHub({ minIntervalMs: Math.round(1000 / Math.min(15, Math.max(1, options.browserLiveFps ?? 10))) })
     this.browserRecorder = new BrowserRecorder(this.browserLive, { log: (message) => { this.ctx.logger.info(message) } })
     this.startBrowserRelay = options.startBrowserRelay ?? startRelay
-    this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub)
+    this.skillInstallApi = new SkillInstallApi(this.installDeps(), options.skillsGithub, () => this.sandboxes.get('host') === undefined ? undefined : new ComputerSkills())
     const learningApi = new LearningApi({ store: () => this.store, installDeps: () => this.installDeps(), available: options.learningAvailable ?? (() => false),
       ...(options.learningLimits === undefined ? {} : { limits: options.learningLimits }),
       startLearn: options.learningStart ?? (async (owner, agentId, prompt) => {
@@ -1046,6 +1048,7 @@ export class AgentsGateway {
           builtins: this.builtinSkills(),
           root: this.skillsRoot,
         }),
+        ...(this.skillsRoot === '' ? {} : { hostSkills: { root: hostSkillsRoot(this.skillsRoot), warn: (message: string) => { this.ctx.logger.warn(message) } } }),
         callerAgents,
         open: this.openDelegations,
         chats: new Map(),

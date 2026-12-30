@@ -15,6 +15,7 @@ import { client, methods, ndJsonStream, PROTOCOL_VERSION, type SessionConfigOpti
 import { hostProcessEnv } from '../local/host-env.ts'
 import { isAuthRequired, realAcpSpawn, type AcpSpawn } from './acp.ts'
 import { confineAcp, type AcpConfiner } from './acp-confine.ts'
+import { acpCommands, type BrainCommand } from './brain-commands.ts'
 import type { HarnessModel, ModelsState } from './harness.ts'
 import { findOnPath } from './host-target.ts'
 
@@ -26,6 +27,8 @@ export interface AcpCheckResult {
   models_state?: ModelsState
   /** The model used when none is chosen, in words, when the agent says. */
   default_model?: string
+  /** The agent's own commands, when it tells them (`brain-commands.ts`). */
+  commands?: BrainCommand[]
   needs_sign_in?: boolean
   error?: string
 }
@@ -46,6 +49,8 @@ export interface AcpCheckInput {
    */
   confine?: AcpConfiner | undefined
   /** The whole check is ended after this long (default 20 s). */
+  /** How long to wait for the agent's commands after its session is there (default 1.5 s). */
+  commandsMs?: number
   timeoutMs?: number
   exists?: (path: string) => boolean
 }
@@ -131,10 +136,14 @@ export async function checkAcpCommand(input: AcpCheckInput): Promise<AcpCheckRes
   child.stdin?.on('error', () => undefined)
 
   const timeoutMs = input.timeoutMs ?? 20_000
+  let toldCommands: (commands: BrainCommand[]) => void = () => undefined
+  const told = new Promise<BrainCommand[]>((resolve) => { toldCommands = resolve })
   let timer: NodeJS.Timeout | undefined
   const late = new Promise<never>((_, reject) => { timer = setTimeout(() => { reject(new TimedOut()) }, timeoutMs); timer.unref() })
   late.catch(() => undefined)
-  const connection = client({ name: 'agentry' }).connect(ndJsonStream(Writable.toWeb(child.stdin as Writable) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout as Readable) as ReadableStream<Uint8Array>))
+  const connection = client({ name: 'agentry' }).onNotification(methods.client.session.update, ({ params }) => {
+    if (params.update.sessionUpdate === 'available_commands_update') toldCommands(acpCommands(params.update.availableCommands))
+  }).connect(ndJsonStream(Writable.toWeb(child.stdin as Writable) as WritableStream<Uint8Array>, Readable.toWeb(child.stdout as Readable) as ReadableStream<Uint8Array>))
   const dropped = new Promise<never>((_, reject) => { void connection.closed.then(() => { reject(new Error('The connection closed.')) }) })
   dropped.catch(() => undefined)
   try {
@@ -145,8 +154,10 @@ export async function checkAcpCommand(input: AcpCheckInput): Promise<AcpCheckRes
     try {
       const created = await Promise.race([connection.agent.request(methods.agent.session.new, { cwd: folder, mcpServers: [] }), gone, dropped, late])
       const models = modelsOf(created.configOptions)
+      // It tells them right after the session is there, or never.
+      const commands = await Promise.race([told, gone, dropped, new Promise<undefined>(resolve => setTimeout(resolve, input.commandsMs ?? 1500, undefined))]).catch(() => undefined)
       const used = defaultModelOf(created.configOptions, models)
-      return { ok: true, ...base, models, models_state: 'confirmed', ...(used === undefined ? {} : { default_model: used }) }
+      return { ok: true, ...base, models, models_state: 'confirmed', ...(commands === undefined || commands.length === 0 ? {} : { commands }), ...(used === undefined ? {} : { default_model: used }) }
     } catch (error: unknown) {
       if (isAuthRequired(error)) return { ok: false, ...base, needs_sign_in: true, models_state: 'signedOut', error: 'The agent needs you to sign in. Run it in a terminal once.' }
       throw error

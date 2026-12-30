@@ -11,6 +11,7 @@ import type { LiveWords } from './live-words.ts'
 import type { Rooms } from './room.ts'
 import { answerInSandbox, codingProvider, CodingError, mountRunner, SandboxBusyError } from './run.ts'
 import type { CodingStep } from './runs.ts'
+import { withContext } from './slash.ts'
 
 /** DSH's provider id of the plugin. */
 export const BRAIN_PROVIDER = 'brain'
@@ -59,7 +60,7 @@ export function stepOf(step: CodingStep): BrainStep {
 /** What the agent reads: the new message, after what was said without it. */
 export function taskOf(question: Pick<Question, 'text' | 'earlier' | 'resume'>, said?: string): string {
   const earlier = question.resume === undefined ? said ?? question.earlier : question.earlier
-  return earlier === undefined ? question.text : `Said in this chat before, without you:\n${earlier}\n\nThe new message:\n${question.text}`
+  return earlier === undefined ? question.text : withContext(question.text, `Said in this chat before, without you:\n${earlier}\n\n`, `The new message:\n${question.text}`)
 }
 
 /** One argument of a program can be 128 KB on Linux. */

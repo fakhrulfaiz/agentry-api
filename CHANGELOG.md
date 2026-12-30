@@ -5,6 +5,9 @@ Detailed write-ups live under [`docs/changes/`](docs/changes/).
 
 ## Unreleased
 
+- 2026-12-30: **Commands and skills of a brain.** `GET /agents/coding-tools/{tool}/commands` lists what the agent that answers a chat can do by itself (Claude Code's `/compact`, `/context`, `/code-review`), as its own program says; on the person's own computer also their own skills and commands (`source: user`). A message that begins with `/` reaches the program as it is, also in a bot's chat, and Agentry's own context goes after it. `/plan …` plans without changing files. [Note](docs/changes/2026-12-30-brain-commands.md).
+- 2026-12-30: The skills of a chat (Built-in, Library, This agent) are there for an agent on this computer too, for every brain. Before, only agents in a sandbox or on the server had them.
+- 2026-12-30: `GET /agents/skills/computer` lists the person's own skills on their computer (`~/.claude/skills`, `~/.agents/skills`, `~/.codex/skills`), and `POST /agents/skills/computer/{name}` copies one into the library. Only with This computer on; a server lists none.
 - 2026-12-29: A chat that DSH's own agent answers sends what it writes, thinks and calls while it does so (`agent.session.writing`, `doing.line` is the newest line of a thought), not only once the step is saved. An agent of Agent dock shows its step this way.
 - 2026-12-29: Agents tell what they found and what they do next while they work: DSH's `progress-updates` is on in the `agentry` preset, also in sandboxes. It was in DSH's own presets since 0.4 and had not been adopted.
 - 2026-12-29: Fix: a file that the person saved in the moment after an answer ended counted as the answer's, so Undo took it away without asking. It now says that the file changed. For chats in a sandbox the moment is still there.

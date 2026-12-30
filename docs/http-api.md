@@ -107,6 +107,10 @@ The agent always receives a complete selection built from the stored session set
 
 It uses the program and sign-in a run would use: this computer's, or on a server the CLI there with the owner's stored sign-in in a folder that is removed after. `default_model` is what runs when no model is chosen, in words. A failed look answers `ok: false` with `error` and `models_state` (`signedOut`, `timedOut`, `failed`) and is not kept; Codex still returns its built-in list when it is signed out. A list that was read also appears on the agent's entry in `GET /agents/harnesses` (`models`, `models_state`, `default_model`).
 
+## Commands of an agent (`GET /agents/coding-tools/{tool}/commands`)
+
+`data` is a list of `{ name, description, input_hint?, source }`. `source` is `builtin` for the program's own commands and `user` for the person's own skills and commands, which only an agent on their computer has. Send one as a message that begins with `/name`. The list is empty for an agent that names none.
+
 ## Claude Code as the brain of a chat (`agent.brain`)
 
 `{ "agent": { "brain": { "tool": "claude-code", "model": null } } }` on `POST /agents/sessions`. With the plugin `dsh-cli-agents` in the profile, and a sandbox or a server that can lock the agent in (below), the session reads back `brain.in_chat: true`: send messages as `input` events, like in any chat. Its tool calls are normal items; an item of a helper that it started has `parent_call_id`. Without `in_chat`, its runs go through `POST /agents/sessions/{id}/delegations` with `brain: true`.

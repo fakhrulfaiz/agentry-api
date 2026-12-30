@@ -24,7 +24,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (process.argv.includes('--mcp-config') || !process.argv.includes('--strict-mcp-config')) process.exit(3)
   const response = message.request.subtype === 'initialize'
-    ? { models: [
+    ? { commands: [
+        { name: 'compact', description: 'Free up context', argumentHint: '<instructions>', builtin: true },
+        { name: 'login', description: 'Sign in', builtin: true },
+        ...(mode === 'home' ? [] : [{ name: 'my-notes', description: 'Tidies notes (user)', argumentHint: '', source: 'user', descriptionEnding: ' (user)' }]),
+      ], models: [
         { value: 'default', displayName: 'Default (recommended)', description: 'Opus 9 · Best', resolvedModel: 'claude-opus-9' },
         { value: 'opus', displayName: 'Opus', description: 'Opus 9 · Best', resolvedModel: 'claude-opus-9' },
         { value: mode === 'home' ? process.env.CLAUDE_CODE_OAUTH_TOKEN : 'claude-haiku-9[1m]', displayName: 'Haiku 9', description: 'Fast', resolvedModel: 'claude-haiku-9' },

@@ -8,6 +8,7 @@ import type { OwnerId } from './auth/authenticator.ts'
 import type { CodingToolId } from './coding/adapter.ts'
 import { DirectError, untilDirectEnds, type DirectInput } from './coding/direct.ts'
 import { leadingCodingMention } from './coding/hand-over.ts'
+import { withContext } from './coding/slash.ts'
 import { AgentsApiRequestError } from './errors.ts'
 import type { ExternalRun } from './coding/runs.ts'
 import type { AttachedFiles } from './files/ingest.ts'
@@ -62,7 +63,7 @@ export class RoomDirect {
     if (botId === undefined) return undefined
     const brain = await this.#deps.brainOf(owner, botId, room.id)
     // A bot whose brain is a coding tool sends every plain message to it; a tool that is not ready answers with why.
-    if (brain !== undefined && !/^\s*\//u.test(message.text)) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: `${messageNotes(message)}${message.text.trim()}`, ...(brain.model == null ? {} : { model: brain.model }) }, true, message.files) }
+    if (brain !== undefined) return { done: this.#run(owner, room.id, botId, message.id, { tool: brain.tool as CodingToolId, task: withContext(message.text.trim(), messageNotes(message)), ...(brain.model == null ? {} : { model: brain.model }) }, true, message.files) }
     const mention = await this.#mention(owner, message.text)
     if (mention === undefined) return undefined
     return { done: this.#run(owner, room.id, botId, message.id, mention, false, message.files) }
@@ -94,7 +95,8 @@ export class RoomDirect {
       const notes = first && viaBrain ? await this.#deps.notesOf(owner, botId).catch(() => undefined) : undefined
       unwatch = this.#deps.watch?.({ owner, roomId, botId, sessionId, replyTo })
       if (files.length > 0) attached = await this.#deps.attach?.(owner, sessionId, files.map(file => file.id))
-      const task = [notes, mention.task, attached?.note].filter(part => part !== undefined && part !== '').join('\n\n')
+      const given = notes === undefined || notes === '' ? mention.task : withContext(mention.task, `${notes}\n\n`)
+      const task = [given, attached?.note].filter(part => part !== undefined && part !== '').join('\n\n')
       const started = await this.#deps.start({ owner, sessionId, to: mention.tool, task, newSession: false, ...(viaBrain ? { brain: true } : {}), ...(mention.model === undefined ? {} : { model: mention.model }) })
       await attached?.commit()
       attached = undefined
