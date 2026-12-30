@@ -12,7 +12,8 @@ import { zipSync } from 'fflate'
 import type { OwnerId } from '../auth/authenticator.ts'
 import type { Store } from '../store/store.ts'
 import { MAX_FILE_BYTES, PublishError, selectFiles, siteName, size } from './files.ts'
-import { createNetlifyClient, NetlifyGone, NetlifyNameTaken, type NetlifyClient } from './netlify.ts'
+import { boughtOf, createDns, hostIn, plain, readDomain, type Dns, type DomainRecord, type DomainState } from './domains.ts'
+import { createNetlifyClient, DomainNotReady, NetlifyGone, NetlifyNameTaken, type NetlifyClient } from './netlify.ts'
 import type { FolderReader } from './reader.ts'
 import { createVercelClient, type VercelClient } from './vercel.ts'
 import type { PublishDestination, PublishedSiteRow } from './types.ts'
@@ -29,6 +30,7 @@ export interface PublishDeps {
   dir: string
   netlify?: NetlifyClient
   vercel?: VercelClient
+  dns?: Dns
   now?: () => number
   warn: (message: string) => void
 }
@@ -63,6 +65,8 @@ export interface PublishResult {
 }
 
 const DESTINATION_WORDS: Record<PublishDestination, string> = { netlify: 'Netlify', vercel: 'Vercel', agentry: 'an Agentry link' }
+/** Netlify's load balancer, for a domain without a part before it, which can have no CNAME (docs.netlify.com, external DNS). */
+const NETLIFY_IP = '75.2.60.5'
 const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/u
 
 /** Content types for the Agentry link; anything else is served as a download-safe binary. */
@@ -82,11 +86,13 @@ export class PublishService {
   readonly #deps: PublishDeps
   readonly #netlify: NetlifyClient
   readonly #vercel: VercelClient
+  readonly #dns: Dns
 
   constructor(deps: PublishDeps) {
     this.#deps = deps
     this.#netlify = deps.netlify ?? createNetlifyClient()
     this.#vercel = deps.vercel ?? createVercelClient()
+    this.#dns = deps.dns ?? createDns()
   }
 
   #now(): number { return Math.floor((this.#deps.now?.() ?? Date.now()) / 1000) }
@@ -177,6 +183,8 @@ export class PublishService {
     return {
       id: previous?.id ?? `pub_${randomBytes(10).toString('hex')}`, owner: context.owner, name, destination, url, siteRef, files: 0, sizeBytes: 0,
       createdAt: previous?.createdAt ?? now, updatedAt: now, sessionId: context.sessionId, agentId: context.agentId, botId: context.botId, appId: context.appId ?? null,
+      // A site that had to be made again at its host has no domain there any more.
+      ...(previous?.siteRef === siteRef ? { domain: previous.domain, domainProof: previous.domainProof, domainLiveAt: previous.domainLiveAt } : { domain: null, domainProof: null, domainLiveAt: null }),
     }
   }
 
@@ -234,7 +242,7 @@ export class PublishService {
   list(owner: OwnerId): Promise<PublishedSiteRow[]> { return this.#deps.store().published.list(owner) }
 
   wire(row: PublishedSiteRow): Record<string, unknown> {
-    return { id: row.id, name: row.name, destination: row.destination, url: row.url, files: row.files, size_bytes: row.sizeBytes, created_at: row.createdAt, updated_at: row.updatedAt, session_id: row.sessionId, agent_id: row.agentId, bot_id: row.botId, app_id: row.appId }
+    return { id: row.id, name: row.name, destination: row.destination, url: row.url, files: row.files, size_bytes: row.sizeBytes, created_at: row.createdAt, updated_at: row.updatedAt, session_id: row.sessionId, agent_id: row.agentId, bot_id: row.botId, app_id: row.appId, domain: row.domain, domain_live: row.domainLiveAt !== null }
   }
 
   /** Delete the site (Netlify, Vercel or the stored files) and its row. @returns false when the owner has no such site. */
@@ -253,6 +261,84 @@ export class PublishService {
       await rm(this.#siteDir(row.siteRef), { recursive: true, force: true })
     }
     return await this.#deps.store().published.delete(owner, id)
+  }
+
+  /** Its row with the token of its host, for what concerns its domain. */
+  async #forDomain(owner: OwnerId, id: string): Promise<{ row: PublishedSiteRow; token: string } | undefined> {
+    const row = await this.#deps.store().published.get(owner, id)
+    if (row === undefined) return undefined
+    if (row.destination === 'agentry') throw new PublishError('An Agentry link cannot have its own domain. Publish the site to Netlify or Vercel.')
+    const token = row.destination === 'netlify' ? await this.#deps.netlifyToken(owner, undefined) : await this.#deps.vercelToken?.(owner, undefined)
+    if (token === undefined) throw new PublishError(`The ${DESTINATION_WORDS[row.destination]} token is not in the Vault.`)
+    return { row, token }
+  }
+
+  async #detach(row: PublishedSiteRow, token: string): Promise<void> {
+    if (row.domain === null) return
+    if (row.destination === 'netlify') await this.#netlify.setDomain(token, row.siteRef, null, null)
+    else await this.#vercel.removeDomain(token, row.siteRef, row.domain)
+  }
+
+  /** Choose the domain (`null` takes it away). @returns where it stands, `null` without one, `undefined` when the owner has no such site. */
+  async setDomain(owner: OwnerId, id: string, given: string | null): Promise<DomainState | null | undefined> {
+    const domain = given === null ? null : readDomain(given)
+    const found = await this.#forDomain(owner, id)
+    if (found === undefined) return undefined
+    const { row, token } = found
+    if (row.domain !== domain) {
+      await this.#detach(row, token)
+      await this.#deps.store().published.put({ ...row, domain, domainProof: domain === null ? null : `agentry-${randomBytes(12).toString('hex')}`, domainLiveAt: null })
+    }
+    return await this.domain(owner, id)
+  }
+
+  /** Look again: at the DNS, and whether the host takes the domain. */
+  async domain(owner: OwnerId, id: string): Promise<DomainState | null | undefined> {
+    const row = await this.#deps.store().published.get(owner, id)
+    if (row === undefined) return undefined
+    if (row.domain === null) return null
+    const { token } = (await this.#forDomain(owner, id))!
+    const bought = await boughtOf(row.domain, this.#dns)
+    const state = row.destination === 'netlify' ? await this.#domainAtNetlify(row, token, bought) : await this.#domainAtVercel(row, token, bought)
+    const live = state.state === 'live'
+    // Read again: the person may have chosen another one while the host was asked.
+    const now = await this.#deps.store().published.get(owner, id)
+    if (now?.domain === row.domain && live !== (now.domainLiveAt !== null)) await this.#deps.store().published.put({ ...now, domainLiveAt: live ? this.#now() : null })
+    return state
+  }
+
+  async #pointsTo(domain: string, bought: string, target: string, ip: string): Promise<DomainRecord> {
+    if (domain === bought) return { type: 'A', host: '@', value: ip, found: (await this.#dns.a(domain)).includes(ip) }
+    return { type: 'CNAME', host: hostIn(domain, bought), value: target, found: (await this.#dns.cname(domain)).map(plain).includes(plain(target)) }
+  }
+
+  async #domainAtNetlify(row: PublishedSiteRow, token: string, bought: string): Promise<DomainState> {
+    const domain = row.domain!
+    const records = [await this.#pointsTo(domain, bought, new URL(row.url).host, NETLIFY_IP)]
+    if (domain !== bought) {
+      const name = `netlify-challenge.${bought}`
+      records.push({ type: 'TXT', host: hostIn(name, bought), value: row.domainProof!, found: (await this.#dns.txt(name)).includes(row.domainProof!) })
+    }
+    try {
+      await this.#netlify.setDomain(token, row.siteRef, domain, domain === bought ? null : row.domainProof)
+    } catch (error: unknown) {
+      if (!(error instanceof DomainNotReady)) throw error
+      // While a record is missing, that is the reason.
+      return { domain, state: 'waiting', records, reason: records.every(record => record.found) ? error.message || null : null }
+    }
+    if (!records[0]!.found) return { domain, state: 'waiting', records, reason: null }
+    return { domain, state: await this.#netlify.secure(token, row.siteRef, domain) ? 'live' : 'securing', records, reason: null }
+  }
+
+  async #domainAtVercel(row: PublishedSiteRow, token: string, bought: string): Promise<DomainState> {
+    const domain = row.domain!
+    await this.#vercel.addDomain(token, row.siteRef, domain)
+    const known = await this.#vercel.domain(token, row.siteRef, domain)
+    const records = [await this.#pointsTo(domain, bought, known.cname, known.ipv4)]
+    for (const proof of known.proofs) records.push({ type: proof.type, host: hostIn(proof.name, bought), value: proof.value, found: proof.type === 'TXT' && (await this.#dns.txt(proof.name)).includes(proof.value) })
+    // Vercel takes other addresses of its own too, so what it says counts.
+    if (known.works) for (const record of records) record.found = true
+    return { domain, state: known.works ? 'live' : 'waiting', records, reason: null }
   }
 
   /**

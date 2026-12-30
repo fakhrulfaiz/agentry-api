@@ -2,7 +2,7 @@
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { OwnerId } from '../auth/authenticator.ts'
-import { json, notFound } from '../http.ts'
+import { json, notFound, readBody } from '../http.ts'
 import { PublishError } from '../publish/files.ts'
 import type { PublishService } from '../publish/service.ts'
 
@@ -25,6 +25,23 @@ export class PublishedRoutes {
       throw error
     }
     json(res, 200, { id, object: 'agent.published.deleted', deleted: true })
+  }
+
+  /** Its own domain: `GET` looks again, `PUT { domain }` chooses one, `null` takes it away. */
+  async domain(req: IncomingMessage, res: ServerResponse, owner: OwnerId, id: string): Promise<void> {
+    try {
+      let found: Awaited<ReturnType<PublishService['domain']>>
+      if (req.method === 'PUT') {
+        const body = await readBody(req)
+        if (body.domain !== null && typeof body.domain !== 'string') throw new PublishError('Send domain as a text, or null to take it away.')
+        found = await this.service.setDomain(owner, id, body.domain)
+      } else found = await this.service.domain(owner, id)
+      if (found === undefined) { notFound(res, `Published site "${id}" not found`); return }
+      json(res, 200, { object: 'agent.published.domain', site_id: id, ...(found ?? { domain: null, state: null, records: [], reason: null }) })
+    } catch (error: unknown) {
+      if (error instanceof PublishError) { json(res, 422, { error: { type: 'invalid_request_error', message: error.message, code: 'domain_failed' } }); return }
+      throw error
+    }
   }
 
   /** Static files only: GET and HEAD, a locked CSP, nothing that sets a cookie. */

@@ -21,6 +21,12 @@ export interface PublishedSiteRow {
   appId: string | null
   agentId: string | null
   botId: string | null
+  /** The person's own domain for it (`shop.example.com`), whether or not it works yet. */
+  domain: string | null
+  /** What the TXT record `netlify-challenge` has to say, so that Netlify believes the domain is theirs. */
+  domainProof: string | null
+  /** Since when a check found it working; `null` until then. */
+  domainLiveAt: number | null
 }
 
 export interface PublishedCollection {

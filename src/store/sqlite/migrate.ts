@@ -71,6 +71,12 @@ alter table problems_next rename to problems;
 create unique index problems_open_idx on problems (owner_id, kind, key) where dismissed_at is null and resolved_at is null;
 create index problems_owner_idx on problems (owner_id, created_at desc);`,
   },
+  {
+    version: 6,
+    sql: `alter table published_sites add column domain text;
+alter table published_sites add column domain_proof text;
+alter table published_sites add column domain_live_at timestamptz;`,
+  },
 ]
 
 /** The schema version this build writes and understands. */

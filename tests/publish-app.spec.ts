@@ -35,11 +35,11 @@ async function start(options: { publicUrl?: string; tokens?: boolean } = {}) {
   const netlify: NetlifyClient = {
     createSite: (_t, name) => { calls.push(`netlify create ${name}`); return Promise.resolve({ id: 'site_1', url: `https://${name}.netlify.app` }) },
     deploy: (_t, id) => { calls.push(`netlify deploy ${id}`); return Promise.resolve() },
-    deleteSite: () => Promise.resolve(),
+    deleteSite: () => Promise.resolve(), setDomain: () => Promise.resolve(), secure: () => Promise.resolve(true),
   }
   const vercel: VercelClient = {
     deploy: (_t, project, files) => { calls.push(`vercel deploy ${project} ${[...files.keys()].join(',')}`); return Promise.resolve(`https://${project}.vercel.app`) },
-    deleteProject: () => Promise.resolve(),
+    deleteProject: () => Promise.resolve(), addDomain: () => Promise.resolve(), removeDomain: () => Promise.resolve(), domain: () => Promise.reject(new Error('not asked here')),
   }
   const ctx = { llm: fakeLlm(), logger: { warn: vi.fn(), info: vi.fn(), error: vi.fn() } } as unknown as Context
   const store = new MemoryStore()

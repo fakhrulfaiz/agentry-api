@@ -12,6 +12,18 @@ export interface VercelClient {
   /** Deploy these files to production. @returns the site's public address. */
   deploy(token: string, project: string, files: ReadonlyMap<string, Uint8Array>): Promise<string>
   deleteProject(token: string, project: string): Promise<void>
+  /** Add the domain to the project; one that is there already is fine. */
+  addDomain(token: string, project: string, domain: string): Promise<void>
+  removeDomain(token: string, project: string, domain: string): Promise<void>
+  /** Where the domain has to point, what proves that it is theirs, and whether both are so. */
+  domain(token: string, project: string, domain: string): Promise<VercelDomain>
+}
+
+export interface VercelDomain {
+  cname: string
+  ipv4: string
+  proofs: { type: string; name: string; value: string }[]
+  works: boolean
 }
 
 export function createVercelClient(doFetch: typeof fetch = fetch): VercelClient {
@@ -47,6 +59,37 @@ export function createVercelClient(doFetch: typeof fetch = fetch): VercelClient 
     async deleteProject(token, project) {
       const res = await call(token, `/v9/projects/${encodeURIComponent(project)}`, { method: 'DELETE' })
       if (!res.ok && res.status !== 404) throw await refused(res, 'delete the site')
+    },
+    async addDomain(token, project, domain) {
+      const res = await call(token, `/v10/projects/${encodeURIComponent(project)}/domains`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: domain }) })
+      if (res.ok) return
+      const there = await call(token, `/v9/projects/${encodeURIComponent(project)}/domains/${encodeURIComponent(domain)}`, { method: 'GET' })
+      if (!there.ok) throw await refused(res, 'add the domain')
+    },
+    async removeDomain(token, project, domain) {
+      const res = await call(token, `/v9/projects/${encodeURIComponent(project)}/domains/${encodeURIComponent(domain)}`, { method: 'DELETE' })
+      if (!res.ok && res.status !== 404) throw await refused(res, 'remove the domain')
+    },
+    async domain(token, project, domain) {
+      const path = `/v9/projects/${encodeURIComponent(project)}/domains/${encodeURIComponent(domain)}`
+      type Known = { verified?: boolean; verification?: { type?: string; domain?: string; value?: string }[] }
+      let res = await call(token, path, { method: 'GET' })
+      if (!res.ok) throw await refused(res, 'check the domain')
+      let known = await res.json() as Known
+      if (known.verified === false) {
+        res = await call(token, `${path}/verify`, { method: 'POST' })
+        if (res.ok) known = await res.json() as Known
+      }
+      res = await call(token, `/v6/domains/${encodeURIComponent(domain)}/config?projectIdOrName=${encodeURIComponent(project)}`, { method: 'GET' })
+      if (!res.ok) throw await refused(res, 'check the domain')
+      const config = await res.json() as { misconfigured?: boolean; recommendedCNAME?: { rank: number; value: string }[]; recommendedIPv4?: { rank: number; value: string[] }[] }
+      const best = <T>(list: { rank: number; value: T }[] | undefined): T | undefined => [...list ?? []].sort((a, b) => a.rank - b.rank)[0]?.value
+      return {
+        cname: (best(config.recommendedCNAME) ?? 'cname.vercel-dns.com').replace(/\.$/u, ''),
+        ipv4: best(config.recommendedIPv4)?.[0] ?? '76.76.21.21',
+        proofs: known.verified === false ? (known.verification ?? []).flatMap(one => one.type !== undefined && one.domain !== undefined && one.value !== undefined ? [{ type: one.type, name: one.domain, value: one.value }] : []) : [],
+        works: known.verified !== false && config.misconfigured === false,
+      }
     },
   }
 }

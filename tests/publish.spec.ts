@@ -47,6 +47,7 @@ function fixture(options: { token?: string | undefined; publicUrl?: string; outc
     createSite: (_token, name) => { calls.push(`create ${name}`); return Promise.resolve({ id: 'site_1', url: `https://${name}.netlify.app` }) },
     deploy: (_token, id, zip) => { calls.push(`deploy ${id} ${String(zip.length > 0)}`); return Promise.resolve() },
     deleteSite: (_token, id) => { calls.push(`delete ${id}`); return Promise.resolve() },
+    setDomain: () => Promise.resolve(), secure: () => Promise.resolve(true),
   }
   const store = new MemoryStore()
   const dir = join(tmpdir(), `agentry-published-${String(Math.random()).slice(2)}`)

@@ -1211,6 +1211,8 @@ export class AgentsGateway {
       { feature: 'bots', method: 'DELETE', pattern: '/agents/bots/:bot_id/replays/:replay_id', handler: (_req, res, _url, params, p) => need(this.replayRoutes).delete(res, p.owner, params) },
       { method: 'GET', pattern: '/agents/published', handler: (_req, res, _url, _params, p) => this.publishedRoutes.list(res, p.owner) },
       { method: 'GET', pattern: '/agents/published/destinations', handler: (_req, res, _url, _params, p) => this.publishedRoutes.destinations(res, p.owner) },
+      { method: 'GET', pattern: '/agents/published/:site_id/domain', handler: (req, res, _url, params, p) => this.publishedRoutes.domain(req, res, p.owner, routeParam(params, 'site_id')) },
+      { method: 'PUT', pattern: '/agents/published/:site_id/domain', handler: (req, res, _url, params, p) => this.publishedRoutes.domain(req, res, p.owner, routeParam(params, 'site_id')) },
       { method: 'DELETE', pattern: '/agents/published/:site_id', handler: (_req, res, _url, params, p) => this.publishedRoutes.remove(res, p.owner, routeParam(params, 'site_id')) },
       { method: 'GET', pattern: '/agents/problems', handler: (_req, res, url, _params, p) => this.usageRoutes.list(res, url, p.owner) },
       { method: 'POST', pattern: '/agents/problems/:problem_id/dismiss', handler: (_req, res, _url, params, p) => this.usageRoutes.dismiss(res, p.owner, routeParam(params, 'problem_id')) },
